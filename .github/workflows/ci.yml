@@ -42,7 +42,8 @@ jobs:
             libwayland-dev \
             libasound2-dev \
             pkg-config \
-            xvfb
+            xvfb \
+            glslang-tools
 
       - name: Localizar el ICD de lavapipe (el nombre varía según la versión de Mesa)
         run: echo "VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"

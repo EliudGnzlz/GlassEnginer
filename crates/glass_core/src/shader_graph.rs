@@ -232,15 +232,43 @@ pub enum NodeKind {
     /// da acceso por componentes (la coerción vec→float del compilador
     /// toma `.x`, así que sin ejes no se podría construir un campo
     /// escalar sobre Z, p. ej. olas cruzadas sin(x) + sin(z)).
+    ///
+    /// El campo `space` (v2, Master Stack, §1.1/§5) elige entre espacio
+    /// de objeto (comportamiento de siempre, default) y espacio de
+    /// mundo. El codegen de `space = world` es responsabilidad de R1a2;
+    /// aquí solo se declara el campo y su default para no romper la
+    /// deserialización de grafos v1 (que nunca lo escriben).
     Position {
         #[serde(default)]
         axis: PositionAxis,
+        #[serde(default, skip_serializing_if = "es_espacio_objeto")]
+        space: PositionSpace,
     },
     /// Nodo final de la sub-red de vértices: su entrada "offset" (vec3)
     /// se suma a la posición del vértice en espacio de objeto, antes de
     /// las matrices de modelo y MVP. Declararlo es opcional: un grafo sin
     /// `VertexOutput` no tiene etapa de vértices.
     VertexOutput,
+    /// Bloque final de la sub-red de vértices del Master Stack (§1.1,
+    /// §5, v2). Sustituye a `VertexOutput` en `output_kind =
+    /// "master_stack"`: ambos en el mismo grafo, o este sin el otro
+    /// Master, son errores de modo de salida (ver
+    /// `validate_output_mode`). Sus entradas con nombre quedan
+    /// declaradas en `inputs` para que el codegen de R1a2 las consuma;
+    /// el compilador actual (`Compiler::emit`, `compile_vertex`) no
+    /// sabe nada de este nodo todavía.
+    MasterVertex {
+        #[serde(default = "master_vertex_default_inputs")]
+        inputs: Vec<MasterPortDef>,
+    },
+    /// Bloque final de la sub-red de fragmentos del Master Stack (§1.1,
+    /// §5, v2). Sustituye a `Output` en `output_kind = "master_stack"`.
+    /// Igual que `MasterVertex`: solo modelo y validación en este
+    /// paquete, el codegen es R1a2.
+    MasterFragment {
+        #[serde(default = "master_fragment_default_inputs")]
+        inputs: Vec<MasterPortDef>,
+    },
     /// El punto de interacción global del motor (ver la doc del módulo):
     /// los dos vec4 del canal (posición de mundo del intruso + radio, y
     /// la forma de su huella) que un script alimenta cada frame. Vale en
@@ -411,6 +439,68 @@ pub enum PositionAxis {
     All,
 }
 
+/// Espacio del nodo `Position` (v2, Master Stack, §5): de objeto
+/// (comportamiento actual, sin cambios) o de mundo. Usado por la
+/// conversión del editor «Convertir a Master Stack» (§1.1) para
+/// reexpresar el offset de `VertexOutput` como
+/// `Position(object) + offset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionSpace {
+    #[default]
+    Object,
+    World,
+}
+
+/// Declaración de un puerto de entrada con nombre/tipo en un bloque
+/// `MasterVertex`/`MasterFragment` (§1.1, §5). El compilador actual no
+/// cablea estos puertos: son el contrato que R1a2 usará para generar
+/// el GLSL del Master Stack. El tipo se expresa con el mismo vocabulario
+/// que `PropertyKind` (sin `Texture2D`, que no tiene sentido como
+/// entrada cableable de un bloque final).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterPortType {
+    Float,
+    Vec2,
+    Vec3,
+    Vec4,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MasterPortDef {
+    pub name: String,
+    pub ty: MasterPortType,
+}
+
+/// Puertos por defecto de `MasterVertex`: la tabla completa de §1.2
+/// (position / normal / tangent, vec3 en espacio de objeto).
+fn master_vertex_default_inputs() -> Vec<MasterPortDef> {
+    // Tabla completa de R0 §1.2: Position / Normal / Tangent (vec3, espacio objeto).
+    vec![
+        MasterPortDef { name: "position".to_string(), ty: MasterPortType::Vec3 },
+        MasterPortDef { name: "normal".to_string(), ty: MasterPortType::Vec3 },
+        MasterPortDef { name: "tangent".to_string(), ty: MasterPortType::Vec3 },
+    ]
+}
+
+/// Puertos por defecto de `MasterFragment`: la tabla completa de §1.3
+/// (base_color, normal, metallic, smoothness, emission,
+/// ambient_occlusion, alpha, alpha_clip_threshold).
+fn master_fragment_default_inputs() -> Vec<MasterPortDef> {
+    // Tabla completa de R0 §1.3: los 8 puertos del contexto Fragment.
+    vec![
+        MasterPortDef { name: "base_color".to_string(), ty: MasterPortType::Vec3 },
+        MasterPortDef { name: "normal".to_string(), ty: MasterPortType::Vec3 },
+        MasterPortDef { name: "metallic".to_string(), ty: MasterPortType::Float },
+        MasterPortDef { name: "smoothness".to_string(), ty: MasterPortType::Float },
+        MasterPortDef { name: "emission".to_string(), ty: MasterPortType::Vec3 },
+        MasterPortDef { name: "ambient_occlusion".to_string(), ty: MasterPortType::Float },
+        MasterPortDef { name: "alpha".to_string(), ty: MasterPortType::Float },
+        MasterPortDef { name: "alpha_clip_threshold".to_string(), ty: MasterPortType::Float },
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: u32,
@@ -427,6 +517,7 @@ pub struct GraphEdge {
     /// Nombre de la entrada destino: "a", "b", "t", "x" o "color".
     pub to_input: String,
 }
+
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShaderGraph {
@@ -455,6 +546,198 @@ pub struct ShaderGraph {
     /// `.graph.json` anteriores a este campo cargan igual.
     #[serde(default = "default_passes", deserialize_with = "de_passes_lenient")]
     pub passes: Vec<PassKind>,
+
+    /// Versión del formato JSON de grafo (§5). Sin el campo: `1`. Se
+    /// comprueba ANTES de deserializar los nodos (ver
+    /// `ShaderGraph::from_json`); un valor mayor que 2 es
+    /// `GraphError::UnsupportedFormatVersion`. Este campo NO participa
+    /// en el `Deserialize` automático de nodos/edges: se lee primero
+    /// con una pasada ligera en `from_json` para decidir si continuar.
+    #[serde(default = "default_format_version", skip_serializing_if = "es_formato_v1")]
+    pub format_version: u32,
+
+    /// Discriminador de salida (§1.1): `"legacy"` (por defecto, el
+    /// codegen actual, byte a byte) o `"master_stack"`. Ningún
+    /// cargador/migrador/compilador lo cambia: solo la acción de
+    /// editor «Convertir a Master Stack» (R5).
+    #[serde(default, skip_serializing_if = "es_salida_legacy")]
+    pub output_kind: OutputKind,
+
+    /// Ajustes del Master Stack (§2.2). Con `output_kind = "legacy"`
+    /// se ignoran (y si además hay nodos Master presentes, se avisa:
+    /// la emisión de ese aviso es responsabilidad de R1a2). Con los
+    /// defaults de esta struct el grafo resultante es opaco, Unlit,
+    /// sin recorte, sin sombras, sin outline: equivalente al
+    /// comportamiento de hoy.
+    #[serde(default, skip_serializing_if = "GraphSettings::es_por_defecto")]
+    pub graph_settings: GraphSettings,
+
+    /// `"graph"` (por defecto) o `"subgraph"` (§5, v2). Fuera del
+    /// alcance de este paquete más allá de declarar el campo con su
+    /// default: los Sub Graphs son R1b/R1c.
+    #[serde(default = "default_graph_kind", skip_serializing_if = "es_kind_grafo")]
+    pub kind: String,
+}
+
+/// Valor por defecto de `ShaderGraph::format_version`: 1 (sin el campo
+/// en el JSON, formato de siempre).
+fn default_format_version() -> u32 {
+    1
+}
+
+/// Regla de escritura de §5: un grafo v1 no escribe los campos v2. Estas
+/// funciones son los `skip_serializing_if` de esos campos: un v2 sin
+/// novedades es semánticamente un v1, así que al guardar pierde los campos
+/// y no toca los grafos ni sus `.spv`.
+fn es_formato_v1(v: &u32) -> bool {
+    *v == 1
+}
+
+fn es_salida_legacy(k: &OutputKind) -> bool {
+    matches!(k, OutputKind::Legacy)
+}
+
+fn es_espacio_objeto(s: &PositionSpace) -> bool {
+    matches!(s, PositionSpace::Object)
+}
+
+fn es_kind_grafo(s: &str) -> bool {
+    s == "graph"
+}
+
+/// Valor por defecto de `ShaderGraph::kind`: un grafo normal, no un
+/// subgrafo.
+fn default_graph_kind() -> String {
+    "graph".to_string()
+}
+
+/// Discriminador de salida de un `ShaderGraph` (§1.1, §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    #[default]
+    Legacy,
+    MasterStack,
+}
+
+/// Modo de iluminación del Master Stack (§2.2 `material`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialMode {
+    Lit,
+    #[default]
+    Unlit,
+}
+
+/// Estado de superficie del Master Stack (§2.2 `surface`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMode {
+    #[default]
+    Opaque,
+    Transparent,
+}
+
+/// Modo de mezcla del Master Stack (§2.2 `blend`). Solo tiene efecto
+/// con `surface = transparent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Alpha,
+    Premultiply,
+    Additive,
+    Multiply,
+}
+
+/// Qué caras se dibujan (§2.2 `render_face`). `Front` equivale a
+/// culling de caras traseras (ver §9, R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderFace {
+    #[default]
+    Front,
+    Back,
+    Both,
+}
+
+/// Modo de escritura de profundidad (§2.2 `depth_write`). `Auto`
+/// significa activado en opaco y desactivado en transparente; esa
+/// resolución la hace el consumidor de settings (R1a2/renderer), no
+/// este modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthWrite {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Espacio del bloque Fragment Normal (§2.2 `fragment_normal_space`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FragmentNormalSpace {
+    #[default]
+    Tangent,
+    Object,
+    World,
+}
+
+/// Ajustes del Master Stack (§2.2). Todos los campos tienen default de
+/// serde: un v2 sin novedades es semánticamente un v1 (§5). Los
+/// defaults de esta struct corresponden a un grafo opaco de hoy: opaco,
+/// sin recorte, sin proyectar ni recibir sombras, sin outline y Unlit
+/// (§2.2, "Reglas adicionales").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphSettings {
+    pub material: MaterialMode,
+    pub surface: SurfaceMode,
+    pub blend: BlendMode,
+    pub render_face: RenderFace,
+    pub depth_write: DepthWrite,
+    pub alpha_clipping: bool,
+    pub alpha_clip_threshold: f32,
+    pub cast_shadows: bool,
+    pub receive_shadows: bool,
+    pub outline: bool,
+    pub fragment_normal_space: FragmentNormalSpace,
+    pub sort_priority: i32,
+    pub allow_material_override: bool,
+}
+
+impl GraphSettings {
+    /// ¿Son todos los ajustes los de por defecto? (§5: un v2 sin novedades
+    /// es semánticamente un v1; `skip_serializing_if` de `graph_settings`.)
+    pub fn es_por_defecto(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for GraphSettings {
+    fn default() -> Self {
+        GraphSettings {
+            material: MaterialMode::Unlit,
+            surface: SurfaceMode::Opaque,
+            blend: BlendMode::Alpha,
+            render_face: RenderFace::Front,
+            depth_write: DepthWrite::Auto,
+            alpha_clipping: false,
+            alpha_clip_threshold: 0.5,
+            cast_shadows: false,
+            // Tabla §2.2: por defecto `true` en Lit y sin efecto en
+            // Unlit. El default general del struct es un grafo Unlit,
+            // así que se fija `true` aquí (el valor que tendría un
+            // grafo recién puesto en Lit sin tocar este campo); en Unlit
+            // no tiene efecto.
+            receive_shadows: true,
+            outline: false,
+            fragment_normal_space: FragmentNormalSpace::Tangent,
+            sort_priority: 0,
+            allow_material_override: false,
+        }
+    }
 }
 
 /// Un pase de render en el que un grafo puede participar (Fase 2S).
@@ -520,7 +803,44 @@ pub enum GraphError {
     TextureSlotWithoutProperty(u32),
     #[error("el índice de luz puntual {0} supera el máximo soportado (7)")]
     PointLightIndexOutOfRange(u32),
+    #[error("el bloque Master {0} no se emite como nodo: es la raíz del Master Stack y lo consume su codegen (R1a2)")]
+    MasterBlockNotEmittable(u32),
+    #[error("versión de formato de grafo no soportada: {0} (máxima soportada: 2)")]
+    UnsupportedFormatVersion(u32),
+    #[error("el grafo es 'master_stack' pero contiene un nodo {0} del modo de salida legacy (Output/VertexOutput); estos modos no se mezclan")]
+    MixedOutputModes(&'static str),
+    #[error("el grafo es 'master_stack' pero le falta el bloque '{0}' (se requieren exactamente un MasterVertex y un MasterFragment)")]
+    MissingMasterBlock(&'static str),
+    #[error("el grafo es 'master_stack' pero tiene {1} bloques '{0}' (se requiere exactamente uno)")]
+    DuplicateMasterBlock(&'static str, usize),
+    #[error("el grafo usa 'master_stack' pero declara format_version 1 (el Master Stack exige v2)")]
+    MasterStackRequiresV2,
 }
+
+/// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
+/// la compilación es responsabilidad de R1a2 (codegen Master Stack);
+/// este paquete solo define el tipo y su `Display` para que exista el
+/// contrato y se pueda probar por separado.
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum GraphWarning {
+    /// Un bloque/campo de settings que no aplica en modo Unlit está
+    /// presente o fijado explícitamente (p. ej. `receive_shadows =
+    /// true` en Unlit, §2.2). `node_id`/`port` identifican el bloque y
+    /// puerto de entrada ignorados.
+    #[error("el bloque ignorado en modo Unlit: nodo {node_id}, puerto '{port}'")]
+    BlockIgnoredInUnlit { node_id: u32, port: String },
+    /// El grafo calcula iluminación por su cuenta (p. ej. un bloque
+    /// propio de luz) y además está en modo Lit, donde el motor ya
+    /// aplica su propia iluminación: riesgo de iluminar dos veces.
+    #[error("posible doble iluminación en el nodo {node_id}: el grafo está en modo Lit y el nodo también calcula luz")]
+    DoubleLighting { node_id: u32 },
+    /// Un grafo `master_stack` trae una declaración de pases v1
+    /// (`passes`); se ignora porque en v2 los pases se derivan de
+    /// `graph_settings` (§2.2).
+    #[error("la declaración de pases v1 se ignora en un grafo master_stack: los pases se derivan de graph_settings")]
+    LegacyPassesIgnored,
+}
+
 /// Tipo GLSL de la salida de un nodo, para coercionar al conectar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum GlslType {
@@ -835,7 +1155,7 @@ impl<'a> Compiler<'a> {
                 // la malla.
                 Stage::Vertex => Emitted { expr: "in_normal".into(), ty: GlslType::Vec3 },
             }),
-            NodeKind::Position { axis } => match self.stage {
+            NodeKind::Position { axis, .. } => match self.stage {
                 Stage::Fragment => Err(GraphError::VertexOnlyNode(id)),
                 Stage::Vertex => Ok(match axis {
                     PositionAxis::X => Emitted { expr: "in_position.x".into(), ty: GlslType::Float },
@@ -1111,6 +1431,8 @@ impl<'a> Compiler<'a> {
             },
             // Los dos nodos terminales nunca se emiten como expresión: el
             // compilador de cada etapa arranca desde su entrada.
+            NodeKind::MasterVertex { .. } => Err(GraphError::MasterBlockNotEmittable(id)),
+            NodeKind::MasterFragment { .. } => Err(GraphError::MasterBlockNotEmittable(id)),
             NodeKind::Output | NodeKind::VertexOutput => Err(GraphError::UnknownInput(id, "output".into())),
         }
     }
@@ -1403,11 +1725,117 @@ impl ShaderGraph {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+    /// Carga un grafo desde JSON (§5). El `format_version` se
+    /// comprueba ANTES de deserializar nodos/edges: una versión mayor
+    /// que 2 da `GraphError::UnsupportedFormatVersion` sin tocar el
+    /// resto del documento, y nunca se lee de forma tolerante. Un tipo
+    /// de nodo desconocido sigue siendo un error normal de
+    /// deserialización de `serde_json`, en cualquier versión (el
+    /// `#[serde(tag = "kind")]` de `NodeKind` ya lo garantiza sin
+    /// ayuda extra).
+    ///
+    /// Tras deserializar, para `output_kind = "master_stack"` NO se
+    /// invoca aquí `validate_output_mode`: esa llamada es del codegen
+    /// (R1a2, §1.1), que es quien necesita el error en el momento de
+    /// compilar. `from_json` solo construye el valor; los tests de
+    /// este paquete llaman a `validate_output_mode` directamente.
+    pub fn from_json(text: &str) -> Result<Self, GraphLoadError> {
+        let version = peek_format_version(text);
+        if version == 0 || version > 2 {
+            return Err(GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(version)));
+        }
+        let graph: ShaderGraph = serde_json::from_str(text)?;
+        // §5: v1 implica `output_kind = "legacy"`; un v1 que declare
+        // `master_stack` es un documento contradictorio, no se lee de
+        // forma tolerante.
+        if version == 1 && graph.output_kind == OutputKind::MasterStack {
+            return Err(GraphLoadError::Graph(GraphError::MasterStackRequiresV2));
+        }
+        Ok(graph)
+    }
+
+    /// Valida que el grafo no mezcle los dos modos de salida (§1.1):
+    ///
+    /// - En `output_kind = "master_stack"`, un nodo `Output` o
+    ///   `VertexOutput` es `GraphError::MixedOutputModes`.
+    /// - En `output_kind = "master_stack"`, faltar `MasterVertex` o
+    ///   `MasterFragment` es `GraphError::MissingMasterBlock`.
+    /// - En `output_kind = "legacy"` no valida nada (los nodos Master
+    ///   presentes en legacy se ignoran con aviso, cuya emisión es de
+    ///   R1a2): esta función solo audita el modo master_stack.
+    ///
+    /// R1a2 llamará a esto desde el codegen antes de compilar; aquí se
+    /// prueba de forma directa.
+    pub fn validate_output_mode(&self) -> Result<(), GraphError> {
+        if self.output_kind != OutputKind::MasterStack {
+            return Ok(());
+        }
+        for n in &self.nodes {
+            match n.kind {
+                NodeKind::Output => return Err(GraphError::MixedOutputModes("Output")),
+                NodeKind::VertexOutput => return Err(GraphError::MixedOutputModes("VertexOutput")),
+                _ => {}
+            }
+        }
+        let n_vertex = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::MasterVertex { .. }))
+            .count();
+        let n_fragment = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::MasterFragment { .. }))
+            .count();
+        if n_vertex == 0 {
+            return Err(GraphError::MissingMasterBlock("MasterVertex"));
+        }
+        if n_vertex > 1 {
+            return Err(GraphError::DuplicateMasterBlock("MasterVertex", n_vertex));
+        }
+        if n_fragment == 0 {
+            return Err(GraphError::MissingMasterBlock("MasterFragment"));
+        }
+        if n_fragment > 1 {
+            return Err(GraphError::DuplicateMasterBlock("MasterFragment", n_fragment));
+        }
+        Ok(())
     }
 }
 
+/// Error al cargar un grafo desde JSON: o el JSON es inválido (sintaxis
+/// o tipos, delegado en `serde_json::Error`), o es válido pero declara
+/// una versión de formato no soportada (`GraphError::UnsupportedFormatVersion`,
+/// detectado antes de deserializar nodos, §5).
+#[derive(Debug, Error)]
+pub enum GraphLoadError {
+    #[error("JSON de grafo inválido: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Graph(#[from] GraphError),
+}
+
+/// Lee solo el campo `format_version` del JSON crudo, sin deserializar
+/// nodos ni edges (§5: "el lector comprueba `format_version` antes de
+/// deserializar nodos"). Si el campo no existe, es `1` (comportamiento
+/// de siempre). Si el JSON ni siquiera es un objeto válido, se deja que
+/// el `serde_json::from_str` posterior del tipo completo produzca el
+/// error de sintaxis real (más preciso que uno genérico aquí).
+fn peek_format_version(text: &str) -> u32 {
+    #[derive(Deserialize)]
+    struct Peek {
+        #[serde(default = "default_format_version")]
+        format_version: u32,
+    }
+    match serde_json::from_str::<Peek>(text) {
+        Ok(p) => p.format_version,
+        // Si el documento no es ni siquiera un objeto con (quizá)
+        // `format_version`, se devuelve 1 y se deja pasar: el
+        // `from_str::<ShaderGraph>` siguiente dará el error real de JSON
+        // inválido.
+        Err(_) => default_format_version(),
+    }
+}
 /// La librería de prefabricados: grafos abiertos y editables, pensados para
 /// aprender modificándolos. Cada uno es un `ShaderGraph` normal que se puede
 /// guardar como JSON en `assets/shader_graphs/`.
@@ -1462,6 +1890,10 @@ pub mod presets {
                 PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.15, 0.55, 0.85, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1515,6 +1947,10 @@ pub mod presets {
                 PropertyDef { name: "color_espuma".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1553,6 +1989,10 @@ pub mod presets {
                 PropertyDef { name: "color_destello".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.85, 0.95, 1.0, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1587,6 +2027,10 @@ pub mod presets {
                 PropertyDef { name: "color".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 0.1, 0.1, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1630,6 +2074,10 @@ pub mod presets {
                 PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.45, 0.75, 0.3, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1689,6 +2137,10 @@ pub mod presets {
                 PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.9, 0.75, 0.45, 1.0]) },
             ],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -1891,7 +2343,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let frag = g.compile_fragment().expect("fragmento compila");
         assert!(frag.contains("length(v_uv - vec2(0.5))"));
         let vert = g.compile_vertex().expect("vértices compila").expect("hay etapa de vértices");
@@ -1925,7 +2382,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert!(matches!(g.compile_fragment(), Err(GraphError::Cycle(_))));
     }
 
@@ -1938,7 +2400,12 @@ mod tests {
             edges: vec![],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert_eq!(sin_output.compile_fragment(), Err(GraphError::MissingOutput));
 
         let mala = ShaderGraph {
@@ -1951,7 +2418,12 @@ mod tests {
             edges: vec![GraphEdge { from_node: 1, to_node: 2, to_input: "brillo".into() }],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert!(matches!(mala.compile_fragment(), Err(GraphError::UnknownInput(2, _))));
     }
 
@@ -1973,7 +2445,7 @@ mod tests {
             transparent: false,
             name: "olas".into(),
             nodes: vec![
-                nodo(1, K::Position { axis: A::X }),
+                nodo(1, K::Position { axis: A::X, space: PositionSpace::Object }),
                 nodo(2, K::Float { value: 37.7 }),
                 nodo(3, K::Multiply),
                 nodo(4, K::Time),
@@ -1983,7 +2455,7 @@ mod tests {
                 nodo(8, K::Sine),
                 nodo(9, K::Float { value: 0.07 }),
                 nodo(10, K::Multiply),
-                nodo(11, K::Position { axis: A::Z }),
+                nodo(11, K::Position { axis: A::Z, space: PositionSpace::Object }),
                 nodo(12, K::Float { value: 28.3 }),
                 nodo(13, K::Multiply),
                 nodo(14, K::Float { value: 0.9 }),
@@ -2027,6 +2499,10 @@ mod tests {
             ],
             properties: vec![],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -2067,13 +2543,18 @@ mod tests {
             transparent: false,
             name: "x".into(),
             nodes: vec![
-                nodo(1, NodeKind::Position { axis: PositionAxis::X }),
+                nodo(1, NodeKind::Position { axis: PositionAxis::X, space: PositionSpace::Object }),
                 nodo(2, NodeKind::Output),
             ],
             edges: vec![arista(1, 2, "color")],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert_eq!(g.compile_fragment(), Err(GraphError::VertexOnlyNode(1)));
     }
 
@@ -2091,7 +2572,12 @@ mod tests {
             edges: vec![arista(1, 2, "offset"), arista(3, 4, "color")],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert_eq!(g.compile_vertex(), Err(GraphError::StageUnsupported(1)));
     }
 
@@ -2132,6 +2618,10 @@ mod tests {
             ],
             properties: vec![],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -2189,7 +2679,12 @@ mod tests {
             edges: vec![arista(1, 2, "color"), arista(3, 4, "offset")],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let frag = g.compile_fragment().unwrap();
         assert!(frag.contains("vec4 n1 = u_globals.interaction_point;"), "{}", frag);
         // Radius en la etapa de vértices: el w crudo, sin distancias.
@@ -2249,6 +2744,10 @@ mod tests {
             ],
             properties: vec![],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -2308,7 +2807,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert_eq!(glsl.matches("float graph_value_noise(").count(), 1, "{}", glsl);
         assert_eq!(glsl.matches("float graph_fbm_noise(").count(), 1, "{}", glsl);
@@ -2327,7 +2831,12 @@ mod tests {
             edges: vec![arista(1, 2, "offset")],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let vert = g.compile_vertex().expect("compila").expect("hay vértice");
         assert!(vert.contains("graph_value_noise(in_uv, 8.0)"), "{}", vert);
     }
@@ -2354,7 +2863,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
         assert!(glsl.contains("vec2 n4 = (n3 / vec2(n5));"), "{glsl}");
@@ -2388,7 +2902,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n3 = 0.0;"), "{glsl}");
         assert!(glsl.contains("float n4 = 1.0;"), "{glsl}");
@@ -2416,7 +2935,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec4 n4 = vec4(n1, n2, n3, 1.0);"), "{glsl}");
     }
@@ -2457,7 +2981,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n4 = length(n3);"), "{glsl}");
         assert!(glsl.contains("float n5 = dot(n3, n3);"), "{glsl}");
@@ -2495,7 +3024,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n2 = clamp(n1, 0.0, 1.0);"), "{glsl}");
         assert!(glsl.contains("float n3 = pow(n1, 2.0);"), "{glsl}");
@@ -2523,7 +3057,12 @@ mod tests {
             ],
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
         assert!(glsl.contains("float n4 = length(n3);"), "{glsl}");
@@ -2545,7 +3084,12 @@ fn property_no_textura_compila_y_declara_ubo() {
             PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]) },
         ],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("GraphProperties"));
     assert!(glsl.contains("p0"));
@@ -2568,7 +3112,12 @@ fn property_float_usa_sufijo_x() {
             PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5) },
         ],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("u_props.p0.x"));
 }
@@ -2585,7 +3134,12 @@ fn property_no_declarada_es_error() {
         transparent: false,
         properties: vec![],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     assert_eq!(
         graph.compile_fragment(),
         Err(GraphError::UnknownProperty("no_existe".into()))
@@ -2606,7 +3160,12 @@ fn property_sobre_textura_es_error() {
             PropertyDef { name: "albedo".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
         ],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     assert_eq!(
         graph.compile_fragment(),
         Err(GraphError::PropertyTypeMismatch("albedo".into()))
@@ -2626,7 +3185,12 @@ fn properties_ubo_size_cuenta_solo_no_textura() {
             PropertyDef { name: "tex".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
         ],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     assert_eq!(graph.properties_ubo_size(), 32);
 }
 
@@ -2644,7 +3208,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         transparent: false,
         properties: vec![],
     
-        passes: vec![PassKind::Forward],};
+        passes: vec![PassKind::Forward],
+        format_version: 1,
+        output_kind: OutputKind::Legacy,
+        graph_settings: GraphSettings::default(),
+        kind: "graph".to_string(),
+    };
     let glsl = g.compile_fragment().expect("debe compilar");
     assert!(!glsl.contains("GraphProperties"));
     // Y la librería migrada SÍ declara el UBO de propiedades.
@@ -2668,7 +3237,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 default: PropertyValue::Texture("checker".into()),
             }],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("binding = 1"), "{glsl}");
         assert!(glsl.contains("tex_prop_0"), "{glsl}");
@@ -2687,7 +3261,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("texture(base_color_tex"), "{glsl}");
         assert!(!glsl.contains("tex_prop_0"), "{glsl}");
@@ -2712,6 +3291,10 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 default: PropertyValue::Texture("checker".into()),
             }],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
         assert!(!glsl.contains("tex_prop_1"), "sampler huérfano declarado:\n{glsl}");
@@ -2729,7 +3312,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert!(matches!(
             g.compile_fragment(),
             Err(GraphError::TextureSlotWithoutProperty(1))
@@ -2750,7 +3338,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert!(matches!(
             g.compile_vertex(),
             Err(GraphError::FragmentOnlyNode(1))
@@ -2769,7 +3362,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_push.light_color.xyz"));
         assert!(!glsl.contains("u_point_lights"));
@@ -2787,7 +3385,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_point_lights.pos_range[2].xyz"));
         assert!(glsl.contains("set = 3"));
@@ -2805,7 +3408,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };
         assert!(matches!(
             g.compile_fragment(),
             Err(GraphError::PointLightIndexOutOfRange(8))
@@ -2826,7 +3434,12 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
         
-            passes: vec![PassKind::Forward],};        assert!(matches!(
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
+        };        assert!(matches!(
             g.compile_vertex(),
             Err(GraphError::FragmentOnlyNode(1))
         ));
@@ -2875,6 +3488,10 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             transparent: false,
             properties: vec![],
             passes: vec![PassKind::Forward, PassKind::Shadow],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         };
         let json = g.to_json();
         let g2 = ShaderGraph::from_json(&json).unwrap();
@@ -2906,6 +3523,10 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
             properties: Vec::new(),
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         }
     }
 
@@ -2930,6 +3551,546 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             .nodes
             .iter()
             .any(|n| matches!(n.kind, NodeKind::ToonBands { bands: 3 })));
+    }
+// Añadido: tests unitarios nuevos, al final del módulo `tests` ya
+// existente (líneas 1836-3103, no incluidas/no tocadas). Se añaden
+// como un bloque nuevo tras el último test existente, dentro del mismo
+// `mod tests { ... }`.
+
+    // --- R1a1: Master Stack — modelo, versión de formato, settings ---
+
+    #[test]
+    fn format_version_ausente_es_v1() {
+        let json = r#"{
+            "name": "sin_version",
+            "nodes": [],
+            "edges": []
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("debe cargar");
+        assert_eq!(g.format_version, 1);
+        assert_eq!(g.output_kind, OutputKind::Legacy);
+    }
+
+    #[test]
+    fn output_kind_ausente_es_legacy() {
+        let json = r#"{
+            "name": "sin_output_kind",
+            "nodes": [],
+            "edges": [],
+            "format_version": 2
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("debe cargar");
+        assert_eq!(g.output_kind, OutputKind::Legacy);
+    }
+
+    #[test]
+    fn graph_settings_por_defecto_es_opaco_unlit_sin_recorte() {
+        let settings = GraphSettings::default();
+        assert_eq!(settings.material, MaterialMode::Unlit);
+        assert_eq!(settings.surface, SurfaceMode::Opaque);
+        assert_eq!(settings.blend, BlendMode::Alpha);
+        assert_eq!(settings.render_face, RenderFace::Front);
+        assert_eq!(settings.depth_write, DepthWrite::Auto);
+        assert!(!settings.alpha_clipping);
+        assert!((settings.alpha_clip_threshold - 0.5).abs() < f32::EPSILON);
+        assert!(!settings.cast_shadows);
+        assert!(settings.receive_shadows);
+        assert!(!settings.outline);
+        assert_eq!(settings.fragment_normal_space, FragmentNormalSpace::Tangent);
+        assert_eq!(settings.sort_priority, 0);
+        assert!(!settings.allow_material_override);
+    }
+
+    #[test]
+    fn format_version_mayor_que_2_es_error() {
+        let json = r#"{
+            "name": "futuro",
+            "nodes": [],
+            "edges": [],
+            "format_version": 3
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        match err {
+            GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(v)) => assert_eq!(v, 3),
+            otro => panic!("error inesperado: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn format_version_se_comprueba_antes_de_deserializar_nodos() {
+        // Un nodo de tipo desconocido en un grafo con format_version
+        // inválido debe fallar por versión, no por el nodo: la
+        // comprobación de versión ocurre antes de tocar `nodes`.
+        let json = r#"{
+            "name": "version_antes_que_nodos",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "NodoQueNoExiste" } }
+            ],
+            "edges": [],
+            "format_version": 7
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        match err {
+            GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(v)) => assert_eq!(v, 7),
+            otro => panic!("se esperaba UnsupportedFormatVersion, se obtuvo: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn tipo_de_nodo_desconocido_es_error_en_v1() {
+        let json = r#"{
+            "name": "nodo_raro_v1",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "NodoQueNoExiste" } }
+            ],
+            "edges": []
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        assert!(matches!(err, GraphLoadError::Json(_)));
+    }
+
+    #[test]
+    fn tipo_de_nodo_desconocido_es_error_en_v2() {
+        let json = r#"{
+            "name": "nodo_raro_v2",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "NodoQueNoExiste" } }
+            ],
+            "edges": [],
+            "format_version": 2
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        assert!(matches!(err, GraphLoadError::Json(_)));
+    }
+
+    #[test]
+    fn master_stack_con_output_legacy_es_mixed_output_modes() {
+        let mut g = ShaderGraph {
+            name: "mezclado".to_string(),
+            nodes: vec![
+                GraphNode { id: 0, kind: NodeKind::Output, position: [0.0, 0.0] },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::MixedOutputModes("Output"));
+
+        // También con VertexOutput en vez de Output.
+        g.nodes[0].kind = NodeKind::VertexOutput;
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::MixedOutputModes("VertexOutput"));
+    }
+
+    #[test]
+    fn master_stack_sin_master_vertex_es_missing_master_block() {
+        let g = ShaderGraph {
+            name: "falta_vertex".to_string(),
+            nodes: vec![GraphNode {
+                id: 0,
+                kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                position: [0.0, 0.0],
+            }],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::MissingMasterBlock("MasterVertex"));
+    }
+
+    #[test]
+    fn master_stack_sin_master_fragment_es_missing_master_block() {
+        let g = ShaderGraph {
+            name: "falta_fragment".to_string(),
+            nodes: vec![GraphNode {
+                id: 0,
+                kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                position: [0.0, 0.0],
+            }],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::MissingMasterBlock("MasterFragment"));
+    }
+
+    #[test]
+    fn master_stack_completo_valida_sin_error() {
+        let g = ShaderGraph {
+            name: "completo".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 0,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        assert!(g.validate_output_mode().is_ok());
+    }
+
+    #[test]
+    fn legacy_con_nodos_master_no_valida_nada() {
+        // En legacy, validate_output_mode no debe fallar aunque haya
+        // nodos Master presentes (el aviso correspondiente es de
+        // R1a2); este paquete solo garantiza que no se bloquea la
+        // ruta legacy.
+        let g = ShaderGraph {
+            name: "legacy_con_master".to_string(),
+            nodes: vec![
+                GraphNode { id: 0, kind: NodeKind::Output, position: [0.0, 0.0] },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        assert!(g.validate_output_mode().is_ok());
+    }
+
+    #[test]
+    fn graph_warning_display_blockignoredinunlit() {
+        let w = GraphWarning::BlockIgnoredInUnlit { node_id: 5, port: "receive_shadows".to_string() };
+        let s = w.to_string();
+        assert!(s.contains('5'));
+        assert!(s.contains("receive_shadows"));
+    }
+
+    #[test]
+    fn graph_warning_display_doublelighting() {
+        let w = GraphWarning::DoubleLighting { node_id: 9 };
+        assert!(w.to_string().contains('9'));
+    }
+
+    #[test]
+    fn graph_warning_display_legacypassesignored() {
+        let w = GraphWarning::LegacyPassesIgnored;
+        assert!(!w.to_string().is_empty());
+    }
+
+    #[test]
+    fn position_space_default_es_object() {
+        let json = r#"{ "id": 0, "kind": { "kind": "Position" } }"#;
+        let node: GraphNode = serde_json::from_str(json).expect("debe deserializar");
+        match node.kind {
+            NodeKind::Position { axis, space } => {
+                assert_eq!(axis, PositionAxis::All);
+                assert_eq!(space, PositionSpace::Object);
+            }
+            otro => panic!("tipo inesperado: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn position_space_world_explicito() {
+        let json = r#"{ "id": 0, "kind": { "kind": "Position", "space": "world" } }"#;
+        let node: GraphNode = serde_json::from_str(json).expect("debe deserializar");
+        match node.kind {
+            NodeKind::Position { space, .. } => assert_eq!(space, PositionSpace::World),
+            otro => panic!("tipo inesperado: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn serializacion_redonda_v2_con_master_stack() {
+        let original = ShaderGraph {
+            name: "redonda_v2".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 0,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [1.0, 2.0],
+                },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [3.0, 4.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::Position { axis: PositionAxis::Y, space: PositionSpace::World },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings {
+                material: MaterialMode::Lit,
+                surface: SurfaceMode::Transparent,
+                blend: BlendMode::Additive,
+                render_face: RenderFace::Both,
+                depth_write: DepthWrite::On,
+                alpha_clipping: true,
+                alpha_clip_threshold: 0.25,
+                cast_shadows: true,
+                receive_shadows: true,
+                outline: true,
+                fragment_normal_space: FragmentNormalSpace::World,
+                sort_priority: 7,
+                allow_material_override: true,
+            },
+            kind: "graph".to_string(),
+        };
+        let json = original.to_json();
+        let roundtrip = ShaderGraph::from_json(&json).expect("debe recargar");
+        assert_eq!(original, roundtrip);
+    }
+
+    #[test]
+    fn v2_sin_novedades_es_semanticamente_v1() {
+        // Un grafo v2 que no usa ninguna capacidad nueva debe comportarse
+        // como v1: output_kind legacy, settings por defecto.
+        let json = r#"{
+            "name": "v2_vacio",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "Output" } }
+            ],
+            "edges": [],
+            "format_version": 2
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("debe cargar");
+        assert_eq!(g.output_kind, OutputKind::Legacy);
+        assert_eq!(g.graph_settings, GraphSettings::default());
+    }
+
+    #[test]
+    fn master_stack_con_dos_master_vertex_es_duplicate_master_block() {
+        let g = ShaderGraph {
+            name: "dos_vertex".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 0,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::DuplicateMasterBlock("MasterVertex", 2));
+    }
+
+    #[test]
+    fn master_stack_con_dos_master_fragment_es_duplicate_master_block() {
+        let g = ShaderGraph {
+            name: "dos_fragment".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 0,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        let err = g.validate_output_mode().expect_err("debe fallar");
+        assert_eq!(err, GraphError::DuplicateMasterBlock("MasterFragment", 2));
+    }
+
+    #[test]
+    fn v1_con_master_stack_es_error() {
+        // §5: v1 implica `output_kind = "legacy"`; un v1 que declare
+        // `master_stack` es un documento contradictorio.
+        let json = r#"{
+            "name": "v1_master",
+            "nodes": [],
+            "edges": [],
+            "output_kind": "master_stack"
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        assert!(matches!(err, GraphLoadError::Graph(GraphError::MasterStackRequiresV2)));
+    }
+
+    #[test]
+    fn format_version_cero_es_error() {
+        let json = r#"{
+            "name": "version_cero",
+            "nodes": [],
+            "edges": [],
+            "format_version": 0
+        }"#;
+        let err = ShaderGraph::from_json(json).expect_err("debe fallar");
+        match err {
+            GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(v)) => assert_eq!(v, 0),
+            otro => panic!("error inesperado: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn guardar_v1_no_escribe_campos_v2() {
+        // §5: el editor solo escribe `format_version: 2` si el grafo usa
+        // capacidad v2; si no, guarda sin el campo, para no tocar los
+        // grafos ni sus `.spv`. `to_json` es el camino de guardado del
+        // editor, así que debe omitir los campos v2 con valores por defecto.
+        let json = r#"{
+            "name": "clasico",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0] } },
+                { "id": 1, "kind": { "kind": "Output" } }
+            ],
+            "edges": [
+                { "from_node": 0, "to_node": 1, "to_input": "color" }
+            ]
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("debe cargar");
+        let guardado = g.to_json();
+        let valor: serde_json::Value = serde_json::from_str(&guardado).expect("debe ser JSON");
+        assert!(valor.get("format_version").is_none(), "un v1 no escribe format_version: {guardado}");
+        assert!(valor.get("output_kind").is_none(), "un v1 no escribe output_kind: {guardado}");
+        assert!(valor.get("graph_settings").is_none(), "un v1 no escribe graph_settings: {guardado}");
+        assert!(valor.get("kind").is_none(), "un v1 no escribe kind: {guardado}");
+        // Y al recargar, sigue siendo el mismo grafo.
+        let recargado = ShaderGraph::from_json(&guardado).expect("debe recargar");
+        assert_eq!(g, recargado);
+    }
+
+    #[test]
+    fn guardar_v2_con_novedades_si_escribe_campos_v2() {
+        let g = ShaderGraph {
+            name: "v2_con_novedades".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 0,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings {
+                material: MaterialMode::Lit,
+                ..GraphSettings::default()
+            },
+            kind: default_graph_kind(),
+        };
+        let guardado = g.to_json();
+        let valor: serde_json::Value = serde_json::from_str(&guardado).expect("debe ser JSON");
+        assert_eq!(valor.get("format_version"), Some(&serde_json::json!(2)));
+        assert_eq!(valor.get("output_kind"), Some(&serde_json::json!("master_stack")));
+        assert!(valor.get("graph_settings").is_some());
+        let recargado = ShaderGraph::from_json(&guardado).expect("debe recargar");
+        assert_eq!(g, recargado);
+    }
+
+    #[test]
+    fn legacy_byte_a_byte_no_afectado_por_campos_nuevos() {
+        // Un grafo v1 clásico, sin ninguno de los campos nuevos, debe
+        // seguir compilando exactamente igual con el codegen actual:
+        // esta prueba solo confirma que el modelo no fuerza datos
+        // distintos para ese caso (el test golden de abajo confirma
+        // la identidad de GLSL/SPIR-V).
+        let json = r#"{
+            "name": "clasico",
+            "nodes": [
+                { "id": 0, "kind": { "kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0] } },
+                { "id": 1, "kind": { "kind": "Output" } }
+            ],
+            "edges": [
+                { "from_node": 0, "to_node": 1, "to_input": "color" }
+            ]
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("debe cargar");
+        assert_eq!(g.format_version, 1);
+        assert_eq!(g.output_kind, OutputKind::Legacy);
+        assert_eq!(g.passes, vec![PassKind::Forward]);
+        assert!(g.validate_output_mode().is_ok());
     }
 }
 
@@ -3061,6 +4222,10 @@ mod pack_property_values_tests {
                 default: PropertyValue::Float(0.5),
             }],
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         };
         assert!(matches!(g.compile_vertex(), Err(GraphError::FragmentOnlyNode(1))));
     }
@@ -3083,6 +4248,10 @@ mod pack_property_values_tests {
             edges: vec![],
             properties: props,
             passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: "graph".to_string(),
         };
         assert!(matches!(
             g.compile_fragment(),

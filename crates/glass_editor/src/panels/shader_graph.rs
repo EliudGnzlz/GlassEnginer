@@ -13,7 +13,8 @@
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use glass_core::shader_graph::{
-    presets, GraphEdge, GraphNode, InteractionComponent, NodeKind, PositionAxis, ShaderGraph,
+    presets, GraphEdge, GraphNode, InteractionComponent, NodeKind, PositionAxis, PositionSpace,
+    ShaderGraph,
 };
 
 const NODE_W: f32 = 150.0;
@@ -61,6 +62,8 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Output => "🖥 Salida",
         NodeKind::Position { .. } => "📍 Posición (vértices)",
         NodeKind::VertexOutput => "🚀 Salida de vértices",
+        NodeKind::MasterVertex { .. } => "🧱 Vértices (Master)",
+        NodeKind::MasterFragment { .. } => "🧱 Fragmentos (Master)",
         NodeKind::InteractionPoint { .. } => "🎯 Punto de interacción",
         NodeKind::ValueNoise { .. } => "🔊 Ruido de valor",
         NodeKind::GradientNoise { .. } => "🌊 Ruido gradiente",
@@ -212,7 +215,7 @@ impl ShaderGraphEditorPanel {
                     ("⭕ Radial UV", NodeKind::RadialUv { edge0: 0.7, edge1: 1.0 }),
                     ("✨ Fresnel", NodeKind::Fresnel { power: 2.0 }),
                     ("🖥 Salida", NodeKind::Output),
-                    ("📍 Posición (vértices)", NodeKind::Position { axis: PositionAxis::All }),
+                    ("📍 Posición (vértices)", NodeKind::Position { axis: PositionAxis::All, space: PositionSpace::Object }),
                     ("🚀 Salida de vértices", NodeKind::VertexOutput),
                     ("🎯 Punto de interacción", NodeKind::InteractionPoint { component: InteractionComponent::All }),
                     ("🔊 Ruido de valor", NodeKind::ValueNoise { scale: 8.0 }),
@@ -452,7 +455,7 @@ impl ShaderGraphEditorPanel {
                     prop_edit = Some(NodeKind::Step { edge: e });
                 }
             }
-            NodeKind::Position { axis } => {
+            NodeKind::Position { axis, space } => {
                 // El eje que expone el nodo: un componente (float) o la
                 // posición completa (vec3). Solo etapa de vértices.
                 let mut a = *axis;
@@ -470,7 +473,7 @@ impl ShaderGraphEditorPanel {
                         ui.selectable_value(&mut a, PositionAxis::All, "XYZ (vec3)");
                     });
                 if a != *axis {
-                    prop_edit = Some(NodeKind::Position { axis: a });
+                    prop_edit = Some(NodeKind::Position { axis: a, space: *space });
                 }
             }
             NodeKind::InteractionPoint { component } => {
