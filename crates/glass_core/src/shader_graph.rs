@@ -977,6 +977,20 @@ impl<'a> Compiler<'a> {
         NodeKind::Dot | NodeKind::Distance => &["a", "b"],
         NodeKind::Length | NodeKind::Normalize | NodeKind::Clamp { .. } | NodeKind::Power { .. } | NodeKind::Step { .. } | NodeKind::ToonBands { .. } => &["x"],
         NodeKind::Modulo => &["x", "y"],
+            // R1a2a: puertos de los bloques Master (§1.2, §1.3). Sin estos brazos
+            // cualquier arista a un puerto Master caía en `_ => &[]` y el codegen
+            // devolvía `GraphError::UnknownInput` en vez de resolver el puerto.
+            NodeKind::MasterVertex { .. } => &["position", "normal", "tangent"],
+            NodeKind::MasterFragment { .. } => &[
+                "base_color",
+                "normal",
+                "metallic",
+                "smoothness",
+                "emission",
+                "ambient_occlusion",
+                "alpha",
+                "alpha_clip_threshold",
+            ],
             _ => &[],
         }
     }
@@ -1155,14 +1169,47 @@ impl<'a> Compiler<'a> {
                 // la malla.
                 Stage::Vertex => Emitted { expr: "in_normal".into(), ty: GlslType::Vec3 },
             }),
-            NodeKind::Position { axis, .. } => match self.stage {
+            // R1a2a: el bloque Position honra `space` (§1.2). En Object la emisión
+            // es idéntica a la de siempre —los grafos legacy deserializan
+            // `space = object` por defecto, así que su GLSL no cambia ni un byte
+            // (lo vigila el golden de R0)—. En World (sólo en etapa de vértices,
+            // donde existe `u_push.model`) el valor se transforma a mundo antes
+            // de leer el eje. En Fragment sigue siendo error (nodo solo de vértices).
+            NodeKind::Position { axis, space } => match self.stage {
                 Stage::Fragment => Err(GraphError::VertexOnlyNode(id)),
-                Stage::Vertex => Ok(match axis {
-                    PositionAxis::X => Emitted { expr: "in_position.x".into(), ty: GlslType::Float },
-                    PositionAxis::Y => Emitted { expr: "in_position.y".into(), ty: GlslType::Float },
-                    PositionAxis::Z => Emitted { expr: "in_position.z".into(), ty: GlslType::Float },
-                    PositionAxis::All => Emitted { expr: "in_position".into(), ty: GlslType::Vec3 },
-                }),
+                Stage::Vertex => {
+                    let en_mundo = *space == PositionSpace::World;
+                    // En World la base es el vec4 transformado y cada eje
+                    // toma su swizzle (.x/.y/.z/.xyz); el All lleva `.xyz`
+                    // porque `ty` es Vec3 y sin él la expresión sería un vec4.
+                    let base = if en_mundo {
+                        "(u_push.model * vec4(in_position, 1.0))"
+                    } else {
+                        "in_position"
+                    };
+                    Ok(match axis {
+                        PositionAxis::X => Emitted {
+                            expr: format!("{}.x", base),
+                            ty: GlslType::Float,
+                        },
+                        PositionAxis::Y => Emitted {
+                            expr: format!("{}.y", base),
+                            ty: GlslType::Float,
+                        },
+                        PositionAxis::Z => Emitted {
+                            expr: format!("{}.z", base),
+                            ty: GlslType::Float,
+                        },
+                        PositionAxis::All => Emitted {
+                            expr: if en_mundo {
+                                format!("{base}.xyz")
+                            } else {
+                                base.to_string()
+                            },
+                            ty: GlslType::Vec3,
+                        },
+                    })
+                }
             },
             NodeKind::InteractionPoint { component } => {
                 // La posición de mundo contra la que se miden las
@@ -1659,7 +1706,18 @@ impl ShaderGraph {
         None
     }
 
-    pub fn compile_vertex(&self) -> Result<Option<String>, GraphError> {        let Some(vertex_output) = self
+    pub fn compile_vertex(&self) -> Result<Option<String>, GraphError> {
+        // R1a2a: el Master Stack tiene su propio codegen de vértices. El
+        // despacho va ANTES de buscar `VertexOutput` para que un grafo
+        // master_stack sin MasterVertex devuelva error (vía
+        // `validate_output_mode`) en vez de `Ok(None)` como si no tuviera
+        // etapa de vértices.
+        if self.output_kind == OutputKind::MasterStack {
+            self.validate_output_mode()?;
+            return Ok(Some(self.compile_vertex_master()?));
+        }
+
+        let Some(vertex_output) = self
             .nodes
             .iter()
             .find(|n| matches!(n.kind, NodeKind::VertexOutput))
@@ -1721,6 +1779,140 @@ impl ShaderGraph {
             offset = offset_expr
         )))
     }
+    /// Codegen de vértices del Master Stack (R1a2a, §1.2).
+    ///
+    /// Resuelve los tres puertos del bloque `MasterVertex` contra su subárbol
+    /// y emite la plantilla del Master: `gl_Position` con el MVP, y normal y
+    /// tangente en mundo interpoladas al fragmento (varyings `v_normal` y
+    /// `v_tangent`, que son la entrada del bloque Fragment Normal de R1a2b).
+    ///
+    /// Regla del puerto `position`: el pipeline trabaja en espacio de objeto.
+    /// Si la fuente DIRECTA del puerto es un bloque `Position` en espacio de
+    /// mundo, su expresión ya viene en mundo (ver `emit_node`) y se devuelve a
+    /// objeto con `inverse(u_push.model)`. Cualquier otra fuente se usa tal
+    /// cual (objeto por convención).
+    fn compile_vertex_master(&self) -> Result<String, GraphError> {
+        let (nodes, inputs) = self.validated_maps()?;
+
+        // `validate_output_mode` ya garantiza que hay exactamente un
+        // MasterVertex; aun así se devuelve error en lugar de entrar en pánico
+        // si alguien llama aquí sin validar.
+        let master_id = self
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::MasterVertex { .. }))
+            .map(|n| n.id)
+            .ok_or(GraphError::MissingMasterBlock("MasterVertex"))?;
+
+        // Fuentes de cada puerto, leídas ANTES de ceder los mapas al
+        // compilador. El orden de emisión es normal, tangent, position para
+        // que `body` salga determinista.
+        let src_normal = inputs.get(&(master_id, "normal")).copied();
+        let src_tangent = inputs.get(&(master_id, "tangent")).copied();
+        let src_position = inputs.get(&(master_id, "position")).copied();
+
+        // ¿La fuente directa de `position` es un Position en espacio de mundo?
+        let position_viene_en_mundo = src_position
+            .and_then(|id| self.nodes.iter().find(|n| n.id == id))
+            .map(|n| matches!(n.kind, NodeKind::Position { space: PositionSpace::World, .. }))
+            .unwrap_or(false);
+
+        let mut compiler = Compiler {
+            nodes,
+            inputs,
+            emitted: HashMap::new(),
+            visiting: Vec::new(),
+            body: String::new(),
+            stage: Stage::Vertex,
+            properties: &self.properties,
+        };
+
+        // --- puerto `normal`: por defecto, el atributo de normal del vértice.
+        let normal_obj = match src_normal {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                let (expr, ty) = (e.expr.clone(), e.ty);
+                coerce(&expr, ty, GlslType::Vec3)
+            }
+            None => "in_normal".to_string(),
+        };
+
+        // --- puerto `tangent` (orden normal→tangent→position).
+        // Conectada: se emite aquí y se transforma como la normal; si no,
+        // se deriva en el shader de la normal ya en mundo con la fórmula
+        // de R0 §1.2 (con guarda anti-degenerada cuando N es paralela a Y).
+        let tangente_mundo = match src_tangent {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                let (expr, ty) = (e.expr.clone(), e.ty);
+                format!("mat3(u_push.model) * {}", coerce(&expr, ty, GlslType::Vec3))
+            }
+            None => "normalize(cross(normal_ws, abs(normal_ws.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)))"
+                .to_string(),
+        };
+
+        // --- puerto `position`.
+        let mut pos_obj = match src_position {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                let (expr, ty) = (e.expr.clone(), e.ty);
+                coerce(&expr, ty, GlslType::Vec3)
+            }
+            None => "in_position".to_string(),
+        };
+        if position_viene_en_mundo {
+            // El pipeline (mvp, model, varyings) trabaja en objeto: se deshace
+            // la transformación que ya aplicó el bloque Position.
+            pos_obj = format!("(inverse(u_push.model) * vec4({}, 1.0)).xyz", pos_obj);
+        }
+
+        let props_ubo = graph_properties_ubo_glsl(&self.properties);
+
+        Ok(format!(
+            "#version 450\n\
+             // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack).\n\
+             layout(location = 0) in vec3 in_position;\n\
+             layout(location = 1) in vec3 in_normal;\n\
+             layout(location = 2) in vec2 in_uv;\n\
+             layout(location = 0) out vec3 v_world_pos;\n\
+             layout(location = 1) out vec3 v_normal;\n\
+             layout(location = 2) out vec2 v_uv;\n\
+             // Tangente en mundo: entrada del bloque Fragment Normal en espacio\n\
+             // tangente (R1a2b); aquí sólo se calcula y se interpola.\n\
+             layout(location = 3) out vec3 v_tangent;\n\
+             layout(push_constant) uniform PushConstants {{\n\
+             \x20   mat4 mvp;\n\
+             \x20   mat4 model;\n\
+             \x20   vec4 light_dir;\n\
+             \x20   vec4 light_color;\n\
+             \x20   vec4 material_params;\n\
+             \x20   vec4 object_color;\n\
+             \x20   vec4 camera_pos;\n\
+             }} u_push;\n\
+             {globals}\
+             {props_ubo}\
+             {noise}\
+             void main() {{\n{body}\
+             \x20   // R0 §1.2: normal y tangente pasan a mundo con mat3(u_push.model).\n\
+             \x20   vec3 normal_ws = mat3(u_push.model) * {normal};\n\
+             \x20   vec3 tangent_ws = {tangente};\n\
+             \x20   v_world_pos = (u_push.model * vec4({pos}, 1.0)).xyz;\n\
+             \x20   v_normal = normal_ws;\n\
+             \x20   v_tangent = tangent_ws;\n\
+             \x20   v_uv = in_uv;\n\
+             \x20   gl_Position = u_push.mvp * vec4({pos}, 1.0);\n\
+             }}\n",
+            name = self.name,
+            globals = GRAPH_GLOBALS_GLSL,
+            props_ubo = props_ubo,
+            noise = NOISE_GLSL,
+            body = compiler.body,
+            normal = normal_obj,
+            tangente = tangente_mundo,
+            pos = pos_obj
+        ))
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
@@ -4269,4 +4461,252 @@ mod pack_property_values_tests {
         );
     }
 
+}
+
+#[cfg(test)]
+mod tests_r1a2a {
+    use super::*;
+
+    // Los grafos se construyen por JSON con el formato v2 del documento: así
+    // los tests pasan por el mismo camino de carga que un grafo real. El JSON
+    // real es el de los `.graph.json` del repo: `NodeKind` va etiquetado por
+    // dentro (`{"kind":"Position","axis":"X","space":"world"}`), las aristas
+    // son `{"from_node":..,"to_node":..,"to_input":".."}` y los ejes van en
+    // mayúscula (`"X"`, `"All"`, porque `PositionAxis` no tiene rename_all).
+    fn nodo_master_vertex(id: u32) -> String {
+        format!(
+            r#"{{"id":{id},"kind":{{"kind":"MasterVertex","inputs":[{{"name":"position","ty":"vec3"}},{{"name":"normal","ty":"vec3"}},{{"name":"tangent","ty":"vec3"}}]}},"position":[0.0,0.0]}}"#
+        )
+    }
+
+    fn nodo_master_fragment(id: u32) -> String {
+        format!(
+            r#"{{"id":{id},"kind":{{"kind":"MasterFragment","inputs":[]}},"position":[400.0,0.0]}}"#
+        )
+    }
+
+    fn nodo(id: u32, kind: &str) -> String {
+        format!(r#"{{"id":{id},"kind":{kind},"position":[0.0,0.0]}}"#)
+    }
+
+    fn arista(desde: u32, hasta: u32, entrada: &str) -> String {
+        format!(r#"{{"from_node":{desde},"to_node":{hasta},"to_input":"{entrada}"}}"#)
+    }
+
+    fn posicion(eje: &str, espacio: &str) -> String {
+        format!(r#"{{"kind":"Position","axis":"{eje}","space":"{espacio}"}}"#)
+    }
+
+    fn suma() -> String {
+        r#"{"kind":"Add"}"#.to_string()
+    }
+
+    fn grafo(nodos: Vec<String>, aristas: Vec<String>) -> ShaderGraph {
+        let json = format!(
+            r#"{{"name":"prueba","format_version":2,"output_kind":"master_stack","nodes":[{}],"edges":[{}]}}"#,
+            nodos.join(","),
+            aristas.join(",")
+        );
+        ShaderGraph::from_json(&json).expect("el grafo master_stack de prueba debe cargar")
+    }
+
+    fn vertex_glsl(g: &ShaderGraph) -> String {
+        g.compile_vertex()
+            .expect("la compilación de vértices no debe fallar")
+            .expect("un grafo master_stack siempre tiene etapa de vértices")
+    }
+
+    #[test]
+    fn master_vertex_sin_conexiones_usa_los_atributos_por_defecto() {
+        let g = grafo(vec![nodo_master_vertex(1), nodo_master_fragment(2)], vec![]);
+        let glsl = vertex_glsl(&g);
+
+        // La normal por defecto es el atributo del vértice, transformada a
+        // mundo con mat3(u_push.model) (§1.2, no transpose(inverse(...))).
+        assert!(
+            glsl.contains("vec3 normal_ws = mat3(u_push.model) * in_normal;"),
+            "la normal por defecto debe ser el atributo del vértice:\n{glsl}"
+        );
+        // La tangente por defecto se deriva de la normal ya en mundo.
+        assert!(
+            glsl.contains("normalize(cross(normal_ws, abs(normal_ws.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)))"),
+            "la tangente por defecto se deriva de la normal en mundo:\n{glsl}"
+        );
+        // La posición por defecto es el atributo de posición y gl_Position usa mvp.
+        assert!(
+            glsl.contains("gl_Position = u_push.mvp * vec4(in_position, 1.0);"),
+            "gl_Position debe usar el atributo de posición y el mvp:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("v_world_pos = (u_push.model * vec4(in_position, 1.0)).xyz;"),
+            "la posición en mundo se calcula con model:\n{glsl}"
+        );
+        // La tangente en mundo se declara para el bloque Fragment Normal (R1a2b).
+        assert!(
+            glsl.contains("layout(location = 3) out vec3 v_tangent;"),
+            "falta el varying de tangente:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("v_tangent = tangent_ws;"),
+            "el varying de tangente no se escribe:\n{glsl}"
+        );
+        // Sin set 2 en R1a2: nada de sombras ni de ambiente de escena.
+        assert!(
+            !glsl.contains("shadow") && !glsl.contains("u_shadows"),
+            "R1a2 no declara sombras:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn master_vertex_position_en_objeto_se_usa_tal_cual() {
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("All", "object")),
+            ],
+            vec![arista(3, 1, "position")],
+        );
+        let glsl = vertex_glsl(&g);
+        assert!(
+            glsl.contains("vec3 n3 = in_position;"),
+            "Position en objeto emite el atributo tal cual:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("gl_Position = u_push.mvp * vec4(n3, 1.0);"),
+            "gl_Position debe usar la expresión del puerto:\n{glsl}"
+        );
+        assert!(
+            !glsl.contains("inverse(u_push.model)"),
+            "en objeto no se deshace ninguna transformación:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn master_vertex_position_en_mundo_se_devuelve_a_objeto() {
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("All", "world")),
+            ],
+            vec![arista(3, 1, "position")],
+        );
+        let glsl = vertex_glsl(&g);
+        assert!(
+            glsl.contains("vec3 n3 = (u_push.model * vec4(in_position, 1.0)).xyz;"),
+            "Position en mundo se emite ya transformada:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("(inverse(u_push.model) * vec4(n3, 1.0)).xyz"),
+            "el puerto position debe volver a espacio de objeto:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn master_vertex_normal_y_tangente_conectadas_se_transforman_a_mundo() {
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("All", "object")),
+                nodo(5, &posicion("All", "object")),
+            ],
+            vec![arista(3, 1, "normal"), arista(5, 1, "tangent")],
+        );
+        let glsl = vertex_glsl(&g);
+        assert!(
+            glsl.contains("vec3 normal_ws = mat3(u_push.model) * n3;"),
+            "la normal conectada se transforma a mundo:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("vec3 tangent_ws = mat3(u_push.model) * n5;"),
+            "la tangente conectada se transforma a mundo:\n{glsl}"
+        );
+        assert!(
+            !glsl.contains("cross(normal_ws"),
+            "con la tangente conectada no se usa la tangente por defecto:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn master_vertex_position_mundo_dentro_de_matematicas_conserva_la_transformacion() {
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("X", "world")),
+                nodo(4, &posicion("Y", "world")),
+                nodo(5, &suma()),
+            ],
+            vec![
+                arista(3, 5, "a"),
+                arista(4, 5, "b"),
+                arista(5, 1, "position"),
+            ],
+        );
+        let glsl = vertex_glsl(&g);
+        assert!(
+            glsl.contains("(u_push.model * vec4(in_position, 1.0)).x"),
+            "el eje X en mundo se emite desde la posición transformada:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("gl_Position = u_push.mvp * vec4(vec3(n5), 1.0);"),
+            "la suma alimenta gl_Position con coerción Float->Vec3:\n{glsl}"
+        );
+        // La fuente directa del puerto no es un Position: se usa tal cual, sin inverse().
+        assert!(
+            !glsl.contains("inverse(u_push.model)"),
+            "solo se deshace la transformación si la fuente directa es Position World:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn arista_a_un_puerto_master_no_es_unknown_input() {
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("All", "object")),
+            ],
+            vec![arista(3, 1, "position")],
+        );
+        let r = g.compile_vertex();
+        assert!(
+            r.is_ok(),
+            "una arista a MasterVertex.position debe validar: {r:?}"
+        );
+    }
+
+    #[test]
+    fn arista_a_un_puerto_de_master_fragment_no_es_unknown_input() {
+        // La validación de aristas (`validated_maps`) cubre TODOS los
+        // puertos, también los de MasterFragment, aunque compile_vertex
+        // solo resuelva los de MasterVertex.
+        let g = grafo(
+            vec![
+                nodo_master_vertex(1),
+                nodo_master_fragment(2),
+                nodo(3, &posicion("All", "object")),
+            ],
+            vec![arista(3, 2, "base_color")],
+        );
+        let r = g.compile_vertex();
+        assert!(
+            r.is_ok(),
+            "una arista a MasterFragment.base_color debe validar: {r:?}"
+        );
+    }
+
+    #[test]
+    fn master_stack_sin_master_vertex_no_compila() {
+        let g = grafo(vec![nodo_master_fragment(2)], vec![]);
+        let err = g
+            .compile_vertex()
+            .expect_err("un master_stack sin MasterVertex debe fallar");
+        assert!(
+            matches!(err, GraphError::MissingMasterBlock("MasterVertex")),
+            "error inesperado: {err}"
+        );
+    }
 }
