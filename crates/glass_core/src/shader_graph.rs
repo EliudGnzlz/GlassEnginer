@@ -805,6 +805,10 @@ pub enum GraphError {
     PointLightIndexOutOfRange(u32),
     #[error("el bloque Master {0} no se emite como nodo: es la raíz del Master Stack y lo consume su codegen (R1a2)")]
     MasterBlockNotEmittable(u32),
+    /// El grafo Master Stack declara modo Lit, pero su codegen (`ge_lit`) aún no existe en
+    /// R1a2. Se rechaza de forma explícita en vez de compilarlo como Unlit o a medias.
+    #[error("el modo Lit del Master Stack llega en R1a2c: este grafo es Lit y aún no compila")]
+    LitNoImplementadoAun,
     #[error("versión de formato de grafo no soportada: {0} (máxima soportada: 2)")]
     UnsupportedFormatVersion(u32),
     #[error("el grafo es 'master_stack' pero contiene un nodo {0} del modo de salida legacy (Output/VertexOutput); estos modos no se mezclan")]
@@ -1571,7 +1575,50 @@ impl ShaderGraph {
         out
     }
 
+    /// Punto de entrada del compilador de fragmentos.
+    ///
+    /// Despacha según el modo de salida declarado por el grafo: es el único
+    /// punto donde se elige ruta. El `Output` antiguo no se reinterpreta en
+    /// ningún otro sitio, así que un grafo v1 sigue saliendo por el camino
+    /// legacy byte a byte y las doradas de `golden_r0` quedan intactas.
+    ///
+    /// Avisos: este método los descarta siempre. En modo Master Stack el
+    /// compilador puede generarlos (un puerto Lit conectado en Unlit, p. ej.
+    /// `normal`, se avisa como `BlockIgnoredInUnlit` y no se evalúa); para
+    /// obtenerlos usa `compile_fragment_detailed`. La ruta legacy nunca
+    /// genera avisos.
     pub fn compile_fragment(&self) -> Result<String, GraphError> {
+        if self.output_kind == OutputKind::MasterStack {
+            self.validate_output_mode()?;
+            return Ok(self.compile_fragment_master()?.0);
+        }
+        self.compile_fragment_legacy()
+    }
+
+    /// Como `compile_fragment`, pero devuelve además los avisos del compilador
+    /// en orden determinista.
+    ///
+    /// Avisos: solo se emiten en modo Master Stack (`output_kind = "master_stack"`):
+    /// un aviso `BlockIgnoredInUnlit` por cada puerto Lit conectado en Unlit,
+    /// en el orden de la tabla §1.3. La ruta legacy devuelve siempre una
+    /// lista vacía.
+    pub fn compile_fragment_detailed(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
+        if self.output_kind == OutputKind::MasterStack {
+            self.validate_output_mode()?;
+            return self.compile_fragment_master();
+        }
+        Ok((self.compile_fragment_legacy()?, Vec::new()))
+    }
+
+    /// Compilador de fragmentos de la ruta legacy (formato v1).
+    ///
+    /// Es el cuerpo histórico de `compile_fragment`, movido aquí sin tocar
+    /// una línea de su lógica: misma cabecera fija, mismo `Output` con su
+    /// entrada "color" y mismo orden de declaraciones. No se generaliza ni
+    /// se comparte con el compilador Master: la reutilización de
+    /// `Compiler::emit` y de los nodos existentes la hace el camino Master
+    /// por su cuenta. Cualquier cambio aquí rompería el test golden.
+    fn compile_fragment_legacy(&self) -> Result<String, GraphError> {
         let (nodes, inputs) = self.validated_maps()?;
         let output = self
             .nodes
@@ -1655,6 +1702,213 @@ impl ShaderGraph {
             final_expr = final_expr
         ))
     }
+
+    /// Compila el bloque `MasterFragment` a GLSL 450 (etapa de fragmento).
+    ///
+    /// Avisos que puede emitir (siempre en orden determinista: primero el
+    /// orden de la tabla de puertos de §1.3, después el id de nodo):
+    /// - `GraphWarning::BlockIgnoredInUnlit { node_id, port }`: uno por cada
+    ///   arista que llega a un puerto que no aplica en Unlit (`normal`,
+    ///   `metallic`, `smoothness`, `emission`, `ambient_occlusion`). El
+    ///   subárbol de ese puerto no se evalúa y no activa bindings.
+    /// - `GraphWarning::DoubleLighting`: NO se emite en este paquete; solo
+    ///   tiene sentido en Lit y esa rama llega en R1a2c.
+    ///
+    /// En R1a2 el modo Lit no genera GLSL: devuelve
+    /// `GraphError::LitNoImplementadoAun`. Tampoco se construye la TBN ni se
+    /// declara `v_tangent`: el normal del fragmento solo se interpreta en Lit
+    /// (R1a2c).
+    fn compile_fragment_master(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
+        // Un master_stack sin MasterFragment es un error, no un aviso.
+        self.validate_output_mode()?;
+
+        let master_id = self
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::MasterFragment { .. }))
+            .map(|n| n.id)
+            .ok_or(GraphError::MissingMasterBlock("MasterFragment"))?;
+
+        // R1a2c sustituirá este error por la rama Lit real (ge_lit, TBN,
+        // recepción de sombras). Mientras tanto, mejor un error claro que un
+        // GLSL incorrecto.
+        match self.graph_settings.material {
+            MaterialMode::Lit => return Err(GraphError::LitNoImplementadoAun),
+            MaterialMode::Unlit => {}
+        }
+
+        let (nodes, inputs) = self.validated_maps()?;
+
+        // Puertos de §1.3 que no aplican en Unlit, en el orden de la tabla.
+        const PUERTOS_IGNORADOS_EN_UNLIT: [&str; 5] = [
+            "normal",
+            "metallic",
+            "smoothness",
+            "emission",
+            "ambient_occlusion",
+        ];
+        let mut avisos: Vec<GraphWarning> = Vec::new();
+        for puerto in PUERTOS_IGNORADOS_EN_UNLIT {
+            if inputs.contains_key(&(master_id, puerto)) {
+                avisos.push(GraphWarning::BlockIgnoredInUnlit {
+                    node_id: master_id,
+                    port: puerto.to_string(),
+                });
+            }
+        }
+
+        // Alpha (§1.3): solo se evalúa con transparencia o recorte efectivos.
+        // En R1a2 todavía no existe el override de material, así que se leen
+        // directamente los `graph_settings`.
+        let alpha_activo = matches!(self.graph_settings.surface, SurfaceMode::Transparent)
+            || self.graph_settings.alpha_clipping;
+
+        // Conjunto alcanzable: el mismo recorrido hacia atrás del codegen
+        // legacy, pero sembrado SOLO con las fuentes de los puertos que se
+        // evalúan de verdad. Los subárboles ignorados quedan fuera, así que
+        // no generan código, ni samplers extra, ni UBO de luces puntuales.
+        // (Sembrar con `master_id` arrastraría los puertos ignorados: no se
+        // hace.)
+        let alcanzables: std::collections::HashSet<u32> = {
+            let mut semillas: Vec<u32> = Vec::new();
+            if let Some(&src) = inputs.get(&(master_id, "base_color")) {
+                semillas.push(src);
+            }
+            if alpha_activo {
+                if let Some(&src) = inputs.get(&(master_id, "alpha")) {
+                    semillas.push(src);
+                }
+            }
+            if self.graph_settings.alpha_clipping {
+                if let Some(&src) = inputs.get(&(master_id, "alpha_clip_threshold")) {
+                    semillas.push(src);
+                }
+            }
+
+            let mut rev: HashMap<u32, Vec<u32>> = HashMap::new();
+            for e in &self.edges {
+                rev.entry(e.to_node).or_default().push(e.from_node);
+            }
+            let mut set = std::collections::HashSet::new();
+            let mut pila = semillas;
+            while let Some(id) = pila.pop() {
+                if set.insert(id) {
+                    if let Some(fs) = rev.get(&id) {
+                        pila.extend(fs.iter().copied());
+                    }
+                }
+            }
+            set
+        };
+
+        let mut compiler = Compiler {
+            nodes,
+            inputs,
+            emitted: HashMap::new(),
+            visiting: Vec::new(),
+            body: String::new(),
+            stage: Stage::Fragment,
+            properties: &self.properties,
+        };
+
+        // Base Color: default de la tabla §1.3, coercionado a vec3.
+        let base_color = match compiler.inputs.get(&(master_id, "base_color")).copied() {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                coerce(&e.expr.clone(), e.ty, GlslType::Vec3)
+            }
+            None => "vec3(0.5)".to_string(),
+        };
+
+        // Alpha: con el puerto inactivo no se evalúa y la salida lleva el
+        // literal 1.0. Con el puerto activo se materializa en un local
+        // `float alpha` para que el recorte y el canal alfa de la salida
+        // compartan exactamente la misma expresión.
+        let alpha_expr = if alpha_activo {
+            match compiler.inputs.get(&(master_id, "alpha")).copied() {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Float)
+                }
+                None => "1.0".to_string(),
+            }
+        } else {
+            "1.0".to_string()
+        };
+        let (decl_alpha, alpha_salida) = if alpha_activo {
+            (format!("    float alpha = {};\n", alpha_expr), "alpha".to_string())
+        } else {
+            (String::new(), "1.0".to_string())
+        };
+
+        // Alpha Clip Threshold: solo con `alpha_clipping` efectivo. El umbral
+        // llega del puerto si está conectado y, si no, de los settings.
+        let mut linea_clip = String::new();
+        if self.graph_settings.alpha_clipping {
+            let umbral = match compiler
+                .inputs
+                .get(&(master_id, "alpha_clip_threshold"))
+                .copied()
+            {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Float)
+                }
+                None => fmt_f32(self.graph_settings.alpha_clip_threshold),
+            };
+            // TODO(R1b): el recorte también aplica al pase Shadow del Master
+            // Stack. Ese pase es de R1b y todavía no existe, así que aquí solo
+            // se emite el `discard` del pase principal.
+            linea_clip = format!("    if (alpha < {}) discard;\n", umbral);
+        }
+
+        let props_ubo = graph_properties_ubo_glsl(&self.properties);
+        let extra_samplers = self.texture_extra_samplers(&alcanzables);
+        let point_lights = self.point_lights_ubo_glsl(&alcanzables);
+
+        // Plantilla espejo de la legacy: mismos bindings de set 0, mismo
+        // bloque de push constants (idéntico byte a byte al del vértice) y
+        // mismos globales/ruidos. Sin `v_tangent` y sin TBN: eso es de R1a2c.
+        let glsl = format!(
+            "#version 450\n\
+             // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack).\n\
+             layout(location = 0) in vec3 v_world_pos;\n\
+             layout(location = 1) in vec3 v_normal;\n\
+             layout(location = 2) in vec2 v_uv;\n\
+             layout(location = 0) out vec4 out_color;\n\
+             layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
+             {extra_samplers}\
+             layout(push_constant) uniform PushConstants {{\n\
+             \x20   mat4 mvp;\n\
+             \x20   mat4 model;\n\
+             \x20   vec4 light_dir;\n\
+             \x20   vec4 light_color;\n\
+             \x20   vec4 material_params;\n\
+             \x20   vec4 object_color;\n\
+             \x20   vec4 camera_pos;\n\
+             }} u_push;\n\
+             {globals}\
+             {props_ubo}\
+             {point_lights}\
+             {noise}\
+             void main() {{\n{body}{decl_alpha}{linea_clip}\
+             \x20   out_color = vec4({base_color}, {alpha_salida});\n\
+             }}\n",
+            name = self.name,
+            extra_samplers = extra_samplers,
+            globals = GRAPH_GLOBALS_GLSL,
+            props_ubo = props_ubo,
+            point_lights = point_lights,
+            noise = NOISE_GLSL,
+            body = compiler.body,
+            decl_alpha = decl_alpha,
+            linea_clip = linea_clip,
+            base_color = base_color,
+            alpha_salida = alpha_salida
+        );
+
+        Ok((glsl, avisos))
+    }
     /// Compila la sub-red de vértices a un vertex shader GLSL 450, espejo
     /// del vértice PBR del motor (mismos atributos, varyings y bloque de
     /// push constants — que debe permanecer idéntico byte a byte al del
@@ -1714,7 +1968,7 @@ impl ShaderGraph {
         // etapa de vértices.
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
-            return Ok(Some(self.compile_vertex_master()?));
+            return Ok(Some(self.compile_vertex_master()?.0));
         }
 
         let Some(vertex_output) = self
@@ -1779,6 +2033,26 @@ impl ShaderGraph {
             offset = offset_expr
         )))
     }
+
+    /// Como `compile_vertex`, pero devuelve además los avisos del compilador
+    /// en orden determinista.
+    ///
+    /// Avisos: en R1a2a la etapa de vértices del Master Stack no emite
+    /// ninguno (la lista llega vacía desde `compile_vertex_master`). La ruta
+    /// legacy nunca emite avisos.
+    pub fn compile_vertex_detailed(
+        &self,
+    ) -> Result<(Option<String>, Vec<GraphWarning>), GraphError> {
+        if self.output_kind == OutputKind::MasterStack {
+            self.validate_output_mode()?;
+            // Una sola llamada: se guarda la tupla y se devuelven sus dos partes.
+            let (glsl, avisos) = self.compile_vertex_master()?;
+            return Ok((Some(glsl), avisos));
+        }
+        // La ruta legacy delega en `compile_vertex` y nunca emite avisos.
+        Ok((self.compile_vertex()?, Vec::new()))
+    }
+
     /// Codegen de vértices del Master Stack (R1a2a, §1.2).
     ///
     /// Resuelve los tres puertos del bloque `MasterVertex` contra su subárbol
@@ -1791,7 +2065,10 @@ impl ShaderGraph {
     /// mundo, su expresión ya viene en mundo (ver `emit_node`) y se devuelve a
     /// objeto con `inverse(u_push.model)`. Cualquier otra fuente se usa tal
     /// cual (objeto por convención).
-    fn compile_vertex_master(&self) -> Result<String, GraphError> {
+    ///
+    /// Devuelve el GLSL y la lista de avisos. En R1a2a la etapa de vértices
+    /// nunca emite avisos, así que la lista siempre está vacía.
+    fn compile_vertex_master(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
         let (nodes, inputs) = self.validated_maps()?;
 
         // `validate_output_mode` ya garantiza que hay exactamente un
@@ -1868,7 +2145,7 @@ impl ShaderGraph {
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
-        Ok(format!(
+        let glsl = format!(
             "#version 450\n\
              // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack).\n\
              layout(location = 0) in vec3 in_position;\n\
@@ -1910,7 +2187,9 @@ impl ShaderGraph {
             normal = normal_obj,
             tangente = tangente_mundo,
             pos = pos_obj
-        ))
+        );
+        // En vértices (R1a2a) no hay avisos.
+        Ok((glsl, Vec::new()))
     }
 
     pub fn to_json(&self) -> String {
@@ -4707,6 +4986,573 @@ mod tests_r1a2a {
         assert!(
             matches!(err, GraphError::MissingMasterBlock("MasterVertex")),
             "error inesperado: {err}"
+        );
+    }
+
+// ---------------------------------------------------------------------------
+// R1a2b-B: tests del bloque MasterFragment en modo Unlit (sin set 2, sin TBN).
+// ---------------------------------------------------------------------------
+
+/// Compila el bloque `MasterFragment` y devuelve solo su GLSL.
+/// Espejo de `vertex_glsl` para la etapa de fragmentos.
+fn fragment_glsl(g: &ShaderGraph) -> String {
+    g.compile_fragment()
+        .expect("el fragmento Master debe compilar en Unlit")
+}
+
+/// Extrae los avisos `BlockIgnoredInUnlit` como pares (nodo, puerto), en el
+/// orden en que los devuelve el compilador. Evita exigir `PartialEq`/`Debug`
+/// a `GraphWarning`.
+fn avisos_ignorados(avisos: &[GraphWarning]) -> Vec<(u32, String)> {
+    let mut salida: Vec<(u32, String)> = Vec::new();
+    for aviso in avisos {
+        match aviso {
+            GraphWarning::BlockIgnoredInUnlit { node_id, port } => {
+                salida.push((*node_id, port.to_string()));
+            }
+            _ => panic!("aviso inesperado: en Unlit solo existe BlockIgnoredInUnlit"),
+        }
+    }
+    salida
+}
+
+/// Nodos compartidos: maestros válidos, un Color para `base_color` y un
+/// subárbol con un valor distintivo por cada puerto que Unlit ignora.
+/// Los valores son exactos en binario (0.9375, 0.8125, ...) para que cualquier
+/// formateo de `f32` los deje como subcadena reconocible.
+fn nodos_unlit_con_puertos_lit() -> Vec<String> {
+    vec![
+        nodo_master_vertex(1),
+        nodo_master_fragment(2),
+        nodo(3, r#"{"kind": "Color", "rgba": [0.5, 0.5, 0.5, 1.0]}"#),
+        nodo(10, r#"{"kind": "Color", "rgba": [0.9375, 0.0, 0.0, 1.0]}"#),
+        nodo(11, r#"{"kind": "Float", "value": 0.8125}"#),
+        nodo(12, r#"{"kind": "Float", "value": 0.6875}"#),
+        nodo(13, r#"{"kind": "Color", "rgba": [0.5625, 0.0, 0.0, 1.0]}"#),
+        nodo(14, r#"{"kind": "Float", "value": 0.4375}"#),
+    ]
+}
+
+/// Aristas de los cinco puertos de §1.3 que no aplican en Unlit, en el orden
+/// de la tabla (que es justo el orden esperado de los avisos).
+fn aristas_puertos_ignorados() -> Vec<String> {
+    vec![
+        arista(10, 2, "normal"),
+        arista(11, 2, "metallic"),
+        arista(12, 2, "smoothness"),
+        arista(13, 2, "emission"),
+        arista(14, 2, "ambient_occlusion"),
+    ]
+}
+
+#[test]
+fn lit_devuelve_lit_no_implementado_aun() {
+    let mut g = grafo(
+        vec![
+            nodo_master_vertex(1),
+            nodo_master_fragment(2),
+            nodo(3, r#"{"kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0]}"#),
+        ],
+        vec![arista(3, 2, "base_color")],
+    );
+    g.graph_settings.material = MaterialMode::Lit;
+
+    assert!(
+        matches!(g.compile_fragment(), Err(GraphError::LitNoImplementadoAun)),
+        "Lit en R1a2 no genera GLSL: debe devolver LitNoImplementadoAun"
+    );
+    assert!(
+        matches!(
+            g.compile_fragment_detailed(),
+            Err(GraphError::LitNoImplementadoAun)
+        ),
+        "el método detallado debe propagar el mismo error en Lit"
+    );
+}
+
+#[test]
+fn unlit_ignora_los_cinco_puertos_lit_sin_emitir_su_codigo() {
+    let g_base = grafo(
+        nodos_unlit_con_puertos_lit(),
+        vec![arista(3, 2, "base_color")],
+    );
+    let g_completo = grafo(
+        nodos_unlit_con_puertos_lit(),
+        aristas_puertos_ignorados()
+            .into_iter()
+            .chain(std::iter::once(arista(3, 2, "base_color")))
+            .collect(),
+    );
+
+    let (glsl_base, avisos_base) = g_base
+        .compile_fragment_detailed()
+        .expect("el fragmento Unlit debe compilar");
+    let (glsl_completo, avisos_completo) = g_completo
+        .compile_fragment_detailed()
+        .expect("el fragmento Unlit debe compilar");
+
+    assert!(avisos_base.is_empty(), "sin puertos ignorados no hay avisos");
+    assert_eq!(
+        glsl_base, glsl_completo,
+        "el subárbol de un puerto ignorado no puede llegar al GLSL (ni activar bindings)"
+    );
+
+    // Ningún valor distintivo de los subárboles ignorados aparece en el código.
+    for valor in ["0.9375", "0.8125", "0.6875", "0.5625", "0.4375"] {
+        assert!(
+            !glsl_completo.contains(valor),
+            "el código de un puerto ignorado se coló en el GLSL"
+        );
+    }
+
+    // Un aviso por arista, en el orden de la tabla de §1.3 y con el id del
+    // nodo MasterFragment (2).
+    let esperado: Vec<(u32, String)> = [
+        "normal",
+        "metallic",
+        "smoothness",
+        "emission",
+        "ambient_occlusion",
+    ]
+    .iter()
+    .map(|puerto| (2u32, puerto.to_string()))
+    .collect();
+    assert_eq!(avisos_ignorados(&avisos_completo), esperado);
+}
+
+#[test]
+fn unlit_no_construye_tbn_ni_declara_tangente() {
+    let mut aristas = aristas_puertos_ignorados();
+    aristas.push(arista(3, 2, "base_color"));
+    let g = grafo(nodos_unlit_con_puertos_lit(), aristas);
+
+    let glsl = fragment_glsl(&g);
+    assert!(
+        !glsl.contains("v_tangent"),
+        "en R1a2 el fragmento no declara v_tangent: la TBN es de R1a2c"
+    );
+    assert!(!glsl.contains("tbn"), "Unlit no construye la TBN");
+
+    // El puerto normal no se evalúa: solo produce su aviso.
+    let (_, avisos) = g
+        .compile_fragment_detailed()
+        .expect("el fragmento Unlit debe compilar");
+    let pares = avisos_ignorados(&avisos);
+    assert!(
+        pares.iter().any(|(_, puerto)| puerto == "normal"),
+        "el puerto normal debe avisarse como ignorado en Unlit"
+    );
+}
+
+#[test]
+fn alpha_inactivo_emite_uno_y_no_evalua_el_puerto() {
+    let g = grafo(
+        vec![
+            nodo_master_vertex(1),
+            nodo_master_fragment(2),
+            nodo(3, r#"{"kind": "Color", "rgba": [0.5, 0.5, 0.5, 1.0]}"#),
+            nodo(4, r#"{"kind": "Float", "value": 0.9375}"#),
+        ],
+        vec![arista(3, 2, "base_color"), arista(4, 2, "alpha")],
+    );
+    assert!(
+        !matches!(g.graph_settings.surface, SurfaceMode::Transparent),
+        "el caso base del test es superficie opaca"
+    );
+    assert!(
+        !g.graph_settings.alpha_clipping,
+        "el caso base del test es sin recorte"
+    );
+
+    let glsl = fragment_glsl(&g);
+    assert!(glsl.contains("out_color = vec4("));
+    assert!(
+        glsl.contains(", 1.0);"),
+        "sin transparencia ni recorte, el canal alfa es el literal 1.0"
+    );
+    assert!(
+        !glsl.contains("float alpha ="),
+        "con el puerto alpha inactivo no se materializa ningún local"
+    );
+    assert!(!glsl.contains("discard"), "sin recorte no hay discard");
+    assert!(
+        !glsl.contains("0.9375"),
+        "el subárbol de un alpha inactivo no se evalúa"
+    );
+}
+
+#[test]
+fn clipping_emite_discard_con_el_umbral_configurado() {
+    let mut g = grafo(
+        vec![
+            nodo_master_vertex(1),
+            nodo_master_fragment(2),
+            nodo(3, r#"{"kind": "Color", "rgba": [0.5, 0.5, 0.5, 1.0]}"#),
+            nodo(4, r#"{"kind": "Float", "value": 0.75}"#),
+        ],
+        vec![arista(3, 2, "base_color"), arista(4, 2, "alpha")],
+    );
+
+    g.graph_settings.alpha_clipping = true;
+    g.graph_settings.alpha_clip_threshold = 0.5;
+    let glsl = fragment_glsl(&g);
+    assert!(
+        glsl.contains("float alpha ="),
+        "con recorte efectivo alpha se materializa en un local"
+    );
+    assert!(
+        glsl.contains(&format!(
+            "if (alpha < {}) discard;",
+            fmt_f32(0.5)
+        )),
+        "el umbral de settings debe llegar al discard"
+    );
+
+    g.graph_settings.alpha_clip_threshold = 0.25;
+    let glsl = fragment_glsl(&g);
+    assert!(
+        glsl.contains(&format!(
+            "if (alpha < {}) discard;",
+            fmt_f32(0.25)
+        )),
+        "un umbral distinto en settings debe reflejarse en el discard"
+    );
+}
+
+#[test]
+fn avisos_deterministas_y_metodos_simples_sin_avisos() {
+    let mut aristas = aristas_puertos_ignorados();
+    aristas.push(arista(3, 2, "base_color"));
+    let g = grafo(nodos_unlit_con_puertos_lit(), aristas);
+
+    let (glsl_a, avisos_a) = g
+        .compile_fragment_detailed()
+        .expect("el fragmento Unlit debe compilar");
+    let (glsl_b, avisos_b) = g
+        .compile_fragment_detailed()
+        .expect("el fragmento Unlit debe compilar");
+
+    assert_eq!(glsl_a, glsl_b, "el GLSL debe ser determinista");
+    let pares_a = avisos_ignorados(&avisos_a);
+    let pares_b = avisos_ignorados(&avisos_b);
+    assert_eq!(pares_a, pares_b, "el orden de los avisos debe ser determinista");
+    assert_eq!(pares_a.len(), 5, "un aviso por cada puerto ignorado");
+
+    // Los métodos simples devuelven el mismo GLSL y no exponen canal de avisos.
+    assert_eq!(
+        g.compile_fragment().expect("el fragmento Unlit debe compilar"),
+        glsl_a,
+        "compile_fragment debe coincidir con el .0 de compile_fragment_detailed"
+    );
+
+    // En vértices no hay avisos de Unlit.
+    let (vertice, avisos_vertice) = g
+        .compile_vertex_detailed()
+        .expect("el vértice Master debe compilar");
+    assert!(vertice.is_some(), "un master debe generar GLSL de vértice");
+    assert!(avisos_vertice.is_empty(), "en vértices no hay avisos");
+}
+
+// Nota: el camino legacy no se toca en este paquete; su salvaguarda es el test
+// golden existente de `crates/glass_core/tests/golden_r0.rs`, que no se edita.
+}
+
+#[cfg(test)]
+mod tests_lit_no_implementado {
+    use super::*;
+
+    // El mensaje es contrato de cara al editor: debe coincidir literalmente.
+    #[test]
+    fn lit_no_implementado_aun_tiene_mensaje_exacto_en_espanol() {
+        let err = GraphError::LitNoImplementadoAun;
+        assert_eq!(
+            err.to_string(),
+            "el modo Lit del Master Stack llega en R1a2c: este grafo es Lit y aún no compila"
+        );
+    }
+
+    // Es una variante unitaria: se construye y se reconoce sin payload.
+    #[test]
+    fn lit_no_implementado_aun_es_variante_unitaria_sin_payload() {
+        let err = GraphError::LitNoImplementadoAun;
+        assert!(matches!(err, GraphError::LitNoImplementadoAun));
+    }
+
+    // No se confunde con los errores legacy: la ruta del Output viejo nunca la produce.
+    #[test]
+    fn lit_no_implementado_aun_es_distinta_de_missing_output() {
+        let err = GraphError::LitNoImplementadoAun;
+        assert!(!matches!(err, GraphError::MissingOutput));
+        assert_ne!(err.to_string(), GraphError::MissingOutput.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests_r1a2b_dispatch {
+    use super::*;
+
+    // Los grafos de prueba se construyen con el serializador del propio
+    // grafo (formato v2), igual que los carga el runtime. Todo el esquema
+    // vive en estos dos helpers: si el formato cambia, se ajusta en un sitio
+    // y no en cada test.
+    fn grafo(json: &str) -> ShaderGraph {
+        serde_json::from_str(json).expect("el JSON de prueba debe describir un grafo v2 válido")
+    }
+
+    /// Grafo mínimo con un único nodo `Output` y sin aristas: el compilador
+    /// rellena "color" con negro opaco, así que la salida es estable y no
+    /// depende de texturas, luces ni propiedades.
+    fn json_minimo(modo: &str) -> String {
+        format!(
+            r#"{{
+                "name": "prueba_{modo}",
+                "output_kind": "{modo}",
+                "nodes": [ {{ "id": 1, "kind": {{"kind": "Output"}} }} ],
+                "edges": [],
+                "properties": [],
+                "passes": ["opaque"]
+            }}"#
+        )
+    }
+
+    /// Grafo Master Stack mínimo VÁLIDO (los dos bloques Master + un Color
+    /// en `base_color`): compila en Unlit y sirve para comprobar el GLSL
+    /// Master de verdad, no solo el rechazo de un grafo inválido.
+    fn json_master_minimo() -> String {
+        r#"{
+            "name": "prueba_master_stack",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "Color", "rgba": [0.5, 0.5, 0.5, 1.0]} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "base_color" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#
+        .to_string()
+    }
+
+    /// Grafo sin `Output`: comprueba que el despacho no se traga los errores
+    /// ni los convierte en otra cosa según la entrada.
+    fn json_sin_output(modo: &str) -> String {
+        format!(
+            r#"{{
+                "name": "vacio_{modo}",
+                "output_kind": "{modo}",
+                "nodes": [],
+                "edges": [],
+                "properties": [],
+                "passes": []
+            }}"#
+        )
+    }
+
+    /// Reglas 1 y 4: el modo por defecto es el legacy y un grafo v1 compila
+    /// exactamente igual por la entrada pública que por el método extraído;
+    /// el despacho no altera ni un byte.
+    #[test]
+    fn legacy_coincide_byte_a_byte_con_el_metodo_extraido() {
+        let g = grafo(&json_minimo("legacy"));
+        assert!(
+            g.output_kind != OutputKind::MasterStack,
+            "un grafo v1 no declara Master Stack"
+        );
+        let publico = g.compile_fragment().expect("el grafo legacy mínimo compila");
+        let extraido = g
+            .compile_fragment_legacy()
+            .expect("el grafo legacy mínimo compila");
+        assert_eq!(publico, extraido, "la ruta legacy no cambia al extraerla");
+    }
+
+    /// Regla 1: `compile_fragment_detailed` en legacy devuelve el mismo GLSL
+    /// y ningún aviso (la ruta legacy nunca avisa).
+    #[test]
+    fn detailed_en_legacy_no_emite_avisos() {
+        let g = grafo(&json_minimo("legacy"));
+        let (glsl, avisos) = g
+            .compile_fragment_detailed()
+            .expect("el grafo legacy mínimo compila");
+        assert_eq!(glsl, g.compile_fragment().expect("compila"));
+        assert!(avisos.is_empty(), "la ruta legacy no emite avisos");
+    }
+
+    /// El compilador se construye por llamada: dos compilaciones seguidas
+    /// dan el mismo texto, sin arrastrar estado de la anterior.
+    #[test]
+    fn legacy_es_estable_entre_llamadas() {
+        let g = grafo(&json_minimo("legacy"));
+        let uno = g.compile_fragment().expect("compila");
+        let dos = g.compile_fragment_detailed().expect("compila").0;
+        let tres = g.compile_fragment_legacy().expect("compila");
+        assert_eq!(uno, dos);
+        assert_eq!(dos, tres, "el compilador no guarda estado entre llamadas");
+    }
+
+    /// Regla 4: `output_kind` es el único interruptor. Mismo grafo, distinto
+    /// modo, distinta ruta: Master Stack no cae al `Output` antiguo.
+    #[test]
+    fn el_despacho_solo_depende_de_output_kind() {
+        let legacy = grafo(&json_minimo("legacy"));
+        let master = grafo(&json_minimo("master_stack"));
+        assert!(legacy.compile_fragment().is_ok(), "v1 sigue compilando");
+        assert!(
+            master.compile_fragment().is_err(),
+            "un grafo Master Stack sin puertos de Master Stack no compila por la ruta v1"
+        );
+    }
+
+    /// Regla 4: las dos entradas fallan con el mismo error en Master Stack;
+    /// `compile_fragment` no sustituye el fallo por el GLSL legacy.
+    #[test]
+    fn master_stack_no_cae_al_camino_legacy() {
+        let g = grafo(&json_minimo("master_stack"));
+        assert!(g.output_kind == OutputKind::MasterStack);
+        let corto = g.compile_fragment();
+        let detallado = g.compile_fragment_detailed();
+        assert!(corto.is_err(), "Master Stack no reutiliza el Output legacy");
+        let e_corto = format!("{:?}", corto.expect_err("debe fallar"));
+        let e_detallado = format!("{:?}", detallado.expect_err("debe fallar"));
+        assert_eq!(e_corto, e_detallado, "las dos entradas dan el mismo error");
+    }
+
+    /// Grafo legacy sin `Output`: el error de validación atraviesa el despacho
+    /// sin transformarse.
+    #[test]
+    fn legacy_sin_output_falla_igual_en_ambas_entradas() {
+        let g = grafo(&json_sin_output("legacy"));
+        let corto = format!("{:?}", g.compile_fragment().expect_err("falta el Output"));
+        let detallado = format!(
+            "{:?}",
+            g.compile_fragment_detailed().expect_err("falta el Output")
+        );
+        assert_eq!(corto, detallado);
+    }
+
+    /// Regla 3 (lado legacy): la ruta v1 no declara el set 2 ni muestrea
+    /// sombras; `receive_shadows` no aparece en el GLSL.
+    #[test]
+    fn legacy_no_declara_el_set_2_ni_sombras() {
+        let glsl = grafo(&json_minimo("legacy"))
+            .compile_fragment()
+            .expect("compila");
+        for prohibido in [
+            "set = 2",
+            "set=2",
+            "receive_shadows",
+            "sampler2DShadow",
+            "shadow",
+        ] {
+            assert!(
+                !glsl.contains(prohibido),
+                "R1a2 sin set 2 ni sombras, pero aparece «{prohibido}»"
+            );
+        }
+        assert!(glsl.contains("uniform sampler2D base_color_tex;"));
+        assert!(
+            glsl.contains("vec4(0.0, 0.0, 0.0, 1.0)"),
+            "color por defecto cuando «color» no está conectado"
+        );
+    }
+
+    /// Regla 2 (lado legacy): ni se incluye ni se edita `pbr.frag`; el
+    /// auxiliar `ge_lit` es cosa del compilador Master, no del camino v1.
+    #[test]
+    fn legacy_no_incluye_pbr_frag_ni_ge_lit() {
+        let glsl = grafo(&json_minimo("legacy"))
+            .compile_fragment()
+            .expect("compila");
+        for prohibido in ["#include", "pbr.frag", "ge_lit"] {
+            assert!(
+                !glsl.contains(prohibido),
+                "la ruta legacy no toca pbr.frag: «{prohibido}»"
+            );
+        }
+    }
+
+    /// Regla 3 (lado Master): un grafo Master válido compila y su GLSL no
+    /// declara el set 2 ni muestrea sombras, y los avisos salen siempre en
+    /// el mismo orden (aquí vacíos: ningún puerto Lit está conectado).
+    #[test]
+    fn master_stack_no_declara_el_set_2_y_sus_avisos_son_deterministas() {
+        let g = grafo(&json_master_minimo());
+        let (glsl, avisos) = g
+            .compile_fragment_detailed()
+            .expect("el grafo Master mínimo debe compilar en Unlit");
+        for prohibido in ["set = 2", "receive_shadows", "sampler2DShadow"] {
+            assert!(
+                !glsl.contains(prohibido),
+                "R1a2 sin set 2 ni sombras, pero aparece «{prohibido}»"
+            );
+        }
+        assert!(avisos.is_empty(), "sin puertos Lit conectados no hay avisos");
+        let (glsl2, avisos2) = g.compile_fragment_detailed().expect("compila dos veces");
+        assert_eq!(glsl, glsl2, "el GLSL Master es determinista");
+        assert_eq!(
+            format!("{avisos:?}"),
+            format!("{avisos2:?}"),
+            "los avisos salen en orden determinista"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_compile_vertex_detailed {
+    use super::*;
+
+    /// Grafo legacy vacío (sin `VertexOutput`).
+    fn grafo_legacy_vacio() -> ShaderGraph {
+        // ShaderGraph no tiene Default: se carga un JSON legacy mínimo.
+        ShaderGraph::from_json(r#"{"name":"vacio","nodes":[],"edges":[]}"#)
+            .expect("el grafo legacy vacío debe cargar")
+    }
+
+    #[test]
+    fn detallado_legacy_sin_vertex_output_devuelve_none_sin_avisos() {
+        let g = grafo_legacy_vacio();
+        assert_ne!(g.output_kind, OutputKind::MasterStack);
+        let (glsl, avisos) = g
+            .compile_vertex_detailed()
+            .expect("la ruta legacy sin VertexOutput no debe fallar");
+        assert!(glsl.is_none(), "sin VertexOutput no hay etapa de vértices");
+        assert!(avisos.is_empty(), "la ruta legacy nunca emite avisos");
+    }
+
+    #[test]
+    fn detallado_legacy_coincide_byte_a_byte_con_compile_vertex() {
+        let g = grafo_legacy_vacio();
+        let simple = g.compile_vertex().expect("compile_vertex no debe fallar");
+        let (detallado, avisos) = g
+            .compile_vertex_detailed()
+            .expect("compile_vertex_detailed no debe fallar");
+        assert_eq!(simple, detallado, "el detallado no puede alterar la salida legacy");
+        assert!(avisos.is_empty(), "la ruta legacy nunca emite avisos");
+    }
+
+    #[test]
+    fn detallado_master_invalido_falla_igual_que_compile_vertex() {
+        // Master Stack sin nodos: la validación del modo de salida debe fallar
+        // en ambos métodos, sin llegar a generar GLSL.
+        let mut g = grafo_legacy_vacio();
+        g.output_kind = OutputKind::MasterStack;
+        assert!(g.compile_vertex().is_err(), "compile_vertex debe rechazar un Master Stack inválido");
+        assert!(
+            g.compile_vertex_detailed().is_err(),
+            "compile_vertex_detailed debe rechazar un Master Stack inválido"
+        );
+    }
+
+    #[test]
+    fn detallado_es_determinista_entre_llamadas() {
+        let g = grafo_legacy_vacio();
+        let a = g.compile_vertex_detailed().expect("primera llamada");
+        let b = g.compile_vertex_detailed().expect("segunda llamada");
+        assert_eq!(a.0, b.0, "el GLSL debe ser idéntico entre llamadas");
+        assert!(
+            a.1.is_empty() && b.1.is_empty(),
+            "en vértices no hay avisos en ninguna llamada"
         );
     }
 }
