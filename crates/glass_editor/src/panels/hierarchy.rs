@@ -103,7 +103,16 @@ impl HierarchyPanel {
         Self::default()
     }
 
-    /// Aplana el árbol jerárquico respetando raíces, hijos y estado colapsado
+    /// Aplana el árbol jerárquico respetando raíces, hijos y estado colapsado.
+    ///
+    /// Garantía con datos corruptos (ciclos o hijos duplicados, p. ej. de
+    /// una escena editada a mano): cada entidad aparece EXACTAMENTE una
+    /// vez y la función siempre termina. Un ciclo alcanzable desde una
+    /// raíz se corta en la primera revisita (sin la guarda, la recursión
+    /// era infinita y tumbaba el editor por desbordamiento de pila), y
+    /// las entidades que ninguna raíz alcanza (las de un ciclo cerrado,
+    /// que no son raíz porque su padre existe) se añaden al final como
+    /// raíces para que nunca queden invisibles en el panel.
     fn flatten_tree(
         entities: &[EntityData],
         by_id: &HashMap<u64, &EntityData>,
@@ -136,8 +145,16 @@ impl HierarchyPanel {
             depth: usize,
             by_id: &HashMap<u64, &EntityData>,
             collapsed: &HashSet<u64>,
+            visitados: &mut HashSet<u64>,
             out: &mut Vec<(u64, usize, bool)>,
         ) {
+            // Guarda de ciclos y duplicados: la segunda visita a un id
+            // (por un ciclo 1->2->1 o por un hijo listado dos veces) se
+            // corta aquí; sin esto, un ciclo alcanzable recursaba hasta
+            // desbordar la pila y tumbar el editor.
+            if !visitados.insert(id) {
+                return;
+            }
             let ent = match by_id.get(&id) {
                 Some(e) => *e,
                 None => return,
@@ -145,15 +162,49 @@ impl HierarchyPanel {
             let has_children = !ent.children.is_empty();
             out.push((id, depth, has_children));
 
-            if has_children && !collapsed.contains(&id) {
-                for &child_id in &ent.children {
-                    recurse(child_id, depth + 1, by_id, collapsed, out);
+            if has_children {
+                if collapsed.contains(&id) {
+                    // Colapsado: los descendientes no se muestran, pero
+                    // se marcan como alcanzados para que la pasada de
+                    // rescate no los confunda con entidades inalcanzables
+                    // y los resucite como raíces.
+                    for &child_id in &ent.children {
+                        marcar(child_id, by_id, visitados);
+                    }
+                } else {
+                    for &child_id in &ent.children {
+                        recurse(child_id, depth + 1, by_id, collapsed, visitados, out);
+                    }
                 }
             }
         }
 
+        /// Marca una subárbol entero como alcanzado sin emitir filas
+        /// (descendientes de un nodo colapsado). La misma guarda de
+        /// visitados corta los ciclos.
+        fn marcar(id: u64, by_id: &HashMap<u64, &EntityData>, visitados: &mut HashSet<u64>) {
+            if !visitados.insert(id) {
+                return;
+            }
+            if let Some(ent) = by_id.get(&id) {
+                for &child_id in &ent.children {
+                    marcar(child_id, by_id, visitados);
+                }
+            }
+        }
+
+        let mut visitados: HashSet<u64> = HashSet::new();
         for r in root_ids {
-            recurse(r, 0, by_id, collapsed, &mut out);
+            recurse(r, 0, by_id, collapsed, &mut visitados, &mut out);
+        }
+        // Las entidades que ninguna raíz alcanzó (miembros de un ciclo
+        // cerrado: su padre existe, así que no son raíz, y nadie las
+        // visita) se muestran como raíces al final: invisibles nunca.
+        // La guarda hace que cada una salga una sola vez.
+        for e in entities {
+            if !visitados.contains(&e.id) {
+                recurse(e.id, 0, by_id, collapsed, &mut visitados, &mut out);
+            }
         }
 
         out
@@ -1315,6 +1366,48 @@ mod tests {
 
         let flat = HierarchyPanel::flatten_tree(&entities, &by_id, &HashSet::new(), "d");
         assert_eq!(flat, vec![(4, 0, false)]);
+    }
+
+    #[test]
+    fn flatten_con_ciclo_alcanzable_termina_y_no_duplica() {
+        // Datos corruptos: 1 -> [2], 2 -> [1, 3]. Sin la guarda de
+        // visitados esto era recursión infinita (pila desbordada y
+        // editor caído); ahora el ciclo se corta en la revisita y cada
+        // entidad sale exactamente una vez.
+        let entities = vec![
+            entidad(1, "A", None, vec![2]),
+            entidad(2, "B", Some(1), vec![1, 3]),
+            entidad(3, "C", Some(2), vec![]),
+        ];
+        let by_id = mapa(&entities);
+        let flat = HierarchyPanel::flatten_tree(&entities, &by_id, &HashSet::new(), "");
+        assert_eq!(flat, vec![(1, 0, true), (2, 1, true), (3, 2, false)]);
+    }
+
+    #[test]
+    fn flatten_con_ciclo_cerrado_muestra_sus_miembros() {
+        // 7 <-> 8: el padre de cada uno existe, así que ninguno es raíz
+        // y ninguna raíz los alcanza; sin la pasada final quedaban
+        // invisibles en el panel para siempre.
+        let entities = vec![
+            entidad(1, "A", None, vec![]),
+            entidad(7, "G", Some(8), vec![8]),
+            entidad(8, "H", Some(7), vec![7]),
+        ];
+        let by_id = mapa(&entities);
+        let flat = HierarchyPanel::flatten_tree(&entities, &by_id, &HashSet::new(), "");
+        assert_eq!(flat, vec![(1, 0, false), (7, 0, true), (8, 1, true)]);
+    }
+
+    #[test]
+    fn flatten_con_hijo_duplicado_lo_muestra_una_vez() {
+        let entities = vec![
+            entidad(1, "A", None, vec![2, 2]),
+            entidad(2, "B", Some(1), vec![]),
+        ];
+        let by_id = mapa(&entities);
+        let flat = HierarchyPanel::flatten_tree(&entities, &by_id, &HashSet::new(), "");
+        assert_eq!(flat, vec![(1, 0, true), (2, 1, false)]);
     }
 
     #[test]
