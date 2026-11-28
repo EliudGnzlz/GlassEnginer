@@ -133,6 +133,171 @@ float graph_fbm_noise(vec2 uv, float scale, int octaves, float lacunarity, float
 }
 "#;
 
+
+/// Función GLSL `ge_lit` generada por el compilador (R1a2c).
+///
+/// Este paquete solo la DEFINE y la prueba: no la despacha ni la llama. La
+/// rama Lit (otro paquete) insertará el texto en línea dentro del GLSL del
+/// máster, después de las declaraciones de UBO y antes de `void main()`.
+///
+/// Contrato (fijado por Rayo, aquí solo se transcribe):
+/// - Firma: `vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic,
+///   float roughness, float ao)`. `N` llega ya en espacio de mundo y
+///   `roughness = 1.0 - smoothness`.
+/// - BRDF Cook-Torrance copiada literalmente de `pbr.frag` (solo lectura):
+///   `DistributionGGX`, `GeometrySchlickGGX`, `GeometrySmith` y
+///   `fresnelSchlick`, aplicadas al sol y a las luces puntuales (con su
+///   atenuación por rango y su cono Spot intactos).
+/// - Factor de sombra SIEMPRE el literal `1.0`: en R1a2 no existe el set 2 ni
+///   se muestrean sombras (ni del sol ni de las puntuales).
+/// - Ambiente EMBEBIDO, constante fija de R1a2 (documentada en el propio
+///   GLSL): `vec3 ambient = kD * albedo * ao * vec3(0.03);`. Sin IBL, sin
+///   lightmaps y sin `material_params`.
+/// - Retorno: `ambient + Lo + Lo_points`, lineal HDR. Nada de niebla, nada de
+///   emisión (llega por puerto) y nada de mapeo de tono.
+/// - La función NO recibe `emission` ni `alpha`: esos se resuelven en el
+///   `main` que la llame.
+///
+/// El texto abre con el PROTOTIPO de la propia función porque GLSL 450 exige
+/// declarar antes de usar y la firma debe encabezar el bloque emitido; después
+/// van `PI`, las cuatro funciones BRDF y, por último, la definición de
+/// `ge_lit`. Requiere que el GLSL previo declare `u_push.light_dir` /
+/// `u_push.light_color`, `u_point_lights` y el varying `v_world_pos` que usa
+/// el bucle de puntuales tal cual se copia de `pbr.frag`.
+#[allow(dead_code)] // R1a2c: la rama Lit (otro paquete) es quien la inserta.
+pub(crate) fn ge_lit_glsl() -> &'static str {
+    r#"vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao);
+
+const float PI = 3.14159265359;
+
+// Normal Distribution Function (GGX / Trowbridge-Reitz)
+float DistributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+
+    float num = a2;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    denom = PI * denom * denom;
+
+    return num / max(denom, 0.0001);
+}
+
+// Geometry Function (Schlick-GGX)
+float GeometrySchlickGGX(float NdotV, float roughness) {
+    float r = (roughness + 1.0);
+    float k = (r * r) / 8.0;
+
+    float num = NdotV;
+    float denom = NdotV * (1.0 - k) + k;
+
+    return num / max(denom, 0.0001);
+}
+
+// Geometry Smith
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    float ggx2 = GeometrySchlickGGX(NdotV, roughness);
+    float ggx1 = GeometrySchlickGGX(NdotL, roughness);
+
+    return ggx1 * ggx2;
+}
+
+// Fresnel Schlick
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao) {
+    // Sol: u_push.light_dir guarda la dirección de propagación, así que L
+    // (del fragmento hacia la luz) es su negada. V llega como parámetro,
+    // ya calculado por el main que invoca.
+    vec3 L = normalize(-u_push.light_dir.xyz);
+    vec3 H = normalize(V + L);
+
+    // Reflectancia base al 0 % de ángulo
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+
+    // Ecuación de reflectancia Cook-Torrance (idéntica a pbr.frag)
+    vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    vec3 kS = F;
+    vec3 kD = (1.0 - kS) * (1.0 - metallic);
+
+    float NDF = DistributionGGX(N, H, roughness);
+    float G = GeometrySmith(N, V, L, roughness);
+    vec3 numerator = NDF * G * F;
+    float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
+    vec3 specular = numerator / denominator;
+
+    // Iluminación directa solar. El último factor es la sombra: en R1a2 no
+    // hay sombras (sin set 2), así que es el literal 1.0. Nada de niebla ni
+    // de emisión aquí.
+    vec3 Lo = (kD * albedo / 3.14159265359 + specular) * u_push.light_color.rgb * max(dot(N, L), 0.0) * 1.0;
+
+    // --- Puntuales: mismo BRDF Cook-Torrance que la direccional ---------
+    // Atenuación: corte suave a 0 en el rango y caída 1/d², coherente
+    // con el tono físico del PBR y sin borde duro.
+    // Sin sombras: el factor de cada luz es el literal 1.0.
+    vec3 Lo_points = vec3(0.0);
+    for (int i = 0; i < int(u_point_lights.count); ++i) {
+        vec3 to_light = u_point_lights.pos_range[i].xyz - v_world_pos;
+        float d = length(to_light);
+        float range = max(u_point_lights.pos_range[i].w, 0.0001);
+        if (d >= range) continue;
+
+        vec3 Lp = to_light / max(d, 0.0001);
+        float atten = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
+        atten *= atten;
+        atten /= (d * d + 1.0);
+
+        vec3 Hp = normalize(V + Lp);
+        vec3 Fp = fresnelSchlick(max(dot(Hp, V), 0.0), F0);
+
+        float NDFp = DistributionGGX(N, Hp, roughness);
+        float Gp = GeometrySmith(N, V, Lp, roughness);
+        vec3 specular_p = (NDFp * Gp * Fp) /
+            (4.0 * max(dot(N, V), 0.0) * max(dot(N, Lp), 0.0) + 0.0001);
+
+        vec3 kSp = Fp;
+        vec3 kDp = vec3(1.0) - kSp;
+        kDp *= (1.0 - metallic);
+
+        float NdotLp = max(dot(N, Lp), 0.0);
+        vec3 radiance_p = u_point_lights.color_intensity[i].rgb
+                        * u_point_lights.color_intensity[i].w
+                        * atten;
+        // Cono Spot: fuera del ángulo exterior no llega luz; entre el
+        // interior y el exterior cae lineal en coseno (penumbra).
+        if (u_point_lights.cone[i].y > 0.5) {
+            float cos_a = dot(-Lp, u_point_lights.dir_cos[i].xyz);
+            float f_cono = clamp(
+                (cos_a - u_point_lights.dir_cos[i].w)
+                    / max(u_point_lights.cone[i].x - u_point_lights.dir_cos[i].w, 0.0001),
+                0.0, 1.0);
+            radiance_p *= f_cono;
+        }
+        // Sombra de la puntual: constante 1.0 en R1a2 (sin atlas de cubos).
+        radiance_p *= 1.0;
+
+        Lo_points += (kDp * albedo + specular_p) * radiance_p * NdotLp;
+    }
+
+    // Ambiente EMBEBIDO (constante fija de R1a2): un difuso plano mínimo que
+    // evita el negro absoluto en las caras sin luz. Sin IBL, sin lightmaps,
+    // sin ambiente de escena y sin material_params: el parámetro ao modula
+    // la oclusión y kD conserva la conservación de energía.
+    vec3 ambient = kD * albedo * ao * vec3(0.03);
+
+    // Salida lineal HDR: sin niebla, sin emisión (llega por puerto) y sin
+    // mapeo de tono. El main que invoca decide lo de fuera.
+    return ambient + Lo + Lo_points;
+}
+"#
+}
+
+
 const GRAPH_GLOBALS_GLSL: &str = "\
 layout(set = 1, binding = 0) uniform GraphGlobals {\n\
 \x20   vec4 interaction_point;\n\
@@ -805,10 +970,6 @@ pub enum GraphError {
     PointLightIndexOutOfRange(u32),
     #[error("el bloque Master {0} no se emite como nodo: es la raíz del Master Stack y lo consume su codegen (R1a2)")]
     MasterBlockNotEmittable(u32),
-    /// El grafo Master Stack declara modo Lit, pero su codegen (`ge_lit`) aún no existe en
-    /// R1a2. Se rechaza de forma explícita en vez de compilarlo como Unlit o a medias.
-    #[error("el modo Lit del Master Stack llega en R1a2c: este grafo es Lit y aún no compila")]
-    LitNoImplementadoAun,
     #[error("versión de formato de grafo no soportada: {0} (máxima soportada: 2)")]
     UnsupportedFormatVersion(u32),
     #[error("el grafo es 'master_stack' pero contiene un nodo {0} del modo de salida legacy (Output/VertexOutput); estos modos no se mezclan")]
@@ -1549,6 +1710,26 @@ impl ShaderGraph {
         "layout(set = 3, binding = 0, std140) uniform PointLights {\n    vec4 pos_range[8];\n    vec4 color_intensity[8];\n    vec4 shadow[8];\n    uint count;\n    uint _pad0;\n    uint _pad1;\n    uint _pad2;\n} u_point_lights;\n".to_string()
     }
 
+    /// UBO de luces puntuales COMPLETO, solo para el Master Stack en modo
+    /// Lit (R1a2c). `point_lights_ubo_glsl` declara una versión reducida
+    /// (sin `dir_cos` ni `cone`) que consume el camino legacy y cuyo GLSL
+    /// es dorado byte a byte: no se toca. `ge_lit` lee `dir_cos` y `cone`,
+    /// así que la plantilla Lit declara el UBO completo, con los mismos
+    /// campos y en el mismo orden que `PointLightsUbo` del renderer
+    /// (`crates/glass_renderer/src/renderer.rs`, offsets 384 y 512) y que
+    /// `pbr.frag`.
+    ///
+    /// Se declara SIEMPRE, haya o no nodos de luz alcanzables: el bucle de
+    /// puntuales de `ge_lit` lee `u_point_lights.count` sin condición, así
+    /// que omitir la declaración cuando no hay luces dejaría el GLSL Lit
+    /// sin compilar (lo cazó la revisión cruzada de R1a2c). Es seguro: el
+    /// pipeline de grafos siempre se crea con el layout del set 3 y el
+    /// camino de dibujo de grafos siempre lo enlaza, igual que `pbr.frag`
+    /// lo declara sin condición.
+    fn point_lights_ubo_glsl_master(&self) -> String {
+        "layout(set = 3, binding = 0, std140) uniform PointLights {\n    vec4 pos_range[8];\n    vec4 color_intensity[8];\n    vec4 shadow[8];\n    vec4 dir_cos[8];\n    vec4 cone[8];\n    uint count;\n    uint _pad0;\n    uint _pad1;\n    uint _pad2;\n} u_point_lights;\n".to_string()
+    }
+
     fn texture_extra_samplers(&self, alcanzables: &std::collections::HashSet<u32>) -> String {
         // Auditoría (menor): solo los nodos ALCANZABLES desde el
         // Output declaran sampler; un TextureSample huérfano dejaba
@@ -1711,13 +1892,20 @@ impl ShaderGraph {
     ///   arista que llega a un puerto que no aplica en Unlit (`normal`,
     ///   `metallic`, `smoothness`, `emission`, `ambient_occlusion`). El
     ///   subárbol de ese puerto no se evalúa y no activa bindings.
-    /// - `GraphWarning::DoubleLighting`: NO se emite en este paquete; solo
-    ///   tiene sentido en Lit y esa rama llega en R1a2c.
+    /// - `GraphWarning::DoubleLighting { node_id }`: en Lit, uno por cada
+    ///   nodo de luz (`MainLightDirection`, `MainLightColor`,
+    ///   `PointLightPosition`, `PointLightColor`) que alimenta `base_color`
+    ///   o `emission`: el grafo iluminaría dos veces, porque `ge_lit` ya
+    ///   aplica la iluminación. Ordenados por id de nodo ascendente.
     ///
-    /// En R1a2 el modo Lit no genera GLSL: devuelve
-    /// `GraphError::LitNoImplementadoAun`. Tampoco se construye la TBN ni se
-    /// declara `v_tangent`: el normal del fragmento solo se interpreta en Lit
-    /// (R1a2c).
+    /// El modo Lit (R1a2c) evalúa los ocho puertos de §1.3, lleva la normal
+    /// a espacio de mundo según `fragment_normal_space` (TBN con `v_tangent`
+    /// en `Tangent`, `mat3(u_push.model)` en `Object`, sin transformar en
+    /// `World`) y llama a `ge_lit(...)`, cuyo texto se inserta entre los UBO
+    /// y `void main()`. La salida es lineal HDR: `vec4(ge_lit(...) +
+    /// emission, alpha)`, sin niebla ni mapeo de tono. En R1a2 no hay set 2:
+    /// `receive_shadows` no tiene efecto y el factor de sombra es el literal
+    /// `1.0`.
     fn compile_fragment_master(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
         // Un master_stack sin MasterFragment es un error, no un aviso.
         self.validate_output_mode()?;
@@ -1729,13 +1917,9 @@ impl ShaderGraph {
             .map(|n| n.id)
             .ok_or(GraphError::MissingMasterBlock("MasterFragment"))?;
 
-        // R1a2c sustituirá este error por la rama Lit real (ge_lit, TBN,
-        // recepción de sombras). Mientras tanto, mejor un error claro que un
-        // GLSL incorrecto.
-        match self.graph_settings.material {
-            MaterialMode::Lit => return Err(GraphError::LitNoImplementadoAun),
-            MaterialMode::Unlit => {}
-        }
+        // Modo de material (§1.3): Unlit evalúa solo `base_color`/`alpha`;
+        // Lit (R1a2c) evalúa los ocho puertos y llama a `ge_lit`.
+        let es_lit = matches!(self.graph_settings.material, MaterialMode::Lit);
 
         let (nodes, inputs) = self.validated_maps()?;
 
@@ -1748,12 +1932,14 @@ impl ShaderGraph {
             "ambient_occlusion",
         ];
         let mut avisos: Vec<GraphWarning> = Vec::new();
-        for puerto in PUERTOS_IGNORADOS_EN_UNLIT {
-            if inputs.contains_key(&(master_id, puerto)) {
-                avisos.push(GraphWarning::BlockIgnoredInUnlit {
-                    node_id: master_id,
-                    port: puerto.to_string(),
-                });
+        if !es_lit {
+            for puerto in PUERTOS_IGNORADOS_EN_UNLIT {
+                if inputs.contains_key(&(master_id, puerto)) {
+                    avisos.push(GraphWarning::BlockIgnoredInUnlit {
+                        node_id: master_id,
+                        port: puerto.to_string(),
+                    });
+                }
             }
         }
 
@@ -1773,6 +1959,21 @@ impl ShaderGraph {
             let mut semillas: Vec<u32> = Vec::new();
             if let Some(&src) = inputs.get(&(master_id, "base_color")) {
                 semillas.push(src);
+            }
+            if es_lit {
+                // Lit siembra desde los ocho puertos de §1.3: los cinco que
+                // Unlit ignora también generan código (y bindings) aquí.
+                for puerto in [
+                    "normal",
+                    "metallic",
+                    "smoothness",
+                    "emission",
+                    "ambient_occlusion",
+                ] {
+                    if let Some(&src) = inputs.get(&(master_id, puerto)) {
+                        semillas.push(src);
+                    }
+                }
             }
             if alpha_activo {
                 if let Some(&src) = inputs.get(&(master_id, "alpha")) {
@@ -1860,6 +2061,187 @@ impl ShaderGraph {
             // Stack. Ese pase es de R1b y todavía no existe, así que aquí solo
             // se emite el `discard` del pase principal.
             linea_clip = format!("    if (alpha < {}) discard;\n", umbral);
+        }
+
+        if es_lit {
+            // Rama Lit (R1a2c): evaluación de los puertos restantes de §1.3
+            // con sus defaults de la tabla. `base_color`, `alpha` y el
+            // umbral ya se evaluaron arriba, compartidos con Unlit.
+            let normal_expr = match compiler.inputs.get(&(master_id, "normal")).copied() {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Vec3)
+                }
+                None => "vec3(0.0, 0.0, 1.0)".to_string(),
+            };
+            let metallic_expr = match compiler.inputs.get(&(master_id, "metallic")).copied() {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Float)
+                }
+                None => "0.0".to_string(),
+            };
+            let smoothness_expr = match compiler
+                .inputs
+                .get(&(master_id, "smoothness"))
+                .copied()
+            {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Float)
+                }
+                None => "0.5".to_string(),
+            };
+            let emission_expr = match compiler.inputs.get(&(master_id, "emission")).copied() {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Vec3)
+                }
+                None => "vec3(0.0)".to_string(),
+            };
+            let ao_expr = match compiler
+                .inputs
+                .get(&(master_id, "ambient_occlusion"))
+                .copied()
+            {
+                Some(src) => {
+                    let e = compiler.emit(src)?;
+                    coerce(&e.expr.clone(), e.ty, GlslType::Float)
+                }
+                None => "1.0".to_string(),
+            };
+
+            // La normal llega en el espacio que declara
+            // `fragment_normal_space` y `ge_lit` la quiere en mundo.
+            let normal_mundo = match self.graph_settings.fragment_normal_space {
+                FragmentNormalSpace::Tangent => format!(
+                    "    vec3 T = normalize(v_tangent);\n    vec3 Nw = normalize(v_normal);\n    vec3 B = cross(Nw, T);\n    mat3 TBN = mat3(T, B, Nw);\n    vec3 N = normalize(TBN * ({}));\n",
+                    normal_expr
+                ),
+                FragmentNormalSpace::Object => format!(
+                    "    vec3 N = normalize(mat3(u_push.model) * ({}));\n",
+                    normal_expr
+                ),
+                FragmentNormalSpace::World => {
+                    format!("    vec3 N = normalize({});\n", normal_expr)
+                }
+            };
+
+            let props_ubo = graph_properties_ubo_glsl(&self.properties);
+            let extra_samplers = self.texture_extra_samplers(&alcanzables);
+            // El UBO de puntuales de Lit es el COMPLETO (`dir_cos`/`cone`)
+            // y se declara siempre: `ge_lit` lo lee sin condición.
+            let point_lights = self.point_lights_ubo_glsl_master();
+
+            // Segunda plantilla (la Unlit de abajo queda byte a byte):
+            // añade `v_tangent` y el texto de `ge_lit` entre los UBO y
+            // `void main()`. El bloque de push constants es idéntico al de
+            // Unlit y al del vértice, como exige el rango compartido.
+            let glsl = format!(
+                "#version 450\n\
+                 // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack Lit).\n\
+                 layout(location = 0) in vec3 v_world_pos;\n\
+                 layout(location = 1) in vec3 v_normal;\n\
+                 layout(location = 2) in vec2 v_uv;\n\
+                 layout(location = 3) in vec3 v_tangent;\n\
+                 layout(location = 0) out vec4 out_color;\n\
+                 layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
+                 {extra_samplers}\
+                 layout(push_constant) uniform PushConstants {{\n\
+                 \x20   mat4 mvp;\n\
+                 \x20   mat4 model;\n\
+                 \x20   vec4 light_dir;\n\
+                 \x20   vec4 light_color;\n\
+                 \x20   vec4 material_params;\n\
+                 \x20   vec4 object_color;\n\
+                 \x20   vec4 camera_pos;\n\
+                 }} u_push;\n\
+                 {globals}\
+                 {props_ubo}\
+                 {point_lights}\
+                 {noise}\
+                 {ge_lit}\
+                 void main() {{\n{body}{decl_alpha}{linea_clip}\
+                 \x20   vec3 base_color = {base_color};\n\
+                 \x20   vec3 emission = {emission};\n\
+                 \x20   float metallic = clamp({metallic}, 0.0, 1.0);\n\
+                 \x20   float smoothness = clamp({smoothness}, 0.0, 1.0);\n\
+                 \x20   float ao = clamp({ao}, 0.0, 1.0);\n\
+                 \x20   float roughness = 1.0 - smoothness;\n\
+                 \x20   vec3 V = normalize(u_push.camera_pos.xyz - v_world_pos);\n\
+                 {normal_mundo}\
+                 \x20   out_color = vec4(ge_lit(base_color, N, V, metallic, roughness, ao) + emission, {alpha_salida});\n\
+                 }}\n",
+                name = self.name,
+                extra_samplers = extra_samplers,
+                globals = GRAPH_GLOBALS_GLSL,
+                props_ubo = props_ubo,
+                point_lights = point_lights,
+                noise = NOISE_GLSL,
+                ge_lit = ge_lit_glsl(),
+                body = compiler.body,
+                decl_alpha = decl_alpha,
+                linea_clip = linea_clip,
+                base_color = base_color,
+                emission = emission_expr,
+                metallic = metallic_expr,
+                smoothness = smoothness_expr,
+                ao = ao_expr,
+                normal_mundo = normal_mundo,
+                alpha_salida = alpha_salida
+            );
+
+            // Detección de DoubleLighting (R1a2c-C3): solo aviso, nunca
+            // error. Un nodo de luz que alimenta `base_color` o `emission`
+            // duplica la iluminación, porque `ge_lit` ya aplica la suya.
+            // Mapa inverso propio de esta rama: no se reutiliza el `rev`
+            // del bloque de alcanzables compartido.
+            let mut rev_luz: HashMap<u32, Vec<u32>> = HashMap::new();
+            for e in &self.edges {
+                rev_luz.entry(e.to_node).or_default().push(e.from_node);
+            }
+            // Semillas: las fuentes conectadas a `base_color` y `emission`.
+            let mut pendientes: Vec<u32> = Vec::new();
+            for puerto in ["base_color", "emission"] {
+                if let Some(&origen) = compiler.inputs.get(&(master_id, puerto)) {
+                    pendientes.push(origen);
+                }
+            }
+            // Cierre hacia atrás desde las semillas.
+            let mut ancestros_luz: std::collections::HashSet<u32> =
+                std::collections::HashSet::new();
+            while let Some(id) = pendientes.pop() {
+                if !ancestros_luz.insert(id) {
+                    continue;
+                }
+                if let Some(padres) = rev_luz.get(&id) {
+                    pendientes.extend(padres.iter().copied());
+                }
+            }
+            // Nodos de luz alcanzables y ancestros de base_color/emission,
+            // en orden determinista (node_id ascendente).
+            let mut ids_doble_luz: Vec<u32> = self
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(
+                        n.kind,
+                        NodeKind::MainLightDirection
+                            | NodeKind::MainLightColor
+                            | NodeKind::PointLightPosition { .. }
+                            | NodeKind::PointLightColor { .. }
+                    )
+                })
+                .map(|n| n.id)
+                .filter(|id| alcanzables.contains(id) && ancestros_luz.contains(id))
+                .collect();
+            ids_doble_luz.sort_unstable();
+            ids_doble_luz.dedup();
+            for node_id in ids_doble_luz {
+                avisos.push(GraphWarning::DoubleLighting { node_id });
+            }
+
+            return Ok((glsl, avisos));
         }
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
@@ -5046,7 +5428,7 @@ fn aristas_puertos_ignorados() -> Vec<String> {
 }
 
 #[test]
-fn lit_devuelve_lit_no_implementado_aun() {
+fn lit_compila_con_ge_lit() {
     let mut g = grafo(
         vec![
             nodo_master_vertex(1),
@@ -5057,16 +5439,20 @@ fn lit_devuelve_lit_no_implementado_aun() {
     );
     g.graph_settings.material = MaterialMode::Lit;
 
+    let glsl = g
+        .compile_fragment()
+        .expect("Lit en R1a2c ya genera GLSL: debe compilar");
     assert!(
-        matches!(g.compile_fragment(), Err(GraphError::LitNoImplementadoAun)),
-        "Lit en R1a2 no genera GLSL: debe devolver LitNoImplementadoAun"
+        glsl.contains("ge_lit("),
+        "el GLSL Lit debe llamar a ge_lit:\n{glsl}"
     );
+    let (glsl_detallado, avisos) = g
+        .compile_fragment_detailed()
+        .expect("el método detallado también compila en Lit");
+    assert_eq!(glsl, glsl_detallado, "ambas entradas dan el mismo GLSL");
     assert!(
-        matches!(
-            g.compile_fragment_detailed(),
-            Err(GraphError::LitNoImplementadoAun)
-        ),
-        "el método detallado debe propagar el mismo error en Lit"
+        avisos.is_empty(),
+        "sin nodos de luz no hay avisos en Lit: {avisos:?}"
     );
 }
 
@@ -5255,36 +5641,6 @@ fn avisos_deterministas_y_metodos_simples_sin_avisos() {
 
 // Nota: el camino legacy no se toca en este paquete; su salvaguarda es el test
 // golden existente de `crates/glass_core/tests/golden_r0.rs`, que no se edita.
-}
-
-#[cfg(test)]
-mod tests_lit_no_implementado {
-    use super::*;
-
-    // El mensaje es contrato de cara al editor: debe coincidir literalmente.
-    #[test]
-    fn lit_no_implementado_aun_tiene_mensaje_exacto_en_espanol() {
-        let err = GraphError::LitNoImplementadoAun;
-        assert_eq!(
-            err.to_string(),
-            "el modo Lit del Master Stack llega en R1a2c: este grafo es Lit y aún no compila"
-        );
-    }
-
-    // Es una variante unitaria: se construye y se reconoce sin payload.
-    #[test]
-    fn lit_no_implementado_aun_es_variante_unitaria_sin_payload() {
-        let err = GraphError::LitNoImplementadoAun;
-        assert!(matches!(err, GraphError::LitNoImplementadoAun));
-    }
-
-    // No se confunde con los errores legacy: la ruta del Output viejo nunca la produce.
-    #[test]
-    fn lit_no_implementado_aun_es_distinta_de_missing_output() {
-        let err = GraphError::LitNoImplementadoAun;
-        assert!(!matches!(err, GraphError::MissingOutput));
-        assert_ne!(err.to_string(), GraphError::MissingOutput.to_string());
-    }
 }
 
 #[cfg(test)]
@@ -5556,3 +5912,423 @@ mod tests_compile_vertex_detailed {
         );
     }
 }
+
+
+#[cfg(test)]
+mod tests_ge_lit {
+    use super::*;
+
+    #[test]
+    fn ge_lit_contiene_la_brdf_de_pbr() {
+        let glsl = ge_lit_glsl();
+        assert!(
+            glsl.contains("DistributionGGX"),
+            "falta la distribución GGX copiada de pbr.frag"
+        );
+        assert!(
+            glsl.contains("GeometrySmith"),
+            "falta la geometría de Smith copiada de pbr.frag"
+        );
+        assert!(
+            glsl.contains("fresnelSchlick"),
+            "falta el Fresnel-Schlick copiado de pbr.frag"
+        );
+        assert!(
+            glsl.contains("vec3 ge_lit("),
+            "falta la firma de ge_lit en el texto generado"
+        );
+    }
+
+    #[test]
+    fn ge_lit_sin_sombras_ni_sets_prohibidos() {
+        let glsl = ge_lit_glsl();
+        for prohibido in [
+            "set = 2",
+            "sampler2DShadow",
+            "point_shadow_factor",
+            "lm_uv",
+            "ibl_cube",
+            "textureLod",
+        ] {
+            assert!(
+                !glsl.contains(prohibido),
+                "el texto de ge_lit no debe contener {prohibido:?} en R1a2"
+            );
+        }
+    }
+
+    #[test]
+    fn ge_lit_ambiente_embebido() {
+        let glsl = ge_lit_glsl();
+        assert!(
+            glsl.contains("vec3(0.03)"),
+            "falta el ambiente embebido vec3(0.03) de R1a2"
+        );
+        assert!(
+            glsl.contains("* 1.0"),
+            "falta el factor de sombra literal 1.0 en el término del sol"
+        );
+        assert!(
+            glsl.contains("radiance_p *= 1.0;"),
+            "falta el factor de sombra literal 1.0 en las luces puntuales"
+        );
+    }
+
+    #[test]
+    fn ge_lit_firma_exacta() {
+        let glsl = ge_lit_glsl();
+        assert!(
+            glsl.starts_with(
+                "vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao)"
+            ),
+            "el texto debe empezar por la firma exacta de ge_lit, empieza por: {:?}",
+            &glsl[..glsl.len().min(80)]
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_lit_master {
+    use super::*;
+
+    // Los grafos se construyen como JSON v2 y se parsean con el
+    // deserializador del propio grafo, igual que en `tests_r1a2b_dispatch`;
+    // el modo Lit y el espacio de la normal se fijan sobre la estructura.
+    fn grafo(json: &str) -> ShaderGraph {
+        serde_json::from_str(json).expect("el JSON de prueba debe describir un grafo v2 válido")
+    }
+
+    /// Master Stack mínimo: un `Color` rojo en `base_color`.
+    fn json_lit_minimo() -> String {
+        r#"{
+            "name": "prueba_lit",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0]} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "base_color" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#
+        .to_string()
+    }
+
+    fn grafo_lit_minimo() -> ShaderGraph {
+        let mut g = grafo(&json_lit_minimo());
+        g.graph_settings.material = MaterialMode::Lit;
+        g
+    }
+
+    fn grafo_lit_con_emission() -> ShaderGraph {
+        let json = r#"{
+            "name": "prueba_lit_emission",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0]} },
+                { "id": 4, "kind": {"kind": "Color", "rgba": [0.0, 1.0, 0.0, 1.0]} }
+            ],
+            "edges": [
+                { "from_node": 3, "to_node": 2, "to_input": "base_color" },
+                { "from_node": 4, "to_node": 2, "to_input": "emission" }
+            ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let mut g = grafo(json);
+        g.graph_settings.material = MaterialMode::Lit;
+        g
+    }
+
+    fn grafo_lit_con_espacio(espacio: FragmentNormalSpace) -> ShaderGraph {
+        let mut g = grafo_lit_minimo();
+        g.graph_settings.fragment_normal_space = espacio;
+        g
+    }
+
+    /// Master Lit con una luz puntual (índice 0) alcanzable desde
+    /// `base_color`: el UBO de puntuales debe declararse.
+    fn grafo_lit_con_puntual() -> ShaderGraph {
+        let json = r#"{
+            "name": "prueba_lit_puntual",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "PointLightPosition", "index": 0} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "base_color" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let mut g = grafo(json);
+        g.graph_settings.material = MaterialMode::Lit;
+        g
+    }
+
+    #[test]
+    fn lit_compila_con_ge_lit_y_sin_set_2() {
+        let glsl = grafo_lit_minimo()
+            .compile_fragment()
+            .expect("el grafo Lit mínimo debe compilar");
+        assert!(
+            glsl.contains("ge_lit("),
+            "el GLSL Lit debe contener la llamada a ge_lit:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("out_color = vec4(ge_lit("),
+            "la salida debe llamar a ge_lit en línea para poder sumarle emission:\n{glsl}"
+        );
+        // Sin set 2 en R1a2: nada de sombras muestreadas.
+        assert!(!glsl.contains("set = 2"), "R1a2 no declara set 2:\n{glsl}");
+        assert!(
+            !glsl.contains("sampler2DShadow"),
+            "R1a2 no muestrea sombras:\n{glsl}"
+        );
+        assert!(
+            !glsl.contains("point_shadow_factor"),
+            "R1a2 no usa point_shadow_factor:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn lit_salida_suma_emission() {
+        let glsl = grafo_lit_con_emission()
+            .compile_fragment()
+            .expect("el grafo Lit con emission debe compilar");
+        // La emission llega por puerto y se suma fuera de `ge_lit`.
+        assert!(
+            glsl.contains("vec3 emission = "),
+            "falta la evaluación del puerto emission:\n{glsl}"
+        );
+        assert!(
+            glsl.contains(") + emission,"),
+            "la emission debe sumarse a la salida:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn lit_ambiente_embebido_y_sombra_uno() {
+        let glsl = grafo_lit_minimo()
+            .compile_fragment()
+            .expect("el grafo Lit mínimo debe compilar");
+        // Ambiente embebido de R1a2 y función de C1 insertada literalmente.
+        assert!(
+            glsl.contains("vec3(0.03)"),
+            "falta el ambiente embebido de R1a2:\n{glsl}"
+        );
+        assert!(
+            glsl.contains(ge_lit_glsl()),
+            "ge_lit debe insertarse tal cual, sin reescribirla"
+        );
+        // Factor de sombra literal del sol: sin set 2 no hay muestreo.
+        assert!(
+            glsl.contains("max(dot(N, L), 0.0) * 1.0"),
+            "el factor de sombra debe ser el literal 1.0:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn lit_tbn_en_tangente_y_normal_en_tres_espacios() {
+        // Tangent (por defecto): TBN con el varying de tangente.
+        let tangente = grafo_lit_con_espacio(FragmentNormalSpace::Tangent)
+            .compile_fragment()
+            .expect("el grafo Lit en Tangent debe compilar");
+        assert!(
+            tangente.contains("layout(location = 3) in vec3 v_tangent;"),
+            "falta el varying de tangente en la plantilla Lit:\n{tangente}"
+        );
+        assert!(
+            tangente.contains("vec3 B = cross(Nw, T);"),
+            "la TBN debe construir la bitangente con cross:\n{tangente}"
+        );
+        assert!(
+            tangente.contains("mat3 TBN = mat3(T, B, Nw);"),
+            "falta la construcción de la TBN:\n{tangente}"
+        );
+
+        // Object: la normal se transforma con el modelo, sin TBN.
+        let objeto = grafo_lit_con_espacio(FragmentNormalSpace::Object)
+            .compile_fragment()
+            .expect("el grafo Lit en Object debe compilar");
+        assert!(
+            objeto.contains("vec3 N = normalize(mat3(u_push.model) * ("),
+            "en Object la normal se transforma con el modelo:\n{objeto}"
+        );
+        assert!(
+            !objeto.contains("mat3 TBN"),
+            "en Object no hay TBN:\n{objeto}"
+        );
+
+        // World: ni TBN ni transformación por el modelo; la normal por
+        // defecto (§1.3) se usa tal cual.
+        let mundo = grafo_lit_con_espacio(FragmentNormalSpace::World)
+            .compile_fragment()
+            .expect("el grafo Lit en World debe compilar");
+        assert!(
+            mundo.contains("vec3 N = normalize(vec3(0.0, 0.0, 1.0));"),
+            "en World la normal no se transforma:\n{mundo}"
+        );
+        assert!(!mundo.contains("mat3 TBN"), "en World no hay TBN:\n{mundo}");
+        assert!(
+            !mundo.contains("mat3(u_push.model)"),
+            "en World la normal no se transforma:\n{mundo}"
+        );
+    }
+
+    #[test]
+    fn unlit_sigue_igual_que_en_r1a2b() {
+        let mut g = grafo(&json_lit_minimo());
+        g.graph_settings.material = MaterialMode::Unlit;
+        let glsl = g.compile_fragment().expect("el grafo Unlit mínimo debe compilar");
+        assert!(!glsl.contains("ge_lit"), "Unlit no llama a ge_lit:\n{glsl}");
+        assert!(
+            glsl.contains("out_color = vec4("),
+            "la salida Unlit de R1a2b no cambia:\n{glsl}"
+        );
+        // La plantilla Unlit no declara tangente: sigue byte a byte igual.
+        assert!(
+            !glsl.contains("v_tangent"),
+            "la plantilla Unlit no debe declarar v_tangent:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn lit_ubo_de_puntuales_completo_y_legacy_reducido() {
+        // Lit: `ge_lit` lee dir_cos y cone, así que el UBO debe declararlos.
+        let lit = grafo_lit_con_puntual()
+            .compile_fragment()
+            .expect("el grafo Lit con una puntual debe compilar");
+        assert!(lit.contains("dir_cos"), "el UBO Lit necesita dir_cos:\n{lit}");
+        assert!(lit.contains("cone"), "el UBO Lit necesita cone:\n{lit}");
+
+        // Legacy: el UBO reducido es dorado byte a byte y NO declara cone.
+        let legacy_json = r#"{
+            "name": "prueba_legacy_puntual",
+            "output_kind": "legacy",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "PointLightColor", "index": 0} },
+                { "id": 2, "kind": {"kind": "Output"} }
+            ],
+            "edges": [ { "from_node": 1, "to_node": 2, "to_input": "color" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let legacy = grafo(legacy_json)
+            .compile_fragment_legacy()
+            .expect("el camino legacy debe compilar el mismo grafo");
+        assert!(
+            legacy.contains("pos_range"),
+            "el UBO legacy sigue declarando pos_range:\n{legacy}"
+        );
+        assert!(
+            !legacy.contains("cone"),
+            "el UBO legacy debe seguir siendo el reducido, sin cone:\n{legacy}"
+        );
+    }
+    #[test]
+    fn lit_sin_luces_declara_el_ubo_de_puntuales() {
+        // Regresión R3 (revisión cruzada de R1a2c): sin ningún nodo de luz,
+        // `ge_lit` sigue leyendo `u_point_lights.count`, así que el GLSL
+        // debe declarar el UBO completo igualmente; si no, no compila.
+        let g = grafo_lit_minimo();
+        let (glsl, _) = g
+            .compile_fragment_detailed()
+            .expect("el grafo Lit mínimo debe compilar");
+        assert!(
+            glsl.contains("uniform PointLights") && glsl.contains("u_point_lights"),
+            "el GLSL Lit sin luces debe declarar el UBO de puntuales"
+        );
+        assert!(glsl.contains("dir_cos"), "y debe ser el UBO completo");
+    }
+
+    #[test]
+    fn doble_iluminacion_en_base_color() {
+        // MainLightColor (id 3) → base_color: ge_lit ya ilumina, así que
+        // el nodo de luz duplica la iluminación y debe avisar.
+        let json = r#"{
+            "name": "prueba_lit_doble_base",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "MainLightColor"} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "base_color" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let mut g = grafo(json);
+        g.graph_settings.material = MaterialMode::Lit;
+        let (_glsl, avisos) = g
+            .compile_fragment_detailed()
+            .expect("el grafo Lit debe compilar aunque haya doble iluminación");
+        assert_eq!(
+            avisos,
+            vec![GraphWarning::DoubleLighting { node_id: 3 }],
+            "se esperaba exactamente el aviso de doble iluminación"
+        );
+    }
+
+    #[test]
+    fn doble_iluminacion_en_emission() {
+        // MainLightDirection (id 3) → emission: también duplica.
+        let json = r#"{
+            "name": "prueba_lit_doble_emission",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "MainLightDirection"} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "emission" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let mut g = grafo(json);
+        g.graph_settings.material = MaterialMode::Lit;
+        let (_glsl, avisos) = g
+            .compile_fragment_detailed()
+            .expect("el grafo Lit debe compilar aunque haya doble iluminación");
+        assert_eq!(
+            avisos,
+            vec![GraphWarning::DoubleLighting { node_id: 3 }],
+            "se esperaba exactamente el aviso de doble iluminación"
+        );
+    }
+
+    #[test]
+    fn sin_doble_iluminacion_fuera_de_base_color_y_emission() {
+        // MainLightDirection (id 3) → normal: no es doble iluminación.
+        // MainLightColor (id 4) huérfano (sin aristas): tampoco avisa.
+        let json = r#"{
+            "name": "prueba_lit_sin_doble",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "MainLightDirection"} },
+                { "id": 4, "kind": {"kind": "MainLightColor"} }
+            ],
+            "edges": [ { "from_node": 3, "to_node": 2, "to_input": "normal" } ],
+            "properties": [],
+            "passes": ["opaque"]
+        }"#;
+        let mut g = grafo(json);
+        g.graph_settings.material = MaterialMode::Lit;
+        let (_glsl, avisos) = g
+            .compile_fragment_detailed()
+            .expect("el grafo Lit debe compilar");
+        assert!(avisos.is_empty(), "no se esperaban avisos: {avisos:?}");
+    }
+}
+
