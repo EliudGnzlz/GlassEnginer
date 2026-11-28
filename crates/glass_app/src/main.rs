@@ -2671,8 +2671,10 @@ fn preparar_ui_estado(
             }
         }
     }
-    // Presupuesto de inserción de glifos del frame (V3):
-    // una vez por frame, antes de maquetar el Canvas.
+    // Presupuesto de inserción de glifos del pase (V3): una vez
+    // por PASE, antes de maquetar el Canvas. Con dos pases de UI
+    // por frame (Overlay + Camera) el contador avanza dos veces;
+    // es el presupuesto por pase, no por frame (peces P2c).
     renderer.avanzar_frame_fuentes_ui();
     Ok(())
 }
@@ -2761,15 +2763,61 @@ fn avisar_fallback(
     en_fallback: bool,
     mapa: &mut std::collections::HashMap<u64, bool>,
 ) {
-    if mapa.insert(canvas_id, en_fallback) != Some(en_fallback) {
-        if en_fallback {
-            log::warn!(
-                "Canvas '{canvas_nombre}' (#{canvas_id}) sin cámara válida: se pinta como Overlay (fallback D1)"
-            );
-        } else {
-            log::info!(
-                "Canvas '{canvas_nombre}' (#{canvas_id}) recupera su cámara: vuelve a ScreenSpaceCamera"
-            );
+    // P2c: solo se avisa la TRANSICIÓN (había un estado previo
+    // distinto). En el primer frame el insert devuelve None y no
+    // se loguea nada — antes soltaba un "recupera su cámara"
+    // espurio en el primer frame válido (pez DS-m1).
+    if let Some(previo) = mapa.insert(canvas_id, en_fallback) {
+        if previo != en_fallback {
+            if en_fallback {
+                log::warn!(
+                    "Canvas '{canvas_nombre}' (#{canvas_id}) sin cámara válida: se pinta como Overlay (fallback D1)"
+                );
+            } else {
+                log::info!(
+                    "Canvas '{canvas_nombre}' (#{canvas_id}) recupera su cámara: vuelve a ScreenSpaceCamera"
+                );
+            }
+        }
+    }
+}
+
+/// P2c: destruye las RTs de canvas que ya no están en modo Camera
+/// (canvas borrado, inactivo o cambiado de modo) y purga su entrada
+/// de fallback. La llama `render_frame` en cada frame, con o sin
+/// vista de juego — antes vivía dentro de `pase_canvas_camera` y
+/// sin vp no corría nunca (peces P2c: Opus2-B3, DS-M4).
+fn limpiar_rts_canvas_huerfanas(
+    scene: &glass_core::scene::SceneState,
+    canvas_rts: &mut std::collections::HashMap<u64, RtCanvas>,
+    canvas_fallback: &mut std::collections::HashMap<u64, bool>,
+    renderer: &mut GlassRenderer,
+) {
+    let vivas: Vec<u64> = scene
+        .entities
+        .iter()
+        .filter(|e| {
+            e.active
+                && e.canvas
+                    .as_ref()
+                    .map(|c| c.render_mode == glass_core::scene::MODO_CAMERA)
+                    .unwrap_or(false)
+        })
+        .map(|e| e.id)
+        .collect();
+    let huerfanas: Vec<u64> = canvas_rts
+        .keys()
+        .copied()
+        .filter(|id| !vivas.contains(id))
+        .collect();
+    for id in huerfanas {
+        if let Some(mut vieja) = canvas_rts.remove(&id) {
+            renderer.liberar_set_canvas(vieja.set);
+            vieja
+                .target
+                .destroy(&mut renderer.allocator.lock().unwrap());
+            canvas_fallback.remove(&id);
+            log::info!("RT canvas #{id} destruida (canvas fuera de modo Camera)");
         }
     }
 }
@@ -2804,36 +2852,8 @@ fn pase_canvas_camera(
     // los datos y los documentos; el resto del pase no toca la escena).
     let (canvas_id, canvas_nombre, canvas, camara, docs) = match ui.scene_state.lock() {
         Ok(scene) => {
-            // Limpieza de RTs huérfanas: canvas borrado o que ya no
-            // está en modo Camera (se hace aquí, con la escena en
-            // mano, una vez por frame).
-            let vivas: Vec<u64> = scene
-                .entities
-                .iter()
-                .filter(|e| {
-                    e.active
-                        && e.canvas
-                            .as_ref()
-                            .map(|c| c.render_mode == MODO_CAMERA)
-                            .unwrap_or(false)
-                })
-                .map(|e| e.id)
-                .collect();
-            let huerfanas: Vec<u64> = canvas_rts
-                .keys()
-                .copied()
-                .filter(|id| !vivas.contains(id))
-                .collect();
-            for id in huerfanas {
-                if let Some(mut vieja) = canvas_rts.remove(&id) {
-                    renderer.liberar_set_canvas(vieja.set);
-                    vieja
-                        .target
-                        .destroy(&mut renderer.allocator.lock().unwrap());
-                    canvas_fallback.remove(&id);
-                    log::info!("RT canvas #{id} destruida (canvas fuera de modo Camera)");
-                }
-            }
+            // P2c: la limpieza de RTs huérfanas ya la hizo el
+            // llamador (render_frame) antes del pase, con o sin vp.
             let Some(ent) = crate::ui_v2::canvas_principal_entidad(&scene.entities) else {
                 return Ok(Vec::new());
             };
@@ -2918,7 +2938,13 @@ fn pase_canvas_camera(
         Some(f) => f,
         None => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
     };
-    let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, rt_w as f32, rt_h as f32);
+    // P2c (pez DS-M2): el quad mide el VIEWPORT, no la RT. La RT
+    // es viewport×s (resolución); el lote se maqueta con screen =
+    // extent de la RT (escala s²), así que el contenido llega a
+    // pantalla con la escala s de Overlay y el canvas entero llena
+    // la vista. Con el quad = RT, s≠1 recortaba (s>1) o encogía
+    // (s<1) el canvas frente a Overlay. A s=1 no cambia nada.
+    let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, viewport.0, viewport.1);
     let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
     let linealizar = if renderer.post_enabled { 1 } else { 0 };
     let rt = canvas_rts.get(&canvas_id).unwrap();
@@ -8707,6 +8733,17 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             let scene_outline_skinned_arg: &[glass_renderer::SkinnedDrawItem<'_>] = &scene_outline_skinned;
             #[cfg(not(feature = "editor"))]
             let scene_outline_skinned_arg: &[glass_renderer::SkinnedDrawItem<'_>] = &[];
+            // P2c: limpieza de RTs huérfanas — corre siempre, con o
+            // sin vista de juego (antes solo corría dentro del pase
+            // Camera y sin vp no se liberaba nada).
+            if let Ok(scene) = self.scene_state.lock() {
+                limpiar_rts_canvas_huerfanas(
+                    &scene,
+                    &mut self.canvas_rts,
+                    &mut self.canvas_fallback,
+                    renderer,
+                );
+            }
             // P2b (V7): pase Camera — la RT del canvas + su quad,
             // ANTES de render_views (el quad muestrea la RT dentro
             // del pase 3D). Solo cuando hay vista de juego.

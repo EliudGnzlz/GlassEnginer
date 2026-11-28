@@ -4686,6 +4686,16 @@ mod tests {
         let ents2 = vec![a, c];
         assert_eq!(SceneState::camara_de_la_vista(&ents2, Some(7)), None);
         assert_eq!(SceneState::camara_de_la_vista(&ents2, None), None);
+        // P2c (pez Opus3-M1): la seleccionada inactiva y la
+        // seleccionada activa sin cámara caen a la primera activa
+        // con cámara.
+        let mut d = EntityData::new(8, "D".into(), vec!["Transform".into(), "Camera".into()]);
+        d.active = false;
+        let e_sin_camara = EntityData::new(9, "E".into(), vec!["Transform".into()]);
+        let ents3 = vec![d, e_sin_camara, b.clone()];
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(8)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(9)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, None), Some(6));
     }
 
     #[test]

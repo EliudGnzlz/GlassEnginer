@@ -1258,8 +1258,9 @@ impl GlassRenderer {
         };
         // Quad de canvas (V7, P2b): pipelines premultiplicados (HDR y
         // legacy), malla unidad (XY ±0.5, normal +Z, UV 0..1; la cara
-        // es CCW vista desde +Z) y pool de los sets que muestrean las
-        // RT de los canvas (uno por RT, creado con ella).
+        // es CW vista desde +Z — el culling es NONE, así que el
+        // winding no afecta al dibujo) y pool de los sets que
+        // muestrean las RT de los canvas (uno por RT, creado con ella).
         let canvas_quad_pipeline = GraphicsPipeline::new_mesh_pipeline_premultiplied(
             device.clone(),
             offscreen.render_pass,
@@ -4065,9 +4066,11 @@ impl GlassRenderer {
         self.ui.font_mut()
     }
 
-    /// Reinicia el presupuesto de inserción de glifos del frame en
+    /// Reinicia el presupuesto de inserción de glifos del pase en
     /// todas las fuentes de UI (por defecto y con nombre). La app lo
-    /// llama una vez por frame, antes de maquetar el Canvas (V3).
+    /// llama una vez por pase de UI, antes de maquetar el Canvas
+    /// (V3; P2c: con dos pases por frame —Overlay + Camera— el
+    /// presupuesto es por pase, no por frame).
     pub fn avanzar_frame_fuentes_ui(&mut self) {
         self.ui.avanzar_frame_fuente();
         for pass in self.ui_named_fonts.values_mut() {
@@ -4211,12 +4214,14 @@ impl GlassRenderer {
         target: &OffscreenTarget,
         segments: &[UiSegment],
     ) -> Result<(), RendererError> {
-        if segments.iter().all(|s| s.batch.is_empty()) {
-            return Ok(());
-        }
+        // P2c: la limpieza corre SIEMPRE, también con segmentos
+        // vacíos — si no, la RT conserva el frame anterior y el
+        // quad lo muestra como fantasma (peces P2c: Opus1-B1, DS-M1).
+        let hay_contenido = !segments.iter().all(|s| s.batch.is_empty());
 
         // Páginas SDF nuevas de este frame (igual que en Overlay).
-        {
+        // Solo hacen falta si hay contenido que dibujar.
+        if hay_contenido {
             let mut alloc = self.allocator.lock().unwrap();
             self.ui
                 .sincronizar_atlas(&mut alloc, queue, self.command_pool)?;

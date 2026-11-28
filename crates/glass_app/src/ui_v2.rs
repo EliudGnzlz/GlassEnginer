@@ -384,20 +384,24 @@ pub fn build_canvas_batch_v2(
     use glass_ui::derivacion::derivar_documentos;
 
     let docs = derivar_documentos(scene);
-    // P2b: el pase Overlay solo pinta documentos Overlay. Un canvas
-    // Camera se pinta por su RT (P2b); uno World sigue como Overlay
-    // hasta P3 (saltarlo ahora lo haría desaparecer). El primer
-    // documento Overlay en orden de entidad, como antes era el
-    // primer documento sin más (P4 redefine la elección).
+    // P2b: el pase Overlay solo pinta documentos Overlay y World.
+    // Un canvas Camera se pinta por su RT (P2b); uno World sigue
+    // como Overlay hasta P3. El primer documento Overlay o World
+    // en orden de entidad (P4 redefine la elección).
     //
     // H-P2b-3 (fallback D1): si el canvas Camera no tiene cámara
     // válida, el pase Overlay lo pinta como Overlay (la RT no se
     // graba); sin este caso el canvas desaparecía en silencio
     // durante el fallback. `pintar_camera_en_fallback` lo autoriza
     // solo cuando el llamador ya resolvió que no hay cámara válida.
+    //
+    // P2c (pez DS-B1): World NO se saltaba por diseño — antes de
+    // P2b se pintaba el primer documento sin mirar el modo, y el
+    // selector de P2b lo dejó fuera por error (regresión).
     let Some(doc) = docs.iter().find(|d| {
         let m = documento_modo(d);
         m == glass_core::scene::MODO_OVERLAY
+            || m == glass_core::scene::MODO_WORLD
             || (pintar_camera_en_fallback && m == glass_core::scene::MODO_CAMERA)
     }) else {
         return Vec::new();
@@ -1047,6 +1051,45 @@ mod tests {
         assert_eq!(segs_fallback.len(), 1, "en fallback D1 se pinta como Overlay");
         assert_eq!(segs_fallback[0].atlas, UiAtlasKind::Font);
         assert_eq!(segs_fallback[0].batch.vertex_count(), 6);
+    }
+
+    #[test]
+    fn lote_v2_world_se_pinta_como_overlay() {
+        // P2c (pez DS-B1): un canvas World se pinta como Overlay
+        // hasta P3 (sin fallback y sin RT). La regresión de P2b lo
+        // saltaba y la UI desaparecía en silencio.
+        use glass_core::{EntityData, RectTransformData};
+        let mut scene = SceneState::default();
+        let mut canvas = canvas_raiz();
+        canvas
+            .canvas
+            .as_mut()
+            .unwrap()
+            .render_mode = glass_core::scene::MODO_WORLD.to_string();
+        canvas.children = vec![2];
+        let mut e_txt = EntityData::new(2, "texto".to_string(), Vec::new());
+        e_txt.active = true;
+        e_txt.parent = Some(1);
+        e_txt.rect_transform = Some(RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [220.0, 56.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        });
+        e_txt.ui_text = Some(glass_core::UITextData {
+            text: "A".to_string(),
+            font_size: 16.0,
+            ..Default::default()
+        });
+        scene.replace_entities(vec![canvas, e_txt]);
+
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        assert_eq!(segs.len(), 1, "World se pinta como Overlay sin fallback");
+        assert_eq!(segs[0].atlas, UiAtlasKind::Font);
     }
 
     #[test]
