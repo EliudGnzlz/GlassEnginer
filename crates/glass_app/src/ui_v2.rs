@@ -330,23 +330,16 @@ pub fn resolver_camara_canvas(
     camera_campo: Option<u64>,
     selected_id: Option<u64>,
 ) -> Option<CamaraResuelta> {
-    let vista = selected_id
-        .and_then(|cid| {
-            entities
-                .iter()
-                .find(|e| e.id == cid && e.active && e.camera.is_some())
-        })
-        .or_else(|| {
-            entities
-                .iter()
-                .filter(|e| e.active)
-                .find(|e| e.camera.is_some())
-        })?;
+    // La cámara de la vista es la regla canónica de glass_core
+    // (SceneState::camara_de_la_vista): la seleccionada si es válida,
+    // si no la primera activa con cámara.
+    let id_vista = glass_core::scene::SceneState::camara_de_la_vista(entities, selected_id)?;
     if let Some(id_fijado) = camera_campo {
-        if id_fijado != vista.id {
+        if id_fijado != id_vista {
             return None;
         }
     }
+    let vista = entities.iter().find(|e| e.id == id_vista)?;
     Some(CamaraResuelta {
         id: vista.id,
         datos: vista.camera.clone()?,
@@ -358,10 +351,13 @@ pub fn resolver_camara_canvas(
 /// Primer Canvas en una entidad ACTIVA (P2, V7): el que gobierna la UI
 /// hasta P4 (multi-canvas redefine la elección).
 pub fn canvas_principal(entities: &[EntityData]) -> Option<&CanvasData> {
-    entities
-        .iter()
-        .filter(|e| e.active)
-        .find_map(|e| e.canvas.as_ref())
+    canvas_principal_entidad(entities).and_then(|e| e.canvas.as_ref())
+}
+
+/// La ENTIDAD del primer Canvas activo (V7, P2b): el pase Camera
+/// necesita su id (clave de la RT) además de sus datos.
+pub fn canvas_principal_entidad(entities: &[EntityData]) -> Option<&EntityData> {
+    entities.iter().filter(|e| e.active).find(|e| e.canvas.is_some())
 }
 
 /// Modo de render del Canvas que gobierna la UI (P1, V7): el `render_mode`
@@ -383,21 +379,64 @@ pub fn build_canvas_batch_v2(
     images: &UiSceneImages,
     screen_w: f32,
     screen_h: f32,
+    pintar_camera_en_fallback: bool,
 ) -> Vec<UiSegment> {
-    use glass_ui::api::{colocar_documento, Viewport};
     use glass_ui::derivacion::derivar_documentos;
-    use glass_ui::pintor::pintar_documento;
 
     let docs = derivar_documentos(scene);
-    let Some(doc) = docs.into_iter().next() else {
+    // P2b: el pase Overlay solo pinta documentos Overlay. Un canvas
+    // Camera se pinta por su RT (P2b); uno World sigue como Overlay
+    // hasta P3 (saltarlo ahora lo haría desaparecer). El primer
+    // documento Overlay en orden de entidad, como antes era el
+    // primer documento sin más (P4 redefine la elección).
+    //
+    // H-P2b-3 (fallback D1): si el canvas Camera no tiene cámara
+    // válida, el pase Overlay lo pinta como Overlay (la RT no se
+    // graba); sin este caso el canvas desaparecía en silencio
+    // durante el fallback. `pintar_camera_en_fallback` lo autoriza
+    // solo cuando el llamador ya resolvió que no hay cámara válida.
+    let Some(doc) = docs.iter().find(|d| {
+        let m = documento_modo(d);
+        m == glass_core::scene::MODO_OVERLAY
+            || (pintar_camera_en_fallback && m == glass_core::scene::MODO_CAMERA)
+    }) else {
         return Vec::new();
     };
+    build_canvas_batch_v2_documento(fonts, images, doc, screen_w, screen_h)
+}
+
+/// Modo de render del documento (V7, P2b): el `render_mode` del
+/// Canvas raíz del documento; Overlay si el documento no trae
+/// Canvas (no debería pasar: derivar_documentos solo crea
+/// documentos desde raíces Canvas).
+pub fn documento_modo(doc: &glass_ui::documento::Documento) -> String {
+    doc.nodos
+        .get(doc.canvas_raiz)
+        .and_then(|n| n.canvas.as_ref())
+        .map(|c| c.render_mode.clone())
+        .unwrap_or_else(|| glass_core::scene::MODO_OVERLAY.to_string())
+}
+
+/// Lote de UN documento (V7, P2b): el pase Camera construye el
+/// lote del documento del canvas Camera con la pantalla = la
+/// extensión de su RT, para que el canvas llene la RT. El pase
+/// Overlay usa `build_canvas_batch_v2` (que elige el documento).
+pub fn build_canvas_batch_v2_documento(
+    fonts: &mut UiFonts<'_>,
+    images: &UiSceneImages,
+    doc: &glass_ui::documento::Documento,
+    screen_w: f32,
+    screen_h: f32,
+) -> Vec<UiSegment> {
+    use glass_ui::api::{colocar_documento, Viewport};
+    use glass_ui::pintor::pintar_documento;
+
     let colocado = colocar_documento(
-        &doc,
+        doc,
         Viewport { ancho: screen_w, alto: screen_h },
     );
     let medida = MedidaEscena { imagenes: images };
-    let segmentos = pintar_documento(&doc, &colocado, &medida);
+    let segmentos = pintar_documento(doc, &colocado, &medida);
     let uv_imagen = |s: &str| images.get(s).map(|e| e.uv);
 
     let mut segs: Vec<UiSegment> = Vec::new();
@@ -414,6 +453,43 @@ pub fn build_canvas_batch_v2(
         push_segmento(lote, atlas, seg, &uv_imagen);
     }
     segs
+}
+
+/// Distancia derivada del canvas a la cámara (V7, P2b; Q2(b)):
+/// d = (h/2) / tan(fov/2), con h = alto del viewport en px. El
+/// fov se clampéa a [1°, 179°] (sin el clamp, tan(90°) diverge y
+/// tan(0°) divide por cero).
+pub fn distancia_derivada(fov_deg: f32, alto_viewport: f32) -> f32 {
+    let fov = fov_deg.clamp(1.0, 179.0).to_radians();
+    (alto_viewport / 2.0) / (fov / 2.0).tan()
+}
+
+/// Modelo del quad de un canvas (V7, P2b): T(centro) · R(cámara) ·
+/// S(ancho, alto, 1). El centro está a `distancia` delante de la
+/// cámara, sobre su forward; la rotación es la de la cámara (su
+/// +Z local apunta hacia la cámara, así que el quad la mira de
+/// frente) y la escala es el tamaño del quad en unidades de mundo
+/// (el rect raíz × s, o la extensión de la RT: lo mismo).
+pub fn modelo_quad_canvas(
+    camara: &CamaraResuelta,
+    distancia: f32,
+    ancho_mundo: f32,
+    alto_mundo: f32,
+) -> [f32; 16] {
+    use glass_core::math::{euler_deg_to_quat, mat4_from_trs_quat, quat_rotate_vec3};
+    let quat = euler_deg_to_quat(camara.rotacion);
+    let forward = quat_rotate_vec3(quat, [0.0, 0.0, -1.0]);
+    let centro = [
+        camara.posicion[0] + forward[0] * distancia,
+        camara.posicion[1] + forward[1] * distancia,
+        camara.posicion[2] + forward[2] * distancia,
+    ];
+    mat4_from_trs_quat(centro, quat, [ancho_mundo, alto_mundo, 1.0])
+}
+
+/// MVP del quad de un canvas (V7, P2b): vp de la vista × modelo.
+pub fn mvp_quad_canvas(vp: &[f32; 16], modelo: &[f32; 16]) -> [f32; 16] {
+    glass_core::math::mat4_mul(*vp, *modelo)
 }
 
 #[cfg(test)]
@@ -516,6 +592,72 @@ mod tests {
         let r = resolver_camara_canvas(&entidades, None, None).expect("debe haber cámara");
         assert_eq!(r.posicion, [1.0, 2.0, 3.0]);
         assert_eq!(r.rotacion, [10.0, 20.0, 30.0]);
+    }
+
+    // --- quad del canvas (P2b, V7) ---
+
+    fn camara_resuelta(pos: [f32; 3], rot: [f32; 3]) -> CamaraResuelta {
+        CamaraResuelta {
+            id: 1,
+            datos: CameraData { fov: 60.0, near_clip: 0.1, far_clip: 1000.0, is_main: true },
+            posicion: pos,
+            rotacion: rot,
+        }
+    }
+
+    #[test]
+    fn distancia_derivada_60_720() {
+        // d = 360 / tan(30°) = 623.538...
+        let d = distancia_derivada(60.0, 720.0);
+        assert!((d - 623.538).abs() < 0.01, "d = {d}");
+        // Clamp: fov 0 y 180 no divergen ni dividen por cero.
+        assert!(distancia_derivada(0.0, 720.0).is_finite());
+        assert!(distancia_derivada(180.0, 720.0).is_finite());
+        assert!(distancia_derivada(0.0, 720.0) > distancia_derivada(60.0, 720.0));
+    }
+
+    #[test]
+    fn modelo_quad_canvas_camara_identidad() {
+        // Cámara en el origen mirando a -Z: el centro queda en (0,0,-d)
+        // y el modelo es T·S (sin rotación). Column-major: la
+        // traslación vive en [12..15], la escala en la diagonal.
+        let cam = camara_resuelta([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let modelo = modelo_quad_canvas(&cam, 10.0, 4.0, 2.0);
+        assert_eq!(&modelo[12..15], &[0.0, 0.0, -10.0]);
+        assert_eq!(modelo[0], 4.0);
+        assert_eq!(modelo[5], 2.0);
+        assert_eq!(modelo[10], 1.0);
+    }
+
+    #[test]
+    fn modelo_quad_canvas_camara_girada_180() {
+        // Cámara girada 180° en Y: mira a +Z, el centro queda en
+        // (0,0,+d) y el quad queda girado con ella (su normal +Z
+        // apunta hacia la cámara).
+        let cam = camara_resuelta([1.0, 2.0, 3.0], [0.0, 180.0, 0.0]);
+        let modelo = modelo_quad_canvas(&cam, 5.0, 4.0, 2.0);
+        // La traslación pasa por el cuaternio (seno/coseno en f32):
+        // igualdad exacta no vale, tolerancia 1e-5 como en m[0]/m[10].
+        for (i, esperado) in [1.0, 2.0, 8.0].iter().enumerate() {
+            assert!(
+                (modelo[12 + i] - esperado).abs() < 1e-5,
+                "m[{}] = {}",
+                12 + i,
+                modelo[12 + i]
+            );
+        }
+        // La rotación 180° en Y invierte X y Z del modelo.
+        assert!((modelo[0] + 4.0).abs() < 1e-5, "m[0] = {}", modelo[0]);
+        assert!((modelo[10] + 1.0).abs() < 1e-5, "m[10] = {}", modelo[10]);
+    }
+
+    #[test]
+    fn mvp_quad_canvas_es_vp_por_modelo() {
+        // Con vp = identidad, la MVP es el modelo.
+        let cam = camara_resuelta([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let modelo = modelo_quad_canvas(&cam, 10.0, 4.0, 2.0);
+        let mvp = mvp_quad_canvas(&glass_core::math::mat4_identity(), &modelo);
+        assert_eq!(mvp, modelo);
     }
 
     // --- modo_canvas_principal (P1, V7; peces P1: solo Canvas activo) ---
@@ -799,7 +941,7 @@ mod tests {
         let imgs = imagenes([0.0, 0.0, 0.5, 0.5], (200, 100));
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
         // La cascada V2 pinta el fondo del componente antes que su
         // contenido: fondo blanco de la imagen, la imagen, fondo azul
         // del botón + su texto (mismo atlas Font, un solo segmento).
@@ -840,7 +982,7 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
         // Cadena de reserva: fuente de proyecto ausente -> atlas por
         // defecto; '€' se inserta dinámicamente; U+E000 no tiene
         // contorno y se sustituye por '?'. El lote es un solo segmento
@@ -856,8 +998,104 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
         assert!(segs.is_empty());
+    }
+
+    #[test]
+    fn lote_v2_camera_en_fallback_se_pinta_como_overlay() {
+        // H-P2b-3: un canvas Camera sin cámara válida lo pinta el
+        // pase Overlay (fallback D1); con cámara válida el pase
+        // Overlay lo salta (lo pinta su RT).
+        use glass_core::{EntityData, RectTransformData};
+        let mut scene = SceneState::default();
+        let mut canvas = canvas_raiz();
+        canvas
+            .canvas
+            .as_mut()
+            .unwrap()
+            .render_mode = glass_core::scene::MODO_CAMERA.to_string();
+        canvas.children = vec![2];
+        let mut e_txt = EntityData::new(2, "texto".to_string(), Vec::new());
+        e_txt.active = true;
+        e_txt.parent = Some(1);
+        e_txt.rect_transform = Some(RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [220.0, 56.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        });
+        e_txt.ui_text = Some(glass_core::UITextData {
+            text: "A".to_string(),
+            font_size: 16.0,
+            ..Default::default()
+        });
+        scene.replace_entities(vec![canvas, e_txt]);
+
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
+        let segs_sin_fallback =
+            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        assert!(
+            segs_sin_fallback.is_empty(),
+            "con cámara válida el pase Overlay salta el canvas Camera"
+        );
+        let segs_fallback =
+            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, true);
+        assert_eq!(segs_fallback.len(), 1, "en fallback D1 se pinta como Overlay");
+        assert_eq!(segs_fallback[0].atlas, UiAtlasKind::Font);
+        assert_eq!(segs_fallback[0].batch.vertex_count(), 6);
+    }
+
+    #[test]
+    fn lote_v2_imagen_semitransparente_premultiplica() {
+        // B2 (V7 P2b): una imagen sin sprite y con alfa 0.5 debe
+        // llegar al lote con el color premultiplicado (rgb*a, a).
+        use glass_core::{EntityData, RectTransformData};
+        let mut scene = SceneState::default();
+        let mut canvas = canvas_raiz();
+        // Referencia = viewport del test (1280×720): factor 1 y rects
+        // en píxeles directos (canvas_raiz trae 800×600).
+        canvas
+            .canvas
+            .as_mut()
+            .unwrap()
+            .reference_resolution = [1280.0, 720.0];
+        canvas.children = vec![11];
+        let mut panel = EntityData::new(11, "Panel".to_string(), Vec::new());
+        panel.active = true;
+        panel.parent = Some(1);
+        panel.rect_transform = Some(RectTransformData {
+            anchored_position: [1000.0, -600.0],
+            size_delta: [200.0, 100.0],
+            anchor_min: [0.0, 1.0],
+            anchor_max: [0.0, 1.0],
+            pivot: [0.5, 0.5],
+        });
+        panel.ui_image = Some(glass_core::UIImageData {
+            color: [0.0, 0.0, 1.0, 0.5],
+            sprite: String::new(),
+            style_extra: String::new(),
+            ..Default::default()
+        });
+        scene.replace_entities(vec![canvas, panel]);
+
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 1280.0, 720.0, false);
+        assert_eq!(segs.len(), 1);
+        let verts = segs[0].batch.vertices();
+        assert_eq!(verts.len(), 6);
+        // El quad del panel cubre (900,550)-(1100,650): buscar un
+        // vértice suyo y comprobar su color premultiplicado.
+        let v = verts
+            .iter()
+            .find(|v| v.pos[0] == 900.0 && v.pos[1] == 550.0)
+            .expect("vértice del panel en (900,550)");
+        assert_eq!(v.color, [0.0, 0.0, 0.5, 0.5]);
     }
 }
 

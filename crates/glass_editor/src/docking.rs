@@ -2236,6 +2236,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                         self.scene_state,
                         mesh_bounds,
                         &assets_root,
+                        self.viewport.selected_camera_id,
                     );
                 }
             }

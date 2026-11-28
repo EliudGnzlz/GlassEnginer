@@ -3155,6 +3155,30 @@ impl SceneState {
         self.entities.iter().find(|e| e.active && e.camera.is_some())
     }
 
+    /// Cámara de la vista (V7, P2b): la regla canónica que comparten
+    /// la app (el resolver del canvas) y el editor (el aviso de
+    /// fallback del Inspector). `selected_id` es la cámara elegida
+    /// en la GameView del editor (None en standalone); si apunta a
+    /// una entidad ACTIVA con cámara, esa es la cámara de la vista;
+    /// si no, la primera entidad ACTIVA con cámara. Devuelve el id;
+    /// None si no hay ninguna cámara válida. La cámara hardcodeada
+    /// de fallback del standalone NO es una entidad: no cuenta.
+    pub fn camara_de_la_vista(entities: &[EntityData], selected_id: Option<u64>) -> Option<u64> {
+        selected_id
+            .and_then(|cid| {
+                entities
+                    .iter()
+                    .find(|e| e.id == cid && e.active && e.camera.is_some())
+                    .map(|e| e.id)
+            })
+            .or_else(|| {
+                entities
+                    .iter()
+                    .find(|e| e.active && e.camera.is_some())
+                    .map(|e| e.id)
+            })
+    }
+
     /// Retorna la luz direccional o principal activa en la escena
     pub fn main_light(&self) -> Option<&EntityData> {
         self.entities.iter().find(|e| e.active && e.light.is_some())
@@ -4640,6 +4664,28 @@ mod tests {
         assert_eq!(c_viejo.camera, None);
         assert_eq!(c_viejo.plane_distance, None);
         assert_eq!(c_viejo.sorting_order, 0);
+    }
+
+    #[test]
+    fn camara_de_la_vista_regla_canonica() {
+        // P2b: la seleccionada (activa con cámara) gana; si no apunta
+        // a ninguna válida, la primera activa con cámara; si no hay
+        // ninguna, None. OJO: SceneState::new() trae una escena por
+        // defecto (Main Camera id 1), así que el test construye las
+        // entidades a mano con EntityData::new.
+        let mut a = EntityData::new(5, "A".into(), vec!["Transform".into(), "Camera".into()]);
+        let b = EntityData::new(6, "B".into(), vec!["Transform".into(), "Camera".into()]);
+        let ents = vec![a.clone(), b.clone()];
+        assert_eq!(SceneState::camara_de_la_vista(&ents, Some(6)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(5));
+        assert_eq!(SceneState::camara_de_la_vista(&ents, Some(999)), Some(5));
+        assert_eq!(SceneState::camara_de_la_vista(&[], None), None);
+        a.active = false;
+        let mut c = EntityData::new(7, "C".into(), vec!["Transform".into(), "Camera".into()]);
+        c.active = false;
+        let ents2 = vec![a, c];
+        assert_eq!(SceneState::camara_de_la_vista(&ents2, Some(7)), None);
+        assert_eq!(SceneState::camara_de_la_vista(&ents2, None), None);
     }
 
     #[test]

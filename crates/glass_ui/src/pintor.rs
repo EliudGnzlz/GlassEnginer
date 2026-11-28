@@ -943,6 +943,34 @@ rect_mask2d: None,
     }
 
     #[test]
+    fn pintor_imagen_sin_sprite_color_semitransparente_premultiplica() {
+        // H-P2b-3 (caso B2): una imagen sin sprite pinta su color como
+        // fondo (capa_componente); con alfa 0.5 el segmento debe salir
+        // premultiplicado [0.5, 0, 0, 0.5], no opaco.
+        let n0 = nodo_base(20, None, vec![]);
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![n0],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 20,
+                rect: RectColocado { x: 10.0, y: 10.0, ancho: 80.0, alto: 60.0 },
+                estilos: StyleProps {
+                    background_color: Some([1.0, 0.0, 0.0, 0.5]),
+                    ..Default::default()
+                },
+                mapa_texto: MapaTexto::default(),
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 1, "solo el fondo del color semitransparente");
+        assert_eq!(segs[0].color, [0.5, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
     fn pintor_sombra_antes_que_fondo_y_opacity_cero_no_emite() {
         let n0 = nodo_base(20, None, vec![]);
         // Nodo con sombra + fondo.

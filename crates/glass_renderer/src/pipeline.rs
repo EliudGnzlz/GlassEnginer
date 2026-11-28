@@ -189,7 +189,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -202,7 +202,24 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts)
+    }
+
+    /// Variante PREMULTIPLICADA (V7, quad del canvas): mezcla
+    /// ONE / ONE_MINUS_SRC_ALPHA y sin escritura de profundidad,
+    /// con test de profundidad activo. El color que llega ya es
+    /// premultiplicado (la RT del canvas lo guarda así, igual que
+    /// el pase Overlay); SRC_ALPHA lo oscurecería dos veces.
+    /// El test de profundidad (LESS_OR_EQUAL) es lo que hace que
+    /// un modelo entre la cámara y el canvas tape al canvas.
+    pub fn new_mesh_pipeline_premultiplied(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts)
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -233,10 +250,12 @@ impl GraphicsPipeline {
             frag_spv,
             Some(globals_set_layout),
             transparent,
+            false,
             layouts,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_mesh_pipeline_impl(
         device: Arc<ash::Device>,
         render_pass: vk::RenderPass,
@@ -244,6 +263,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         globals_set_layout: Option<vk::DescriptorSetLayout>,
         transparent: bool,
+        premultiplied: bool,
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
@@ -326,22 +346,33 @@ impl GraphicsPipeline {
         // 0 de un quad de espuma taparían lo de detrás con un cuadrado
         // invisible). El test de profundidad se queda: lo ya dibujado
         // (el agua, justo antes en el orden de la escena) sí lo ocluye.
+        // La variante premultiplicada (V7) tampoco escribe profundidad,
+        // por la misma razón, y su test también se queda: es lo que
+        // ocluye el canvas contra los modelos de la escena.
+        let mezcla = transparent || premultiplied;
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
-            .depth_write_enable(!transparent)
+            .depth_write_enable(!mezcla)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 
         // Los factores de mezcla solo se fijan si hay mezcla: con
         // blend_enable(false) el estado opaco queda bit a bit el de
-        // siempre.
+        // siempre. La variante premultiplicada mezcla con factor de
+        // origen ONE porque el color ya viene multiplicado por alfa
+        // (SRC_ALPHA lo oscurecería dos veces, como en el pase UI).
         let mut blend_attachment = vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(transparent);
-        if transparent {
+            .blend_enable(mezcla);
+        if mezcla {
+            let src = if premultiplied {
+                vk::BlendFactor::ONE
+            } else {
+                vk::BlendFactor::SRC_ALPHA
+            };
             blend_attachment = blend_attachment
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .src_color_blend_factor(src)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)

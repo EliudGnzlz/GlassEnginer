@@ -28,6 +28,13 @@ const OUTLINE_SKINNED_VERT_SPV: &[u8] =
     include_bytes!("../../../assets/shaders/outline_skinned.vert.spv");
 const PORTAL_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/portal.vert.spv");
 const PORTAL_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/portal.frag.spv");
+/// Quad de un canvas en modo ScreenSpaceCamera / WorldSpace (V7, P2b):
+/// muestra la RT del canvas dentro del pase 3D, con test de
+/// profundidad contra la escena.
+const CANVAS_QUAD_VERT_SPV: &[u8] =
+    include_bytes!("../../../assets/shaders/canvas_quad.vert.spv");
+const CANVAS_QUAD_FRAG_SPV: &[u8] =
+    include_bytes!("../../../assets/shaders/canvas_quad.frag.spv");
 const PARTICLE_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/particles.vert.spv");
 const PARTICLE_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/particles.frag.spv");
 const EDITOR_LINE_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/editor_line.vert.spv");
@@ -57,6 +64,12 @@ pub struct FrameDraws<'a> {
     pub shadow_casters: Option<&'a ShadowCasters<'a>>,
     pub scene_portal_draws: &'a [PortalDrawItem<'a>],
     pub game_portal_draws: Option<&'a [PortalDrawItem<'a>]>,
+    /// Quads de canvas en modo ScreenSpaceCamera / WorldSpace de la
+    /// vista de JUEGO (vacío si ningún canvas está en esos modos).
+    /// Solo la vista de juego los dibuja: la vista de Escena no
+    /// muestra la UI runtime (igual que el Overlay, que tampoco
+    /// se pinta en la vista de Escena).
+    pub game_canvas_quads: Option<&'a [CanvasQuadDrawItem]>,
     pub particle_vps: Option<([f32; 16], [f32; 16])>,
 }
 
@@ -157,6 +170,11 @@ pub struct MeshPushConstants {
 /// `context.rs` valida contra `maxPushConstantsSize`.
 pub const MESH_PUSH_CONSTANTS_SIZE: u32 = std::mem::size_of::<MeshPushConstants>() as u32;
 
+/// Máximo de sets de canvas simultáneos (V7, P2b): uno por RT de
+/// canvas. P2/P3 trabajan con un solo canvas; P4 (multi-canvas) lo
+/// revisará. El pool del renderer reserva este máximo.
+pub const MAX_CANVAS_SETS: usize = 8;
+
 /// Vértice de partícula ya expandido por la CPU (Fase 8P): la
 /// posición es la esquina del billboard en espacio de mundo.
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -249,6 +267,36 @@ pub struct PortalDrawItem<'a> {
     pub mesh: &'a GpuMesh,
     pub push: PortalPushConstants,
     pub texture_index: usize,
+    pub range: (u32, u32),
+}
+
+/// Push constants del quad de un canvas (V7, P2b): la MVP del quad
+/// (vp de la vista × modelo del quad) y el flag de linealización
+/// (1 = el target es HDR lineal: el color sRGB de la RT se
+/// convierte a lineal; 0 = el target ya es sRGB). 80 B, dentro del
+/// rango de push de 256 B del pipeline de mallas. El `mat4` va en el
+/// offset 0 y el `uint` en el 64, como declara el GLSL.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CanvasQuadPush {
+    pub mvp: [f32; 16],
+    pub linealizar: u32,
+    pub _pad: [u32; 3],
+}
+
+/// Un dibujo de quad de canvas dentro de la vista de juego: los
+/// buffers de la malla unidad del renderer (por valor, no por
+/// referencia: la malla es del renderer y el llamador la necesita
+/// mientras el renderer se presta mutable a `render_views`; el
+/// portal no tiene este problema porque su malla vive en la caché
+/// de assets), la MVP + flag de linealización, el set que muestrea
+/// la RT del canvas (creado con la RT) y el rango de índices del
+/// quad (0..6).
+pub struct CanvasQuadDrawItem {
+    pub vertex_buffer: vk::Buffer,
+    pub index_buffer: vk::Buffer,
+    pub push: CanvasQuadPush,
+    pub set: vk::DescriptorSet,
     pub range: (u32, u32),
 }
 
@@ -708,6 +756,21 @@ pub struct GlassRenderer {
     /// Pipelines de la superficie de portal (HDR y legacy).
     pub portal_pipeline: GraphicsPipeline,
     pub portal_pipeline_legacy: GraphicsPipeline,
+    /// Pipelines del quad de canvas (V7, P2b): variante premultiplicada
+    /// (mezcla ONE / ONE_MINUS_SRC_ALPHA, test de profundidad activo,
+    /// sin escritura), HDR y legacy.
+    pub canvas_quad_pipeline: GraphicsPipeline,
+    pub canvas_quad_pipeline_legacy: GraphicsPipeline,
+    /// Malla unidad del quad de canvas (XY ±0.5, normal +Z, UV 0..1),
+    /// propiedad del renderer: la dibujan todos los quads de canvas.
+    pub canvas_quad_mesh: GpuMesh,
+    /// Pool de los sets que muestrean las RT de los canvas (uno por
+    /// RT, creado con ella y liberado con ella). FREE_DESCRIPTOR_SET:
+    /// los sets se liberan al destruir la RT. Máximo 8 sets (P4 lo
+    /// revisará con multi-canvas).
+    pub canvas_descriptor_pool: vk::DescriptorPool,
+    /// Sets de canvas en uso (para no superar el máximo del pool).
+    pub canvas_sets_en_uso: u32,
     pub pipeline: GraphicsPipeline,
     pub mesh_pipeline: GraphicsPipeline,
     pub pbr_pipeline: GraphicsPipeline,
@@ -1193,6 +1256,34 @@ impl GlassRenderer {
             let mut it = sets.into_iter();
             [it.next().unwrap(), it.next().unwrap()]
         };
+        // Quad de canvas (V7, P2b): pipelines premultiplicados (HDR y
+        // legacy), malla unidad (XY ±0.5, normal +Z, UV 0..1; la cara
+        // es CCW vista desde +Z) y pool de los sets que muestrean las
+        // RT de los canvas (uno por RT, creado con ella).
+        let canvas_quad_pipeline = GraphicsPipeline::new_mesh_pipeline_premultiplied(
+            device.clone(),
+            offscreen.render_pass,
+            CANVAS_QUAD_VERT_SPV,
+            CANVAS_QUAD_FRAG_SPV,
+            MeshPipelineLayouts { lm: Some((lm_tex_layout, lm_data_layout)), ..Default::default() },
+        )?;
+        let canvas_quad_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline_premultiplied(
+            device.clone(),
+            final_offscreen.render_pass,
+            CANVAS_QUAD_VERT_SPV,
+            CANVAS_QUAD_FRAG_SPV,
+            MeshPipelineLayouts { lm: Some((lm_tex_layout, lm_data_layout)), ..Default::default() },
+        )?;
+        let canvas_descriptor_pool = unsafe {
+            let pool_sizes = [vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(MAX_CANVAS_SETS as u32)];
+            let pool_info = vk::DescriptorPoolCreateInfo::default()
+                .pool_sizes(&pool_sizes)
+                .max_sets(MAX_CANVAS_SETS as u32)
+                .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET);
+            device.create_descriptor_pool(&pool_info, None)?
+        };
         // Variantes transparentes del PBR (Materiales v1): mismos
         // layouts que el PBR (el fragmento declara los sets 3/4/5,
         // así que NO pueden crearse como pipelines de grafo) con
@@ -1507,6 +1598,29 @@ impl GlassRenderer {
             .command_buffer_count(1);
         let command_buffer = unsafe { device.allocate_command_buffers(&alloc_info)?[0] };
 
+        // Malla unidad del quad de canvas (V7, P2b): va aquí, tras
+        // crear el command pool, porque la subida usa un command
+        // buffer temporal del pool. La malla es propiedad del
+        // renderer y la dibujan todos los quads de canvas.
+        let canvas_quad_mesh = {
+            use crate::mesh::Vertex;
+            let vertices = [
+                Vertex { position: [-0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
+                Vertex { position: [0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
+                Vertex { position: [0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0] },
+                Vertex { position: [-0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0] },
+            ];
+            let indices: [u32; 6] = [0, 3, 2, 0, 2, 1];
+            crate::mesh::MeshLoader::upload_to_gpu(
+                &device,
+                &mut allocator.lock().unwrap(),
+                &vertices,
+                &indices,
+                context.graphics_queue,
+                command_pool,
+            )
+            .map_err(RendererError::Descriptor)?
+        };
 
         // 6c. Lightmap (sets 4 y 5): pool, UBO de grupos a ceros,
         // muestreador propio y textura 1×1 negra por defecto con su
@@ -1833,6 +1947,11 @@ impl GlassRenderer {
             portal_sets,
             portal_pipeline,
             portal_pipeline_legacy,
+            canvas_quad_pipeline,
+            canvas_quad_pipeline_legacy,
+            canvas_quad_mesh,
+            canvas_descriptor_pool,
+            canvas_sets_en_uso: 0,
             pipeline,
             mesh_pipeline,
             pbr_pipeline,
@@ -3283,6 +3402,9 @@ impl GlassRenderer {
         // Contorno de selección con piel (solo lo usa la vista de Escena).
         outline_skinned: &[SkinnedDrawItem],
         portal_draws: &[PortalDrawItem],
+        // Quads de canvas (V7, P2b): solo la vista de Juego los trae;
+        // la de Escena y las vistas de portal pasan &[].
+        canvas_quads: &[CanvasQuadDrawItem],
         _legacy: bool,
         _fallback_triangle: bool,
         particle_vp: Option<([f32; 16], bool)>,
@@ -3464,6 +3586,52 @@ impl GlassRenderer {
                 // en la vista de Escena.
                 if es_escena && !outline_skinned.is_empty() {
                     self.draw_skinned_outline(cmd, outline_skinned, legacy);
+                }
+            }
+            // Quads de canvas (V7, P2b): tras las mallas y los portales,
+            // dentro del mismo pase 3D para que el test de profundidad
+            // contra la escena tape el canvas donde un modelo esté
+            // delante. Fuera de la guarda de mallas/portales/piel:
+            // un canvas en una escena vacía también debe pintarse.
+            // La vista de Escena nunca trae quads (la UI runtime no
+            // se muestra en la vista de Escena, como el Overlay).
+            if !canvas_quads.is_empty() {
+                let pipe = if legacy {
+                    &self.canvas_quad_pipeline_legacy
+                } else {
+                    &self.canvas_quad_pipeline
+                };
+                self.device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipe.pipeline,
+                );
+                for d in canvas_quads {
+                    self.device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipe.layout,
+                        4,
+                        &[d.set],
+                        &[],
+                    );
+                    self.device.cmd_push_constants(
+                        cmd,
+                        pipe.layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&d.push),
+                    );
+                    self.device
+                        .cmd_bind_vertex_buffers(cmd, 0, &[d.vertex_buffer], &[0]);
+                    self.device.cmd_bind_index_buffer(
+                        cmd,
+                        d.index_buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+                    self.device
+                        .cmd_draw_indexed(cmd, d.range.1, 1, d.range.0, 0, 0);
                 }
             }
             // Sin mallas no se dibuja nada: el triángulo de respaldo
@@ -3671,6 +3839,7 @@ impl GlassRenderer {
             shadow_casters,
             scene_portal_draws,
             game_portal_draws,
+            game_canvas_quads,
             particle_vps,
         } = draws;
         unsafe {
@@ -3740,6 +3909,7 @@ impl GlassRenderer {
                     scene_skinned,
                     scene_outline_skinned,
                     scene_portal_draws,
+                    &[],
                     legacy,
                     true,
                     particle_vps.map(|(vp, _)| (vp, false)),
@@ -3761,6 +3931,7 @@ impl GlassRenderer {
                     game_skinned.unwrap_or(&[]),
                     &[],
                     game_portal_draws.unwrap_or(&[]),
+                    game_canvas_quads.unwrap_or(&[]),
                     legacy,
                     false,
                     particle_vps.map(|(_, vp)| (vp, true)),
@@ -3821,9 +3992,9 @@ impl GlassRenderer {
             // Se clona la referencia al objetivo para no pelear
             // con el préstamo de &self de record_view_pass.
             let target_a = &self.portal_targets[0];
-            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], false, false, None, false);
+            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], &[], false, false, None, false);
             let target_b = &self.portal_targets[1];
-            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], false, false, None, false);
+            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], &[], false, false, None, false);
 
             self.device.end_command_buffer(cmd)?;
             let command_buffers = [cmd];
@@ -3860,6 +4031,7 @@ impl GlassRenderer {
             shadow_casters: None,
             scene_portal_draws: &[],
             game_portal_draws: None,
+            game_canvas_quads: None,
             particle_vps: None,
         })
     }
@@ -4016,7 +4188,156 @@ impl GlassRenderer {
         Ok(())
     }
 
-    /// Sube el atlas de imágenes del Canvas (UI v2) y crea su pase
+    /// Pinta un canvas en su propia RT (V7, P2b): espeja
+    /// `render_ui_overlay` con el mismo patrón de sincronización
+    /// (fence de serie por frame + submit en la misma cola) pero
+    /// con dos diferencias:
+    ///
+    /// 1. El target es la RT del canvas, no el final de la vista.
+    /// 2. ANTES de los segmentos se limpia la RT: begin+end de su
+    ///    PROPIO render pass (load CLEAR, color (0,0,0,0) + depth 1.0),
+    ///    sin dibujos. Un `vkCmdClearColorImage` no valía: exigiría
+    ///    transiciones de layout a mano; el pase propio ya las trae.
+    ///
+    /// El pase UI (LOAD) encadena después sobre el framebuffer ya
+    /// limpio; los dos pases son compatibles (1 subpase, mismos
+    /// formatos UNORM + D32). La app llama a este método ANTES de
+    /// `render_views`, que muestrea la RT en el quad: el orden de
+    /// envío en la misma cola + la disciplina de fence es la
+    /// sincronización (el mismo precedente que `render_portal_views`).
+    pub fn render_ui_en_rt(
+        &mut self,
+        queue: vk::Queue,
+        target: &OffscreenTarget,
+        segments: &[UiSegment],
+    ) -> Result<(), RendererError> {
+        if segments.iter().all(|s| s.batch.is_empty()) {
+            return Ok(());
+        }
+
+        // Páginas SDF nuevas de este frame (igual que en Overlay).
+        {
+            let mut alloc = self.allocator.lock().unwrap();
+            self.ui
+                .sincronizar_atlas(&mut alloc, queue, self.command_pool)?;
+            for pass in self.ui_named_fonts.values_mut() {
+                pass.sincronizar_atlas(&mut alloc, queue, self.command_pool)?;
+            }
+        }
+        unsafe {
+            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            self.device.reset_fences(&[self.fence])?;
+
+            let cmd = self.command_buffer;
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(cmd, &begin_info)?;
+
+            // 1. Limpieza con el render pass propio de la RT.
+            let clear_values = [
+                vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [0.0, 0.0, 0.0, 0.0],
+                    },
+                },
+                vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 1.0,
+                        stencil: 0,
+                    },
+                },
+            ];
+            let rp_begin = vk::RenderPassBeginInfo::default()
+                .render_pass(target.render_pass)
+                .framebuffer(target.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: target.extent,
+                })
+                .clear_values(&clear_values);
+            self.device
+                .cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
+            self.device.cmd_end_render_pass(cmd);
+
+            // 2. Segmentos en orden de pintor (pase UI con LOAD).
+            for seg in segments {
+                if seg.batch.is_empty() {
+                    continue;
+                }
+                match &seg.atlas {
+                    UiAtlasKind::Font => self.ui.record(cmd, target, &seg.batch),
+                    UiAtlasKind::Image => {
+                        if let Some(ui_img) = &mut self.ui_images {
+                            ui_img.record(cmd, target, &seg.batch);
+                        }
+                    }
+                    UiAtlasKind::FontNamed(name) => {
+                        if let Some(pass) = self.ui_named_fonts.get_mut(name) {
+                            pass.record(cmd, target, &seg.batch);
+                        }
+                    }
+                }
+            }
+
+            self.device.end_command_buffer(cmd)?;
+
+            let command_buffers = [cmd];
+            let submit_info = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            self.device.queue_submit(queue, &submit_info, self.fence)?;
+        }
+        Ok(())
+    }
+
+    /// Crea el set que muestrea la RT de un canvas (V7, P2b): set 4
+    /// con el layout de textura del lightmap, binding 0, con la vista
+    /// de color de la RT y su sampler (layout SHADER_READ_ONLY_OPTIMAL,
+    /// el estado en el que el pase UI deja la RT). El set vive lo que
+    /// vive la RT: la app lo libera con `liberar_set_canvas` al
+    /// destruirla. Máximo MAX_CANVAS_SETS sets simultáneos.
+    pub fn crear_set_canvas(
+        &mut self,
+        target: &OffscreenTarget,
+    ) -> Result<vk::DescriptorSet, RendererError> {
+        if self.canvas_sets_en_uso >= MAX_CANVAS_SETS as u32 {
+            return Err(RendererError::Descriptor(format!(
+                "sin sets de canvas libres (máximo {MAX_CANVAS_SETS})"
+            )));
+        }
+        unsafe {
+            let layouts = [self.lm_tex_layout];
+            let alloc_info = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(self.canvas_descriptor_pool)
+                .set_layouts(&layouts);
+            let set = self.device.allocate_descriptor_sets(&alloc_info)?[0];
+            let image_info = [vk::DescriptorImageInfo::default()
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image_view(target.color_view)
+                .sampler(target.sampler)];
+            let write = [vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&image_info)];
+            self.device.update_descriptor_sets(&write, &[]);
+            self.canvas_sets_en_uso += 1;
+            Ok(set)
+        }
+    }
+
+    /// Libera el set de la RT de un canvas (V7, P2b). Se llama al
+    /// destruir la RT; sin esto el slot del pool se perdería hasta
+    /// el reinicio (el pool se creó con FREE_DESCRIPTOR_SET).
+    pub fn liberar_set_canvas(&mut self, set: vk::DescriptorSet) {
+        if set == vk::DescriptorSet::null() {
+            return;
+        }
+        unsafe {
+            let _ = self
+                .device
+                .free_descriptor_sets(self.canvas_descriptor_pool, &[set]);
+        }
+        self.canvas_sets_en_uso = self.canvas_sets_en_uso.saturating_sub(1);
+    }
     /// 2D, sustituyendo el anterior si lo había. `rgba` es el
     /// atlas cuadrado empaquetado por `pack_ui_image_atlas`.
     pub fn set_ui_image_atlas(
@@ -4267,6 +4588,10 @@ impl Drop for GlassRenderer {
             }
             self.device.destroy_command_pool(self.command_pool, None);
             self.device.destroy_descriptor_pool(self.joints_pool, None);
+            self.device
+                .destroy_descriptor_pool(self.canvas_descriptor_pool, None);
+            self.canvas_quad_mesh
+                .destroy(&self.device, &mut self.allocator.lock().unwrap());
             // Buffer de líneas del editor (rejilla).
             if self.editor_line_buffers.vertex_buffer != vk::Buffer::null() {
                 self.device
@@ -4412,6 +4737,17 @@ mod push_constant_contract_tests {
             assert_eq!(off % 16, 0, "campo '{nombre}' no está alineado a 16 bytes");
             assert!(off + tam <= 256, "campo '{nombre}' desborda los 256 bytes");
         }
+    }
+
+    #[test]
+    fn canvas_quad_push_coincide_con_glsl() {
+        // canvas_quad.vert/.frag declaran: mat4 mvp (offset 0) y
+        // uint linealizar (offset 64). El rango de push del pipeline
+        // de mallas es 256 B, así que los 80 B caben.
+        assert_eq!(std::mem::size_of::<CanvasQuadPush>(), 80);
+        assert_eq!(offset_of!(CanvasQuadPush, mvp), 0);
+        assert_eq!(offset_of!(CanvasQuadPush, linealizar), 64);
+        assert!(std::mem::size_of::<CanvasQuadPush>() <= MESH_PUSH_CONSTANTS_SIZE as usize);
     }
 
     #[test]

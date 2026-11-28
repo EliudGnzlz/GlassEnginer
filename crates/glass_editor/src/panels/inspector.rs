@@ -1737,6 +1737,7 @@ impl InspectorPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         model_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
         assets_root: &Path,
+        camara_seleccionada: Option<u64>,
     ) {
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
@@ -1795,6 +1796,25 @@ impl InspectorPanel {
                 )
             })
             .collect();
+
+        // Fallback del Canvas seleccionado (P2b, V7): true si está en
+        // modo Camera y no tiene cámara válida (regla canónica: la
+        // cámara de la vista, o el campo `camera` si es esa misma).
+        // También se calcula ANTES de tomar la entidad en mutable.
+        let canvas_sin_camara: bool = selected_id
+            .and_then(|id| scene.get_entity(id))
+            .and_then(|e| e.canvas.as_ref())
+            .map(|c| {
+                c.render_mode == MODO_CAMERA
+                    && match glass_core::scene::SceneState::camara_de_la_vista(
+                        &scene.entities,
+                        camara_seleccionada,
+                    ) {
+                        Some(vista) => c.camera.map(|f| f != vista).unwrap_or(false),
+                        None => true,
+                    }
+            })
+            .unwrap_or(false);
 
         let entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
             Some(e) => e,
@@ -3100,6 +3120,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         }
                         // P2: campos de Camera (solo en ese modo).
                         if canvas.render_mode == MODO_CAMERA {
+                            // P2b (V7): aviso de fallback si no hay
+                            // cámara válida (el canvas se pinta como
+                            // Overlay; el detalle está en el log).
+                            if canvas_sin_camara {
+                                ui.label(egui::RichText::new(
+                                    "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                ).color(egui::Color32::YELLOW));
+                            }
                             ui.horizontal(|ui| {
                                 ui.label("Cámara:");
                                 let texto_actual = canvas

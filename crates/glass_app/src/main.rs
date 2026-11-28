@@ -2251,6 +2251,12 @@ struct GlassEngineApp {
     /// mapa y se resube el atlas al renderer.
     pub ui_images_key: String,
     pub ui_images_map: crate::ui_v2::UiSceneImages,
+    /// RTs de los canvas en modo Camera, por id de entidad (V7, P2b).
+    pub canvas_rts: std::collections::HashMap<u64, RtCanvas>,
+    /// Fallback Overlay por canvas (V7, P2b): true si en el último
+    /// frame el canvas no tenía cámara válida. Solo se avisa al
+    /// cambiar de estado (log + Inspector).
+    pub canvas_fallback: std::collections::HashMap<u64, bool>,
     /// Atlas de CPU de las fuentes con nombre (assets/fonts) que
     /// la escena usa, y el registro de las que fallaron al cargar
     /// (para no reintentar ni repetir el aviso cada frame).
@@ -2545,6 +2551,16 @@ type CandidataLuz = (f32, [f32; 4], [f32; 4], bool, [f32; 4], [f32; 4]);
 /// Entidad emisora de partículas con su matriz de mundo.
 type EntidadEmisora = (u64, glass_core::scene::ParticleEmitterData, [f32; 16]);
 
+/// RT de un canvas en modo Camera (V7, P2b): el objetivo donde se
+/// pinta su UI cada frame + el set que lo muestrea en el quad.
+/// Vive mientras el canvas siga en modo Camera (también durante el
+/// fallback: se destruye solo al cambiar de modo o al borrarse el
+/// canvas, para no recrear la RT cada frame).
+struct RtCanvas {
+    target: glass_renderer::OffscreenTarget,
+    set: ash::vk::DescriptorSet,
+}
+
 /// Piezas del estado de la app que el pase UI necesita (P1, V7).
 /// Agrupadas para no inflar la firma (clippy: too_many_arguments) y porque
 /// el pase es función libre: los préstamos que el llamador pasa son disjuntos.
@@ -2556,13 +2572,120 @@ struct EstadoUiPase<'a> {
     ui_font_failed: &'a mut std::collections::HashSet<String>,
 }
 
-/// P1 (V7): función libre (no método) a propósito: `renderer` es
-/// `&mut self.renderer` en render_frame y sigue vivo después; un método
-/// `&mut self` chocaría con ese préstamo (E0499). El llamador pasa los
-/// campos por separado (préstamos disjuntos).
-/// Pase UI parametrizado (P1, V7; ADR D6): construye el lote del Canvas
-/// (atlas, fuentes, maquetado) y lo graba con `render_ui_overlay`.
-/// `camara` es la cámara ya resuelta por el llamador (ADR D1) y `modo` el
+/// Preparación común de los pases UI (P2b, V7): atlas de imágenes
+/// del Canvas (se reconstruye solo cuando cambia la lista de
+/// sprites) y fuentes con nombre bajo demanda (CPU + GPU), más el
+/// avance del presupuesto de inserción de glifos del frame. La
+/// usan el pase Overlay (P1) y el pase Camera (P2b): con dos pases
+/// por frame, el presupuesto de inserción es por pase, no por
+/// frame (el avance solo pone el contador a cero).
+fn preparar_ui_estado(
+    estado: &mut EstadoUiPase<'_>,
+    renderer: &mut GlassRenderer,
+    vk_ctx: &VulkanContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Atlas de imágenes del Canvas (UI v2): se
+    // reconstruye solo cuando cambia la lista de
+    // sprites de la escena activa.
+    {
+        let key = match estado.scene_state.lock() {
+            Ok(scene) => scene
+                .entities
+                .iter()
+                .filter(|e| e.active)
+                .filter_map(|e| e.ui_image.as_ref())
+                .map(|i| i.sprite.as_str())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(_) => String::new(),
+        };
+        if key != *estado.ui_images_key {
+            *estado.ui_images_key = key;
+            let built = match estado.scene_state.lock() {
+                Ok(scene) => crate::ui_v2::build_ui_scene_images(
+                    &scene,
+                    std::path::Path::new("assets"),
+                ),
+                Err(_) => (crate::ui_v2::UiSceneImages::new(), None),
+            };
+            *estado.ui_images_map = built.0;
+            match built.1 {
+                Some(atlas) => {
+                    let _ = renderer.set_ui_image_atlas(
+                        vk_ctx.graphics_queue,
+                        atlas.rgba,
+                        atlas.size,
+                    );
+                }
+                None => renderer.clear_ui_image_atlas(),
+            }
+        }
+    }
+    // Fuentes con nombre (UI v2): cargar bajo demanda
+    // las que la escena use y aún no estén (CPU + GPU).
+    {
+        let wanted: Vec<String> = match estado.scene_state.lock() {
+            Ok(scene) => {
+                let mut v: Vec<String> = scene
+                    .entities
+                    .iter()
+                    .filter(|e| e.active)
+                    .filter_map(|e| e.ui_text.as_ref())
+                    .map(|t| t.font.clone())
+                    .filter(|f| !f.is_empty() && f != "default")
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            }
+            Err(_) => Vec::new(),
+        };
+        for name in wanted {
+            if estado.ui_font_atlases.contains_key(&name)
+                || estado.ui_font_failed.contains(&name)
+            {
+                continue;
+            }
+            let path = format!("assets/fonts/{name}.ttf");
+            let cargada = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    glass_renderer::SdfAtlas::build(&bytes)
+                        .map(|atlas| (bytes, atlas))
+                })
+                .and_then(|(bytes, atlas)| {
+                    renderer
+                        .ensure_named_font(vk_ctx.graphics_queue, &name, &bytes)
+                        .map(|_| atlas)
+                        .map_err(|e| e.to_string())
+                });
+            match cargada {
+                Ok(atlas) => {
+                    estado.ui_font_atlases.insert(name, atlas);
+                }
+                Err(e) => {
+                    log::warn!("fuente '{name}' no disponible ({e}); se usa la de por defecto");
+                    estado.ui_font_failed.insert(name);
+                }
+            }
+        }
+    }
+    // Presupuesto de inserción de glifos del frame (V3):
+    // una vez por frame, antes de maquetar el Canvas.
+    renderer.avanzar_frame_fuentes_ui();
+    Ok(())
+}
+
+/// Piezas del estado de la app que el pase Camera necesita (P2b,
+/// V7): las del pase UI más las RTs de los canvas y su fallback.
+/// Agrupadas por la misma razón que EstadoUiPase (el pase es
+/// función libre: los préstamos son disjuntos).
+struct EstadoPaseCamera<'a> {
+    ui: EstadoUiPase<'a>,
+    canvas_rts: &'a mut std::collections::HashMap<u64, RtCanvas>,
+    canvas_fallback: &'a mut std::collections::HashMap<u64, bool>,
+}
 /// `render_mode` del primer Canvas; `viewport` es el tamaño en px del
 /// objetivo donde se graba. `a_juego` elige el objetivo: la vista de juego
 /// (`final_game_offscreen`) o la de escena (`final_offscreen`), vía
@@ -2579,103 +2702,24 @@ fn render_ui_pase(
     a_juego: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if modo != glass_core::scene::MODO_OVERLAY {
-        log::debug!("Canvas en modo {modo}: aún sin efecto (P2a), se pinta como Overlay");
+        // P2b: los canvas Camera ya no llegan aquí (los pinta el pase
+        // Camera); el aviso solo queda para WorldSpace, hasta P3.
+        // H-P2b-3: en fallback D1 (Camera sin cámara válida) el pase
+        // Overlay sí pinta el canvas, como Overlay.
+        if modo == glass_core::scene::MODO_CAMERA && camara.is_none() {
+            log::debug!("Canvas en modo {modo} sin cámara válida: fallback D1, se pinta como Overlay");
+        } else {
+            log::debug!("Canvas en modo {modo}: aún sin efecto (llega en P3), se pinta como Overlay");
+        }
     }
     // P1: Overlay no usa la cámara; P2/P3 la usan (ADR D1). Se recibe
     // ya resuelta por el llamador para que la firma no cambie.
-    let _ = camara;
+    // H-P2b-3: `camara.is_none()` con modo Camera = fallback D1.
+    let fallback_camera = modo == glass_core::scene::MODO_CAMERA && camara.is_none();
     let (ancho_pantalla, alto_pantalla) = viewport;
+    let mut estado = estado;
+    preparar_ui_estado(&mut estado, renderer, vk_ctx)?;
     let batch = {
-        // Atlas de imágenes del Canvas (UI v2): se
-        // reconstruye solo cuando cambia la lista de
-        // sprites de la escena activa.
-        {
-            let key = match estado.scene_state.lock() {
-                Ok(scene) => scene
-                    .entities
-                    .iter()
-                    .filter(|e| e.active)
-                    .filter_map(|e| e.ui_image.as_ref())
-                    .map(|i| i.sprite.as_str())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                Err(_) => String::new(),
-            };
-            if key != *estado.ui_images_key {
-                *estado.ui_images_key = key;
-                let built = match estado.scene_state.lock() {
-                    Ok(scene) => crate::ui_v2::build_ui_scene_images(
-                        &scene,
-                        std::path::Path::new("assets"),
-                    ),
-                    Err(_) => (crate::ui_v2::UiSceneImages::new(), None),
-                };
-                *estado.ui_images_map = built.0;
-                match built.1 {
-                    Some(atlas) => {
-                        let _ = renderer.set_ui_image_atlas(
-                            vk_ctx.graphics_queue,
-                            atlas.rgba,
-                            atlas.size,
-                        );
-                    }
-                    None => renderer.clear_ui_image_atlas(),
-                }
-            }
-        }
-        // Fuentes con nombre (UI v2): cargar bajo demanda
-        // las que la escena use y aún no estén (CPU + GPU).
-        {
-            let wanted: Vec<String> = match estado.scene_state.lock() {
-                Ok(scene) => {
-                    let mut v: Vec<String> = scene
-                        .entities
-                        .iter()
-                        .filter(|e| e.active)
-                        .filter_map(|e| e.ui_text.as_ref())
-                        .map(|t| t.font.clone())
-                        .filter(|f| !f.is_empty() && f != "default")
-                        .collect();
-                    v.sort();
-                    v.dedup();
-                    v
-                }
-                Err(_) => Vec::new(),
-            };
-            for name in wanted {
-                if estado.ui_font_atlases.contains_key(&name)
-                    || estado.ui_font_failed.contains(&name)
-                {
-                    continue;
-                }
-                let path = format!("assets/fonts/{name}.ttf");
-                let cargada = std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| {
-                        glass_renderer::SdfAtlas::build(&bytes)
-                            .map(|atlas| (bytes, atlas))
-                    })
-                    .and_then(|(bytes, atlas)| {
-                        renderer
-                            .ensure_named_font(vk_ctx.graphics_queue, &name, &bytes)
-                            .map(|_| atlas)
-                            .map_err(|e| e.to_string())
-                    });
-                match cargada {
-                    Ok(atlas) => {
-                        estado.ui_font_atlases.insert(name, atlas);
-                    }
-                    Err(e) => {
-                        log::warn!("fuente '{name}' no disponible ({e}); se usa la de por defecto");
-                        estado.ui_font_failed.insert(name);
-                    }
-                }
-            }
-        }
-        // Presupuesto de inserción de glifos del frame (V3):
-        // una vez por frame, antes de maquetar el Canvas.
-        renderer.avanzar_frame_fuentes_ui();
         let font = renderer.ui_font_mut();
         match estado.scene_state.lock() {
             Ok(scene) => crate::ui_v2::build_canvas_batch_v2(
@@ -2687,6 +2731,7 @@ fn render_ui_pase(
                 estado.ui_images_map,
                 ancho_pantalla,
                 alto_pantalla,
+                fallback_camera,
             ),
             Err(_) => Vec::new(),
         }
@@ -2699,6 +2744,191 @@ fn render_ui_pase(
     renderer.present_game = present_game_antes;
     resultado?;
     Ok(())
+}
+
+/// Aviso de fallback D1 (V7, P2b; H-P2b-3): registra en `mapa` si el
+/// canvas está en fallback y avisa SOLO al cambiar de estado. Se
+/// llama desde `pase_canvas_camera` (cuando hay vista de juego) y
+/// desde el llamador del pase Overlay (cuando no la hay y el pase
+/// Camera ni siquiera corre): como el `insert` es idempotente por
+/// estado, llamarlo dos veces en el mismo frame solo avisa una.
+/// - Sin cámara válida el canvas se pinta como Overlay (el pase
+///   Overlay lo hace); aviso solo al cambiar.
+/// - La RT persiste durante el fallback (no se recrea cada frame).
+fn avisar_fallback(
+    canvas_id: u64,
+    canvas_nombre: &str,
+    en_fallback: bool,
+    mapa: &mut std::collections::HashMap<u64, bool>,
+) {
+    if mapa.insert(canvas_id, en_fallback) != Some(en_fallback) {
+        if en_fallback {
+            log::warn!(
+                "Canvas '{canvas_nombre}' (#{canvas_id}) sin cámara válida: se pinta como Overlay (fallback D1)"
+            );
+        } else {
+            log::info!(
+                "Canvas '{canvas_nombre}' (#{canvas_id}) recupera su cámara: vuelve a ScreenSpaceCamera"
+            );
+        }
+    }
+}
+
+/// P2b (V7): pase Camera — pinta el canvas en su RT y devuelve su
+/// quad para `render_views`. Función libre por la misma razón que
+/// `render_ui_pase` (E0499 con `&mut self`). El llamador la invoca
+/// ANTES de `render_views` (el quad muestrea la RT dentro del pase
+/// 3D) y solo cuando hay vista de juego (`vp_game`).
+///
+/// - Sin canvas principal o con modo != Camera: no hace nada.
+/// - Sin cámara válida: fallback D1 (Overlay + aviso al cambiar de
+///   estado); el pase Overlay lo pinta. La RT persiste durante el
+///   fallback (no se recrea cada frame).
+/// - La RT se crea en la primera frame Camera y se recrea solo si
+///   cambia su extensión (rect raíz × s). Al cambiar de modo o
+///   borrarse el canvas, se destruye (con su set).
+/// - `linealizar` = 1 con post (el target es HDR lineal) y 0 sin
+///   post (el target ya es sRGB).
+fn pase_canvas_camera(
+    estado: EstadoPaseCamera<'_>,
+    renderer: &mut GlassRenderer,
+    vk_ctx: &VulkanContext,
+    vp_game: [f32; 16],
+    viewport: (f32, f32),
+    selected_id: Option<u64>,
+) -> Result<Vec<glass_renderer::CanvasQuadDrawItem>, Box<dyn std::error::Error>> {
+    use glass_core::scene::{canvas_scale_factor, MODO_CAMERA};
+    use glass_ui::derivacion::derivar_documentos;
+    let EstadoPaseCamera { mut ui, canvas_rts, canvas_fallback } = estado;
+    // 1. Canvas principal + cámara, con UNA toma del lock (se copian
+    // los datos y los documentos; el resto del pase no toca la escena).
+    let (canvas_id, canvas_nombre, canvas, camara, docs) = match ui.scene_state.lock() {
+        Ok(scene) => {
+            // Limpieza de RTs huérfanas: canvas borrado o que ya no
+            // está en modo Camera (se hace aquí, con la escena en
+            // mano, una vez por frame).
+            let vivas: Vec<u64> = scene
+                .entities
+                .iter()
+                .filter(|e| {
+                    e.active
+                        && e.canvas
+                            .as_ref()
+                            .map(|c| c.render_mode == MODO_CAMERA)
+                            .unwrap_or(false)
+                })
+                .map(|e| e.id)
+                .collect();
+            let huerfanas: Vec<u64> = canvas_rts
+                .keys()
+                .copied()
+                .filter(|id| !vivas.contains(id))
+                .collect();
+            for id in huerfanas {
+                if let Some(mut vieja) = canvas_rts.remove(&id) {
+                    renderer.liberar_set_canvas(vieja.set);
+                    vieja
+                        .target
+                        .destroy(&mut renderer.allocator.lock().unwrap());
+                    canvas_fallback.remove(&id);
+                    log::info!("RT canvas #{id} destruida (canvas fuera de modo Camera)");
+                }
+            }
+            let Some(ent) = crate::ui_v2::canvas_principal_entidad(&scene.entities) else {
+                return Ok(Vec::new());
+            };
+            let canvas = ent.canvas.clone().unwrap();
+            if canvas.render_mode != MODO_CAMERA {
+                return Ok(Vec::new());
+            }
+            let camara = crate::ui_v2::resolver_camara_canvas(
+                &scene.entities,
+                canvas.camera,
+                selected_id,
+            );
+            let docs = derivar_documentos(&scene);
+            (ent.id, ent.name.clone(), canvas, camara, docs)
+        }
+        Err(_) => return Ok(Vec::new()),
+    };
+    // 2. Fallback: sin cámara válida el canvas se pinta como
+    // Overlay (el pase Overlay lo hace); aviso solo al cambiar.
+    // H-P2b-3: el aviso también se emite desde el llamador del pase
+    // Overlay cuando no hay vista de juego (este pase ni corre).
+    let en_fallback = camara.is_none();
+    avisar_fallback(canvas_id, &canvas_nombre, en_fallback, canvas_fallback);
+    let Some(camara) = camara else {
+        return Ok(Vec::new());
+    };
+    // 3. Extensión de la RT: rect raíz (la vista de juego) × s.
+    let s = canvas_scale_factor(&canvas, viewport.0, viewport.1);
+    let rt_w = ((viewport.0 * s).max(1.0).round() as u32).max(1);
+    let rt_h = ((viewport.1 * s).max(1.0).round() as u32).max(1);
+    // 4. RT: crear si no existe o si cambió la extensión.
+    let crear = match canvas_rts.get(&canvas_id) {
+        Some(rt) => rt.target.extent.width != rt_w || rt.target.extent.height != rt_h,
+        None => true,
+    };
+    if crear {
+        if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
+            renderer.liberar_set_canvas(vieja.set);
+            vieja
+                .target
+                .destroy(&mut renderer.allocator.lock().unwrap());
+        }
+        let target = glass_renderer::OffscreenTarget::new(
+            renderer.device.clone(),
+            &mut renderer.allocator.lock().unwrap(),
+            rt_w,
+            rt_h,
+        )?;
+        let set = renderer.crear_set_canvas(&target)?;
+        let bytes = rt_w as u64 * rt_h as u64 * 8; // UNORM 4 B + D32 4 B
+        log::info!(
+            "RT canvas #{canvas_id}: {rt_w}x{rt_h} | R8G8B8A8_UNORM + D32_SFLOAT | {bytes} bytes"
+        );
+        canvas_rts.insert(canvas_id, RtCanvas { target, set });
+    }
+    // 5. Lote del documento Camera (pantalla = extensión de la RT)
+    // y grabación en la RT.
+    preparar_ui_estado(&mut ui, renderer, vk_ctx)?;
+    let Some(doc) = docs
+        .iter()
+        .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)
+    else {
+        return Ok(Vec::new());
+    };
+    let segments = {
+        let font = renderer.ui_font_mut();
+        crate::ui_v2::build_canvas_batch_v2_documento(
+            &mut crate::ui_v2::UiFonts {
+                default: font,
+                named: &mut *ui.ui_font_atlases,
+            },
+            ui.ui_images_map,
+            doc,
+            rt_w as f32,
+            rt_h as f32,
+        )
+    };
+    let rt = canvas_rts.get(&canvas_id).unwrap();
+    renderer.render_ui_en_rt(vk_ctx.graphics_queue, &rt.target, &segments)?;
+    // 6. Quad: distancia (fija o derivada), modelo, MVP.
+    let d = match canvas.plane_distance {
+        Some(f) => f,
+        None => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
+    };
+    let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, rt_w as f32, rt_h as f32);
+    let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
+    let linealizar = if renderer.post_enabled { 1 } else { 0 };
+    let rt = canvas_rts.get(&canvas_id).unwrap();
+    Ok(vec![glass_renderer::CanvasQuadDrawItem {
+        vertex_buffer: renderer.canvas_quad_mesh.vertex_buffer,
+        index_buffer: renderer.canvas_quad_mesh.index_buffer,
+        push: glass_renderer::CanvasQuadPush { mvp, linealizar, _pad: [0; 3] },
+        set: rt.set,
+        range: (0, renderer.canvas_quad_mesh.index_count),
+    }])
 }
 
 impl GlassEngineApp {
@@ -2922,6 +3152,8 @@ impl GlassEngineApp {
             portal_prev_pos: std::collections::HashMap::new(),
             ui_images_key: String::new(),
             ui_images_map: crate::ui_v2::UiSceneImages::new(),
+            canvas_rts: std::collections::HashMap::new(),
+            canvas_fallback: std::collections::HashMap::new(),
             ui_font_atlases: std::collections::HashMap::new(),
             materiales: std::collections::HashMap::new(),
             materiales_failed: std::collections::HashSet::new(),
@@ -6936,6 +7168,13 @@ for name in wanted {
                 }
 
         let cache = self.asset_cache.read().unwrap();
+        // Cámara elegida en la GameView del editor (None en
+        // standalone): la necesitan el pase Camera (antes de
+        // render_views) y el pase Overlay (después).
+        #[cfg(feature = "editor")]
+        let selected_id = self.editor_layout.viewport.selected_camera_id;
+        #[cfg(not(feature = "editor"))]
+        let selected_id = None;
         // Pase previo de la FSM (bloque FSM): la escena se bloquea en
         // mutable un instante, antes del bloqueo en inmutable del bucle
         // de dibujo que consume las decisiones.
@@ -7828,6 +8067,28 @@ for name in wanted {
                             // push usa el tex_set normal.
                             let tex_set_grafo: Option<vk::DescriptorSet> =
                                 self.graph_tex_state.get(&ent.id).map(|(set, _)| *set);
+                            // Set 0 de textura (V7 P2b, hallazgo H-P2b-1):
+                            // pbr.frag muestrea `base_color_tex` en el set 0
+                            // SIEMPRE; si el lote no trae textura y el blanco
+                            // de respaldo aún no existe (precarga diferida
+                            // del editor: el primer frame con mallas llega
+                            // antes de que corra `preparar_assets`), el set
+                            // quedaba sin enlazar — UB que mata llvmpipe
+                            // (en NVIDIA pasa desapercibido). La ruta con
+                            // piel ya lo resolvía así: respaldo o saltar el
+                            // lote. El contorno no se ve afectado: su
+                            // pipeline no declara sets y el dibujo no enlaza
+                            // ninguno aunque `tex_efectivo` no sea nulo.
+                            let tex_efectivo = tex_set_grafo.unwrap_or(tex_set);
+                            let tex_efectivo =
+                                if tex_efectivo != vk::DescriptorSet::null() {
+                                    tex_efectivo
+                                } else {
+                                    renderer.fallback_set
+                                };
+                            if tex_efectivo == vk::DescriptorSet::null() {
+                                continue;
+                            }
                             // Contorno toon (Fase 2S, S5): si el grafo de
                             // la entidad declara el pase Outline, cada push
                             // normal va seguido de su push de contorno con
@@ -7881,7 +8142,7 @@ for name in wanted {
                                 lm_params,
                                 emissive: em_item,
                                 uv_transform: uv_item,
-                            }, tex_set_grafo.unwrap_or(tex_set), shader_name.clone(), range, props_set, ranura_luz)); }
+                            }, tex_efectivo, shader_name.clone(), range, props_set, ranura_luz)); }
                                 if let Some((nombre_o, color_o, ancho_o)) = &contorno {
                                     scene_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
                                         mvp: mvp_scene,
@@ -7894,7 +8155,7 @@ for name in wanted {
                                         lm_params,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex_set_grafo.unwrap_or(tex_set), Some(nombre_o.clone()), range, props_set, ranura_luz));
+                                    }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz));
                                 }
                                 // Contorno de selección: casco invertido
                                 // blanco de la malla, sin escritura de
@@ -7911,7 +8172,7 @@ for name in wanted {
                                         lm_params,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex_set_grafo.unwrap_or(tex_set), Some("__contorno_seleccion".to_string()), range, None, ranura_luz));
+                                    }, tex_efectivo, Some("__contorno_seleccion".to_string()), range, None, ranura_luz));
                                 }
 
                             if let Some(vp_game) = vp_game_opt.filter(|_| vis_game) {
@@ -7930,7 +8191,7 @@ for name in wanted {
                                     lm_params,
                                     emissive: em_item,
                                     uv_transform: uv_item,
-                                }, tex_set_grafo.unwrap_or(tex_set), shader_name.clone(), range, props_set, ranura_luz));
+                                }, tex_efectivo, shader_name.clone(), range, props_set, ranura_luz));
                                     if let Some((nombre_o, color_o, ancho_o)) = &contorno {
                                         stats_outline += 1;
                                         game_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
@@ -7944,14 +8205,13 @@ for name in wanted {
                                             lm_params,
                                             emissive: em_item,
                                             uv_transform: uv_item,
-                                        }, tex_set_grafo.unwrap_or(tex_set), Some(nombre_o.clone()), range, props_set, ranura_luz));
+                                        }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz));
                                     }
                             }
                         }
                     }
                 }
             }
-
 
             // Ordenación de draws (Fase 2S, S6): por (transparente al
             // final, shader, textura) con orden estable, para agrupar
@@ -8447,7 +8707,38 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             let scene_outline_skinned_arg: &[glass_renderer::SkinnedDrawItem<'_>] = &scene_outline_skinned;
             #[cfg(not(feature = "editor"))]
             let scene_outline_skinned_arg: &[glass_renderer::SkinnedDrawItem<'_>] = &[];
-            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), particle_vps })?;
+            // P2b (V7): pase Camera — la RT del canvas + su quad,
+            // ANTES de render_views (el quad muestrea la RT dentro
+            // del pase 3D). Solo cuando hay vista de juego.
+            // `selected_id` se resolvió antes del bloque 3D (la
+            // necesita también el pase Overlay, después).
+            let game_canvas_quads = if let Some(vp_game) = vp_game_opt {
+                let viewport_juego = (
+                    renderer.game_offscreen.extent.width as f32,
+                    renderer.game_offscreen.extent.height as f32,
+                );
+                pase_canvas_camera(
+                    EstadoPaseCamera {
+                        ui: EstadoUiPase {
+                            scene_state: &self.scene_state,
+                            ui_images_key: &mut self.ui_images_key,
+                            ui_images_map: &mut self.ui_images_map,
+                            ui_font_atlases: &mut self.ui_font_atlases,
+                            ui_font_failed: &mut self.ui_font_failed,
+                        },
+                        canvas_rts: &mut self.canvas_rts,
+                        canvas_fallback: &mut self.canvas_fallback,
+                    },
+                    renderer,
+                    vk_ctx,
+                    vp_game,
+                    viewport_juego,
+                    selected_id,
+                )?
+            } else {
+                Vec::new()
+            };
+            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), particle_vps })?;
 
             // Post-procesado de las vistas renderizadas (sin post
             // activo, estas llamadas no hacen nada). La vista de juego
@@ -8484,24 +8775,37 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
         // siendo Overlay: `modo_canvas` es el `render_mode` del primer Canvas
         // y `camara_ui` la cámara resuelta por el llamador (P2: la cámara de
         // la vista, o el campo `camera` del canvas si es esa misma; P1 aún
-        // no la usa).
-        #[cfg(feature = "editor")]
-        let selected_id = self.editor_layout.viewport.selected_camera_id;
-        #[cfg(not(feature = "editor"))]
-        let selected_id = None;
+        // no la usa). `selected_id` se resolvió antes de render_views
+        // (la necesita también el pase Camera, P2b).
         let (modo_canvas, camara_ui) = match self.scene_state.lock() {
             Ok(scene) => {
                 let principal = crate::ui_v2::canvas_principal(&scene.entities);
-                (
-                    crate::ui_v2::modo_canvas_principal(&scene.entities),
-                    principal.and_then(|c| {
-                        crate::ui_v2::resolver_camara_canvas(
-                            &scene.entities,
-                            c.camera,
-                            selected_id,
-                        )
-                    }),
-                )
+                let modo = crate::ui_v2::modo_canvas_principal(&scene.entities);
+                let camara = principal.and_then(|c| {
+                    crate::ui_v2::resolver_camara_canvas(
+                        &scene.entities,
+                        c.camera,
+                        selected_id,
+                    )
+                });
+                // H-P2b-3: el aviso de fallback D1 también se emite
+                // aquí, porque cuando no hay vista de juego el pase
+                // Camera ni siquiera corre (y `avisar_fallback` es
+                // idempotente por estado: si el pase Camera ya avisó
+                // este frame, este segundo aviso es un no-op).
+                if modo == glass_core::scene::MODO_CAMERA {
+                    if let Some(ent) =
+                        crate::ui_v2::canvas_principal_entidad(&scene.entities)
+                    {
+                        avisar_fallback(
+                            ent.id,
+                            &ent.name,
+                            camara.is_none(),
+                            &mut self.canvas_fallback,
+                        );
+                    }
+                }
+                (modo, camara)
             }
             Err(_) => (glass_core::scene::MODO_OVERLAY.to_string(), None),
         };
