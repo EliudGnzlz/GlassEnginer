@@ -48,6 +48,9 @@ float graph_interaction_distance(vec3 world_pos) {
     }
     return distance(world_pos, u_globals.interaction_point.xyz) - u_globals.interaction_point.w;
 }
+layout(set = 1, binding = 1) uniform GraphProperties {
+    vec4 p0;
+} u_props;
 // Hash de Morgan McGuire: el seno es solo el mezclador entero/fract del
 // hash, no una onda periódica del patrón.
 float graph_hash21(vec2 p) {
@@ -95,21 +98,13 @@ float graph_fbm_noise(vec2 uv, float scale, int octaves, float lacunarity, float
     return total > 0.0 ? sum / total : 0.0;
 }
 void main() {
-    vec4 n9 = vec4(1.0, 0.080000, 0.050000, 1.0);
-    vec4 n10 = vec4(1.0, 0.970000, 0.920000, 1.0);
+    vec4 n8 = u_props.p0;
     vec2 n1 = v_uv;
-    float n3 = (n1).x;
-    float n2 = -0.500000;
-    float n4 = (n3 + n2);
-    float n5 = abs(n4);
-    float n6 = smoothstep(0.0, 0.500000, n5);
+    float n4 = -0.500000;
+    vec2 n3 = (n1 + vec2(n4));
+    vec2 n5 = abs(n3);
+    float n6 = smoothstep(0.0, 0.500000, (n5).x);
     float n7 = (1.0 - n6);
-    float n8 = pow(n7, 3.0);
-    vec4 n11 = mix(n9, n10, vec4(vec3(n8), 1.0));
-    float n14 = 0.800000;
-    float n12 = 3.200000;
-    float n13 = (n8 * n12);
-    float n15 = (n14 + n13);
-    vec4 n16 = (n11 * vec4(vec3(n15), 1.0));
-    out_color = n16;
+    vec4 n9 = (n8 * vec4(vec3(n7), 1.0));
+    out_color = n9;
 }

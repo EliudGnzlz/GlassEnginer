@@ -116,12 +116,18 @@ fn casos_de_assets() -> Vec<Caso> {
 /// no hay deriva. Un v2 sin novedades es semánticamente un v1, así que los
 /// campos v2 con valores por defecto no cuentan como diferencia.
 ///
-/// Deriva conocida a 2026-11-28 (R1a1): `agua` y `laser` — sus funciones en
-/// `presets` usan nodos `Property` (versión post-2S) mientras sus
-/// `.graph.json` guardan colores fijos (versión pre-2S). Si esta lista
-/// cambia, el test falla a propósito: o alguien resincronizó un preset con
-/// su archivo (bien: actualizar la lista) o apareció una deriva nueva
-/// (revisar antes de aceptar).
+/// Deriva conocida: NINGUNA desde el 2026-11-28. `agua` y `laser`
+/// derivaron hasta esa fecha (sus funciones en `presets` usan nodos
+/// `Property`, versión post-2S, mientras sus `.graph.json` guardaban la
+/// versión pre-2S, mucho más grande: el agua de producción del lago de
+/// Plat3D, 105 nodos con etapa de vértices, frente a los 12 del preset).
+/// **Decisión de D3m3tr10 del 2026-11-28: «el preset manda (el lago se
+/// rehace)»** — los `.graph.json` de agua y laser se sobrescribieron con
+/// la serialización de su preset y sus doradas se regeneraron; queda una
+/// sola versión, la del preset. Si esta lista cambia, el test falla a
+/// propósito: o alguien resincronizó un preset con su archivo (bien:
+/// actualizar la lista) o apareció una deriva nueva (revisar antes de
+/// aceptar).
 fn casos_de_presets() -> (Vec<Caso>, Vec<String>) {
     let todos = presets::all();
     assert_eq!(todos.len(), 6, "se esperaban 6 presets, se encontraron {}", todos.len());
@@ -234,10 +240,12 @@ fn golden_r0_legacy_assets_y_presets() {
 
     let mut casos = casos_de_assets();
     let (casos_preset, deriva) = casos_de_presets();
-    // Deriva conocida (ver `casos_de_presets`): si cambia, revisar antes de tocar la lista.
+    // Deriva conocida (ver `casos_de_presets`): ninguna desde el 2026-11-28
+    // (decisión «el preset manda» de D3m3tr10). Si cambia, revisar antes de
+    // tocar la lista.
     assert_eq!(
         deriva,
-        vec!["agua".to_string(), "laser".to_string()],
+        Vec::<String>::new(),
         "la deriva preset/archivo cambió: revisar qué preset se resincronizó o derivó"
     );
     // Los presets con deriva también se verifican, pero solo compilación y
