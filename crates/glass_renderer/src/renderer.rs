@@ -300,6 +300,27 @@ pub struct CanvasQuadDrawItem {
     pub range: (u32, u32),
 }
 
+/// Geometría de la malla unidad del quad de canvas (V7, P2b).
+/// Vértices en XY (±0.5), normal +Z, UV 0..1 (origen arriba
+/// izquierda, como la UI); los dos triángulos son CCW en el marco
+/// local (Y arriba) — la cara +Z es la frontal con front_face
+/// COUNTER_CLOCKWISE y cull BACK (P3, D5). P3c (peces: DS-M2):
+/// función pura para que el test fije el winding y no se pueda
+/// regenerar la malla con el winding invertido sin que el test
+/// lo cace.
+pub fn geometria_quad_canvas() -> ([[f32; 3]; 4], [[f32; 2]; 4], [u32; 6]) {
+    (
+        [
+            [-0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [-0.5, -0.5, 0.0],
+        ],
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        [0, 3, 2, 0, 2, 1],
+    )
+}
+
 /// El lote de mallas de una vista (alias del tipo que ya
 /// viajaba por las firmas de render).
 pub type MeshDrawItem<'a> = (
@@ -1257,16 +1278,20 @@ impl GlassRenderer {
             [it.next().unwrap(), it.next().unwrap()]
         };
         // Quad de canvas (V7, P2b): pipelines premultiplicados (HDR y
-        // legacy), malla unidad (XY ±0.5, normal +Z, UV 0..1; la cara
-        // es CW vista desde +Z — el culling es NONE, así que el
-        // winding no afecta al dibujo) y pool de los sets que
-        // muestrean las RT de los canvas (uno por RT, creado con ella).
+        // legacy), malla unidad (XY ±0.5, normal +Z, UV 0..1) y pool
+        // de los sets que muestrean las RT de los canvas (uno por RT,
+        // creado con ella).
+        // P3 (V7): cull BACK en ambos (una sola cara, D5) — la cara
+        // +Z es la frontal (CCW en local, igual que la cara +Z del
+        // cubo generado); la −Z se descarta. El quad Camera también
+        // pasa a BACK: siempre está delante de su cámara (d > 0).
         let canvas_quad_pipeline = GraphicsPipeline::new_mesh_pipeline_premultiplied(
             device.clone(),
             offscreen.render_pass,
             CANVAS_QUAD_VERT_SPV,
             CANVAS_QUAD_FRAG_SPV,
             MeshPipelineLayouts { lm: Some((lm_tex_layout, lm_data_layout)), ..Default::default() },
+            vk::CullModeFlags::BACK,
         )?;
         let canvas_quad_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline_premultiplied(
             device.clone(),
@@ -1274,6 +1299,7 @@ impl GlassRenderer {
             CANVAS_QUAD_VERT_SPV,
             CANVAS_QUAD_FRAG_SPV,
             MeshPipelineLayouts { lm: Some((lm_tex_layout, lm_data_layout)), ..Default::default() },
+            vk::CullModeFlags::BACK,
         )?;
         let canvas_descriptor_pool = unsafe {
             let pool_sizes = [vk::DescriptorPoolSize::default()
@@ -1605,13 +1631,13 @@ impl GlassRenderer {
         // renderer y la dibujan todos los quads de canvas.
         let canvas_quad_mesh = {
             use crate::mesh::Vertex;
+            let (posiciones, uvs, indices) = geometria_quad_canvas();
             let vertices = [
-                Vertex { position: [-0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
-                Vertex { position: [0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
-                Vertex { position: [0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0] },
-                Vertex { position: [-0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0] },
+                Vertex { position: posiciones[0], normal: [0.0, 0.0, 1.0], uv: uvs[0] },
+                Vertex { position: posiciones[1], normal: [0.0, 0.0, 1.0], uv: uvs[1] },
+                Vertex { position: posiciones[2], normal: [0.0, 0.0, 1.0], uv: uvs[2] },
+                Vertex { position: posiciones[3], normal: [0.0, 0.0, 1.0], uv: uvs[3] },
             ];
-            let indices: [u32; 6] = [0, 3, 2, 0, 2, 1];
             crate::mesh::MeshLoader::upload_to_gpu(
                 &device,
                 &mut allocator.lock().unwrap(),
@@ -4753,6 +4779,30 @@ mod push_constant_contract_tests {
         assert_eq!(offset_of!(CanvasQuadPush, mvp), 0);
         assert_eq!(offset_of!(CanvasQuadPush, linealizar), 64);
         assert!(std::mem::size_of::<CanvasQuadPush>() <= MESH_PUSH_CONSTANTS_SIZE as usize);
+    }
+
+    #[test]
+    fn quad_canvas_winding_ccw_y_uv() {
+        // P3c (peces: DS-M2): el winding del quad queda fijado por
+        // test. Cada triángulo es CCW en local (Y arriba): el área
+        // con signo (shoelace) es positiva. Si fuese CW, el cull
+        // BACK (P3, D5) descartaría la cara +Z y el canvas
+        // desaparecería del frente (B1 lo probó en físico).
+        let (pos, uv, idx) = geometria_quad_canvas();
+        for tri in [[idx[0], idx[1], idx[2]], [idx[3], idx[4], idx[5]]] {
+            let (a, b, c) = (
+                pos[tri[0] as usize],
+                pos[tri[1] as usize],
+                pos[tri[2] as usize],
+            );
+            let area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            assert!(area2 > 0.0, "triángulo {tri:?} no es CCW (área con signo {area2})");
+        }
+        // UV: TL (0,0), TR (1,0), BR (1,1), BL (0,1) — sin espejo.
+        assert_eq!(uv, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        // 6 índices, 4 vértices, rango válido.
+        assert_eq!(idx.len(), 6);
+        assert!(idx.iter().all(|&i| (i as usize) < pos.len()));
     }
 
     #[test]

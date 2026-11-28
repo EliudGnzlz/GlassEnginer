@@ -189,7 +189,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, vk::CullModeFlags::NONE)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -202,7 +202,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, vk::CullModeFlags::NONE)
     }
 
     /// Variante PREMULTIPLICADA (V7, quad del canvas): mezcla
@@ -212,14 +212,19 @@ impl GraphicsPipeline {
     /// el pase Overlay); SRC_ALPHA lo oscurecería dos veces.
     /// El test de profundidad (LESS_OR_EQUAL) es lo que hace que
     /// un modelo entre la cámara y el canvas tape al canvas.
+    /// P3 (V7): el cull es parámetro — los quads de canvas usan
+    /// BACK (una sola cara, D5): la cara +Z de la malla es la
+    /// frontal (CCW en local, igual que la cara +Z del cubo
+    /// generado) y la −Z se descarta.
     pub fn new_mesh_pipeline_premultiplied(
         device: Arc<ash::Device>,
         render_pass: vk::RenderPass,
         vert_spv: &[u8],
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, cull_mode)
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -252,6 +257,7 @@ impl GraphicsPipeline {
             transparent,
             false,
             layouts,
+            vk::CullModeFlags::NONE,
         )
     }
 
@@ -265,6 +271,7 @@ impl GraphicsPipeline {
         transparent: bool,
         premultiplied: bool,
         layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
@@ -332,7 +339,7 @@ impl GraphicsPipeline {
             .rasterizer_discard_enable(false)
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(false);
 

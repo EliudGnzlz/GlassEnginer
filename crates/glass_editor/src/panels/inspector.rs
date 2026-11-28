@@ -3112,12 +3112,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
                                 });
                         });
-                        // P2 (V7, Q11): solo WorldSpace sigue sin efecto
-                        // (llega en P3). Camera ya pinta como quad en la
-                        // vista de juego. Aviso visible, sin bloquear.
-                        if canvas.render_mode == MODO_WORLD {
-                            ui.label(super::AVISO_MODO_UI_SIN_EFECTO);
-                        }
+                        // P3 (V7): Q11 retiró — World ya pinta como
+                        // quad en la vista de juego. Ningún modo
+                        // muestra ya el aviso de «sin efecto».
                         // P2: campos de Camera (solo en ese modo).
                         if canvas.render_mode == MODO_CAMERA {
                             // P2b (V7): aviso de fallback si no hay
@@ -3184,10 +3181,27 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                         }
+                        // P3 (V7, D8): en World Space el tamaño lo
+                        // fijan el rect (size_delta) y la escala del
+                        // Transform; la Resolución de referencia no
+                        // afecta al tamaño en el mundo — queda
+                        // deshabilitada, con aviso visible.
+                        if canvas.render_mode == MODO_WORLD {
+                            ui.label(egui::RichText::new(
+                                "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                            ).color(egui::Color32::YELLOW));
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Resolución Ref:");
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "));
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "));
+                            let en_world = canvas.render_mode == MODO_WORLD;
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                            );
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                            );
                         });
                     });
                     ui.separator();

@@ -124,16 +124,33 @@ impl CanvasPanel {
                                     );
                                 });
                         });
-                        // P2 (V7, Q11): solo WorldSpace sigue sin efecto
-                        // (llega en P3). Camera ya pinta como quad en la
-                        // vista de juego.
+                        // P3 (V7): Q11 retiró — World ya pinta como
+                        // quad en la vista de juego. Ningún modo
+                        // muestra ya el aviso de «sin efecto».
+                        // P3c (peces: Opus3-M1): el aviso D8 también
+                        // va en este panel — sin él, un usuario con
+                        // solo el panel Canvas vería los campos en
+                        // gris sin explicación (antes el comentario
+                        // decía «ver aviso en el Inspector»).
                         if canvas.render_mode == MODO_WORLD {
-                            ui.label(super::AVISO_MODO_UI_SIN_EFECTO);
+                            ui.label(
+                                egui::RichText::new(
+                                    "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                )
+                                .color(egui::Color32::YELLOW),
+                            );
                         }
                         ui.horizontal(|ui| {
                             ui.label("Resolución Ref:");
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "));
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "));
+                            let en_world = canvas.render_mode == MODO_WORLD;
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                            );
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                            );
                         });
                         ui.horizontal(|ui| {
                             ui.label("Match W/H:");

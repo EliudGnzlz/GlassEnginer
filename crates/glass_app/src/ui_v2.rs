@@ -384,10 +384,10 @@ pub fn build_canvas_batch_v2(
     use glass_ui::derivacion::derivar_documentos;
 
     let docs = derivar_documentos(scene);
-    // P2b: el pase Overlay solo pinta documentos Overlay y World.
-    // Un canvas Camera se pinta por su RT (P2b); uno World sigue
-    // como Overlay hasta P3. El primer documento Overlay o World
-    // en orden de entidad (P4 redefine la elección).
+    // P3 (V7): el pase Overlay solo pinta documentos Overlay.
+    // Un canvas Camera se pinta por su RT (P2b); uno World por su
+    // RT y su quad (P3b). El primer documento Overlay en orden de
+    // entidad (P4 redefine la elección).
     //
     // H-P2b-3 (fallback D1): si el canvas Camera no tiene cámara
     // válida, el pase Overlay lo pinta como Overlay (la RT no se
@@ -397,11 +397,11 @@ pub fn build_canvas_batch_v2(
     //
     // P2c (pez DS-B1): World NO se saltaba por diseño — antes de
     // P2b se pintaba el primer documento sin mirar el modo, y el
-    // selector de P2b lo dejó fuera por error (regresión).
+    // selector de P2b lo dejó fuera por error (regresión). P3 quita
+    // World del selector: el pase World lo pinta como quad.
     let Some(doc) = docs.iter().find(|d| {
         let m = documento_modo(d);
         m == glass_core::scene::MODO_OVERLAY
-            || m == glass_core::scene::MODO_WORLD
             || (pintar_camera_en_fallback && m == glass_core::scene::MODO_CAMERA)
     }) else {
         return Vec::new();
@@ -457,6 +457,78 @@ pub fn build_canvas_batch_v2_documento(
         push_segmento(lote, atlas, seg, &uv_imagen);
     }
     segs
+}
+
+/// Lote del documento de un canvas World (V7, P3): el layout se
+/// maqueta con `s = 1` y el tamaño del rect del canvas (`rect_w` ×
+/// `rect_h`, en px de layout), NO con el viewport. La escala del
+/// Canvas Scaler no se aplica al tamaño en World (D8).
+///
+/// El `s` del layout se calcula desde `canvas_scale_factor(canvas,
+/// viewport)`; para forzarlo a 1 sin tocar la firma pública de
+/// `colocar_documento` se clona el documento y se pone la
+/// `reference_resolution` del canvas raíz a [rect_w, rect_h] (con
+/// referencia == viewport, `s` es exactamente 1 sea cual sea
+/// `match_width_or_height`). La escena no se toca: solo la copia.
+/// Las anclas y `anchored_position` del raíz se ignoran (el rect es
+/// el tamaño del canvas; su colocación en el mundo la fija el
+/// Transform + pivote).
+pub fn build_canvas_batch_v2_documento_mundo(
+    fonts: &mut UiFonts<'_>,
+    images: &UiSceneImages,
+    doc: &glass_ui::documento::Documento,
+    rect_w: f32,
+    rect_h: f32,
+) -> Vec<UiSegment> {
+    let mut doc_mundo = doc.clone();
+    if let Some(canvas) = doc_mundo.nodos[doc_mundo.canvas_raiz]
+        .canvas
+        .as_mut()
+    {
+        canvas.reference_resolution = [rect_w, rect_h];
+    }
+    build_canvas_batch_v2_documento(fonts, images, &doc_mundo, rect_w, rect_h)
+}
+
+/// Modelo del quad de un canvas World (V7, P3): T(centro) ·
+/// R(rotación del Transform) · S(rect × escala, 1).
+///
+/// `position` es donde cae el PIVOTE del rect (Unity), no su centro:
+/// el centro del quad es pos − R·offset, con offset =
+/// ((px−0.5)×W×sx, (py−0.5)×H×sy, 0). El pivote sigue la convención
+/// Unity (px=0 izquierda, px=1 derecha; py=0 abajo, py=1 arriba) y
+/// el offset se calcula en el marco local del quad (Y arriba): con
+/// pivote (0, 1) — arriba-izquierda — el offset es (−W/2, +H/2, 0)
+/// y el centro queda media altura POR DEBAJO de `position`, como
+/// corresponde (el pivote está en el borde superior). Con pivote
+/// (0.5, 0.5) el offset es 0 y el centro es `position`.
+/// La escala Z del Transform se ignora (el quad es plano: S fija
+/// Z = 1). La rotación es el cuaternión autoritativo del Transform.
+pub fn modelo_quad_mundo(
+    posicion: [f32; 3],
+    rot_quat: [f32; 4],
+    pivote: [f32; 2],
+    rect_w: f32,
+    rect_h: f32,
+    escala: [f32; 3],
+) -> [f32; 16] {
+    use glass_core::math::{mat4_from_trs_quat, quat_rotate_vec3};
+    let offset_local = [
+        (pivote[0] - 0.5) * rect_w * escala[0],
+        (pivote[1] - 0.5) * rect_h * escala[1],
+        0.0,
+    ];
+    let offset_mundo = quat_rotate_vec3(rot_quat, offset_local);
+    let centro = [
+        posicion[0] - offset_mundo[0],
+        posicion[1] - offset_mundo[1],
+        posicion[2] - offset_mundo[2],
+    ];
+    mat4_from_trs_quat(
+        centro,
+        rot_quat,
+        [rect_w * escala[0], rect_h * escala[1], 1.0],
+    )
 }
 
 /// Distancia derivada del canvas a la cámara (V7, P2b; Q2(b)):
@@ -1054,10 +1126,10 @@ mod tests {
     }
 
     #[test]
-    fn lote_v2_world_se_pinta_como_overlay() {
-        // P2c (pez DS-B1): un canvas World se pinta como Overlay
-        // hasta P3 (sin fallback y sin RT). La regresión de P2b lo
-        // saltaba y la UI desaparecía en silencio.
+    fn lote_v2_world_no_se_pinta_como_overlay() {
+        // P3 (V7): el pase Overlay ya NO pinta un canvas World (lo
+        // pinta el pase World como quad). El test P2c afirmaba lo
+        // contrario (temporal DS-B1); ahora afirma el salto.
         use glass_core::{EntityData, RectTransformData};
         let mut scene = SceneState::default();
         let mut canvas = canvas_raiz();
@@ -1088,8 +1160,165 @@ mod tests {
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
         let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
-        assert_eq!(segs.len(), 1, "World se pinta como Overlay sin fallback");
-        assert_eq!(segs[0].atlas, UiAtlasKind::Font);
+        assert_eq!(segs.len(), 0, "World no se pinta como Overlay (lo pinta el pase World)");
+    }
+
+    #[test]
+    fn lote_v2_mundo_s_igual_1_con_referencia_distinta() {
+        // P3 (V7, A1): el lote World se maqueta con s = 1 aunque la
+        // referencia de la escena sea distinta del rect. Canvas World
+        // con referencia [1920,1080] y rect 800×600; el hijo panel
+        // (ancla centro, pivote centro, [200,100]) debe caer en
+        // [300,250,200,100] — con s ≠ 1 caería en otro sitio.
+        // P3c (peces: DS-M6): el raíz lleva anclas PARCIALES y
+        // anchored_position ≠ 0 — colocar_documento ignora las
+        // anclas del raíz (rect = [0,0,W,H] siempre), así que el
+        // panel debe caer en el mismo sitio que con anclas llenas.
+        use glass_core::{EntityData, RectTransformData};
+        use glass_ui::derivacion::derivar_documentos;
+        let mut scene = SceneState::default();
+        let mut canvas = canvas_raiz();
+        canvas
+            .canvas
+            .as_mut()
+            .unwrap()
+            .render_mode = glass_core::scene::MODO_WORLD.to_string();
+        canvas
+            .canvas
+            .as_mut()
+            .unwrap()
+            .reference_resolution = [1920.0, 1080.0];
+        canvas.rect_transform = Some(RectTransformData {
+            anchored_position: [50.0, 60.0],
+            size_delta: [800.0, 600.0],
+            anchor_min: [0.2, 0.3],
+            anchor_max: [0.8, 0.7],
+            pivot: [0.5, 0.5],
+        });
+        canvas.children = vec![11];
+        let mut panel = EntityData::new(11, "Panel".to_string(), Vec::new());
+        panel.active = true;
+        panel.parent = Some(1);
+        panel.rect_transform = Some(RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [200.0, 100.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        });
+        panel.ui_image = Some(glass_core::UIImageData {
+            color: [1.0, 0.0, 0.0, 1.0],
+            sprite: String::new(),
+            style_extra: String::new(),
+            ..Default::default()
+        });
+        scene.replace_entities(vec![canvas, panel]);
+
+        let docs = derivar_documentos(&scene);
+        assert_eq!(docs.len(), 1);
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
+        let segs = build_canvas_batch_v2_documento_mundo(&mut fonts, &imgs, &docs[0], 800.0, 600.0);
+        assert_eq!(segs.len(), 1);
+        let verts = segs[0].batch.vertices();
+        assert_eq!(verts.len(), 6);
+        let (mut xmin, mut xmax) = (f32::MAX, f32::MIN);
+        let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);
+        for v in verts {
+            xmin = xmin.min(v.pos[0]);
+            xmax = xmax.max(v.pos[0]);
+            ymin = ymin.min(v.pos[1]);
+            ymax = ymax.max(v.pos[1]);
+        }
+        assert_eq!((xmin, ymin), (300.0, 250.0), "panel en [300,250] con s = 1");
+        assert_eq!((xmax, ymax), (500.0, 350.0), "panel en [500,350] con s = 1");
+    }
+
+    // --- quad World (P3, V7) ---
+
+    #[test]
+    fn modelo_quad_mundo_centro() {
+        // Pivote centro, sin rotación: el centro es position y el
+        // modelo es T·S.
+        let modelo = modelo_quad_mundo(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.5, 0.5],
+            800.0,
+            600.0,
+            [1.0, 1.0, 1.0],
+        );
+        assert_eq!(&modelo[12..15], &[0.0, 0.0, 0.0]);
+        assert_eq!(modelo[0], 800.0);
+        assert_eq!(modelo[5], 600.0);
+        assert_eq!(modelo[10], 1.0);
+    }
+
+    #[test]
+    fn modelo_quad_mundo_pivote_arriba_izquierda() {
+        // Pivote (0,1) = arriba-izquierda (Unity): la esquina
+        // superior izquierda del quad cae en position. El offset
+        // local es (-400, +300, 0); el centro queda en
+        // (10+400, 20-300, 30).
+        let modelo = modelo_quad_mundo(
+            [10.0, 20.0, 30.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0],
+            800.0,
+            600.0,
+            [1.0, 1.0, 1.0],
+        );
+        assert_eq!(&modelo[12..15], &[410.0, -280.0, 30.0]);
+        assert_eq!(modelo[0], 800.0);
+        assert_eq!(modelo[5], 600.0);
+    }
+
+    #[test]
+    fn modelo_quad_mundo_pivote_girado_180() {
+        // Yaw 180° + pivote (0,1): la rotación invierte X y Z del
+        // offset (-400, +300, 0) → (400, 300, 0); el centro queda en
+        // (10-400, 20-300, 30) = (-390, -280, 30). La escala X del
+        // modelo queda invertida (m[0] = -800).
+        use glass_core::math::euler_deg_to_quat;
+        let modelo = modelo_quad_mundo(
+            [10.0, 20.0, 30.0],
+            euler_deg_to_quat([0.0, 180.0, 0.0]),
+            [0.0, 1.0],
+            800.0,
+            600.0,
+            [1.0, 1.0, 1.0],
+        );
+        // La traslación pasa por el cuaternio (seno/coseno en f32):
+        // con yaw 180° el error acumulado llega a ~3.4e-5 en Z
+        // (m[14]), así que la tolerancia es 1e-4, no 1e-5.
+        for (i, esperado) in [-390.0, -280.0, 30.0].iter().enumerate() {
+            assert!(
+                (modelo[12 + i] - esperado).abs() < 1e-4,
+                "m[{}] = {}",
+                12 + i,
+                modelo[12 + i]
+            );
+        }
+        assert!((modelo[0] + 800.0).abs() < 1e-5, "m[0] = {}", modelo[0]);
+        assert!((modelo[5] - 600.0).abs() < 1e-5, "m[5] = {}", modelo[5]);
+    }
+
+    #[test]
+    fn modelo_quad_mundo_escala_no_uniforme() {
+        // Escala [2,1,1]: el quad mide el doble de ancho en el mundo
+        // y el offset del pivote también se escala en X.
+        let modelo = modelo_quad_mundo(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0],
+            800.0,
+            600.0,
+            [2.0, 1.0, 1.0],
+        );
+        assert_eq!(&modelo[12..15], &[800.0, -300.0, 0.0]);
+        assert_eq!(modelo[0], 1600.0);
+        assert_eq!(modelo[5], 600.0);
     }
 
     #[test]
