@@ -905,6 +905,23 @@ impl Default for GraphSettings {
     }
 }
 
+/// Estado de pipeline resuelto de un grafo Master Stack (R1b-B1).
+///
+/// Es la proyección serializable de `GraphSettings` que consume el
+/// renderer junto al .spv: la app la escribe en
+/// `assets/shaders/graph_<nombre>.settings.json` y la lee
+/// `Renderer::load_graph_materials`. Solo existe para grafos
+/// `OutputKind::MasterStack`: un grafo legacy no declara ajustes de
+/// pipeline y no tiene sidecar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphPipelineSidecar {
+    pub surface: SurfaceMode,
+    pub blend: BlendMode,
+    pub depth_write: DepthWrite,
+    pub render_face: RenderFace,
+    pub sort_priority: i32,
+}
+
 /// Un pase de render en el que un grafo puede participar (Fase 2S).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PassKind {
@@ -1656,6 +1673,33 @@ impl<'a> Compiler<'a> {
 type MapasValidados<'a> = (HashMap<u32, &'a GraphNode>, HashMap<(u32, &'a str), u32>);
 
 impl ShaderGraph {
+    /// Sidecar de pipeline del grafo: `Some` SOLO si es un Master Stack
+    /// (copia `surface`/`blend`/`depth_write`/`render_face`/`sort_priority`
+    /// de `graph_settings`); `None` en legacy, que se queda con el
+    /// marcador `.transparent` de siempre.
+    pub fn pipeline_sidecar(&self) -> Option<GraphPipelineSidecar> {
+        if self.output_kind != OutputKind::MasterStack {
+            return None;
+        }
+        let s = &self.graph_settings;
+        Some(GraphPipelineSidecar {
+            surface: s.surface,
+            blend: s.blend,
+            depth_write: s.depth_write,
+            render_face: s.render_face,
+            sort_priority: s.sort_priority,
+        })
+    }
+
+    /// JSON del sidecar, para escribirlo en disco junto a los .spv.
+    /// `None` si el grafo no es Master Stack (o si la serialización
+    /// fallase: un sidecar que no se puede escribir nunca debe romper el
+    /// arranque, como mucho se pierde el ajuste y se cae a legacy).
+    pub fn sidecar_json(&self) -> Option<String> {
+        self.pipeline_sidecar()
+            .and_then(|s| serde_json::to_string(&s).ok())
+    }
+
     /// Valida el grafo y construye los mapas que consume el compilador:
     /// nodos por id y entradas conectadas. Compartido por las dos etapas.
     fn validated_maps(&self) -> Result<MapasValidados<'_>, GraphError> {
@@ -4621,6 +4665,59 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             kind: default_graph_kind(),
         };
         assert!(g.validate_output_mode().is_ok());
+    }
+
+    #[test]
+    fn sidecar_solo_para_master_y_copia_los_campos() {
+        // R1b-B1: el sidecar de pipeline existe solo para Master Stack y
+        // copia los cinco campos de pipeline de `graph_settings`.
+        let mut ajustes = GraphSettings::default();
+        ajustes.surface = SurfaceMode::Transparent;
+        ajustes.blend = BlendMode::Additive;
+        ajustes.depth_write = DepthWrite::Off;
+        ajustes.render_face = RenderFace::Both;
+        ajustes.sort_priority = 7;
+        let g = ShaderGraph {
+            name: "con_sidecar".to_string(),
+            nodes: vec![],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: ajustes,
+            kind: default_graph_kind(),
+        };
+        let sidecar = g.pipeline_sidecar().expect("un Master tiene sidecar");
+        assert_eq!(sidecar.surface, SurfaceMode::Transparent);
+        assert_eq!(sidecar.blend, BlendMode::Additive);
+        assert_eq!(sidecar.depth_write, DepthWrite::Off);
+        assert_eq!(sidecar.render_face, RenderFace::Both);
+        assert_eq!(sidecar.sort_priority, 7);
+        // El JSON que la app escribe en disco vuelve al mismo struct.
+        let json = g.sidecar_json().expect("el Master serializa su sidecar");
+        let leido: GraphPipelineSidecar =
+            serde_json::from_str(&json).expect("el sidecar en disco parsea");
+        assert_eq!(leido, sidecar);
+    }
+
+    #[test]
+    fn sidecar_en_legacy_es_none() {
+        let g = ShaderGraph {
+            name: "sin_sidecar".to_string(),
+            nodes: vec![],
+            edges: vec![],
+            transparent: true,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            kind: default_graph_kind(),
+        };
+        assert!(g.pipeline_sidecar().is_none());
+        assert!(g.sidecar_json().is_none());
     }
 
     #[test]

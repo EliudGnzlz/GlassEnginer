@@ -2434,6 +2434,10 @@ struct GlassEngineApp {
     /// junto a su .spv): la ordenación de draws de S6 los manda al
     /// final de cada lista para no romper la mezcla.
     transparent_graphs: std::collections::HashSet<String>,
+    /// Prioridad de ordenación declarada por cada grafo Master Stack
+    /// (`graph_settings.sort_priority`), leída en el arranque. Los grafos
+    /// que no aparecen aquí usan prioridad 0.
+    graph_sort_priority: std::collections::HashMap<String, i32>,
     /// Estado de oclusión ya aplicado por fuente 3D (Fase 3) y reloj
     /// del último chequeo de oclusión (cada 150 ms).
     occlusion_applied: std::collections::HashMap<u64, bool>,
@@ -2874,6 +2878,7 @@ impl GlassEngineApp {
             graph_tex_state: std::collections::HashMap::new(),
             graph_error_logged: std::collections::HashSet::new(),
             transparent_graphs: std::collections::HashSet::new(),
+            graph_sort_priority: std::collections::HashMap::new(),
             occlusion_applied: std::collections::HashMap::new(),
             last_occlusion_check: std::time::Instant::now(),
             last_anim_instant: Instant::now(),
@@ -3996,6 +4001,67 @@ fn lanzar_hub_al_salir() {
                             .exists()
                             {
                                 self.transparent_graphs.insert(graph.name.clone());
+                            }
+                            // R1b-B1: los grafos Master Stack publican
+                            // su estado de pipeline en un sidecar junto a
+                            // los .spv, con el mismo estilo de ruta
+                            // relativa que el marcador `.transparent` de
+                            // arriba. Un grafo que volvió a legacy no debe
+                            // conservar estado Master en disco.
+                            let sidecar_path =
+                                format!("assets/shaders/graph_{}.settings.json", graph.name);
+                            match graph.pipeline_sidecar() {
+                                Some(sidecar) => {
+                                    // La superficie del Master manda
+                                    // también en la clasificación de
+                                    // transparencia de la app (orden de
+                                    // dibujo de los lotes): el marcador
+                                    // legacy no aplica a un Master
+                                    // (revisión cruzada R4).
+                                    if sidecar.surface
+                                        == glass_core::shader_graph::SurfaceMode::Transparent
+                                    {
+                                        self.transparent_graphs.insert(graph.name.clone());
+                                    } else {
+                                        self.transparent_graphs.remove(&graph.name);
+                                    }
+                                    self.graph_sort_priority
+                                        .insert(graph.name.clone(), sidecar.sort_priority);
+                                    match graph.sidecar_json() {
+                                        Some(json) => {
+                                            if let Err(e) = std::fs::write(&sidecar_path, json) {
+                                                log::warn!(
+                                                    "No se pudo escribir el sidecar del grafo {:?} en {:?}: {}",
+                                                    graph.name,
+                                                    sidecar_path,
+                                                    e
+                                                );
+                                            }
+                                        }
+                                        None => {
+                                            log::warn!(
+                                                "No se pudo serializar el sidecar del grafo {:?}",
+                                                graph.name
+                                            );
+                                        }
+                                    }
+                                }
+                                None => {
+                                    // Solo aquí se borra: el grafo es
+                                    // legacy. Un fallo de serialización
+                                    // de un Master nunca llega a este
+                                    // brazo (revisión cruzada R5).
+                                    if std::path::Path::new(&sidecar_path).exists() {
+                                        if let Err(e) = std::fs::remove_file(&sidecar_path) {
+                                            log::warn!(
+                                                "No se pudo borrar el sidecar obsoleto {:?} del grafo {:?}: {}",
+                                                sidecar_path,
+                                                graph.name,
+                                                e
+                                            );
+                                        }
+                                    }
+                                }
                             }
                         }
                         Err(e) => {
@@ -8356,7 +8422,12 @@ for name in wanted {
                     let nombre = item.3.as_deref().unwrap_or("");
                     let transp = nombre == "material_transparent"
                         || self.transparent_graphs.contains(nombre);
-                    (transp, nombre.to_string(), orden_tex[&item.2])
+                    // R1b-B1: la prioridad del Master Stack desempata
+                    // dentro del mismo grupo de transparencia. Con todas
+                    // las prioridades a 0 el orden es idéntico al de
+                    // antes (el segundo componente empata siempre).
+                    let prioridad = self.graph_sort_priority.get(nombre).copied().unwrap_or(0);
+                    (transp, prioridad, nombre.to_string(), orden_tex[&item.2])
                 });
             }
 

@@ -1,7 +1,7 @@
 use crate::context::VulkanContext;
 use crate::mesh::GpuMesh;
 use crate::offscreen::OffscreenTarget;
-use crate::pipeline::{GraphicsPipeline, MeshPipelineLayouts};
+use crate::pipeline::{GraphBlend, GraphPipelineState, GraphicsPipeline, MeshPipelineLayouts};
 use crate::swapchain::SwapchainContext;
 use crate::sdf_atlas::SdfAtlas;
 use crate::ui::{UiAtlasKind, UiRenderer, UiSegment};
@@ -2459,7 +2459,7 @@ impl GlassRenderer {
     /// Registra un pipeline de fragmento personalizado (material de grafo)
     /// bajo `name`. Mismo vertex shader y mismo layout que el PBR.
     pub fn register_fragment_pipeline(&mut self, name: &str, frag_spv: &[u8]) -> Result<(), RendererError> {
-        self.register_graph_pipeline(name, None, frag_spv, false)
+        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false))
     }
 
     /// Fija el canal global que leerán los grafos desde el frame
@@ -2883,16 +2883,18 @@ impl GlassRenderer {
     /// grafos (`GraphGlobals`): es lo único que distingue a estos
     /// pipelines de los de malla.
     ///
-    /// Con `transparent` el pipeline mezcla el alfa del fragmento y no
-    /// escribe profundidad (ver `GraphicsPipeline::new_graph_pipeline`);
-    /// el grafo lo declara en su JSON y el cargador de materiales lo
-    /// sabe por el marcador hermano del .spv.
+    /// `state` fija mezcla, escritura de profundidad y culling (ver
+    /// `GraphicsPipeline::new_graph_pipeline`). Los grafos legacy llegan
+    /// con `GraphPipelineState::legacy(transparent)`, que reproduce bit a
+    /// bit los dos pipelines de siempre (el grafo lo declara con el
+    /// marcador hermano del .spv); los Master Stack llegan con el estado
+    /// resuelto a partir de su sidecar `graph_<nombre>.settings.json`.
     pub fn register_graph_pipeline(
         &mut self,
         name: &str,
         vert_spv: Option<&[u8]>,
         frag_spv: &[u8],
-        transparent: bool,
+        state: GraphPipelineState,
     ) -> Result<(), RendererError> {
         let pipeline = GraphicsPipeline::new_graph_pipeline(
             self.device.clone(),
@@ -2900,7 +2902,7 @@ impl GlassRenderer {
             vert_spv.unwrap_or(PBR_VERT_SPV),
             frag_spv,
             self.graph_globals_layout,
-            transparent,
+            state,
             MeshPipelineLayouts { shadow: Some(self.shadow.dummy_layout), point_lights: Some(self.point_lights_layout), ..Default::default() },
         )?;
         let graph_set0 = pipeline.descriptor_set_layout;
@@ -2913,7 +2915,7 @@ impl GlassRenderer {
             vert_spv.unwrap_or(PBR_VERT_SPV),
             frag_spv,
             self.graph_globals_layout,
-            transparent,
+            state,
             MeshPipelineLayouts { shadow: Some(self.shadow.dummy_layout), point_lights: Some(self.point_lights_layout), ..Default::default() },
         )?;
         self.custom_pipelines_legacy.insert(name.to_string(), pipeline_legacy);
@@ -3016,7 +3018,7 @@ impl GlassRenderer {
             "Renderer: material de grafo '{}' registrado{}{}",
             name,
             if vert_spv.is_some() { " (con desplazamiento de vértices)" } else { "" },
-            if transparent { " (transparente)" } else { "" }
+            if state.blend != GraphBlend::Opaque { " (transparente)" } else { "" }
         );
         Ok(())
     }
@@ -3040,7 +3042,17 @@ impl GlassRenderer {
         self.load_graph_materials(shaders_dir);
     }
 
-    pub fn load_graph_materials(&mut self, shaders_dir: &std::path::Path) {        let entries = match std::fs::read_dir(shaders_dir) {
+    /// Carga perezosa de los materiales de grafo del directorio de
+    /// shaders: por cada `graph_<nombre>.frag.spv` registra su pipeline.
+    ///
+    /// El estado de pipeline sale del sidecar
+    /// `graph_<nombre>.settings.json` (lo publica la app para los grafos
+    /// Master Stack) cuando existe y parsea: MANDA sobre el marcador
+    /// `.transparent`. Sin sidecar se usa el marcador de siempre
+    /// (`GraphPipelineState::legacy`); con sidecar ilegible se avisa y se
+    /// cae también al marcador.
+    pub fn load_graph_materials(&mut self, shaders_dir: &std::path::Path) {
+        let entries = match std::fs::read_dir(shaders_dir) {
             Ok(e) => e,
             Err(_) => return,
         };
@@ -3072,11 +3084,49 @@ impl GlassRenderer {
                             // presencia declara el pipeline transparente.
                             let transparent =
                                 shaders_dir.join(format!("graph_{}.transparent", name)).exists();
+                            // R1b-B1: el sidecar de un Master Stack manda
+                            // sobre el marcador. Si existe pero no parsea,
+                            // se avisa y se sigue con el marcador, que es
+                            // lo que hacía el grafo antes de tener ajustes.
+                            let sidecar_path =
+                                shaders_dir.join(format!("graph_{}.settings.json", name));
+                            let state = if sidecar_path.exists() {
+                                match std::fs::read_to_string(&sidecar_path) {
+                                    Ok(txt) => {
+                                        match serde_json::from_str::<
+                                            glass_core::shader_graph::GraphPipelineSidecar,
+                                        >(&txt)
+                                        {
+                                            Ok(sidecar) => Some(
+                                                GraphPipelineState::from_sidecar(&sidecar),
+                                            ),
+                                            Err(e) => {
+                                                log::warn!(
+                                                    "Renderer: el sidecar {:?} del grafo '{}' no parsea ({}); se usa el marcador legacy",
+                                                    sidecar_path, name, e
+                                                );
+                                                None
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        log::warn!(
+                                            "Renderer: no se pudo leer el sidecar {:?} del grafo '{}' ({}); se usa el marcador legacy",
+                                            sidecar_path, name, e
+                                        );
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            let state = state
+                                .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
                             if let Err(e) = self.register_graph_pipeline(
                                 name,
                                 vert_bytes.as_deref(),
                                 &bytes,
-                                transparent,
+                                state,
                             ) {
                                 log::error!("Renderer: fallo registrando material de grafo '{}': {}", name, e);
                             }

@@ -61,6 +61,127 @@ pub struct GraphicsPipeline {
     pub ibl_set_layout: Option<vk::DescriptorSetLayout>,
 }
 
+/// Mezcla con la que se compone un pipeline de grafo (R1b-B1).
+/// `Opaque` no es "mezcla opaca": es el pipeline sin mezcla de siempre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphBlend {
+    Opaque,
+    Alpha,
+    Premultiply,
+    Additive,
+    Multiply,
+}
+
+/// Estado de pipeline resuelto de un material de grafo: lo único que
+/// distingue a los pipelines de grafo entre sí. `legacy` reproduce bit a
+/// bit los dos pipelines de siempre (opaco / transparente);
+/// `from_sidecar` traduce los ajustes de un Master Stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphPipelineState {
+    pub blend: GraphBlend,
+    pub depth_write: bool,
+    pub cull: vk::CullModeFlags,
+}
+
+impl GraphPipelineState {
+    /// Estado de los grafos legacy: opaco → {Opaque, escribe, sin
+    /// culling}; transparente → {Alpha, no escribe, sin culling}. Es,
+    /// literalmente, el `transparent: bool` de antes.
+    pub fn legacy(transparent: bool) -> Self {
+        if transparent {
+            Self {
+                blend: GraphBlend::Alpha,
+                depth_write: false,
+                cull: vk::CullModeFlags::NONE,
+            }
+        } else {
+            Self {
+                blend: GraphBlend::Opaque,
+                depth_write: true,
+                cull: vk::CullModeFlags::NONE,
+            }
+        }
+    }
+
+    /// Traduce el sidecar de un Master Stack. En superficie opaca el
+    /// `blend` del JSON se ignora (no hay mezcla que aplicar);
+    /// `DepthWrite::Auto` escribe en opaco y no escribe en transparente.
+    pub fn from_sidecar(s: &glass_core::shader_graph::GraphPipelineSidecar) -> Self {
+        use glass_core::shader_graph::{BlendMode, DepthWrite, RenderFace, SurfaceMode};
+
+        let blend = match s.surface {
+            SurfaceMode::Opaque => GraphBlend::Opaque,
+            SurfaceMode::Transparent => match s.blend {
+                BlendMode::Alpha => GraphBlend::Alpha,
+                BlendMode::Premultiply => GraphBlend::Premultiply,
+                BlendMode::Additive => GraphBlend::Additive,
+                BlendMode::Multiply => GraphBlend::Multiply,
+            },
+        };
+
+        let depth_write = match s.depth_write {
+            DepthWrite::Auto => s.surface == SurfaceMode::Opaque,
+            DepthWrite::On => true,
+            DepthWrite::Off => false,
+        };
+
+        let cull = match s.render_face {
+            RenderFace::Front => vk::CullModeFlags::BACK,
+            RenderFace::Back => vk::CullModeFlags::FRONT,
+            RenderFace::Both => vk::CullModeFlags::NONE,
+        };
+
+        Self {
+            blend,
+            depth_write,
+            cull,
+        }
+    }
+
+    /// Attachment de color del pipeline. En opaco solo se fija la
+    /// máscara RGBA y `blend_enable(false)`: bit a bit el de hoy (los
+    /// factores se quedan en su default y no los lee el driver).
+    pub fn blend_attachment(&self) -> vk::PipelineColorBlendAttachmentState {
+        let attachment = vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        match self.blend {
+            GraphBlend::Opaque => attachment.blend_enable(false),
+            GraphBlend::Alpha => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD),
+            GraphBlend::Premultiply => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD),
+            GraphBlend::Additive => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+                .alpha_blend_op(vk::BlendOp::ADD),
+            GraphBlend::Multiply => attachment
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::DST_COLOR)
+                .dst_color_blend_factor(vk::BlendFactor::ZERO)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
+                .alpha_blend_op(vk::BlendOp::ADD),
+        }
+    }
+}
+
 impl GraphicsPipeline {
     pub fn new(
         device: Arc<ash::Device>,
@@ -189,7 +310,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None)
     }
 
 
@@ -205,7 +326,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -218,7 +339,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None)
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -228,18 +349,20 @@ impl GraphicsPipeline {
     /// pipelines de grafo. Los shaders generados lo declaran siempre;
     /// los que no usan el nodo de interacción simplemente no lo leen.
     ///
-    /// Con `transparent` el pipeline cambia SOLO en dos estados: mezcla
-    /// alfa clásica (SRC_ALPHA / ONE_MINUS_SRC_ALPHA) y SIN escritura
-    /// de profundidad — el comportamiento de una calcomanía: se
-    /// compone sobre lo ya dibujado y no ocluye a lo que venga detrás.
-    /// Sin ese flag, el estado es el opaco de siempre, bit a bit.
+    /// `state` fija mezcla, escritura de profundidad y culling. Los
+    /// grafos legacy llegan con `GraphPipelineState::legacy(transparent)`,
+    /// que reproduce bit a bit los dos estados de siempre (opaco, o
+    /// mezcla alfa clásica y sin escritura de profundidad: el
+    /// comportamiento de una calcomanía, se compone sobre lo ya dibujado
+    /// y no ocluye a lo que venga detrás); los Master Stack llegan con el
+    /// estado resuelto de su sidecar.
     pub fn new_graph_pipeline(
         device: Arc<ash::Device>,
         render_pass: vk::RenderPass,
         vert_spv: &[u8],
         frag_spv: &[u8],
         globals_set_layout: vk::DescriptorSetLayout,
-        transparent: bool,
+        state: GraphPipelineState,
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
         Self::new_mesh_pipeline_impl(
@@ -248,9 +371,10 @@ impl GraphicsPipeline {
             vert_spv,
             frag_spv,
             Some(globals_set_layout),
-            transparent,
+            false,
             false,
             layouts,
+            Some(state),
         )
     }
 
@@ -264,6 +388,7 @@ impl GraphicsPipeline {
         transparent: bool,
         instanced: bool,
         layouts: MeshPipelineLayouts,
+        graph_state: Option<GraphPipelineState>,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
@@ -365,12 +490,18 @@ impl GraphicsPipeline {
             .viewport_count(1)
             .scissor_count(1);
 
+        // R1b-B1: el culling solo lo cambia un sidecar de Master Stack;
+        // sin `graph_state` se queda en NONE, como siempre.
+        let cull_mode = match graph_state {
+            Some(gs) => gs.cull,
+            None => vk::CullModeFlags::NONE,
+        };
         let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
             .depth_clamp_enable(false)
             .rasterizer_discard_enable(false)
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(false);
 
@@ -384,9 +515,15 @@ impl GraphicsPipeline {
         // 0 de un quad de espuma taparían lo de detrás con un cuadrado
         // invisible). El test de profundidad se queda: lo ya dibujado
         // (el agua, justo antes en el orden de la escena) sí lo ocluye.
+        // R1b-B1: con `graph_state` manda el sidecar (`depth_write` ya
+        // resuelto); sin él, `!transparent`, igual que hoy.
+        let depth_write_enable = match graph_state {
+            Some(gs) => gs.depth_write,
+            None => !transparent,
+        };
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
-            .depth_write_enable(!transparent)
+            .depth_write_enable(depth_write_enable)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
@@ -394,18 +531,27 @@ impl GraphicsPipeline {
         // Los factores de mezcla solo se fijan si hay mezcla: con
         // blend_enable(false) el estado opaco queda bit a bit el de
         // siempre.
-        let mut blend_attachment = vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(transparent);
-        if transparent {
-            blend_attachment = blend_attachment
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .color_blend_op(vk::BlendOp::ADD)
-                .src_alpha_blend_factor(vk::BlendFactor::ONE)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .alpha_blend_op(vk::BlendOp::ADD);
-        }
+        // R1b-B1: si hay `graph_state`, el attachment sale de él (con
+        // los mismos factores para el caso legacy); sin él, la
+        // construcción de siempre desde `transparent`.
+        let blend_attachment = match graph_state {
+            Some(gs) => gs.blend_attachment(),
+            None => {
+                let mut legacy_attachment = vk::PipelineColorBlendAttachmentState::default()
+                    .color_write_mask(vk::ColorComponentFlags::RGBA)
+                    .blend_enable(transparent);
+                if transparent {
+                    legacy_attachment = legacy_attachment
+                        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                        .color_blend_op(vk::BlendOp::ADD)
+                        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                        .alpha_blend_op(vk::BlendOp::ADD);
+                }
+                legacy_attachment
+            }
+        };
         let color_blend_attachment = [blend_attachment];
 
         let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
@@ -1857,5 +2003,118 @@ impl Drop for GraphicsPipeline {
                 self.device.destroy_descriptor_set_layout(joints_layout, None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_graph_pipeline_state {
+    use super::*;
+    use glass_core::shader_graph::{
+        BlendMode, DepthWrite, GraphPipelineSidecar, RenderFace, SurfaceMode,
+    };
+
+    fn sidecar(
+        surface: SurfaceMode,
+        blend: BlendMode,
+        depth_write: DepthWrite,
+        render_face: RenderFace,
+    ) -> GraphPipelineSidecar {
+        GraphPipelineSidecar {
+            surface,
+            blend,
+            depth_write,
+            render_face,
+            sort_priority: 0,
+        }
+    }
+
+    #[test]
+    fn legacy_reproduce_los_dos_estados_de_siempre() {
+        // R1b-B1: `legacy` es, literalmente, el `transparent: bool` de
+        // antes: opaco escribe profundidad y no mezcla; transparente
+        // mezcla alfa y no escribe. Sin culling en ambos.
+        let opaco = GraphPipelineState::legacy(false);
+        assert_eq!(opaco.blend, GraphBlend::Opaque);
+        assert!(opaco.depth_write);
+        assert_eq!(opaco.cull, vk::CullModeFlags::NONE);
+        assert_eq!(opaco.blend_attachment().blend_enable, vk::FALSE);
+
+        let transp = GraphPipelineState::legacy(true);
+        assert_eq!(transp.blend, GraphBlend::Alpha);
+        assert!(!transp.depth_write);
+        assert_eq!(transp.cull, vk::CullModeFlags::NONE);
+        let att = transp.blend_attachment();
+        assert_eq!(att.blend_enable, vk::TRUE);
+        assert_eq!(att.src_color_blend_factor, vk::BlendFactor::SRC_ALPHA);
+        assert_eq!(att.dst_color_blend_factor, vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        assert_eq!(att.src_alpha_blend_factor, vk::BlendFactor::ONE);
+        assert_eq!(att.dst_alpha_blend_factor, vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+    }
+
+    #[test]
+    fn from_sidecar_mapea_superficie_mezcla_profundidad_y_caras() {
+        // Opaco: el blend declarado se ignora; depth Auto = escribe;
+        // caras Front = cull BACK.
+        let s = GraphPipelineState::from_sidecar(&sidecar(
+            SurfaceMode::Opaque,
+            BlendMode::Additive,
+            DepthWrite::Auto,
+            RenderFace::Front,
+        ));
+        assert_eq!(s.blend, GraphBlend::Opaque);
+        assert!(s.depth_write);
+        assert_eq!(s.cull, vk::CullModeFlags::BACK);
+
+        // Transparente con todo forzado: Premultiply, depth On, Back.
+        let s = GraphPipelineState::from_sidecar(&sidecar(
+            SurfaceMode::Transparent,
+            BlendMode::Premultiply,
+            DepthWrite::On,
+            RenderFace::Back,
+        ));
+        assert_eq!(s.blend, GraphBlend::Premultiply);
+        assert!(s.depth_write);
+        assert_eq!(s.cull, vk::CullModeFlags::FRONT);
+
+        // Transparente: depth Auto = NO escribe; Both = sin culling.
+        let s = GraphPipelineState::from_sidecar(&sidecar(
+            SurfaceMode::Transparent,
+            BlendMode::Multiply,
+            DepthWrite::Auto,
+            RenderFace::Both,
+        ));
+        assert_eq!(s.blend, GraphBlend::Multiply);
+        assert!(!s.depth_write);
+        assert_eq!(s.cull, vk::CullModeFlags::NONE);
+    }
+
+    #[test]
+    fn blend_attachment_factores_de_los_modos_nuevos() {
+        let pre = GraphPipelineState {
+            blend: GraphBlend::Premultiply,
+            depth_write: false,
+            cull: vk::CullModeFlags::NONE,
+        }
+        .blend_attachment();
+        assert_eq!(pre.src_color_blend_factor, vk::BlendFactor::ONE);
+        assert_eq!(pre.dst_color_blend_factor, vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+
+        let add = GraphPipelineState {
+            blend: GraphBlend::Additive,
+            depth_write: false,
+            cull: vk::CullModeFlags::NONE,
+        }
+        .blend_attachment();
+        assert_eq!(add.src_color_blend_factor, vk::BlendFactor::SRC_ALPHA);
+        assert_eq!(add.dst_color_blend_factor, vk::BlendFactor::ONE);
+
+        let mul = GraphPipelineState {
+            blend: GraphBlend::Multiply,
+            depth_write: false,
+            cull: vk::CullModeFlags::NONE,
+        }
+        .blend_attachment();
+        assert_eq!(mul.src_color_blend_factor, vk::BlendFactor::DST_COLOR);
+        assert_eq!(mul.dst_color_blend_factor, vk::BlendFactor::ZERO);
     }
 }
