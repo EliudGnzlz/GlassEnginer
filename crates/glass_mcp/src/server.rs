@@ -533,7 +533,7 @@ impl McpServer {
                         },
                         {
                             "name": "glass_component_get",
-                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, GridLayoutGroup, RectMask2D).",
+                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, GridLayoutGroup, RectMask2D).",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
@@ -4708,8 +4708,8 @@ impl McpServer {
                             ..Default::default()
                         };
                         ent.ui_text = Some(t);
-                        if !ent.components.iter().any(|c| c == "UIText") {
-                            ent.components.push("UIText".to_string());
+                        if !ent.components.iter().any(|c| c == "Text") {
+                            ent.components.push("Text".to_string());
                         }
                     }
                 }
@@ -5660,6 +5660,164 @@ mod tests_catchup {
         );
         assert!(r.contains("80.0"), "get LayoutElement: {r}");
         assert!(r.contains("true"), "get LayoutElement: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_input_field() {
+        // M1 (frente MCP UI): InputField entra en glass_component_get/set
+        // con los 4 campos; el set crea el componente si no existe.
+        let srv = servidor();
+        srv.scene
+            .lock()
+            .unwrap()
+            .entities
+            .push(glass_core::scene::EntityData::new(
+                4246,
+                "CampoMcp".into(),
+                vec!["Transform".into()],
+            ));
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4246, "component": "InputField" }),
+        );
+        assert!(r.contains("-32004"), "get InputField ausente: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4246, "component": "InputField", "values": { "text": "hola", "placeholder": "Escribe...", "font_size": 24.0, "color": [0.25, 0.5, 0.75, 1.0] } }),
+        );
+        assert!(!r.contains("\"error\""), "set InputField: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4246, "component": "InputField" }),
+        );
+        assert!(r.contains("hola"), "get InputField text: {r}");
+        assert!(r.contains("Escribe..."), "get InputField placeholder: {r}");
+        assert!(r.contains("24.0"), "get InputField font_size: {r}");
+        assert!(r.contains("0.25"), "get InputField color: {r}");
+
+        // El parcial fusiona: cambiar el texto no borra la fuente.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4246, "component": "InputField", "values": { "text": "adios" } }),
+        );
+        assert!(!r.contains("\"error\""), "set parcial InputField: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4246, "component": "InputField" }),
+        );
+        assert!(r.contains("adios"), "get InputField tras parcial: {r}");
+        assert!(r.contains("24.0"), "get InputField conserva font_size: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_layout_group_completo() {
+        // M1: round-trip completo de LayoutGroup y GridLayoutGroup por MCP
+        // (la ampliación #2 de la DECISIÓN MCP UI es solo test: los brazos
+        // ya existían desde V5).
+        let srv = servidor();
+        srv.scene
+            .lock()
+            .unwrap()
+            .entities
+            .push(glass_core::scene::EntityData::new(
+                4247,
+                "GrupoCompletoMcp".into(),
+                vec!["Transform".into()],
+            ));
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4247, "component": "LayoutGroup", "values": { "direction": "vertical", "spacing": 12.0, "padding": [4.0, 8.0, 4.0, 8.0], "alignment": "center", "child_control_width": true, "child_force_expand_height": true } }),
+        );
+        assert!(!r.contains("\"error\""), "set LayoutGroup: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4247, "component": "LayoutGroup" }),
+        );
+        assert!(r.contains("vertical"), "get LayoutGroup direction: {r}");
+        assert!(r.contains("12.0"), "get LayoutGroup spacing: {r}");
+        assert!(r.contains("center"), "get LayoutGroup alignment: {r}");
+        assert!(r.contains("4.0"), "get LayoutGroup padding: {r}");
+        assert!(r.contains("true"), "get LayoutGroup control/expand: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4247, "component": "GridLayoutGroup", "values": { "cell_size": [100.0, 50.0], "spacing": [6.0, 8.0], "start_corner": "upper_right", "start_axis": "vertical", "alignment": "end" } }),
+        );
+        assert!(!r.contains("\"error\""), "set GridLayoutGroup: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4247, "component": "GridLayoutGroup" }),
+        );
+        assert!(r.contains("100.0"), "get GridLayoutGroup cell_size: {r}");
+        assert!(r.contains("upper_right"), "get GridLayoutGroup corner: {r}");
+        assert!(r.contains("vertical"), "get GridLayoutGroup axis: {r}");
+        assert!(r.contains("end"), "get GridLayoutGroup alignment: {r}");
+    }
+
+    #[test]
+    fn glass_set_ui_text_registra_text_no_uitext() {
+        // M1: la verruga «UIText» — crear texto por MCP registra "Text"
+        // en la lista de componentes, sin "UIText" y sin duplicar.
+        let srv = servidor();
+        srv.scene
+            .lock()
+            .unwrap()
+            .entities
+            .push(glass_core::scene::EntityData::new(
+                4248,
+                "TextoMcp".into(),
+                vec!["Transform".into()],
+            ));
+
+        let r = llamar(
+            &srv,
+            "glass_set_ui_text",
+            json!({ "entity_id": 4248, "text": "Hola" }),
+        );
+        assert!(!r.contains("\"error\""), "set_ui_text: {r}");
+        let r = llamar(
+            &srv,
+            "glass_set_ui_text",
+            json!({ "entity_id": 4248, "text": "Hola otra vez" }),
+        );
+        assert!(!r.contains("\"error\""), "set_ui_text segunda vez: {r}");
+
+        let sc = srv.scene.lock().unwrap();
+        let ent = sc
+            .entities
+            .iter()
+            .find(|e| e.id == 4248)
+            .expect("entidad 4248");
+        assert!(
+            ent.components.iter().any(|c| c == "Text"),
+            "la lista contiene Text: {:?}",
+            ent.components
+        );
+        assert!(
+            !ent.components.iter().any(|c| c == "UIText"),
+            "la lista no contiene UIText: {:?}",
+            ent.components
+        );
+        assert_eq!(
+            ent.components.iter().filter(|c| *c == "Text").count(),
+            1,
+            "Text no se duplica: {:?}",
+            ent.components
+        );
+        assert_eq!(ent.ui_text.as_ref().unwrap().text, "Hola otra vez");
     }
 
     #[test]
