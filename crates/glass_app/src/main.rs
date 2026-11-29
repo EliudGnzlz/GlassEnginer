@@ -2353,7 +2353,18 @@ struct GlassEngineApp {
     mouse: mouse_input::MouseState,
     /// Gesto de clic sobre botones del Canvas en curso (solo standalone).
     rastreador_clic: glass_ui::api::RastreadorClic,
+    /// Canvas (id) y modo con los que se pulsó el clic en curso (V7,
+    /// P5): la suelta se prueba en ESE canvas; si cambió de modo o
+    /// desapareció, el gesto se cancela.
+    clic_canvas: Option<(u64, String)>,
     ui_drag_session: Option<glass_ui::api::SesionArrastre>,
+    /// Canvas del arrastre en curso (V7, P5): (id, modo al pulsar,
+    /// estaba en fallback al pulsar). Cada frame el ratón se remapea
+    /// con el estado actual de ESE canvas; si el modo o el fallback
+    /// cambian durante el drag, el gesto se cancela (P5c, pez
+    /// DeepSeek DS-m2): el remapeo cambiaría de espacio y el
+    /// elemento saltaría.
+    ui_drag_canvas: Option<(u64, String, bool)>,
     /// Buffers de matrices de articulación por entidad con piel (bloque de
     /// skinning): uno por entidad viva, creado perezosamente en el bucle
     /// de dibujo con la capacidad de la piel de su modelo y reescrito cada
@@ -3741,7 +3752,9 @@ impl GlassEngineApp {
             pad_state: PadState::default(),
             mouse: mouse_input::MouseState::new(),
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
+            clic_canvas: None,
             ui_drag_session: None,
+            ui_drag_canvas: None,
             skin_joint_buffers: std::collections::HashMap::new(),
             sistema_luces: luces_objeto::SistemaAsignacion::nueva(),
             estado_ibl: ibl::EstadoIbl::default(),
@@ -5647,8 +5660,17 @@ for stem in &referenciados {
 
                 // 0b. Gestos del Canvas a medias fuera: el botón memorizado
                 // y la sesión de arrastre pertenecen a la escena anterior.
+                // P5: también se olvida en qué canvas se pulsó y cuál se
+                // arrastraba (si no, la suelta buscaría un canvas que ya
+                // no existe). P5c (pez DeepSeek DS-M2): también se
+                // limpian los atómicos de drag para C#/MCP (si no, el
+                // estado global quedaría stale con la entidad vieja).
                 self.rastreador_clic.cancelar();
+                self.clic_canvas = None;
                 self.ui_drag_session = None;
+                self.ui_drag_canvas = None;
+                DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
+                DROP_TARGET_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
 
                 // 1. Fuera las instancias de la escena anterior.
                 self.player_script_handle = None;
@@ -6770,6 +6792,14 @@ let resueltos = if body.has_collider {
             || self.editor_layout.viewport.play_state == glass_editor::PlayState::Playing;
         #[cfg(not(feature = "editor"))]
         let ui_clicks_active = true;
+        // Cámara elegida en la GameView del editor (None en
+        // standalone). P5 (V7): se resuelve UNA vez aquí (antes se
+        // resolvía después, junto al render) porque la interacción
+        // también la necesita para el mapeo Camera/World.
+        #[cfg(feature = "editor")]
+        let selected_id = self.editor_layout.viewport.selected_camera_id;
+        #[cfg(not(feature = "editor"))]
+        let selected_id = None;
         if ui_clicks_active && (mouse_down_edge || mouse_up_edge) {
             // El gesto se resuelve bajo el candado de escena, pero la
             // INVOCACIÓN a C# ocurre fuera: un handler puede spawnear o
@@ -6778,42 +6808,112 @@ let resueltos = if body.has_collider {
             // botón que crease un objeto colgaría el frame. Antes ningún
             // handler tocaba la escena y el riesgo era latente.
             let mut completed_click: Option<crate::ui_v2::CanvasButtonClick> = None;
-            if let Ok(scene) = self.scene_state.lock() {
-                let docs = glass_ui::derivacion::derivar_documentos(&scene);
-                let doc = docs.into_iter().next();
-                let colocado = doc.as_ref().map(|d| {
-                    glass_ui::api::colocar_documento(
-                        d,
-                        glass_ui::api::Viewport { ancho: off_w, alto: off_h },
-                    )
-                });
-                if let (Some(doc), Some(colocado)) = (doc.as_ref(), colocado.as_ref()) {
-                    if mouse_down_edge && self.ui_drag_session.is_none() {
-                        self.rastreador_clic
-                            .pulsar(doc, colocado, mouse_render_x, mouse_render_y);
-                    }
-                    if mouse_up_edge {
-                        if let Some((ent_boton, accion)) = self.rastreador_clic.soltar(
-                            doc,
-                            colocado,
-                            mouse_render_x,
-                            mouse_render_y,
-                        ) {
-                            // La entidad es la del botón (no la del nodo
-                            // golpeado, p. ej. su etiqueta hija): ahí vive
-                            // el script que recibe la acción en C#.
-                            let nombre = doc
-                                .nodos
-                                .iter()
-                                .find(|n| n.entidad == ent_boton)
-                                .map(|n| n.nombre.clone())
-                                .unwrap_or_default();
-                            completed_click = Some(crate::ui_v2::CanvasButtonClick {
-                                entity_id: ent_boton,
-                                entity_name: nombre,
-                                action: accion,
-                            });
+            if mouse_down_edge && self.ui_drag_session.is_none() {
+                // P5 (V7): el topmost decide qué canvas recibe la
+                // pulsación (antes solo se probaba el primer documento,
+                // en px de offscreen, válido solo en Overlay).
+                if let Ok(scene) = self.scene_state.lock() {
+                    for entrada in crate::ui_v2::picking_ordenado(
+                        &scene,
+                        &self.canvas_fallback,
+                        selected_id,
+                        (off_w, off_h),
+                        mouse_render_x,
+                        mouse_render_y,
+                    ) {
+                        let Some((doc, colocado)) = crate::ui_v2::colocar_documento_canvas(
+                            &scene,
+                            entrada.canvas_id,
+                            &self.canvas_fallback,
+                            (off_w, off_h),
+                        ) else {
+                            continue;
+                        };
+                        if glass_ui::api::hit_test(
+                            &doc,
+                            &colocado,
+                            entrada.punto_px[0],
+                            entrada.punto_px[1],
+                        )
+                        .is_some()
+                        {
+                            self.rastreador_clic.pulsar(
+                                &doc,
+                                &colocado,
+                                entrada.punto_px[0],
+                                entrada.punto_px[1],
+                            );
+                            self.clic_canvas = Some((entrada.canvas_id, entrada.modo));
+                            break;
                         }
+                    }
+                }
+            }
+            if mouse_up_edge {
+                // P5 (V7): la suelta se prueba en el canvas pulsado
+                // (mismo espacio); si cambió de modo o desapareció, el
+                // gesto se cancela sin clic.
+                if let Some((canvas_id, modo_pulsado)) = self.clic_canvas.take() {
+                    let mut soltado = false;
+                    if let Ok(scene) = self.scene_state.lock() {
+                        let modo_actual = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == canvas_id)
+                            .and_then(|e| e.canvas.as_ref())
+                            .map(|c| c.render_mode.clone());
+                        if modo_actual.as_deref() == Some(modo_pulsado.as_str()) {
+                            if let Some(punto) = crate::ui_v2::mapear_puntero_en_canvas(
+                                &scene,
+                                canvas_id,
+                                &self.canvas_fallback,
+                                selected_id,
+                                (off_w, off_h),
+                                mouse_render_x,
+                                mouse_render_y,
+                            ) {
+                                if let Some((doc, colocado)) =
+                                    crate::ui_v2::colocar_documento_canvas(
+                                        &scene,
+                                        canvas_id,
+                                        &self.canvas_fallback,
+                                        (off_w, off_h),
+                                    )
+                                {
+                                    soltado = true;
+                                    if let Some((ent_boton, accion)) =
+                                        self.rastreador_clic.soltar(
+                                            &doc,
+                                            &colocado,
+                                            punto[0],
+                                            punto[1],
+                                        )
+                                    {
+                                        // La entidad es la del botón (no la del nodo
+                                        // golpeado, p. ej. su etiqueta hija): ahí vive
+                                        // el script que recibe la acción en C#.
+                                        let nombre = doc
+                                            .nodos
+                                            .iter()
+                                            .find(|n| n.entidad == ent_boton)
+                                            .map(|n| n.nombre.clone())
+                                            .unwrap_or_default();
+                                        completed_click =
+                                            Some(crate::ui_v2::CanvasButtonClick {
+                                                entity_id: ent_boton,
+                                                entity_name: nombre,
+                                                action: accion,
+                                            });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !soltado {
+                        // Sin suelta válida (modo cambiado, canvas
+                        // ausente, mapeo degenerado o lock envenenado):
+                        // el gesto se cancela sin clic.
+                        self.rastreador_clic.cancelar();
                     }
                 }
             }
@@ -6840,25 +6940,33 @@ let resueltos = if body.has_collider {
         if ui_clicks_active {
             let mut drag_calls: Vec<(u64, String)> = Vec::new();
             if mouse_down_edge && self.ui_drag_session.is_none() {
+                // P5 (V7): el topmost decide qué canvas recibe el
+                // arrastre (antes solo se probaba el primer documento).
                 if let Ok(scene) = self.scene_state.lock() {
-                    let docs = glass_ui::derivacion::derivar_documentos(&scene);
-                    let doc = docs.into_iter().next();
-                    let colocado = doc.as_ref().map(|d| {
-                        glass_ui::api::colocar_documento(
-                            d,
-                            glass_ui::api::Viewport { ancho: off_w, alto: off_h },
-                        )
-                    });
-                    let session = match (doc.as_ref(), colocado.as_ref()) {
-                        (Some(doc), Some(colocado)) => glass_ui::api::arrastre_pulsar(
-                            doc,
-                            colocado,
-                            mouse_render_x,
-                            mouse_render_y,
-                        ),
-                        _ => None,
-                    };
-                    if let Some(session) = session {
+                    for entrada in crate::ui_v2::picking_ordenado(
+                        &scene,
+                        &self.canvas_fallback,
+                        selected_id,
+                        (off_w, off_h),
+                        mouse_render_x,
+                        mouse_render_y,
+                    ) {
+                        let Some((doc, colocado)) = crate::ui_v2::colocar_documento_canvas(
+                            &scene,
+                            entrada.canvas_id,
+                            &self.canvas_fallback,
+                            (off_w, off_h),
+                        ) else {
+                            continue;
+                        };
+                        let Some(session) = glass_ui::api::arrastre_pulsar(
+                            &doc,
+                            &colocado,
+                            entrada.punto_px[0],
+                            entrada.punto_px[1],
+                        ) else {
+                            continue;
+                        };
                         DRAG_CURRENT.store(
                             session.entidad,
                             std::sync::atomic::Ordering::Relaxed,
@@ -6868,44 +6976,186 @@ let resueltos = if body.has_collider {
                             drag_calls.push((session.entidad, session.accion_inicio.clone()));
                         }
                         self.ui_drag_session = Some(session);
+                        // P5c (pez DeepSeek DS-m2): se memoriza el modo
+                        // y el fallback de pulsar; si cambian, el gesto
+                        // se cancela (el remapeo cambiaría de espacio).
+                        let era_fallback = self
+                            .canvas_fallback
+                            .get(&entrada.canvas_id)
+                            .copied()
+                            .unwrap_or(false);
+                        self.ui_drag_canvas =
+                            Some((entrada.canvas_id, entrada.modo, era_fallback));
+                        break;
                     }
                 }
             }
             if self.ui_drag_session.is_some() {
                 if self.mouse.left_held {
-                    let (id, nueva) = {
-                        let s = self.ui_drag_session.as_ref().expect("presente");
-                        (s.entidad, s.follow(mouse_render_x, mouse_render_y))
+                    // P5 (V7): el ratón se remapea CADA frame con el
+                    // estado actual del canvas arrastrado (su Transform,
+                    // su cámara, su rect). Si el canvas se mueve o la
+                    // cámara orbita durante el drag, el `follow` sigue
+                    // al puntero en espacio de canvas y no salta. Si el
+                    // remapeo es None (paralelo, cara trasera, sin
+                    // cámara): se congela en el último px válido (no se
+                    // mueve este frame) y el drag continúa. Si el canvas
+                    // o la entidad arrastrada desapareció: se cancela.
+                    let mut cancelar = false;
+                    let punto = if let Ok(scene) = self.scene_state.lock() {
+                        let canvas_guardado = self.ui_drag_canvas.clone();
+                        let entidad = self
+                            .ui_drag_session
+                            .as_ref()
+                            .map(|s| s.entidad)
+                            .unwrap_or(0);
+                        // P5c (pez DeepSeek DS-m2): además de vivo, el
+                        // canvas debe seguir en el MISMO modo y con el
+                        // MISMO fallback que al pulsar; si cambió, el
+                        // remapeo cambiaría de espacio y el elemento
+                        // saltaría — se cancela.
+                        let canvas_ok = canvas_guardado.as_ref().map(|(id, modo, era_fb)| {
+                            let Some(ent) = scene.entities.iter().find(|e| e.id == *id) else {
+                                return false;
+                            };
+                            if !ent.active || ent.canvas.is_none() {
+                                return false;
+                            }
+                            let modo_actual = ent.canvas.as_ref().unwrap().render_mode.clone();
+                            let fb_actual =
+                                self.canvas_fallback.get(id).copied().unwrap_or(false);
+                            modo_actual == *modo && fb_actual == *era_fb
+                        });
+                        let entidad_viva = scene.entities.iter().any(|e| e.id == entidad);
+                        if canvas_ok != Some(true) || !entidad_viva {
+                            cancelar = true;
+                            None
+                        } else {
+                            canvas_guardado.and_then(|(id, _, _)| {
+                                crate::ui_v2::mapear_puntero_en_canvas(
+                                    &scene,
+                                    id,
+                                    &self.canvas_fallback,
+                                    selected_id,
+                                    (off_w, off_h),
+                                    mouse_render_x,
+                                    mouse_render_y,
+                                )
+                            })
+                        }
+                    } else {
+                        None
                     };
-                    if let Ok(mut scene) = self.scene_state.lock() {
-                        if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == id) {
-                            if let Some(rt) = ent.rect_transform.as_mut() {
-                                rt.anchored_position = nueva;
+                    if cancelar {
+                        // Cancelación (no suelta): el elemento vuelve a
+                        // su sitio si aún existe; on_drag_end NO se
+                        // dispara (el gesto se abortó, no se soltó).
+                        if let Some(session) = self.ui_drag_session.take() {
+                            self.ui_drag_canvas = None;
+                            DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
+                            if let Ok(mut scene) = self.scene_state.lock() {
+                                if let Some(ent) = scene
+                                    .entities
+                                    .iter_mut()
+                                    .find(|e| e.id == session.entidad)
+                                {
+                                    if let Some(rt) = ent.rect_transform.as_mut() {
+                                        rt.anchored_position = session.anclado_inicial();
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(punto) = punto {
+                        let (id, nueva) = {
+                            let s = self.ui_drag_session.as_ref().expect("presente");
+                            (s.entidad, s.follow(punto[0], punto[1]))
+                        };
+                        if let Ok(mut scene) = self.scene_state.lock() {
+                            if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == id) {
+                                if let Some(rt) = ent.rect_transform.as_mut() {
+                                    rt.anchored_position = nueva;
+                                }
                             }
                         }
                     }
                 }
                 if mouse_up_edge {
+                    // P5c (pez DeepSeek DS-M3): la suelta REVALIDA que
+                    // el canvas siga vivo, en el mismo modo y fallback,
+                    // y que la entidad arrastrada exista. Si algo murió
+                    // justo en este frame, se cancela (restaura, sin
+                    // accion_fin) en vez de entrar al camino de drop.
+                    let canvas_guardado = self.ui_drag_canvas.clone();
                     let session = self.ui_drag_session.take().expect("presente");
-                    if let Ok(mut scene) = self.scene_state.lock() {
-                        let docs = glass_ui::derivacion::derivar_documentos(&scene);
-                        let doc = docs.into_iter().next();
-                        let colocado = doc.as_ref().map(|d| {
-                            glass_ui::api::colocar_documento(
-                                d,
-                                glass_ui::api::Viewport { ancho: off_w, alto: off_h },
-                            )
+                    self.ui_drag_canvas = None;
+                    let mut cancelar_suelta = false;
+                    if let Ok(scene) = self.scene_state.lock() {
+                        let canvas_ok = canvas_guardado.as_ref().map(|(id, modo, era_fb)| {
+                            let Some(ent) = scene.entities.iter().find(|e| e.id == *id) else {
+                                return false;
+                            };
+                            if !ent.active || ent.canvas.is_none() {
+                                return false;
+                            }
+                            let modo_actual = ent.canvas.as_ref().unwrap().render_mode.clone();
+                            let fb_actual =
+                                self.canvas_fallback.get(id).copied().unwrap_or(false);
+                            modo_actual == *modo && fb_actual == *era_fb
                         });
-                        let destino = match (doc.as_ref(), colocado.as_ref()) {
-                            (Some(doc), Some(colocado)) => glass_ui::api::arrastre_soltar(
-                                doc,
-                                colocado,
+                        let entidad_viva =
+                            scene.entities.iter().any(|e| e.id == session.entidad);
+                        if canvas_ok != Some(true) || !entidad_viva {
+                            cancelar_suelta = true;
+                        }
+                    }
+                    if cancelar_suelta {
+                        DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
+                        if let Ok(mut scene) = self.scene_state.lock() {
+                            if let Some(ent) = scene
+                                .entities
+                                .iter_mut()
+                                .find(|e| e.id == session.entidad)
+                            {
+                                if let Some(rt) = ent.rect_transform.as_mut() {
+                                    rt.anchored_position = session.anclado_inicial();
+                                }
+                            }
+                        }
+                        // Sin accion_fin: el gesto se abortó, no se soltó.
+                    } else if let Ok(mut scene) = self.scene_state.lock() {
+                        // P5 (V7): el destino de suelta se busca en el
+                        // topmost, canvas a canvas, excluyendo la
+                        // entidad arrastrada (regla de arrastre_soltar).
+                        let mut destino: Option<glass_ui::api::DestinoSoltar> = None;
+                        for entrada in crate::ui_v2::picking_ordenado(
+                            &scene,
+                            &self.canvas_fallback,
+                            selected_id,
+                            (off_w, off_h),
+                            mouse_render_x,
+                            mouse_render_y,
+                        ) {
+                            let Some((doc, colocado)) =
+                                crate::ui_v2::colocar_documento_canvas(
+                                    &scene,
+                                    entrada.canvas_id,
+                                    &self.canvas_fallback,
+                                    (off_w, off_h),
+                                )
+                            else {
+                                continue;
+                            };
+                            if let Some(hit) = glass_ui::api::arrastre_soltar(
+                                &doc,
+                                &colocado,
                                 session.entidad,
-                                mouse_render_x,
-                                mouse_render_y,
-                            ),
-                            _ => None,
-                        };
+                                entrada.punto_px[0],
+                                entrada.punto_px[1],
+                            ) {
+                                destino = Some(hit);
+                                break;
+                            }
+                        }
                         match destino {
                             Some(hit) => {
                                 DROP_TARGET_CURRENT.store(
@@ -6938,7 +7188,7 @@ let resueltos = if body.has_collider {
                             }
                         }
                     }
-                    if !session.accion_fin.is_empty() {
+                    if !cancelar_suelta && !session.accion_fin.is_empty() {
                         drag_calls.push((session.entidad, session.accion_fin.clone()));
                     }
                 }
@@ -7698,13 +7948,10 @@ for name in wanted {
                 }
 
         let cache = self.asset_cache.read().unwrap();
-        // Cámara elegida en la GameView del editor (None en
-        // standalone): la necesitan el pase Camera (antes de
+        // `selected_id` (cámara elegida en la GameView del editor, None
+        // en standalone) ya se resolvió arriba, antes del bloque de
+        // interacción (P5): la necesitan el pase Camera (antes de
         // render_views) y el pase Overlay (después).
-        #[cfg(feature = "editor")]
-        let selected_id = self.editor_layout.viewport.selected_camera_id;
-        #[cfg(not(feature = "editor"))]
-        let selected_id = None;
         // Pase previo de la FSM (bloque FSM): la escena se bloquea en
         // mutable un instante, antes del bloqueo en inmutable del bucle
         // de dibujo que consume las decisiones.

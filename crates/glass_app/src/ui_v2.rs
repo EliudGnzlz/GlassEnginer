@@ -645,6 +645,562 @@ pub fn mvp_quad_canvas(vp: &[f32; 16], modelo: &[f32; 16]) -> [f32; 16] {
     glass_core::math::mat4_mul(*vp, *modelo)
 }
 
+// ── Interacción Camera/World (V7, P5) ─────────────────────────────
+// El mapeo pantalla→canvas vive aquí (glass_app), no en glass_ui:
+// interaccion.rs ya trabaja en px de canvas y no cambia. Los
+// mapeadores devuelven el px CRUDO (sin recorte de bounds): el
+// hit-test aplica el bounds y el drag usa el crudo para seguir
+// fuera del canvas (peces P5, DeepSeek #1). None = geometría
+// degenerada, nunca "fuera del rect".
+
+/// Epsilon absoluto para el test de paralelismo rayo–plano (P5,
+/// peces DeepSeek #6): los vectores son unitarios, así que dot ∈
+/// [−1, 1].
+const EPS_PARALELO: f32 = 1e-6;
+
+/// Rayo desde un punto de pantalla (V7, P5): dirección normalizada
+/// en espacio de mundo, desde la cámara resuelta. El fov se clampéa
+/// a [1°, 179°] como en `distancia_derivada`. La cámara tiene
+/// proyección simétrica sin offset de sensor (CameraData no lo
+/// tiene), así que el eje óptico pasa por el centro del viewport.
+pub fn rayo_desde_pantalla(
+    camara: &CamaraResuelta,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> [f32; 3] {
+    use glass_core::math::{euler_deg_to_quat, quat_rotate_vec3};
+    let quat = euler_deg_to_quat(camara.rotacion);
+    let forward = quat_rotate_vec3(quat, [0.0, 0.0, -1.0]);
+    let derecha = quat_rotate_vec3(quat, [1.0, 0.0, 0.0]);
+    let arriba = quat_rotate_vec3(quat, [0.0, 1.0, 0.0]);
+    let fov = camara.datos.fov.clamp(1.0, 179.0).to_radians();
+    let tan_mitad = (fov / 2.0).tan();
+    let aspecto = viewport.0 / viewport.1;
+    let x_ndc = px / viewport.0 * 2.0 - 1.0;
+    let y_ndc = 1.0 - py / viewport.1 * 2.0;
+    let dir = [
+        forward[0] + derecha[0] * x_ndc * tan_mitad * aspecto + arriba[0] * y_ndc * tan_mitad,
+        forward[1] + derecha[1] * x_ndc * tan_mitad * aspecto + arriba[1] * y_ndc * tan_mitad,
+        forward[2] + derecha[2] * x_ndc * tan_mitad * aspecto + arriba[2] * y_ndc * tan_mitad,
+    ];
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if len > 0.0 && len.is_finite() {
+        [dir[0] / len, dir[1] / len, dir[2] / len]
+    } else {
+        // Degenerado (viewport 0 o desbordamiento): el forward es la
+        // única dirección definida.
+        forward
+    }
+}
+
+/// Extensión de la RT de un canvas Camera (V7, P2b): la misma
+/// fórmula del pase Camera (viewport × s, redondeo, mínimo 1).
+pub fn extension_rt_camera(
+    canvas: &glass_core::scene::CanvasData,
+    viewport: (f32, f32),
+) -> (u32, u32) {
+    let s = glass_core::scene::canvas_scale_factor(canvas, viewport.0, viewport.1);
+    (
+        ((viewport.0 * s).max(1.0).round() as u32).max(1),
+        ((viewport.1 * s).max(1.0).round() as u32).max(1),
+    )
+}
+
+/// Extensión de la RT de un canvas World (V7, P3): size_delta
+/// redondeado y clampado a [1, 4096], la misma fórmula del pase
+/// World. Es también el tamaño de layout del documento (s = 1).
+/// CORRECCIÓN al plan P5 (§1.3 decía "size_delta" a secas): el pase
+/// usa el extent clampado, no el size_delta crudo; la diferencia
+/// solo importa con size_delta > 4096, < 1 o no entero.
+pub fn extension_rt_world(rect: &glass_core::RectTransformData) -> (f32, f32) {
+    (
+        (rect.size_delta[0].round() as u32).clamp(1, 4096) as f32,
+        (rect.size_delta[1].round() as u32).clamp(1, 4096) as f32,
+    )
+}
+
+/// Mapea un punto de pantalla (px de offscreen) a px de la RT de un
+/// canvas Camera (V7, P5; Q-P5-2). Devuelve el px CRUDO (sin
+/// recorte). None solo si la geometría es degenerada: d no finita o
+/// ≤ 0, s no finita o ≤ 0, viewport no finito o ≤ 0, o punto no
+/// finito. El pase emite el quad igualmente con d ≤ 0 (invisible o
+/// detrás de la cámara), así que no-hit es coherente con lo visible.
+///
+/// La fórmula es una escala sobre el centro del viewport:
+/// px_rt = centro_rt + (px_pantalla − centro_pantalla) ×
+/// (d/d_derivada) × s, con d = plane_distance o la derivada (fov de
+/// la cámara de la vista, que es igual a la resuelta del canvas
+/// cuando el quad existe). Con d = d_derivada se reduce a
+/// px_rt = px_pantalla × s (precondición rt = round(viewport × s),
+/// ±1 px por el redondeo entero).
+pub fn mapear_puntero_camera(
+    canvas: &glass_core::scene::CanvasData,
+    camara: &CamaraResuelta,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<[f32; 2]> {
+    if !viewport.0.is_finite() || !viewport.1.is_finite() || viewport.0 <= 0.0 || viewport.1 <= 0.0
+    {
+        return None;
+    }
+    if !px.is_finite() || !py.is_finite() {
+        return None;
+    }
+    let d = match canvas.plane_distance {
+        Some(f) => f,
+        None => distancia_derivada(camara.datos.fov, viewport.1),
+    };
+    if !d.is_finite() || d <= 0.0 {
+        return None;
+    }
+    // P5c (pez DeepSeek DS-m1): un quad a distancia menor que el near
+    // de la cámara queda clippeado por el near (invisible) — y por
+    // tanto no es clicable. La derivada (623 con fov 60 y alto 720)
+    // está siempre muy por encima del near, así que esto solo afecta
+    // a una plane_distance fijada por debajo del near.
+    if d < camara.datos.near_clip {
+        return None;
+    }
+    let d_derivada = distancia_derivada(camara.datos.fov, viewport.1);
+    if !d_derivada.is_finite() || d_derivada <= 0.0 {
+        return None;
+    }
+    let s = glass_core::scene::canvas_scale_factor(canvas, viewport.0, viewport.1);
+    if !s.is_finite() || s <= 0.0 {
+        return None;
+    }
+    let (rt_w, rt_h) = extension_rt_camera(canvas, viewport);
+    let factor = (d / d_derivada) * s;
+    Some([
+        rt_w as f32 / 2.0 + (px - viewport.0 / 2.0) * factor,
+        rt_h as f32 / 2.0 + (py - viewport.1 / 2.0) * factor,
+    ])
+}
+
+/// Mapea un punto de pantalla (px de offscreen) a px de canvas de un
+/// canvas World (V7, P5; Q-P5-3): rayo desde la cámara de la vista,
+/// intersección con el plano del quad, UV → px. Devuelve el px CRUDO
+/// (sin recorte). None en los rechazos: rayo paralelo (|dot| <
+/// 1e-6), t <= near (near_clip de la cámara de la vista, mínimo 0),
+/// cara trasera (por signo de det = escala_x × escala_y: det > 0 →
+/// visible la cara +Z; det < 0 → el cull BACK muestra la −Z, como el
+/// espejo de P3), degenerados (size_delta ≤ 0 o NaN, escala 0 o no
+/// finita, viewport ≤ 0 o no finito, punto no finito) o entradas no
+/// finitas. El llamador comprueba antes que haya RectTransform y
+/// documento (como el pase World).
+pub fn mapear_puntero_world(
+    transform: &glass_core::TransformData,
+    rect: &glass_core::RectTransformData,
+    camara_vista: &CamaraResuelta,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<[f32; 2]> {
+    use glass_core::math::quat_rotate_vec3;
+    if !viewport.0.is_finite() || !viewport.1.is_finite() || viewport.0 <= 0.0 || viewport.1 <= 0.0
+    {
+        return None;
+    }
+    if !px.is_finite() || !py.is_finite() {
+        return None;
+    }
+    // Degenerados del pase World (P3): sin tamaño de autor no hay
+    // quad que pintar — y por tanto nada que clicar.
+    if !(rect.size_delta[0] > 0.0 && rect.size_delta[1] > 0.0) {
+        return None;
+    }
+    if !transform.scale[0].is_finite()
+        || !transform.scale[1].is_finite()
+        || transform.scale[0] == 0.0
+        || transform.scale[1] == 0.0
+    {
+        return None;
+    }
+    if !transform.position.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (rect_w, rect_h) = extension_rt_world(rect);
+    let modelo = modelo_quad_mundo(
+        transform.position,
+        transform.rotation_quat(),
+        rect.pivot,
+        rect_w,
+        rect_h,
+        transform.scale,
+    );
+    if !modelo.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // El centro del quad es la traslación del modelo (columna 3):
+    // ahí vive el pivote, no en la posición de la entidad.
+    let centro = [modelo[12], modelo[13], modelo[14]];
+    let quat = transform.rotation_quat();
+    let normal = quat_rotate_vec3(quat, [0.0, 0.0, 1.0]);
+    let derecha = quat_rotate_vec3(quat, [1.0, 0.0, 0.0]);
+    let arriba = quat_rotate_vec3(quat, [0.0, 1.0, 0.0]);
+    let origen = camara_vista.posicion;
+    let dir = rayo_desde_pantalla(camara_vista, viewport, px, py);
+    let denom = dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2];
+    if !denom.is_finite() || denom.abs() < EPS_PARALELO {
+        return None;
+    }
+    // Cara trasera: el signo del determinante decide qué cara muestra
+    // el cull BACK. Con escala negativa el quad espeja y la cara
+    // visible es la −Z (P3: "el cull BACK lo muestra desde detrás").
+    let det = transform.scale[0] * transform.scale[1];
+    if !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let cara_visible = if det > 0.0 { denom < 0.0 } else { denom > 0.0 };
+    if !cara_visible {
+        return None;
+    }
+    let t = ((centro[0] - origen[0]) * normal[0]
+        + (centro[1] - origen[1]) * normal[1]
+        + (centro[2] - origen[2]) * normal[2])
+        / denom;
+    let near = camara_vista.datos.near_clip.max(0.0);
+    if !t.is_finite() || t <= near {
+        return None;
+    }
+    // P5c (pez DeepSeek DS-m1): más allá del far la escena clippea
+    // el quad (invisible) — y por tanto no es clicable. Solo si el
+    // far es válido (finito y positivo); un far degenerado no
+    // rechaza nada.
+    let far = camara_vista.datos.far_clip;
+    if far.is_finite() && far > 0.0 && t > far {
+        return None;
+    }
+    let p = [
+        origen[0] + dir[0] * t,
+        origen[1] + dir[1] * t,
+        origen[2] + dir[2] * t,
+    ];
+    let local = [p[0] - centro[0], p[1] - centro[1], p[2] - centro[2]];
+    let local_x = local[0] * derecha[0] + local[1] * derecha[1] + local[2] * derecha[2];
+    let local_y = local[0] * arriba[0] + local[1] * arriba[1] + local[2] * arriba[2];
+    let px_x = local_x / transform.scale[0] + rect_w / 2.0;
+    let px_y = rect_h / 2.0 - local_y / transform.scale[1];
+    if !px_x.is_finite() || !px_y.is_finite() {
+        return None;
+    }
+    Some([px_x, px_y])
+}
+
+/// Entrada de picking (V7, P5): un canvas con su punto ya mapeado a
+/// px de canvas (crudo, sin bounds). La lista va de encima a abajo
+/// (inverso del orden de pintor P4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntradaPicking {
+    pub canvas_id: u64,
+    pub modo: String,
+    pub punto_px: [f32; 2],
+}
+
+/// Quads Camera+World en orden de pintor (V7, P5): la misma lista
+/// que el llamador de render_frame ordena para dibujar, sin la RT.
+/// Cada entrada es (canvas_id, modo, ClaveOrdenCanvas). Los Camera
+/// en fallback NO van aquí (los pinta el pase Overlay, con el mismo
+/// filtro que los pases). La profundidad es la Z de vista del centro
+/// del quad, con la misma fórmula que los pases (traslación del
+/// modelo): para Camera es exactamente `d` (el centro está a `d`
+/// sobre el forward de la vista, que es la propia cámara resuelta).
+/// Sin cámara de vista la profundidad usa el mismo sustituto que
+/// los pases ([0,0,0], [0,0,-1]); el mapeo World devolverá None
+/// igualmente (sin rayo no hay hit).
+fn lista_quads_orden(
+    entities: &[EntityData],
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    selected_id: Option<u64>,
+    viewport: (f32, f32),
+) -> Vec<(u64, String, ClaveOrdenCanvas)> {
+    use glass_core::scene::{MODO_CAMERA, MODO_WORLD};
+    let vista = resolver_camara_canvas(entities, None, selected_id);
+    let (vista_pos, vista_forward) = match &vista {
+        Some(v) => (v.posicion, forward_camara(v.rotacion)),
+        None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+    };
+    let mut lista: Vec<(u64, String, ClaveOrdenCanvas)> = Vec::new();
+    for (indice, e) in canvases_activos(entities) {
+        let canvas = e.canvas.as_ref().unwrap();
+        let modo = canvas.render_mode.as_str();
+        let profundidad = match modo {
+            MODO_CAMERA => {
+                if canvas_fallback.get(&e.id).copied().unwrap_or(false) {
+                    continue;
+                }
+                let Some(camara) = resolver_camara_canvas(entities, canvas.camera, selected_id)
+                else {
+                    continue;
+                };
+                let d = match canvas.plane_distance {
+                    Some(f) => f,
+                    None => distancia_derivada(camara.datos.fov, viewport.1),
+                };
+                // P5c (pez DeepSeek DS-M4): las mismas guardas que el
+                // mapeador — un d degenerado no entra en la lista (el
+                // sort usa total_cmp y no rompería, pero el quad no es
+                // clicable y no debe ordenar).
+                if !d.is_finite() || d <= 0.0 {
+                    continue;
+                }
+                let modelo = modelo_quad_canvas(&camara, d, viewport.0, viewport.1);
+                let centro = [modelo[12], modelo[13], modelo[14]];
+                profundidad_desde_vista(centro, vista_pos, vista_forward)
+            }
+            MODO_WORLD => {
+                let Some(rect) = e.rect_transform.as_ref() else {
+                    continue;
+                };
+                if !(rect.size_delta[0] > 0.0 && rect.size_delta[1] > 0.0) {
+                    continue;
+                }
+                if !e.transform.scale[0].is_finite()
+                    || !e.transform.scale[1].is_finite()
+                    || e.transform.scale[0] == 0.0
+                    || e.transform.scale[1] == 0.0
+                {
+                    continue;
+                }
+                // P5c (pez DeepSeek DS-M4): como el mapeador — posición
+                // o escala Z no finita no entra en la lista.
+                if !e.transform.position.iter().all(|v| v.is_finite())
+                    || !e.transform.scale[2].is_finite()
+                {
+                    continue;
+                }
+                let (rect_w, rect_h) = extension_rt_world(rect);
+                let modelo = modelo_quad_mundo(
+                    e.transform.position,
+                    e.transform.rotation_quat(),
+                    rect.pivot,
+                    rect_w,
+                    rect_h,
+                    e.transform.scale,
+                );
+                let centro = [modelo[12], modelo[13], modelo[14]];
+                profundidad_desde_vista(centro, vista_pos, vista_forward)
+            }
+            _ => continue,
+        };
+        lista.push((
+            e.id,
+            modo.to_string(),
+            ClaveOrdenCanvas {
+                sorting_order: canvas.sorting_order,
+                profundidad,
+                indice,
+            },
+        ));
+    }
+    lista.sort_by(|a, b| a.2.comparar(&b.2));
+    lista
+}
+
+/// Mapea un punto de pantalla a px de canvas de UN canvas conocido
+/// (V7, P5): Overlay/fallback → identidad (px de offscreen); Camera
+/// → `mapear_puntero_camera`; World → `mapear_puntero_world`. None si
+/// el canvas no existe, está inactivo, no tiene documento (el pase
+/// tampoco lo pintaría) o su geometría es degenerada. El bounds NO se
+/// aplica: lo aplica el gesto (hit-test) o no (follow del drag).
+pub fn mapear_puntero_en_canvas(
+    scene: &SceneState,
+    canvas_id: u64,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    selected_id: Option<u64>,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<[f32; 2]> {
+    use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
+    let ent = scene
+        .entities
+        .iter()
+        .find(|e| e.id == canvas_id && e.active && e.canvas.is_some())?;
+    let canvas = ent.canvas.as_ref().unwrap();
+    // Sin documento no hay nada que clicar (como el pase).
+    let docs = glass_ui::derivacion::derivar_documentos(scene);
+    let _ = docs
+        .iter()
+        .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)?;
+    match canvas.render_mode.as_str() {
+        MODO_OVERLAY => {
+            if px.is_finite() && py.is_finite() {
+                Some([px, py])
+            } else {
+                None
+            }
+        }
+        MODO_CAMERA => {
+            if canvas_fallback.get(&canvas_id).copied().unwrap_or(false) {
+                if px.is_finite() && py.is_finite() {
+                    Some([px, py])
+                } else {
+                    None
+                }
+            } else {
+                let camara = resolver_camara_canvas(&scene.entities, canvas.camera, selected_id)?;
+                mapear_puntero_camera(canvas, &camara, viewport, px, py)
+            }
+        }
+        MODO_WORLD => {
+            let vista = resolver_camara_canvas(&scene.entities, None, selected_id)?;
+            let rect = ent.rect_transform.as_ref()?;
+            mapear_puntero_world(&ent.transform, rect, &vista, viewport, px, py)
+        }
+        _ => None,
+    }
+}
+
+/// Coloca el documento de un canvas con el mismo viewport que su
+/// pase de render (V7, P5): Overlay/fallback → viewport; Camera →
+/// extent de su RT; World → extent de su RT (size_delta clampado,
+/// s = 1, con la referencia forzada como en
+/// `build_canvas_batch_v2_documento_mundo`). None si no hay
+/// documento. El llamador usa este colocado para el hit-test y el
+/// arrastre del canvas. P5c (pez DeepSeek DS-B1): el fallback lo
+/// recibe como parámetro — antes el comentario decía
+/// «Overlay/fallback → viewport» pero el código colocaba el Camera
+/// en fallback con el extent RT, y el punto (px de offscreen) y el
+/// documento quedaban en espacios distintos. En World se devuelve
+/// el clon con la referencia forzada (P5c DS-m4), coherente con el
+/// colocado.
+pub fn colocar_documento_canvas(
+    scene: &SceneState,
+    canvas_id: u64,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    viewport: (f32, f32),
+) -> Option<(
+    glass_ui::documento::Documento,
+    glass_ui::api::DocumentoColocado,
+)> {
+    use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
+    use glass_ui::api::{colocar_documento, Viewport};
+    let ent = scene
+        .entities
+        .iter()
+        .find(|e| e.id == canvas_id && e.active && e.canvas.is_some())?;
+    let canvas = ent.canvas.as_ref().unwrap();
+    let docs = glass_ui::derivacion::derivar_documentos(scene);
+    let doc = docs
+        .iter()
+        .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)?
+        .clone();
+    let en_fallback = canvas_fallback.get(&canvas_id).copied().unwrap_or(false);
+    let (vw, vh) = match canvas.render_mode.as_str() {
+        MODO_OVERLAY => (viewport.0, viewport.1),
+        MODO_CAMERA => {
+            if en_fallback {
+                (viewport.0, viewport.1)
+            } else {
+                let (rt_w, rt_h) = extension_rt_camera(canvas, viewport);
+                (rt_w as f32, rt_h as f32)
+            }
+        }
+        MODO_WORLD => {
+            let rect = ent.rect_transform.as_ref()?;
+            let (rect_w, rect_h) = extension_rt_world(rect);
+            (rect_w, rect_h)
+        }
+        _ => return None,
+    };
+    let (doc, colocado) = match canvas.render_mode.as_str() {
+        MODO_WORLD => {
+            // Igual que build_canvas_batch_v2_documento_mundo: se
+            // clona el documento y se fuerza la referencia al tamaño
+            // del rect para que s = 1. Se devuelve EL CLON (P5c
+            // DS-m4): el doc original y el colocado serían
+            // incoherentes (referencia distinta).
+            let mut doc_mundo = doc.clone();
+            if let Some(c) = doc_mundo.nodos[doc_mundo.canvas_raiz].canvas.as_mut() {
+                c.reference_resolution = [vw, vh];
+            }
+            let colocado =
+                colocar_documento(&doc_mundo, Viewport { ancho: vw, alto: vh });
+            (doc_mundo, colocado)
+        }
+        _ => {
+            let colocado = colocar_documento(&doc, Viewport { ancho: vw, alto: vh });
+            (doc, colocado)
+        },
+    };
+    Some((doc, colocado))
+}
+
+/// Canvas en orden de picking (V7, P5): de encima a abajo (inverso
+/// del orden de pintor P4), cada uno con su punto ya mapeado a px de
+/// canvas (crudo, sin bounds). Solo los canvas cuyo mapeo da Some.
+/// Fuera del offscreen → lista vacía (cubre las barras de
+/// letterbox/pillarbox del editor: un clic sobre una barra llega
+/// como px fuera del offscreen). El llamador prueba su gesto en
+/// cada entrada hasta que una acierte (hit-test, arrastre_pulsar,
+/// arrastre_soltar); el bounds lo aplica el gesto.
+pub fn picking_ordenado(
+    scene: &SceneState,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    selected_id: Option<u64>,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Vec<EntradaPicking> {
+    if !(0.0 <= px && px < viewport.0 && 0.0 <= py && py < viewport.1) {
+        return Vec::new();
+    }
+    let mut entradas: Vec<EntradaPicking> = Vec::new();
+    // 1. Overlay/fallback, de encima a abajo (inverso de pintor).
+    for (_, ent) in orden_docs_overlay(&scene.entities, canvas_fallback)
+        .into_iter()
+        .rev()
+    {
+        let Some(punto) = mapear_puntero_en_canvas(
+            scene,
+            ent.id,
+            canvas_fallback,
+            selected_id,
+            viewport,
+            px,
+            py,
+        ) else {
+            continue;
+        };
+        entradas.push(EntradaPicking {
+            canvas_id: ent.id,
+            modo: ent.canvas.as_ref().unwrap().render_mode.clone(),
+            punto_px: punto,
+        });
+    }
+    // 2. Quads Camera+World, de encima a abajo (inverso de pintor).
+    for (canvas_id, modo, _) in lista_quads_orden(
+        &scene.entities,
+        canvas_fallback,
+        selected_id,
+        viewport,
+    )
+    .into_iter()
+    .rev()
+    {
+        let Some(punto) = mapear_puntero_en_canvas(
+            scene,
+            canvas_id,
+            canvas_fallback,
+            selected_id,
+            viewport,
+            px,
+            py,
+        ) else {
+            continue;
+        };
+        entradas.push(EntradaPicking {
+            canvas_id,
+            modo,
+            punto_px: punto,
+        });
+    }
+    entradas
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +1472,390 @@ mod tests {
         assert!((f[0]).abs() < 1e-5, "f = {f:?}");
         assert!((f[1] - 1.0).abs() < 1e-5, "f = {f:?}");
         assert!((f[2]).abs() < 1e-5, "f = {f:?}");
+    }
+
+    // --- Interacción Camera/World (P5, V7) ---
+
+    fn canvas_camera_d(fija: Option<f32>) -> glass_core::scene::CanvasData {
+        glass_core::scene::CanvasData {
+            render_mode: MODO_CAMERA.to_string(),
+            reference_resolution: [1920.0, 1080.0],
+            match_width_or_height: 0.5,
+            plane_distance: fija,
+            ..Default::default()
+        }
+    }
+
+    fn transform_mundo(
+        posicion: [f32; 3],
+        rot_euler: [f32; 3],
+        escala: [f32; 3],
+    ) -> glass_core::TransformData {
+        // rotation/rotation_quat son privados: se construye por
+        // Default y se escriben los campos públicos.
+        let mut t = glass_core::TransformData::default();
+        t.position = posicion;
+        t.scale = escala;
+        t.set_rotation_euler(rot_euler);
+        t
+    }
+
+    fn rect_mundo(size: [f32; 2], pivote: [f32; 2]) -> glass_core::RectTransformData {
+        glass_core::RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: size,
+            anchor_min: [0.0, 0.0],
+            anchor_max: [0.0, 0.0],
+            pivot: pivote,
+        }
+    }
+
+    #[test]
+    fn rayo_centro_es_forward_y_esquina_fov_60() {
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let centro = rayo_desde_pantalla(&cam, (1280.0, 720.0), 640.0, 360.0);
+        assert!((centro[0]).abs() < 1e-5, "centro = {centro:?}");
+        assert!((centro[1]).abs() < 1e-5, "centro = {centro:?}");
+        assert!((centro[2] + 1.0).abs() < 1e-5, "centro = {centro:?}");
+        // Esquina superior derecha: x_ndc = 1, y_ndc = 1.
+        let esquina = rayo_desde_pantalla(&cam, (1280.0, 720.0), 1280.0, 0.0);
+        assert!((esquina[0] - 0.6644).abs() < 0.001, "esquina = {esquina:?}");
+        assert!((esquina[1] - 0.3737).abs() < 0.001, "esquina = {esquina:?}");
+        assert!((esquina[2] + 0.6473).abs() < 0.001, "esquina = {esquina:?}");
+    }
+
+    #[test]
+    fn mapeo_camera_derivada_es_por_s_y_fija_mitad_doble() {
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        // Derivada: s = 1280/1920 = 0.6667, RT 853×480.
+        let canvas = canvas_camera_d(None);
+        let p = mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 640.0, 360.0)
+            .expect("centro debe mapear");
+        assert!((p[0] - 426.5).abs() < 1.0, "p = {p:?}");
+        assert!((p[1] - 240.0).abs() < 1.0, "p = {p:?}");
+        let p = mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 320.0, 180.0)
+            .expect("debe mapear");
+        assert!((p[0] - 213.3).abs() < 1.0, "p = {p:?}");
+        assert!((p[1] - 120.0).abs() < 1.0, "p = {p:?}");
+        // Fija a la mitad de la derivada: el quad se ve el doble de
+        // grande; un desplazamiento de pantalla da la mitad de px RT.
+        let d_derivada = distancia_derivada(60.0, 720.0);
+        let canvas_fija = canvas_camera_d(Some(d_derivada / 2.0));
+        let p = mapear_puntero_camera(&canvas_fija, &cam, (1280.0, 720.0), 740.0, 360.0)
+            .expect("debe mapear");
+        assert!((p[0] - 459.8).abs() < 1.0, "p = {p:?}");
+        assert!((p[1] - 240.0).abs() < 1.0, "p = {p:?}");
+        let p_derivada = mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 740.0, 360.0)
+            .expect("debe mapear");
+        assert!((p_derivada[0] - 493.2).abs() < 1.0, "p = {p_derivada:?}");
+    }
+
+    #[test]
+    fn mapeo_camera_d_degenerada_es_none() {
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        for d in [Some(0.0), Some(-100.0), Some(f32::NAN), Some(f32::INFINITY)] {
+            let canvas = canvas_camera_d(d);
+            assert!(
+                mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 640.0, 360.0).is_none(),
+                "d = {d:?} debe dar None"
+            );
+        }
+        // Y una d válida sí mapea.
+        assert!(
+            mapear_puntero_camera(&canvas_camera_d(Some(300.0)), &cam, (1280.0, 720.0), 640.0, 360.0)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn mapeo_camera_d_menor_que_near_es_none() {
+        // P5c (pez DeepSeek DS-m1): un quad a distancia menor que el
+        // near queda clippeado (invisible) y no es clicable. near =
+        // 0.1 en camara_resuelta; d = 0.05 < near → None; d = 300 →
+        // Some.
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        assert!(
+            mapear_puntero_camera(&canvas_camera_d(Some(0.05)), &cam, (1280.0, 720.0), 640.0, 360.0)
+                .is_none(),
+            "d < near no debe mapear"
+        );
+        assert!(
+            mapear_puntero_camera(&canvas_camera_d(Some(300.0)), &cam, (1280.0, 720.0), 640.0, 360.0)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn mapeo_world_mas_alla_de_far_es_none() {
+        // P5c (pez DeepSeek DS-m1): más allá del far (1000 en
+        // camara_resuelta) el quad queda clippeado y no es clicable.
+        // El canvas en el origen (t = 5) sí mapea; a z = -2000
+        // (t = 2005 > far) → None.
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let cerca = transform_mundo([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let lejos = transform_mundo([0.0, 0.0, -2000.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        assert!(
+            mapear_puntero_world(&cerca, &rect, &cam, (1280.0, 720.0), 640.0, 360.0).is_some()
+        );
+        assert!(
+            mapear_puntero_world(&lejos, &rect, &cam, (1280.0, 720.0), 640.0, 360.0).is_none(),
+            "más allá del far no debe mapear"
+        );
+    }
+
+    #[test]
+    fn colocar_fallback_camera_usa_viewport() {
+        // P5c (pez DeepSeek DS-B1): un Camera en fallback se coloca
+        // con el viewport (como Overlay), no con el extent de su RT.
+        // El panel hijo (600×400) colocado en fallback mide ~400 px
+        // de ancho (escala Overlay 0.667); sin fallback mide ~267 px
+        // (escala RT 0.444). Si se colocara con el extent RT en
+        // fallback, el punto (px de offscreen) y el documento
+        // quedarían en espacios distintos.
+        use glass_core::{EntityData, RectTransformData};
+        fn raiz(id: u64, hijo: u64) -> EntityData {
+            let mut c = EntityData::new(id, format!("canvas{id}"), Vec::new());
+            c.active = true;
+            c.children = vec![hijo];
+            c.canvas = Some(CanvasData {
+                render_mode: MODO_CAMERA.to_string(),
+                reference_resolution: [1920.0, 1080.0],
+                match_width_or_height: 0.5,
+                ..Default::default()
+            });
+            c.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [0.0, 0.0],
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                pivot: [0.5, 0.5],
+            });
+            c
+        }
+        fn panel(id: u64, padre: u64) -> EntityData {
+            let mut p = EntityData::new(id, format!("panel{id}"), Vec::new());
+            p.active = true;
+            p.parent = Some(padre);
+            p.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [600.0, 400.0],
+                anchor_min: [0.5, 0.5],
+                anchor_max: [0.5, 0.5],
+                pivot: [0.5, 0.5],
+            });
+            p.ui_image = Some(glass_core::UIImageData {
+                color: [1.0, 1.0, 1.0, 1.0],
+                sprite: String::new(),
+                style_extra: String::new(),
+                ..Default::default()
+            });
+            p
+        }
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![raiz(1, 2), panel(2, 1)]);
+        let mut fb = std::collections::HashMap::new();
+        fb.insert(1, true);
+        let (_, colocado_fb) =
+            colocar_documento_canvas(&scene, 1, &fb, (1280.0, 720.0)).expect("debe colocar");
+        let (_, colocado_rt) = colocar_documento_canvas(
+            &scene,
+            1,
+            &std::collections::HashMap::new(),
+            (1280.0, 720.0),
+        )
+        .expect("debe colocar");
+        let ancho_fb = colocado_fb.nodos[1].rect.ancho;
+        let ancho_rt = colocado_rt.nodos[1].rect.ancho;
+        assert!(
+            (ancho_fb - 400.0).abs() < 5.0,
+            "fallback: ancho = {ancho_fb} (esperado ~400)"
+        );
+        assert!(
+            (ancho_rt - 267.0).abs() < 5.0,
+            "sin fallback: ancho = {ancho_rt} (esperado ~267)"
+        );
+    }
+
+    #[test]
+    fn mapeo_world_frente_centro_y_desplazado() {
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let t = transform_mundo([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 640.0, 360.0)
+            .expect("el centro debe mapear al centro del rect");
+        assert!((p[0] - 960.0).abs() < 0.5, "p = {p:?}");
+        assert!((p[1] - 540.0).abs() < 0.5, "p = {p:?}");
+        // 100 px a la derecha de pantalla → 100.2 px de canvas.
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 740.0, 360.0)
+            .expect("debe mapear");
+        assert!((p[0] - 1060.2).abs() < 1.0, "p = {p:?}");
+        assert!((p[1] - 540.0).abs() < 0.5, "p = {p:?}");
+    }
+
+    #[test]
+    fn mapeo_world_rotado_90_yaw_apunta_a_menos_z() {
+        // Cámara en [5,0,0] mirando a −X (yaw 90°); el quad en el
+        // origen con yaw 90° tiene su eje X local en −Z mundo.
+        let cam = camara_resuelta([5.0, 0.0, 0.0], [0.0, 90.0, 0.0]);
+        let t = transform_mundo([0.0, 0.0, 0.0], [0.0, 90.0, 0.0], [0.008, 0.008, 1.0]);
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 640.0, 360.0)
+            .expect("el centro debe mapear al centro del rect");
+        assert!((p[0] - 960.0).abs() < 0.5, "p = {p:?}");
+        assert!((p[1] - 540.0).abs() < 0.5, "p = {p:?}");
+        // A la derecha de pantalla (−Z mundo) crece el px de canvas:
+        // el eje X del canvas apunta a −Z.
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 740.0, 360.0)
+            .expect("debe mapear");
+        assert!(p[0] > 960.0, "p = {p:?}");
+        assert!((p[0] - 1060.2).abs() < 1.0, "p = {p:?}");
+    }
+
+    #[test]
+    fn mapeo_world_espaldas_y_canto_son_none() {
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        let t = transform_mundo([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        // Cámara detrás del quad (mirando +Z): cara trasera.
+        let cam_atras = camara_resuelta([0.0, 0.0, -5.0], [0.0, 180.0, 0.0]);
+        assert!(
+            mapear_puntero_world(&t, &rect, &cam_atras, (1280.0, 720.0), 640.0, 360.0).is_none(),
+            "desde detrás no hay hit (una sola cara)"
+        );
+        // Canvas de canto (pitch 90°): el rayo es paralelo al plano.
+        let t_canto = transform_mundo([0.0, 0.0, 0.0], [90.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        assert!(
+            mapear_puntero_world(&t_canto, &rect, &cam, (1280.0, 720.0), 640.0, 360.0).is_none(),
+            "de canto el rayo es paralelo al plano"
+        );
+    }
+
+    #[test]
+    fn mapeo_world_escala_negativa_se_ve_desde_detras() {
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        let t = transform_mundo([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-0.008, 0.008, 1.0]);
+        let cam_delante = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        assert!(
+            mapear_puntero_world(&t, &rect, &cam_delante, (1280.0, 720.0), 640.0, 360.0).is_none(),
+            "con escala negativa la cara visible es la −Z"
+        );
+        let cam_detras = camara_resuelta([0.0, 0.0, -5.0], [0.0, 180.0, 0.0]);
+        let p = mapear_puntero_world(&t, &rect, &cam_detras, (1280.0, 720.0), 740.0, 360.0)
+            .expect("desde detrás SÍ hay hit con escala negativa");
+        // El espejo doble (cámara + escala) deja el mismo px que de frente.
+        assert!((p[0] - 1060.2).abs() < 1.0, "p = {p:?}");
+        assert!((p[1] - 540.0).abs() < 0.5, "p = {p:?}");
+    }
+
+    #[test]
+    fn mapeo_world_pivote_arriba_izquierda_usa_el_centro() {
+        // Pivote (0,1): el centro queda media altura POR DEBAJO de la
+        // posición. Con posición [−7.68, 4.32, 0] el centro es [0,0,0]
+        // y el centro de pantalla mapea al centro del rect. Si el
+        // mapeo usara la posición como centro, daría (1920, 1080).
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let t = transform_mundo([-7.68, 4.32, 0.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let rect = rect_mundo([1920.0, 1080.0], [0.0, 1.0]);
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 640.0, 360.0)
+            .expect("debe mapear");
+        assert!((p[0] - 960.0).abs() < 0.5, "p = {p:?}");
+        assert!((p[1] - 540.0).abs() < 0.5, "p = {p:?}");
+    }
+
+    #[test]
+    fn mapeo_world_fuera_del_rect_extrapola_sin_recortar() {
+        // El mapeo crudo extrapola el plano: fuera del rect da Some
+        // con px fuera de [0, rect]. El bounds lo aplica el hit-test,
+        // no el mapeo (el drag usa el crudo). El borde de pantalla
+        // (1280) cae dentro del quad (px 1602), así que se prueba
+        // con un punto más allá del viewport.
+        let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let t = transform_mundo([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.008, 0.008, 1.0]);
+        let rect = rect_mundo([1920.0, 1080.0], [0.5, 0.5]);
+        let p = mapear_puntero_world(&t, &rect, &cam, (1280.0, 720.0), 2000.0, 360.0)
+            .expect("la extrapolación del plano está definida");
+        assert!(p[0] > 1920.0, "p = {p:?}");
+    }
+
+    #[test]
+    fn picking_sin_camara_solo_ve_overlay_y_topmost_gana_mayor_orden() {
+        // Sin cámaras: el World no se puede mapear (sin rayo) y el
+        // Camera caería a fallback; solo el Overlay recibe.
+        let mut mundo = canvas_entidad(20, MODO_WORLD);
+        mundo.active = true;
+        mundo.transform.position = [0.0, 0.0, 0.0];
+        mundo.transform.scale = [0.008, 0.008, 1.0];
+        mundo.rect_transform = Some(rect_mundo([1920.0, 1080.0], [0.5, 0.5]));
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![canvas_orden(1, MODO_OVERLAY, 0), mundo]);
+        let entradas = picking_ordenado(
+            &scene,
+            &std::collections::HashMap::new(),
+            None,
+            (1280.0, 720.0),
+            100.0,
+            100.0,
+        );
+        assert_eq!(entradas.len(), 1, "entradas = {entradas:?}");
+        assert_eq!(entradas[0].canvas_id, 1);
+
+        // Dos Overlay: el de mayor sorting_order va primero (encima).
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![
+            canvas_orden(1, MODO_OVERLAY, 0),
+            canvas_orden(20, MODO_OVERLAY, 1),
+        ]);
+        let entradas = picking_ordenado(
+            &scene,
+            &std::collections::HashMap::new(),
+            None,
+            (1280.0, 720.0),
+            100.0,
+            100.0,
+        );
+        assert_eq!(entradas.len(), 2, "entradas = {entradas:?}");
+        assert_eq!(entradas[0].canvas_id, 20, "el de mayor orden, encima");
+        assert_eq!(entradas[1].canvas_id, 1);
+    }
+
+    #[test]
+    fn picking_fallback_se_mapea_como_overlay_y_no_como_quad() {
+        // Camera con campo ≠ vista, en fallback: se mapea con
+        // identidad (px de offscreen) y aparece UNA vez en el picking
+        // (en la lista Overlay, no en la de quads).
+        let mut camara_vista = camara_entidad(8, 60.0, true);
+        camara_vista.active = true;
+        let mut camara_otra = camara_entidad(9, 60.0, false);
+        camara_otra.active = true;
+        let mut canvas = canvas_entidad(20, MODO_CAMERA);
+        canvas.active = true;
+        canvas.canvas.as_mut().unwrap().camera = Some(9);
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![camara_vista, camara_otra, canvas]);
+        let mut fb = std::collections::HashMap::new();
+        fb.insert(20, true);
+        let entradas = picking_ordenado(&scene, &fb, None, (1280.0, 720.0), 100.0, 200.0);
+        assert_eq!(entradas.len(), 1, "entradas = {entradas:?}");
+        assert_eq!(entradas[0].canvas_id, 20);
+        assert_eq!(entradas[0].modo, MODO_CAMERA);
+        assert!((entradas[0].punto_px[0] - 100.0).abs() < 0.01, "punto = {:?}", entradas[0].punto_px);
+        assert!((entradas[0].punto_px[1] - 200.0).abs() < 0.01, "punto = {:?}", entradas[0].punto_px);
+    }
+
+    #[test]
+    fn picking_fuera_del_offscreen_es_vacio() {
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![canvas_orden(1, MODO_OVERLAY, 0)]);
+        // Sobre una barra de letterbox (fuera del offscreen): nada.
+        assert!(
+            picking_ordenado(&scene, &std::collections::HashMap::new(), None, (1280.0, 720.0), -10.0, 100.0)
+                .is_empty()
+        );
+        assert!(
+            picking_ordenado(&scene, &std::collections::HashMap::new(), None, (1280.0, 720.0), 1280.0, 100.0)
+                .is_empty()
+        );
     }
 
     #[test]
