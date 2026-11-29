@@ -206,6 +206,62 @@ escena al cargarse.
 - `glass_ui_tree`: devuelve el factor de escala y el rectángulo en píxeles de cada elemento para una resolución dada.
 - `glass_ui_stats`: devuelve conteos y profundidad de la jerarquía de UI.
 
+## Control por MCP (frente MCP UI)
+
+Un agente puede crear, leer, modificar y guardar UI sin tocar el
+editor, con estas 6 tools (76 → 79 en `tools/list`; en vivo el
+editor sirve 72 porque la puerta del complemento MeshForge, en
+pausa, oculta sus 7 tools):
+
+- `glass_ui_create` (mutante): crea un control de un preset con los
+  mismos valores que el editor — Panel, Imagen, Texto, Boton,
+  InputField o Canvas. Parámetros: `preset` (obligatorio),
+  `canvas_id` (obligatorio salvo para Canvas; la entidad nace bajo
+  ese Canvas), `parent_id` (opcional: cuelga la entidad bajo otro
+  control con RectTransform que descienda de un Canvas; si también
+  se da `canvas_id`, el padre debe descender de ese Canvas),
+  `name` (opcional; vacío = nombre del preset), `rect` (parcial de
+  RectTransform), `style` (objeto CSS, se fusiona sobre el estilo
+  del preset). Un Canvas es siempre raíz: no admite `canvas_id`,
+  `parent_id` ni `style`. La creación es atómica: si algún
+  parámetro es inválido no se crea nada. No hay `sibling_index` ni
+  `is_active`: el orden entre hermanos es el orden de creación.
+  Los presets de grupo (fila, columna, rejilla) no son presets de
+  la tool: se hacen creando un Panel, poniéndole LayoutGroup con
+  `glass_component_set` y creando los hijos con `parent_id`.
+- `glass_ui_style_get` (consulta): estilo efectivo de un control
+  como mapas CSS — `style_extra`, `effective` (cascada resuelta
+  para el estado pedido: base, hover, active, disabled, focus,
+  selected), `layers` (defecto del tipo, componente, base del
+  style_extra, pseudo-estado), `overridden` (campos de componente
+  que el estilo pisa) y `warnings` (avisos de parseo del
+  style_extra actual).
+- `glass_ui_style_set` (mutante): fusiona `style_extra` (texto
+  CSS, `""` lo borra todo) y después `styles` (objeto CSS
+  propiedad → valor; gana en conflicto) sobre el bloque base del
+  style_extra. Validación tolerante como el editor: lo válido se
+  aplica y lo inválido se devuelve en `warnings` sin aplicarse.
+  Pero los errores de tipo son duros y atómicos: `styles` no
+  objeto, valor no escalar, valor o clave con `;`, `{` o `}`
+  (inyectaría declaraciones) devuelven -32602 sin mutar nada.
+  Devuelve `owner`, `style_extra`, `effective` y `warnings`.
+- `glass_component_get` / `glass_component_set`: además de los 24
+  componentes, cubren `InputField` y `LayoutGroup` (round-trip
+  exacto; el alineado usa las cadenas de siempre).
+- `glass_set_ui_text`: escribe el texto de un control (antes
+  registraba el componente como «UIText»; ahora «Text»).
+
+Reglas comunes: el dueño del estilo es Image > Text > Button (en
+un Boton el estilo va al texto); sin dueño — incluido un Canvas —
+`glass_ui_style_set` da -32602. Entidad inexistente: -32004 (las
+tools de estilo y creación; `glass_component_set` usa -32001).
+`style_extra` se fusiona por bloques (base + pseudo-estados) y los
+avisos del texto actual y del nuevo se unen, no se pierden. El
+documento crudo no se expone por MCP (no existe
+`glass_ui_document`): la verificación se hace con `style_get` +
+`glass_ui_tree` y con la captura del viewport. La interacción en
+runtime (clics, drags) no es parte de este frente (V6, fuera).
+
 ## Límites conocidos
 
 - La previsualización del editor no compone la jerarquía ni aplica el Canvas Scaler. El runtime sí lo hace.
