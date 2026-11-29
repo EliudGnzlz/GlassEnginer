@@ -85,6 +85,9 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Step { .. } => "🪜 Escalón (Step)",
         NodeKind::Modulo => "% Módulo",
         NodeKind::KeywordSwitch { .. } => "🔀 Interruptor (keyword)",
+        NodeKind::SubGraph { .. } => "📦 Subgrafo",
+        NodeKind::SubGraphInput { .. } => "📥 Entrada de subgrafo",
+        NodeKind::SubGraphOutput => "📤 Salida de subgrafo",
     }
 }
 
@@ -566,7 +569,7 @@ impl ShaderGraphEditorPanel {
                     for (input, src) in rewires {
                         g.edges.retain(|e| !(e.to_node == sel_id && e.to_input == input));
                         if let Some(from_node) = src {
-                            g.edges.push(GraphEdge { from_node, to_node: sel_id, to_input: input });
+                            g.edges.push(GraphEdge { from_node, to_node: sel_id, to_input: input, from_output: String::new() });
                         }
                     }
                 }

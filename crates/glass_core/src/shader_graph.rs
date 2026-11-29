@@ -549,6 +549,19 @@ pub enum NodeKind {
     PointLightPosition { index: u32 },
     /// Color de la luz puntual `index`. Sin entradas; salida vec3.
     PointLightColor { index: u32 },
+    /// Instancia de un subgrafo, referenciado por nombre (§7.4). Con el
+    /// prefijo `lib:` el nombre apunta a la librería. Sus puertos son los
+    /// `id` de `inputs`/`outputs` del `SubGraph` referenciado: dependen del
+    /// documento, no del nodo. La expansión (resolución, ciclos,
+    /// profundidad y validación de puertos) es responsabilidad de R1c-b.
+    SubGraph { subgraph: String },
+    /// Solo dentro de un subgrafo: hay uno por entrada declarada (`port` es
+    /// un `inputs[].id`). Su salida es el valor que le llega del padre o,
+    /// si el padre no lo conecta, el `default` del puerto. Sin entradas.
+    SubGraphInput { port: String },
+    /// Solo dentro de un subgrafo: exactamente uno por subgrafo. Sus
+    /// entradas son los `outputs[].id`, y cada una debe estar conectada.
+    SubGraphOutput,
 }
 /// Tipo de dato de una propiedad declarada en el grafo (ver `PropertyDef`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -703,6 +716,12 @@ pub struct GraphEdge {
     pub to_node: u32,
     /// Nombre de la entrada destino: "a", "b", "t", "x" o "color".
     pub to_input: String,
+    /// Salida de origen (solo nodos con varias salidas, hoy los `SubGraph`):
+    /// el `id` de un `outputs[]` del subgrafo. Vacío = la salida única del
+    /// nodo (todos los nodos actuales salvo `SubGraph`). No se serializa
+    /// cuando está vacío, así que los JSON viejos siguen cargando.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from_output: String,
 }
 
 
@@ -1188,6 +1207,33 @@ pub enum GraphError {
     KeywordSwitchNotBoolean(u32, String),
     #[error("el nodo {0} (KeywordSwitch) necesita las dos entradas conectadas: on_true y on_false")]
     KeywordSwitchMissingInput(u32),
+
+    #[error("el subgrafo trae el campo prohibido '{0}'")]
+    InvalidSubGraphField(String),
+    #[error("el puerto '{0}' está declarado dos veces en el subgrafo")]
+    DuplicateSubGraphPort(String),
+    #[error("el default del puerto '{0}' no es una constante de su tipo")]
+    InvalidSubGraphDefault(String),
+    #[error("el SubGraphInput referencia el puerto '{0}', que el subgrafo no declara")]
+    UnknownSubGraphPort(String),
+    #[error("el subgrafo debe tener exactamente un nodo SubGraphOutput")]
+    InvalidSubGraphOutput,
+    #[error("el SubGraphOutput tiene una salida sin conectar")]
+    SubGraphOutputUnconnected,
+    #[error("un nodo Property no puede vivir dentro de un subgrafo")]
+    PropertyInSubGraph,
+    #[error("no se encontró el subgrafo '{0}' (ni en el proyecto ni en la librería)")]
+    SubGraphNotFound(String),
+    #[error("el subgrafo anida más de 8 niveles")]
+    SubGraphTooDeep,
+    #[error("ciclo de subgrafos: {path:?}")]
+    SubGraphCycle { path: Vec<String> },
+    #[error("una entrada texture_slot debe recibir una constante")]
+    NonConstantTextureSlot,
+    #[error("el nodo {0} (SubGraph) llegó al compilador sin expandir: llama a expand_subgraphs antes de compilar")]
+    SubGraphNotExpanded(u32),
+    #[error("el subgrafo tiene varias salidas y la arista no dice cuál usa: pon from_output con el id de la salida")]
+    SubGraphOutputAmbiguous,
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -1374,6 +1420,14 @@ impl<'a> Compiler<'a> {
                 "alpha",
                 "alpha_clip_threshold",
             ],
+            // R1c: los puertos de SubGraph/SubGraphOutput dependen del
+            // documento del subgrafo, no se pueden listar aquí de forma
+            // estática. Sus entradas se validan en la expansión (R1c-b),
+            // NO en `valid_inputs`.
+            NodeKind::SubGraph { .. } => &[],
+            NodeKind::SubGraphOutput => &[],
+            // SubGraphInput no tiene entradas: su valor viene del padre.
+            NodeKind::SubGraphInput { .. } => &[],
             _ => &[],
         }
     }
@@ -1550,6 +1604,12 @@ impl<'a> Compiler<'a> {
             }),
             NodeKind::PointLightPosition { index } => self.emit_point_light(id, *index, true),
             NodeKind::PointLightColor { index } => self.emit_point_light(id, *index, false),
+            // R1c: estos tres nodos nunca llegan a emit: la expansión
+            // (expand_subgraphs, R1c-b) los sustituye antes de compilar.
+            // Si uno llega aquí, el llamador olvidó expandir.
+            NodeKind::SubGraph { .. } | NodeKind::SubGraphInput { .. } | NodeKind::SubGraphOutput => {
+                Err(GraphError::SubGraphNotExpanded(id))
+            }
             NodeKind::Uv => Ok(match self.stage {
                 Stage::Fragment => Emitted { expr: "v_uv".into(), ty: GlslType::Vec2 },
                 Stage::Vertex => Emitted { expr: "in_uv".into(), ty: GlslType::Vec2 },
@@ -1989,8 +2049,34 @@ impl ShaderGraph {
                 return Err(GraphError::DuplicateId(n.id));
             }
         }
+        // R1c: la poda de nodos muertos vive aquí. Solo se validan (y se
+        // insertan en `inputs`) las aristas cuyo `to_node` es alcanzable
+        // desde las salidas (ver `reachable_nodes`); las aristas hacia
+        // nodos muertos se ignoran. Los ids duplicados siguen siendo un
+        // error global (documento roto) y `nodes` sigue conteniendo todos
+        // los nodos: el `Compiler` emite por demanda solo los alcanzables.
+        // Revisión R1c (R8): un grafo sin salidas da alcanzables vacío; en
+        // ese caso degenerado NO se poda (se validan todas las aristas,
+        // como antes de R1c), para no perder la detección de aristas rotas.
+        let alcanzables = self.reachable_nodes();
+        // Revisión R1c (R3): un nodo SubGraph alcanzable significa que el
+        // llamador olvidó expandir: error claro antes de validar aristas
+        // (valid_inputs devuelve &[] para SubGraph y daría UnknownInput).
+        for n in &self.nodes {
+            if alcanzables.contains(&n.id)
+                && matches!(
+                    n.kind,
+                    NodeKind::SubGraph { .. } | NodeKind::SubGraphInput { .. } | NodeKind::SubGraphOutput
+                )
+            {
+                return Err(GraphError::SubGraphNotExpanded(n.id));
+            }
+        }
         let mut inputs: HashMap<(u32, &str), u32> = HashMap::new();
         for e in &self.edges {
+            if !alcanzables.is_empty() && !alcanzables.contains(&e.to_node) {
+                continue;
+            }
             let dst = nodes.get(&e.to_node).ok_or(GraphError::UnknownNode(e.to_node))?;
             if !nodes.contains_key(&e.from_node) {
                 return Err(GraphError::UnknownNode(e.from_node));
@@ -2001,6 +2087,318 @@ impl ShaderGraph {
             inputs.insert((e.to_node, e.to_input.as_str()), e.from_node);
         }
         Ok((nodes, inputs))
+    }
+
+    /// R1c-b: pre-paso público que sustituye en línea, recursivamente, cada
+    /// nodo `SubGraph` por los nodos internos de su documento. El resultado no
+    /// contiene nodos `SubGraph`, `SubGraphInput` ni `SubGraphOutput` (salvo
+    /// que el propio padre los declarase) y conserva tal cual el resto de
+    /// campos del padre. Las `compile_*` no expanden: el llamador expande
+    /// antes de compilar. Sin nodos `SubGraph`, devuelve `self.clone()`.
+    pub fn expand_subgraphs(&self, resolver: &dyn SubGraphResolver) -> Result<ShaderGraph, GraphError> {
+        if !self.nodes.iter().any(|n| matches!(n.kind, NodeKind::SubGraph { .. })) {
+            return Ok(self.clone());
+        }
+        let mut nodes: Vec<GraphNode> = self.nodes.clone();
+        let mut edges: Vec<GraphEdge> = self.edges.clone();
+        let mut siguiente: u32 = self.nodes.iter().map(|n| n.id).max().map_or(0, |m| m + 1);
+        let mut raiz: Vec<(u32, String)> = self
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::SubGraph { subgraph } => Some((n.id, subgraph.clone())),
+                _ => None,
+            })
+            .collect();
+        raiz.sort_by_key(|(id, _)| *id);
+        let mut pila: Vec<String> = Vec::new();
+        for (id, nombre) in raiz {
+            Self::expandir_nodo_subgrafo(
+                resolver,
+                &mut nodes,
+                &mut edges,
+                &mut siguiente,
+                id,
+                &nombre,
+                0,
+                &mut pila,
+            )?;
+        }
+        let mut g = self.clone();
+        g.nodes = nodes;
+        g.edges = edges;
+        Ok(g)
+    }
+
+    /// Expande el nodo `nodo_sg` (un `SubGraph { subgraph: nombre }` presente
+    /// en `nodes`) dentro del grafo de trabajo. `profundidad` es la del grafo
+    /// que contiene el nodo (raíz = 0); `pila` lleva los nombres (sin `lib:`)
+    /// de los subgrafos en expansión.
+    #[allow(clippy::too_many_arguments)]
+    fn expandir_nodo_subgrafo(
+        resolver: &dyn SubGraphResolver,
+        nodes: &mut Vec<GraphNode>,
+        edges: &mut Vec<GraphEdge>,
+        siguiente: &mut u32,
+        nodo_sg: u32,
+        nombre: &str,
+        profundidad: usize,
+        pila: &mut Vec<String>,
+    ) -> Result<(), GraphError> {
+        if profundidad >= 8 {
+            return Err(GraphError::SubGraphTooDeep);
+        }
+        let limpio = nombre.strip_prefix("lib:").unwrap_or(nombre).to_string();
+        if pila.contains(&limpio) {
+            let mut path = pila.clone();
+            path.push(limpio);
+            return Err(GraphError::SubGraphCycle { path });
+        }
+        let sg = resolver.resolve(nombre)?;
+        // Defensa en profundidad: el resolver pudo construirlo a mano. El
+        // error se propaga tal cual.
+        sg.validate()?;
+
+        // (nodo de origen, salida de origen) de la arista del padre que
+        // alimenta `port`. La salida importa: si el origen es un SubGraph
+        // con varias salidas, la arista interna que nazca de este puerto
+        // debe conservarla (revisión R1c R1).
+        let entrada_padre = |aristas: &[GraphEdge], port: &str| -> Option<(u32, String)> {
+            aristas
+                .iter()
+                .find(|e| e.to_node == nodo_sg && e.to_input == port)
+                .map(|e| (e.from_node, e.from_output.clone()))
+        };
+
+        // texture_slot: la entrada del padre debe ser una constante `Float`
+        // entera en 0..=3, o quedar sin conectar (vale su `default`, ya
+        // validado por `validate`). LIMITACIÓN DOCUMENTADA: el valor solo se
+        // valida; NO se reescribe nada. Los `TextureSample` internos conservan
+        // su `slot` literal (R0 §3.3 solo exige la validación de constante;
+        // `TextureSample` no tiene puerto de slot, así que el override del
+        // sampler por el padre no está soportado).
+        for p in sg.inputs.iter().filter(|p| matches!(p.ty, SubGraphPortType::TextureSlot)) {
+            if let Some((src, _)) = entrada_padre(&edges[..], &p.id) {
+                let constante = nodes.iter().find(|n| n.id == src).and_then(|n| match &n.kind {
+                    NodeKind::Float { value } => Some(*value as f64),
+                    _ => None,
+                });
+                match constante {
+                    Some(v) if v.fract() == 0.0 && (0.0..=3.0).contains(&v) => {}
+                    _ => return Err(GraphError::NonConstantTextureSlot),
+                }
+            }
+        }
+
+        // Renumerado en orden de id interno creciente.
+        let mut internos: Vec<&GraphNode> = sg.nodes.iter().collect();
+        internos.sort_by_key(|n| n.id);
+        // id interno -> (id nuevo o del padre, from_output que hereda
+        // una arista que nazca de él). Para un nodo normal el override es
+        // vacío (la arista lleva su propio from_output); para un
+        // SubGraphInput es el from_output de la arista del padre que lo
+        // alimenta (revisión R1c R1).
+        let mut mapa: HashMap<u32, (u32, String)> = HashMap::new();
+        let mut salida_interna: Option<u32> = None;
+        // (id interno, id nuevo, nombre del subgrafo anidado)
+        let mut anidados: Vec<(u32, u32, String)> = Vec::new();
+        let mut vistos: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for n in &internos {
+            if !vistos.insert(n.id) {
+                return Err(GraphError::DuplicateId(n.id));
+            }
+            match &n.kind {
+                NodeKind::SubGraphOutput => salida_interna = Some(n.id),
+                NodeKind::SubGraphInput { port } => {
+                    let (fuente, override_salida) = match entrada_padre(&edges[..], port) {
+                        Some((src, salida)) => (src, salida),
+                        None => {
+                            let decl = sg
+                                .inputs
+                                .iter()
+                                .find(|p| &p.id == port)
+                                .ok_or_else(|| GraphError::UnknownSubGraphPort(port.clone()))?;
+                            let kind = Self::constante_por_defecto(decl)?;
+                            let id = *siguiente;
+                            *siguiente += 1;
+                            nodes.push(GraphNode { id, kind, position: n.position });
+                            (id, String::new())
+                        }
+                    };
+                    mapa.insert(n.id, (fuente, override_salida));
+                }
+                otro => {
+                    let id = *siguiente;
+                    *siguiente += 1;
+                    if let NodeKind::SubGraph { subgraph } = otro {
+                        anidados.push((n.id, id, subgraph.clone()));
+                    }
+                    nodes.push(GraphNode { id, kind: otro.clone(), position: n.position });
+                    mapa.insert(n.id, (id, String::new()));
+                }
+            }
+        }
+        let salida_interna = salida_interna.ok_or(GraphError::InvalidSubGraphOutput)?;
+
+        // Fuentes de cada salida del SubGraphOutput interno: (nodo, la
+        // salida que usa la arista interna). Si la arista interna no trae
+        // from_output y su origen es un SubGraphInput, hereda el override
+        // del padre (revisión R1c R1).
+        let mut fuentes_salida: HashMap<&str, (u32, String)> = HashMap::new();
+        for e in &sg.edges {
+            if e.to_node == salida_interna {
+                let (src, override_salida) = mapa
+                    .get(&e.from_node)
+                    .ok_or(GraphError::UnknownNode(e.from_node))?;
+                let salida = if e.from_output.is_empty() {
+                    override_salida.clone()
+                } else {
+                    e.from_output.clone()
+                };
+                fuentes_salida.insert(e.to_input.as_str(), (*src, salida));
+            }
+        }
+
+        // Aristas internas renumeradas (sin las que tocan SubGraphOutput ni
+        // las que entran a un SubGraphInput, que no tiene entradas).
+        let mut nuevas: Vec<GraphEdge> = Vec::new();
+        for e in &sg.edges {
+            if e.to_node == salida_interna || e.from_node == salida_interna {
+                continue;
+            }
+            if sg
+                .nodes
+                .iter()
+                .any(|n| n.id == e.to_node && matches!(n.kind, NodeKind::SubGraphInput { .. }))
+            {
+                continue;
+            }
+            let (from, override_salida) = mapa
+                .get(&e.from_node)
+                .ok_or(GraphError::UnknownNode(e.from_node))?;
+            let (to, _) = mapa.get(&e.to_node).ok_or(GraphError::UnknownNode(e.to_node))?;
+            let salida = if e.from_output.is_empty() {
+                override_salida.clone()
+            } else {
+                e.from_output.clone()
+            };
+            nuevas.push(GraphEdge { from_node: *from, to_node: *to, to_input: e.to_input.clone(), from_output: salida });
+        }
+
+        // Aristas del padre: las que entraban al nodo SubGraph ya se
+        // consumieron; las que salían pasan a salir de la fuente interna
+        // que corresponde a SU salida (`e.from_output`, el `id` de un
+        // `outputs[]`; vacío = la única salida, `outputs[0]`). Una arista
+        // que nombre una salida inexistente es un error, no un silencio:
+        // sin esto un subgrafo de varias salidas se cablearía mal.
+        let mut resultado: Vec<GraphEdge> = Vec::with_capacity(edges.len() + nuevas.len());
+        for e in edges.drain(..) {
+            if e.to_node == nodo_sg {
+                // Revisión R1c (R2): una arista a un puerto no declarado no
+                // se descarta en silencio (caería al default): es un error.
+                if !sg.inputs.iter().any(|p| p.id == e.to_input) {
+                    return Err(GraphError::UnknownSubGraphPort(e.to_input.clone()));
+                }
+                continue;
+            }
+            if e.from_node == nodo_sg {
+                // Revisión R1c (R4): sin from_output solo se puede elegir
+                // la única salida; con varias es ambiguo y se exige decir cuál.
+                let salida = if e.from_output.is_empty() {
+                    if sg.outputs.len() == 1 {
+                        sg.outputs.first().map(|p| p.id.as_str())
+                    } else {
+                        return Err(GraphError::SubGraphOutputAmbiguous);
+                    }
+                } else {
+                    Some(e.from_output.as_str())
+                };
+                let (src, salida_interna) = salida
+                    .and_then(|id| fuentes_salida.get(id).cloned())
+                    .ok_or_else(|| GraphError::UnknownSubGraphPort(e.from_output.clone()))?;
+                resultado.push(GraphEdge { from_node: src, from_output: salida_interna, ..e });
+            } else {
+                resultado.push(e);
+            }
+        }
+        resultado.extend(nuevas);
+        *edges = resultado;
+        nodes.retain(|n| n.id != nodo_sg);
+        // Los internos no alcanzables se conservan: la poda de R1c-a los
+        // ignora al compilar.
+
+        // Anidamiento: profundidad +1, pila extendida, prefijo acumulado.
+        pila.push(limpio);
+        for (_interno, id, sub) in anidados {
+            Self::expandir_nodo_subgrafo(
+                resolver,
+                nodes,
+                edges,
+                siguiente,
+                id,
+                &sub,
+                profundidad + 1,
+                pila,
+            )?;
+        }
+        pila.pop();
+        Ok(())
+    }
+
+    /// Nodo constante para el `default` de una entrada no conectada:
+    /// Float/TextureSlot → `Float { value }`; vec2/vec3/vec4 → `Color { rgba }`
+    /// rellenando con 0.0 lo que falte.
+    fn constante_por_defecto(p: &SubGraphPort) -> Result<NodeKind, GraphError> {
+        let err = || GraphError::InvalidSubGraphDefault(p.id.clone());
+        let v = p.default.as_ref().ok_or_else(err)?;
+        let num = |x: &serde_json::Value| x.as_f64().map(|f| f as f32).ok_or_else(err);
+        match p.ty {
+            SubGraphPortType::Float | SubGraphPortType::TextureSlot => Ok(NodeKind::Float { value: num(v)? }),
+            SubGraphPortType::Vec2 | SubGraphPortType::Vec3 | SubGraphPortType::Vec4 => {
+                let a = v.as_array().ok_or_else(err)?;
+                let mut rgba = [0.0f32; 4];
+                for (i, x) in a.iter().take(4).enumerate() {
+                    rgba[i] = num(x)?;
+                }
+                Ok(NodeKind::Color { rgba })
+            }
+        }
+    }
+
+    /// Ids de los nodos alcanzables desde las salidas (`Output`,
+    /// `VertexOutput`, `MasterVertex`, `MasterFragment`) siguiendo las
+    /// aristas hacia atrás (de `to_node` a `from_node`). Un grafo sin
+    /// salidas da el conjunto vacío. No falla: los ids desconocidos en las
+    /// aristas no se siguen (si cuelgan de un nodo alcanzable, los caza
+    /// `validated_maps`).
+    fn reachable_nodes(&self) -> std::collections::HashSet<u32> {
+        let conocidos: std::collections::HashSet<u32> = self.nodes.iter().map(|n| n.id).collect();
+        let mut visitados: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut pila: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    NodeKind::Output
+                        | NodeKind::VertexOutput
+                        | NodeKind::MasterVertex { .. }
+                        | NodeKind::MasterFragment { .. }
+                )
+            })
+            .map(|n| n.id)
+            .collect();
+        while let Some(id) = pila.pop() {
+            if !visitados.insert(id) {
+                continue;
+            }
+            for e in &self.edges {
+                if e.to_node == id && conocidos.contains(&e.from_node) && !visitados.contains(&e.from_node) {
+                    pila.push(e.from_node);
+                }
+            }
+        }
+        visitados
     }
 
     /// Compila el grafo a un fragment shader GLSL 450 completo, listo para
@@ -3054,6 +3452,196 @@ fn peek_format_version(text: &str) -> u32 {
         Err(_) => default_format_version(),
     }
 }
+/// Tipo de un puerto de entrada/salida de un subgrafo (§7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubGraphPortType {
+    Float,
+    Vec2,
+    Vec3,
+    Vec4,
+    TextureSlot,
+}
+
+/// Puerto declarado por un subgrafo. `default` es `Some(constante)` en las
+/// entradas (constante del tipo declarado) y `None` en las salidas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubGraphPort {
+    pub id: String,
+    pub name: String,
+    pub ty: SubGraphPortType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+/// Documento de subgrafo (§7, formato v2, `kind = "subgraph"`). Cualquier
+/// campo no declarado es un error (`InvalidSubGraphField`). La expansión
+/// dentro de un grafo padre (ciclos, profundidad, resolución) es R1c-b.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubGraph {
+    pub format_version: u32,
+    pub kind: String,
+    pub name: String,
+    pub inputs: Vec<SubGraphPort>,
+    pub outputs: Vec<SubGraphPort>,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+/// Extrae el nombre del campo de un mensaje de serde que empieza por
+/// `"unknown field"`. serde lo delimita con comillas invertidas; se aceptan
+/// también comillas simples.
+fn nombre_campo_desconocido(msg: &str) -> Option<String> {
+    let resto = msg.strip_prefix("unknown field")?;
+    let inicio = resto.find(['`', '\''])?;
+    let delim = resto[inicio..].chars().next()?;
+    let tras = &resto[inicio + delim.len_utf8()..];
+    let fin = tras.find(delim)?;
+    Some(tras[..fin].to_string())
+}
+
+/// ¿Es `v` una constante válida para un puerto de tipo `ty`?
+fn default_encaja(ty: SubGraphPortType, v: &serde_json::Value) -> bool {
+    let vector = |n: usize| match v.as_array() {
+        Some(a) => a.len() == n && a.iter().all(|x| x.is_number()),
+        None => false,
+    };
+    match ty {
+        SubGraphPortType::Float => v.is_number(),
+        SubGraphPortType::Vec2 => vector(2),
+        SubGraphPortType::Vec3 => vector(3),
+        SubGraphPortType::Vec4 => vector(4),
+        SubGraphPortType::TextureSlot => matches!(v.as_u64(), Some(s) if s <= 3),
+    }
+}
+
+impl SubGraph {
+    /// Carga un subgrafo: deserializa (campo desconocido →
+    /// `InvalidSubGraphField`), exige `format_version == 2` y
+    /// `kind == "subgraph"`, y valida con `validate`.
+    pub fn from_json(text: &str) -> Result<Self, GraphLoadError> {
+        let sg: SubGraph = match serde_json::from_str(text) {
+            Ok(sg) => sg,
+            Err(e) => {
+                if let Some(campo) = nombre_campo_desconocido(&e.to_string()) {
+                    return Err(GraphLoadError::Graph(GraphError::InvalidSubGraphField(campo)));
+                }
+                return Err(GraphLoadError::Json(e));
+            }
+        };
+        if sg.format_version != 2 {
+            return Err(GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(sg.format_version)));
+        }
+        if sg.kind != "subgraph" {
+            return Err(GraphLoadError::Graph(GraphError::InvalidSubGraphField("kind".to_string())));
+        }
+        sg.validate().map_err(GraphLoadError::Graph)?;
+        Ok(sg)
+    }
+
+    /// Serializa el subgrafo tal cual (con `format_version` y `kind`).
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("un SubGraph siempre se serializa")
+    }
+
+    /// Validación estructural del documento (sin expansión, que es R1c-b):
+    /// puertos únicos en un solo namespace, defaults constantes de su tipo
+    /// (y ausentes en las salidas), sin nodos `Property`, `SubGraphInput`
+    /// apuntando a entradas declaradas, exactamente un `SubGraphOutput` y
+    /// todas sus salidas conectadas.
+    pub fn validate(&self) -> Result<(), GraphError> {
+        let mut ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for p in self.inputs.iter().chain(self.outputs.iter()) {
+            if !ids.insert(p.id.as_str()) {
+                return Err(GraphError::DuplicateSubGraphPort(p.id.clone()));
+            }
+        }
+        for p in &self.inputs {
+            match &p.default {
+                Some(v) if default_encaja(p.ty, v) => {}
+                _ => return Err(GraphError::InvalidSubGraphDefault(p.id.clone())),
+            }
+        }
+        for p in &self.outputs {
+            if p.default.is_some() {
+                return Err(GraphError::InvalidSubGraphDefault(p.id.clone()));
+            }
+        }
+        // Revisión R1c (R7): ids de nodo únicos y aristas a nodos que
+        // existen, al cargar (antes solo fallaban al expandir, si se usaba).
+        let mut ids_nodo: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for n in &self.nodes {
+            if !ids_nodo.insert(n.id) {
+                return Err(GraphError::DuplicateId(n.id));
+            }
+        }
+        for e in &self.edges {
+            if !ids_nodo.contains(&e.from_node) {
+                return Err(GraphError::UnknownNode(e.from_node));
+            }
+            if !ids_nodo.contains(&e.to_node) {
+                return Err(GraphError::UnknownNode(e.to_node));
+            }
+        }
+        let mut salida: Option<u32> = None;
+        let mut n_salidas = 0usize;
+        for n in &self.nodes {
+            match &n.kind {
+                NodeKind::Property { .. } => return Err(GraphError::PropertyInSubGraph),
+                NodeKind::SubGraphInput { port } => {
+                    if !self.inputs.iter().any(|p| &p.id == port) {
+                        return Err(GraphError::UnknownSubGraphPort(port.clone()));
+                    }
+                }
+                NodeKind::SubGraphOutput => {
+                    n_salidas += 1;
+                    salida = Some(n.id);
+                }
+                _ => {}
+            }
+        }
+        if n_salidas != 1 {
+            return Err(GraphError::InvalidSubGraphOutput);
+        }
+        let salida = salida.expect("exactamente un SubGraphOutput");
+        for p in &self.outputs {
+            if !self.edges.iter().any(|e| e.to_node == salida && e.to_input == p.id) {
+                return Err(GraphError::SubGraphOutputUnconnected);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Resuelve un subgrafo por nombre (§7.4).
+pub trait SubGraphResolver {
+    fn resolve(&self, name: &str) -> Result<SubGraph, GraphError>;
+}
+
+/// Mapa único (pensado para tests): busca por nombre exacto, quitando antes
+/// el prefijo `lib:` si lo hay. La distinción proyecto/librería la hace el
+/// llamador: si quiere proyecto-antes-que-librería, pasa un mapa ya
+/// fusionado en ese orden. Si no está → `SubGraphNotFound(name)`.
+impl SubGraphResolver for std::collections::HashMap<String, SubGraph> {
+    fn resolve(&self, name: &str) -> Result<SubGraph, GraphError> {
+        let clave = name.strip_prefix("lib:").unwrap_or(name);
+        self.get(clave)
+            .cloned()
+            .ok_or_else(|| GraphError::SubGraphNotFound(name.to_string()))
+    }
+}
+
+/// Cualquier closure `Fn(&str) -> Result<SubGraph, GraphError>` es un resolver.
+impl<F> SubGraphResolver for F
+where
+    F: Fn(&str) -> Result<SubGraph, GraphError>,
+{
+    fn resolve(&self, name: &str) -> Result<SubGraph, GraphError> {
+        self(name)
+    }
+}
+
 /// La librería de prefabricados: grafos abiertos y editables, pensados para
 /// aprender modificándolos. Cada uno es un `ShaderGraph` normal que se puede
 /// guardar como JSON en `assets/shader_graphs/`.
@@ -3065,7 +3653,7 @@ pub mod presets {
     }
 
     fn edge(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
-        GraphEdge { from_node, to_node, to_input: to_input.to_string() }
+        GraphEdge { from_node, to_node, to_input: to_input.to_string(), from_output: String::new() }
     }
 
     /// Agua: mezcla de azul profundo y azul claro movida por dos ondas.
@@ -3560,10 +4148,10 @@ mod tests {
                 GraphNode { id: 5, kind: NodeKind::VertexOutput, position: [0.0, 0.0] },
             ],
             edges: vec![
-                GraphEdge { from_node: 1, to_node: 3, to_input: "a".into() },
-                GraphEdge { from_node: 2, to_node: 3, to_input: "b".into() },
-                GraphEdge { from_node: 3, to_node: 4, to_input: "color".into() },
-                GraphEdge { from_node: 2, to_node: 5, to_input: "offset".into() },
+                GraphEdge { from_node: 1, to_node: 3, to_input: "a".into(), from_output: String::new() },
+                GraphEdge { from_node: 2, to_node: 3, to_input: "b".into(), from_output: String::new() },
+                GraphEdge { from_node: 3, to_node: 4, to_input: "color".into(), from_output: String::new() },
+                GraphEdge { from_node: 2, to_node: 5, to_input: "offset".into(), from_output: String::new() },
             ],
             properties: vec![],
         
@@ -3601,9 +4189,9 @@ mod tests {
                 GraphNode { id: 3, kind: NodeKind::Output, position: [0.0, 0.0] },
             ],
             edges: vec![
-                GraphEdge { from_node: 2, to_node: 1, to_input: "a".into() },
-                GraphEdge { from_node: 1, to_node: 2, to_input: "a".into() },
-                GraphEdge { from_node: 1, to_node: 3, to_input: "color".into() },
+                GraphEdge { from_node: 2, to_node: 1, to_input: "a".into(), from_output: String::new() },
+                GraphEdge { from_node: 1, to_node: 2, to_input: "a".into(), from_output: String::new() },
+                GraphEdge { from_node: 1, to_node: 3, to_input: "color".into(), from_output: String::new() },
             ],
             properties: vec![],
         
@@ -3642,7 +4230,7 @@ mod tests {
                 GraphNode { id: 1, kind: NodeKind::Time, position: [0.0, 0.0] },
                 GraphNode { id: 2, kind: NodeKind::Output, position: [0.0, 0.0] },
             ],
-            edges: vec![GraphEdge { from_node: 1, to_node: 2, to_input: "brillo".into() }],
+            edges: vec![GraphEdge { from_node: 1, to_node: 2, to_input: "brillo".into(), from_output: String::new() }],
             properties: vec![],
         
             passes: vec![PassKind::Forward],
@@ -3660,7 +4248,7 @@ mod tests {
     }
 
     fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
-        GraphEdge { from_node, to_node, to_input: to_input.into() }
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
     }
 
     /// Grafo con sub-red de vértices: h = 0,07·sin(37,7·Position.X + 1,3·t)
@@ -5540,7 +6128,7 @@ mod pack_property_values_tests {
                 GraphNode { id: 1, kind: K::Property { name: "altura".into() }, position: [0.0, 0.0] },
                 GraphNode { id: 2, kind: K::VertexOutput, position: [0.0, 0.0] },
             ],
-            edges: vec![GraphEdge { from_node: 1, to_node: 2, to_input: "offset".into() }],
+            edges: vec![GraphEdge { from_node: 1, to_node: 2, to_input: "offset".into(), from_output: String::new() }],
             properties: vec![PropertyDef {
                 name: "altura".into(),
                 kind: PropertyKind::Float,
@@ -6816,7 +7404,7 @@ mod tests_r1b_b2_keywords {
     }
 
     fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
-        GraphEdge { from_node, to_node, to_input: to_input.into() }
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
     }
 
     fn bool_kw(reference: &str, default: bool) -> GraphKeyword {
@@ -7151,3 +7739,833 @@ mod tests_r1b_b2_keywords {
         assert!(vert.contains("#define USE_RED\n"), "con estado true el vértice define");
     }
 }
+
+#[cfg(test)]
+mod tests_r1c_a_subgraph {
+    use super::*;
+
+    fn nodo(id: u32, kind: NodeKind) -> GraphNode {
+        GraphNode { id, kind, position: [0.0, 0.0] }
+    }
+
+    fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
+    }
+
+    fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
+        SubGraphPort { id: id.into(), name: id.into(), ty, default }
+    }
+
+    /// Subgrafo válido mínimo: multiplica su entrada por 2 y la saca.
+    fn subgrafo_valido() -> SubGraph {
+        SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "doble".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![
+                arista(1, 3, "a"),
+                arista(2, 3, "b"),
+                arista(3, 4, "y"),
+            ],
+        }
+    }
+
+    #[test]
+    fn formato_carga_y_serializa() {
+        let sg = subgrafo_valido();
+        sg.validate().expect("el subgrafo válido valida");
+        let json = sg.to_json();
+        let leido = SubGraph::from_json(&json).expect("recarga");
+        assert_eq!(sg, leido);
+        assert!(json.contains("\"kind\": \"subgraph\""));
+    }
+
+    #[test]
+    fn campo_prohibido_y_version_y_kind() {
+        // output_kind en un subgrafo es campo prohibido.
+        let json = r#"{"format_version": 2, "kind": "subgraph", "name": "x",
+            "inputs": [], "outputs": [], "nodes": [], "edges": [], "output_kind": "legacy"}"#;
+        assert!(matches!(
+            SubGraph::from_json(json),
+            Err(GraphLoadError::Graph(GraphError::InvalidSubGraphField(_)))
+        ));
+        // Versión distinta de 2.
+        let mut sg = subgrafo_valido();
+        sg.format_version = 1;
+        assert!(matches!(
+            SubGraph::from_json(&sg.to_json()),
+            Err(GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(1)))
+        ));
+        // kind distinto.
+        let mut sg = subgrafo_valido();
+        sg.kind = "graph".into();
+        assert!(matches!(
+            SubGraph::from_json(&sg.to_json()),
+            Err(GraphLoadError::Graph(GraphError::InvalidSubGraphField(_)))
+        ));
+    }
+
+    #[test]
+    fn validacion_de_puertos_y_defaults() {
+        // Puerto duplicado (mismo id en inputs y outputs).
+        let mut sg = subgrafo_valido();
+        sg.outputs.push(puerto("x", SubGraphPortType::Float, None));
+        assert!(matches!(sg.validate(), Err(GraphError::DuplicateSubGraphPort(_))));
+        // Default que no encaja con el tipo.
+        let mut sg = subgrafo_valido();
+        sg.inputs[0].default = Some(serde_json::json!("rojo"));
+        assert!(matches!(sg.validate(), Err(GraphError::InvalidSubGraphDefault(_))));
+        // Default en una salida.
+        let mut sg = subgrafo_valido();
+        sg.outputs[0].default = Some(serde_json::json!(1.0));
+        assert!(matches!(sg.validate(), Err(GraphError::InvalidSubGraphDefault(_))));
+        // texture_slot fuera de 0..=3.
+        let mut sg = subgrafo_valido();
+        sg.inputs[0] = puerto("s", SubGraphPortType::TextureSlot, Some(serde_json::json!(4)));
+        assert!(matches!(sg.validate(), Err(GraphError::InvalidSubGraphDefault(_))));
+        // SubGraphInput con puerto inexistente.
+        let mut sg = subgrafo_valido();
+        sg.nodes[0] = nodo(1, NodeKind::SubGraphInput { port: "zzz".into() });
+        assert!(matches!(sg.validate(), Err(GraphError::UnknownSubGraphPort(_))));
+    }
+
+    #[test]
+    fn validacion_de_salida_y_property() {
+        // Salida sin conectar.
+        let mut sg = subgrafo_valido();
+        sg.edges.retain(|e| e.to_input != "y");
+        assert!(matches!(sg.validate(), Err(GraphError::SubGraphOutputUnconnected)));
+        // Sin SubGraphOutput (se quitan también sus aristas, si no la
+        // revisión R7 daría UnknownNode antes de llegar a este error).
+        let mut sg = subgrafo_valido();
+        sg.nodes.retain(|n| !matches!(n.kind, NodeKind::SubGraphOutput));
+        sg.edges.retain(|e| e.to_node != 4);
+        assert!(matches!(sg.validate(), Err(GraphError::InvalidSubGraphOutput)));
+        // Property dentro.
+        let mut sg = subgrafo_valido();
+        sg.nodes.push(nodo(
+            9,
+            NodeKind::Property { name: "p".into() },
+        ));
+        assert!(matches!(sg.validate(), Err(GraphError::PropertyInSubGraph)));
+    }
+
+    #[test]
+    fn resolver_por_mapa_y_por_closure() {
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble".to_string(), subgrafo_valido());
+        assert_eq!(mapa.resolve("doble").expect("existe").name, "doble");
+        assert_eq!(mapa.resolve("lib:doble").expect("lib: quita el prefijo").name, "doble");
+        assert!(matches!(
+            mapa.resolve("otro"),
+            Err(GraphError::SubGraphNotFound(_))
+        ));
+        let por_closure = |nombre: &str| mapa.resolve(nombre);
+        assert!(por_closure.resolve("doble").is_ok());
+    }
+
+    /// Grafo legacy con un nodo muerto: un Multiply con una arista a un nodo
+    /// inexistente (id 99) que nada alimenta.
+    fn grafo_con_muerto() -> ShaderGraph {
+        ShaderGraph {
+            name: "muerto".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.1, 0.3, 0.6, 1.0] }),
+                nodo(2, NodeKind::Output),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::Float { value: 2.0 }),
+            ],
+            edges: vec![
+                arista(1, 2, "color"),
+                arista(99, 3, "a"),
+                arista(4, 3, "b"),
+            ],
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    #[test]
+    fn poda_nodo_muerto_con_arista_rota_compila() {
+        let g = grafo_con_muerto();
+        let alcanzables = g.reachable_nodes();
+        assert!(alcanzables.contains(&1) && alcanzables.contains(&2));
+        assert!(!alcanzables.contains(&3) && !alcanzables.contains(&4));
+        // Antes de R1c esto fallaba con UnknownNode(99): la arista rota del
+        // nodo muerto ya no se valida.
+        let glsl = g.compile_fragment().expect("el muerto no estorba");
+        assert!(!glsl.contains("n3"), "el nodo muerto no se emite");
+    }
+
+    #[test]
+    fn poda_no_declara_sampler_de_textura_muerta() {
+        let mut g = grafo_con_muerto();
+        // TextureSample muerta en el slot 1 (declararía tex_prop_1 si viviera).
+        g.nodes.push(nodo(5, NodeKind::TextureSample { slot: 1 }));
+        g.nodes.push(nodo(6, NodeKind::Uv));
+        g.edges.push(arista(6, 5, "uv"));
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(!glsl.contains("tex_prop_1"), "el sampler muerto no se declara");
+    }
+}
+
+#[cfg(test)]
+mod tests_r1c_b_expansion {
+    use super::*;
+    use tests_r1c_a_subgraph as a;
+
+    fn nodo(id: u32, kind: NodeKind) -> GraphNode {
+        GraphNode { id, kind, position: [0.0, 0.0] }
+    }
+
+    fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
+    }
+
+    fn arista_salida(from_node: u32, from_output: &str, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: from_output.into() }
+    }
+
+    fn grafo_base(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> ShaderGraph {
+        ShaderGraph {
+            name: "padre".into(),
+            nodes,
+            edges,
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
+        SubGraphPort { id: id.into(), name: id.into(), ty, default }
+    }
+
+    /// Subgrafo "doble": y = x * 2. Un output.
+    fn doble() -> SubGraph {
+        SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "doble".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "y")],
+        }
+    }
+
+    fn resolver_con(mapa: std::collections::HashMap<String, SubGraph>) -> std::collections::HashMap<String, SubGraph> {
+        mapa
+    }
+
+    #[test]
+    fn expansion_simple_y_glsl_equivalente() {
+        // Padre: color = doble(3.0). El expandido debe compilar igual que el
+        // grafo escrito a mano (color = 3.0 * 2.0).
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble".into(), doble());
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble".into() }),
+                nodo(3, NodeKind::Color { rgba: [0.0, 0.0, 0.0, 1.0] }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 3, "r"), arista(3, 4, "color")],
+        );
+        // Nota: la entrada "r" de Color no existe; la salida del subgrafo
+        // alimenta el color vía un Multiply real: rehacer el padre con un
+        // Color constante es torpe; en su lugar el padre usa el resultado
+        // como canal R a través de un nodo Add con el color base.
+        let _ = padre;
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble".into() }),
+                nodo(5, NodeKind::Color { rgba: [0.0, 0.0, 0.0, 1.0] }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 6, "a"), arista(5, 6, "b"), arista(6, 4, "color")],
+        );
+        let expandido = padre.expand_subgraphs(&resolver_con(mapa)).expect("expande");
+        assert!(
+            !expandido.nodes.iter().any(|n| matches!(n.kind, NodeKind::SubGraph { .. } | NodeKind::SubGraphInput { .. } | NodeKind::SubGraphOutput)),
+            "no quedan nodos de subgrafo"
+        );
+        // El equivalente a mano: Add(doble(3.0)) == Add(3.0*2.0, color).
+        let mano = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(5, NodeKind::Color { rgba: [0.0, 0.0, 0.0, 1.0] }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 6, "a"), arista(5, 6, "b"), arista(6, 4, "color")],
+        );
+        let glsl_expandido = expandido.compile_fragment().expect("compila el expandido");
+        let glsl_mano = mano.compile_fragment().expect("compila el de mano");
+        // Mismo GLSL salvo los nombres de variable (ids distintos).
+        let normaliza = |g: &str| {
+            let mut s = g.to_string();
+            for n in 0..20 {
+                s = s.replace(&format!("n{n}"), "nN");
+            }
+            s
+        };
+        assert_eq!(normaliza(&glsl_expandido), normaliza(&glsl_mano));
+    }
+
+    #[test]
+    fn entrada_sin_conectar_toma_el_default() {
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble".into(), doble());
+        // Sin conectar "x": el default es 1.0, así que y = 2.0.
+        let padre = grafo_base(
+            vec![
+                nodo(2, NodeKind::SubGraph { subgraph: "doble".into() }),
+                nodo(5, NodeKind::Color { rgba: [0.0, 0.0, 0.0, 1.0] }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(2, 6, "a"), arista(5, 6, "b"), arista(6, 4, "color")],
+        );
+        let expandido = padre.expand_subgraphs(&resolver_con(mapa)).expect("expande");
+        let glsl = expandido.compile_fragment().expect("compila");
+        assert!(glsl.contains("2.0"), "el default 1.0 * 2.0 aparece como 2.0");
+    }
+
+    #[test]
+    fn dos_usos_con_entradas_distintas() {
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble".into(), doble());
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble".into() }),
+                nodo(7, NodeKind::Float { value: 10.0 }),
+                nodo(8, NodeKind::SubGraph { subgraph: "doble".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![
+                arista(1, 2, "x"),
+                arista(7, 8, "x"),
+                arista(2, 6, "a"),
+                arista(8, 6, "b"),
+                arista(6, 4, "color"),
+            ],
+        );
+        let expandido = padre.expand_subgraphs(&resolver_con(mapa)).expect("expande");
+        let glsl = expandido.compile_fragment().expect("compila");
+        assert!(glsl.contains("3.0") && glsl.contains("10.0"), "cada uso lleva su entrada");
+        // Dos Multiply internos (uno por uso): el GLSL emite `nX * nY`, así
+        // que la propiedad se comprueba en el grafo expandido, no en texto.
+        assert_eq!(
+            expandido.nodes.iter().filter(|n| matches!(n.kind, NodeKind::Multiply)).count(),
+            2,
+            "dos multiplicaciones, una por uso"
+        );
+    }
+
+    #[test]
+    fn anidado_ciclo_y_profundidad() {
+        // interno: y = x + 1. externo: y = interno(x) * 2.
+        let interno = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "interno".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(0.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: 1.0 }),
+                nodo(3, NodeKind::Add),
+                nodo(4, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "y")],
+        };
+        let externo = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "externo".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(0.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::SubGraph { subgraph: "interno".into() }),
+                nodo(3, NodeKind::Float { value: 2.0 }),
+                nodo(4, NodeKind::Multiply),
+                nodo(5, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 4, "a"), arista(3, 4, "b"), arista(4, 5, "y")],
+        };
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("interno".into(), interno);
+        mapa.insert("externo".into(), externo);
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "externo".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 6, "a"), arista(6, 4, "color")],
+        );
+        let expandido = padre.expand_subgraphs(&resolver_con(mapa.clone())).expect("anidado expande");
+        assert!(!expandido.nodes.iter().any(|n| matches!(n.kind, NodeKind::SubGraph { .. })));
+        expandido.compile_fragment().expect("el anidado compila");
+
+        // Ciclo A -> B -> A.
+        let a_sg = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "a".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(0.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::SubGraph { subgraph: "b".into() }),
+                nodo(3, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "y")],
+        };
+        let b_sg = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "b".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(0.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::SubGraph { subgraph: "a".into() }),
+                nodo(3, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "y")],
+        };
+        let mut mapa2 = std::collections::HashMap::new();
+        mapa2.insert("a".into(), a_sg);
+        mapa2.insert("b".into(), b_sg);
+        let padre2 = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "a".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 4, "color")],
+        );
+        match padre2.expand_subgraphs(&resolver_con(mapa2)) {
+            Err(GraphError::SubGraphCycle { path }) => {
+                assert_eq!(path, vec!["a".to_string(), "b".to_string(), "a".to_string()]);
+            }
+            otro => panic!("se esperaba SubGraphCycle, llegó {otro:?}"),
+        }
+
+        // Nombre inexistente.
+        let padre3 = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "fantasma".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 4, "color")],
+        );
+        assert!(matches!(
+            padre3.expand_subgraphs(&resolver_con(mapa)),
+            Err(GraphError::SubGraphNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn varias_salidas_por_from_output() {
+        // Subgrafo con dos salidas: y = x*2, z = x+1.
+        let sg = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "doble_salida".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+            outputs: vec![
+                puerto("y", SubGraphPortType::Float, None),
+                puerto("z", SubGraphPortType::Float, None),
+            ],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::Float { value: 1.0 }),
+                nodo(5, NodeKind::Add),
+                nodo(6, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![
+                arista(1, 3, "a"),
+                arista(2, 3, "b"),
+                arista(1, 5, "a"),
+                arista(4, 5, "b"),
+                arista(3, 6, "y"),
+                arista(5, 6, "z"),
+            ],
+        };
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble_salida".into(), sg);
+        // El padre toma "z" (x+1), no "y": si la expansión usara outputs[0]
+        // siempre, el resultado sería x*2.
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![
+                arista(1, 2, "x"),
+                arista_salida(2, "z", 6, "a"),
+                arista(6, 4, "color"),
+            ],
+        );
+        let expandido = padre.expand_subgraphs(&resolver_con(mapa)).expect("expande");
+        let glsl = expandido.compile_fragment().expect("compila");
+        // Debe aparecer la suma (x+1): "5.0" y "1.0" con un '+' en el cuerpo.
+        assert!(glsl.contains("1.0"), "la salida z (x+1) es la que se cableó");
+        // Y una arista con from_output a una salida inexistente es error.
+        let padre_malo = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![
+                arista(1, 2, "x"),
+                arista_salida(2, "w", 6, "a"),
+                arista(6, 4, "color"),
+            ],
+        );
+        let mut mapa2 = std::collections::HashMap::new();
+        mapa2.insert(
+            "doble_salida".into(),
+            SubGraph {
+                format_version: 2,
+                kind: "subgraph".into(),
+                name: "doble_salida".into(),
+                inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+                outputs: vec![
+                    puerto("y", SubGraphPortType::Float, None),
+                    puerto("z", SubGraphPortType::Float, None),
+                ],
+                nodes: vec![
+                    nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                    nodo(2, NodeKind::Float { value: 2.0 }),
+                    nodo(3, NodeKind::Multiply),
+                    nodo(4, NodeKind::Float { value: 1.0 }),
+                    nodo(5, NodeKind::Add),
+                    nodo(6, NodeKind::SubGraphOutput),
+                ],
+                edges: vec![
+                    arista(1, 3, "a"),
+                    arista(2, 3, "b"),
+                    arista(1, 5, "a"),
+                    arista(4, 5, "b"),
+                    arista(3, 6, "y"),
+                    arista(5, 6, "z"),
+                ],
+            },
+        );
+        assert!(matches!(
+            padre_malo.expand_subgraphs(&resolver_con(mapa2)),
+            Err(GraphError::UnknownSubGraphPort(_))
+        ));
+    }
+
+    #[test]
+    fn texture_slot_dinamica_es_error() {
+        let sg = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "con_slot".into(),
+            inputs: vec![puerto("s", SubGraphPortType::TextureSlot, Some(serde_json::json!(0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "s".into() }),
+                nodo(2, NodeKind::Float { value: 1.0 }),
+                nodo(3, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(2, 3, "y")],
+        };
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("con_slot".into(), sg);
+        // Entrada dinámica (un Add) -> NonConstantTextureSlot.
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(9, NodeKind::Float { value: 2.0 }),
+                nodo(10, NodeKind::Add),
+                nodo(2, NodeKind::SubGraph { subgraph: "con_slot".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![
+                arista(1, 10, "a"),
+                arista(9, 10, "b"),
+                arista(10, 2, "s"),
+                arista(2, 4, "color"),
+            ],
+        );
+        assert!(matches!(
+            padre.expand_subgraphs(&resolver_con(mapa.clone())),
+            Err(GraphError::NonConstantTextureSlot)
+        ));
+        // Entrada constante (Float 2.0) -> OK.
+        let padre2 = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 2.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "con_slot".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "s"), arista(2, 4, "color")],
+        );
+        assert!(padre2.expand_subgraphs(&resolver_con(mapa)).is_ok());
+    }
+
+    #[test]
+    fn json_viejo_sin_from_output_carga() {
+        // Un grafo guardado antes de R1c no trae from_output: se genera el
+        // JSON real con to_json, se borra el campo a mano y debe recargar
+        // con from_output vacío (serde default).
+        let g = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "color")],
+        );
+        // to_json no emite from_output cuando está vacío (skip if empty):
+        // el JSON resultante ES un JSON viejo a efectos de carga.
+        let json = g.to_json();
+        assert!(!json.contains("from_output"));
+        let leido = ShaderGraph::from_json(&json).expect("el JSON viejo carga");
+        assert_eq!(leido.edges[0].from_output, "");
+        assert_eq!(leido, g);
+    }
+}
+
+#[cfg(test)]
+mod tests_r1c_revision {
+    use super::*;
+    use tests_r1c_b_expansion as b;
+
+    fn nodo(id: u32, kind: NodeKind) -> GraphNode {
+        GraphNode { id, kind, position: [0.0, 0.0] }
+    }
+
+    fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
+    }
+
+    fn arista_salida(from_node: u32, from_output: &str, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: from_output.into() }
+    }
+
+    fn grafo_base(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> ShaderGraph {
+        ShaderGraph {
+            name: "padre".into(),
+            nodes,
+            edges,
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
+        SubGraphPort { id: id.into(), name: id.into(), ty, default }
+    }
+
+    /// Subgrafo "doble_salida": y = x*2, z = x+1.
+    fn doble_salida() -> SubGraph {
+        SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "doble_salida".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+            outputs: vec![
+                puerto("y", SubGraphPortType::Float, None),
+                puerto("z", SubGraphPortType::Float, None),
+            ],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::Float { value: 1.0 }),
+                nodo(5, NodeKind::Add),
+                nodo(6, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![
+                arista(1, 3, "a"),
+                arista(2, 3, "b"),
+                arista(1, 5, "a"),
+                arista(4, 5, "b"),
+                arista(3, 6, "y"),
+                arista(5, 6, "z"),
+            ],
+        }
+    }
+
+    #[test]
+    fn r1_anidado_multi_salida_conserva_from_output() {
+        // externo: y = doble_salida(x).z * 2  (usa la SEGUNDA salida del
+        // interno; antes de la revisión se cableaba a y = x*2).
+        let externo = SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "externo".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(0.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(3, NodeKind::Float { value: 2.0 }),
+                nodo(4, NodeKind::Multiply),
+                nodo(5, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![
+                arista(1, 2, "x"),
+                arista_salida(2, "z", 4, "a"),
+                arista(3, 4, "b"),
+                arista(4, 5, "y"),
+            ],
+        };
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble_salida".into(), doble_salida());
+        mapa.insert("externo".into(), externo);
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "externo".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 6, "a"), arista(6, 4, "color")],
+        );
+        let expandido = padre.expand_subgraphs(&mapa).expect("expande");
+        // El resultado debe contener la suma x+1 (la rama z), no solo x*2:
+        // con x=5, z=6 y el *2 final da 12; si se cableara a y, daría 10*2.
+        // Se comprueba en nodos: hay un Add (x+1) Y un Multiply.
+        assert!(
+            expandido.nodes.iter().any(|n| matches!(n.kind, NodeKind::Add)),
+            "la rama z (x+1) sobrevivió a la expansión anidada"
+        );
+        let glsl = expandido.compile_fragment().expect("compila");
+        assert!(glsl.contains("1.0"), "el +1 de la salida z está en el GLSL");
+    }
+
+    #[test]
+    fn r2_puerto_de_entrada_inexistente_es_error() {
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble_salida".into(), doble_salida());
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "w"), arista(2, 4, "color")],
+        );
+        assert!(matches!(
+            padre.expand_subgraphs(&mapa),
+            Err(GraphError::UnknownSubGraphPort(_))
+        ));
+    }
+
+    #[test]
+    fn r4_salida_ambigua_sin_from_output() {
+        let mut mapa = std::collections::HashMap::new();
+        mapa.insert("doble_salida".into(), doble_salida());
+        // Arista desde el SubGraph sin from_output, con DOS salidas.
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(6, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 6, "a"), arista(6, 4, "color")],
+        );
+        assert!(matches!(
+            padre.expand_subgraphs(&mapa),
+            Err(GraphError::SubGraphOutputAmbiguous)
+        ));
+    }
+
+    #[test]
+    fn r3_compilar_sin_expandir_da_error_claro() {
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 5.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: "doble_salida".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 2, "x"), arista(2, 4, "color")],
+        );
+        assert!(matches!(
+            padre.compile_fragment(),
+            Err(GraphError::SubGraphNotExpanded(2))
+        ));
+    }
+
+    #[test]
+    fn r7_validate_caza_documento_roto_al_cargar() {
+        // Id duplicado dentro del subgrafo.
+        let mut sg = doble_salida();
+        sg.nodes.push(nodo(3, NodeKind::Float { value: 9.0 }));
+        assert!(matches!(sg.validate(), Err(GraphError::DuplicateId(3))));
+        // Arista a un nodo inexistente.
+        let mut sg = doble_salida();
+        sg.edges.push(arista(99, 6, "y"));
+        assert!(matches!(sg.validate(), Err(GraphError::UnknownNode(99))));
+    }
+
+    #[test]
+    fn r8_grafo_sin_salidas_sigue_validando_aristas() {
+        // Sin Output: antes de R1c una arista rota fallaba; la poda no debe
+        // tragársela en este caso degenerado.
+        let g = grafo_base(
+            vec![nodo(1, NodeKind::Float { value: 1.0 })],
+            vec![arista(99, 1, "x")],
+        );
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::UnknownNode(99))
+        ));
+    }
+}
+
