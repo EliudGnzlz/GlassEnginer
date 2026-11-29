@@ -42,6 +42,26 @@ fn texto_de_input(inp: &UIInputFieldData) -> UITextData {
 
 use crate::documento::{Documento, NodoDocumento, TipoGraphic};
 
+/// Nodo de una entidad que no cuelga de ningún Canvas (p. ej. para
+/// `glass_ui_style_get` sobre una entidad suelta): sin padre, activa según
+/// la entidad y con su RectTransform (o uno a pantalla completa si no
+/// tiene, igual que la raíz de `derivar_documento`). La resolución de
+/// estilo no usa padre ni hijos, así que el nodo es fiel para la cascada.
+pub fn nodo_suelto(ent: &EntityData) -> NodoDocumento {
+    let mut avisos = Vec::new();
+    let rect = match &ent.rect_transform {
+        Some(r) => r.clone(),
+        None => RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [0.0, 0.0],
+            anchor_min: [0.0, 0.0],
+            anchor_max: [1.0, 1.0],
+            pivot: [0.5, 0.5],
+        },
+    };
+    construir_nodo(ent, None, ent.active, rect, false, &mut avisos)
+}
+
 pub fn derivar_documentos(scene: &SceneState) -> Vec<Documento> {
     let by_id: HashMap<u64, &EntityData> = scene.entities.iter().map(|e| (e.id, e)).collect();
 
