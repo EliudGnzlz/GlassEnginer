@@ -42,8 +42,8 @@ Convenciones de tipos: `String` ruta de asset (vacío = sin mapa); `f32` escalar
 | :--- | :--- | :--- | :--- | :--- |
 | `albedo` | `[f32;4]` | `[1, 1, 1, 1]` | v1 | M1–M8. Equivale a `_BaseColor`. |
 | `texture` | `String` | `""` (blanco 1×1) | v1 | M1–M8. Mapa base (`_BaseMap`). |
-| `metallic` | `f32` | `0.0` | v1 | M1–M8. Escalar; multiplica el canal G del mapa MR cuando existe (ver §2.C). |
-| `roughness` | `f32` | `0.45` | v1 | M1–M8. Escalar (inverso de `_Smoothness`); multiplica el canal B del mapa MR cuando existe. |
+| `metallic` | `f32` | `0.0` | v1 | M1–M8. Escalar; multiplica el canal B del mapa MR cuando existe (ver §2.C). |
+| `roughness` | `f32` | `0.45` | v1 | M1–M8. Escalar (inverso de `_Smoothness`); multiplica el canal G del mapa MR cuando existe. |
 | `emissive` | `[f32;3]` | `[0, 0, 0]` | v1 | M1–M8. `_EmissionColor`. |
 | `emissive_intensity` | `f32` | `0.0` | v1 | M1–M8. Intensidad HDR; alimenta el bloom. |
 | `tiling` | `[f32;2]` | `[1, 1]` | v1 | M1–M8. Transformación UV (scale) del mapa base. En este bloque es la ÚNICA transformación UV: los mapas nuevos comparten el mismo UV (sin ST por mapa). |
@@ -58,7 +58,7 @@ M6 aplica a estas 9 propiedades el mismo mecanismo de metadatos que a los grafos
 | :--- | :--- | :--- | :--- | :--- |
 | `normal_texture` | `String` | `""` (sin mapa) | M1 | M1, M2. Mapa de normales en espacio tangente; el marco tangente se calcula por derivadas en el fragment shader (M2), porque el formato de vértice no lleva tangentes. |
 | `normal_scale` | `f32` | `1.0` | M1 | M1, M2. Intensidad del normal map. |
-| `metallic_roughness_texture` | `String` | `""` (sin mapa) | M1 | M1, M2. **Un solo mapa MR, no dos separados** (6.1). Convención de canales fijada: **G = metallic, B = roughness** (convención glTF, la fuente del importador). Los valores del mapa multiplican a los escalares `metallic`/`roughness`. |
+| `metallic_roughness_texture` | `String` | `""` (sin mapa) | M1 | M1, M2. **Un solo mapa MR, no dos separados** (6.1). Convención de canales fijada: **G = roughness, B = metallic** (convención glTF, la fuente del importador; spec glTF 2.0 §3.9.2: el canal verde lleva la rugosidad y el azul el metal). Los valores del mapa multiplican a los escalares `metallic`/`roughness`. |
 | `occlusion_texture` | `String` | `""` (sin mapa) | M1 | M1, M2. Mapa de oclusión. |
 | `occlusion_strength` | `f32` | `1.0` | M1 | M1, M2. El escalar de AO queda cubierto por este campo: hoy el canal `ao` del shader va fijo a 1.0, así que el default 1.0 preserva la paridad. Cuando hay mapa, multiplica su valor. |
 | `emissive_texture` | `String` | `""` (sin mapa) | M1 | M1, M2. Mapa de emisión; multiplica a `emissive` × `emissive_intensity`. |
