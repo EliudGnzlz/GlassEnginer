@@ -390,6 +390,28 @@ pub enum NodeKind {
     Fresnel { power: f32 },
     /// Nodo final: su entrada "color" es el color del fragmento.
     Output,
+    /// Selector por keyword: elige entre dos expresiones según el valor de
+    /// una keyword booleana del grafo. Se materializa con `#ifdef`: con la
+    /// keyword a `true` el sombreador se compila con el define y gana la
+    /// rama `on_true`; con la keyword a `false` el define no está y gana el
+    /// `#else`. La rama descartada desaparece del binario, así que el nodo
+    /// sirve para variantes enteras de material sin uniform ni salto en
+    /// tiempo de ejecución.
+    ///
+    /// `reference` es el nombre de una keyword declarada en el grafo
+    /// (`ShaderGraph::keywords`). Si no existe, el compilador devuelve
+    /// `KeywordSwitchUnknown`; si no es booleana, `KeywordSwitchNotBoolean`.
+    /// Las dos entradas (`on_true`, `on_false`) son obligatorias
+    /// (`KeywordSwitchMissingInput`); el tipo del resultado es el de
+    /// `on_true` y `on_false` se coacciona a él. Vale en las dos etapas y
+    /// en los dos modos de salida: es preprocesador puro, no depende de
+    /// `Stage`.
+    ///
+    /// Alcance honesto: el `#ifdef` elige solo la ASIGNACIÓN; las dos
+    /// ramas se emiten antes (los nodos son puros, sin efectos laterales)
+    /// y es el compilador GLSL quien elimina el cálculo muerto de la
+    /// rama descartada. No es una poda en el grafo.
+    KeywordSwitch { reference: String },
     /// Posición del vértice en espacio de objeto. SOLO etapa de vértices:
     /// en la de fragmento es un error de compilación (`VertexOnlyNode`) —
     /// la posición en fragmento, si algún día existe, será un nodo
@@ -737,6 +759,14 @@ pub struct ShaderGraph {
     #[serde(default, skip_serializing_if = "GraphSettings::es_por_defecto")]
     pub graph_settings: GraphSettings,
 
+
+    /// Keywords de variante del grafo (R1b-B2): cada una se traduce en
+    /// `#define` tras `#version 450` según el estado de compilación.
+    /// Vacío para todo grafo anterior a este paquete; sin keywords el
+    /// campo no se escribe, así que la re-serialización no cambia.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<GraphKeyword>,
+
     /// `"graph"` (por defecto) o `"subgraph"` (§5, v2). Fuera del
     /// alcance de este paquete más allá de declarar el campo con su
     /// default: los Sub Graphs son R1b/R1c.
@@ -774,6 +804,152 @@ fn es_kind_grafo(s: &str) -> bool {
 /// subgrafo.
 fn default_graph_kind() -> String {
     "graph".to_string()
+}
+
+
+/// Keyword de variante declarada por un grafo (R1b-B2). `reference` es
+/// el nombre del `#define` en GLSL; `kind`, su tipo y valor por defecto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphKeyword {
+    pub reference: String,
+    pub kind: KeywordKind,
+}
+
+/// Tipo de una keyword: booleana (`#define REF` solo si está activa) o
+/// enum (siempre exactamente un `#define REF_VALOR`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KeywordKind {
+    Boolean {
+        #[serde(default)]
+        default: bool,
+    },
+    Enum {
+        values: Vec<String>,
+        /// Vacío: se usa el primer valor de `values`.
+        #[serde(default)]
+        default: String,
+    },
+}
+
+/// Valor de una keyword en un estado de compilación. No forma parte del
+/// grafo serializado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeywordValue {
+    Bool(bool),
+    Enum(String),
+}
+
+/// Estado de compilación: valor elegido para cada keyword, por su
+/// `reference`. Las keywords ausentes toman su valor por defecto.
+pub type KeywordState = std::collections::HashMap<String, KeywordValue>;
+
+/// `true` si `r` cumple `[A-Z_][A-Z0-9_]*`.
+fn es_referencia_keyword_valida(r: &str) -> bool {
+    let mut chars = r.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_uppercase() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+impl ShaderGraph {
+    /// Valida las declaraciones de `keywords`: referencias que sean
+    /// identificadores GLSL válidos, sin duplicados, y enums con valores
+    /// y un default (si lo hay) que pertenezca a ellos.
+    fn validate_keyword_declarations(&self) -> Result<(), GraphError> {
+        let mut vistas = std::collections::HashSet::new();
+        for kw in &self.keywords {
+            if !es_referencia_keyword_valida(&kw.reference) {
+                return Err(GraphError::InvalidKeywordReference(kw.reference.clone()));
+            }
+            if !vistas.insert(kw.reference.as_str()) {
+                return Err(GraphError::DuplicateKeyword(kw.reference.clone()));
+            }
+            if let KeywordKind::Enum { values, default } = &kw.kind {
+                if values.is_empty() || (!default.is_empty() && !values.contains(default)) {
+                    return Err(GraphError::KeywordValueMismatch(kw.reference.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Bloque de `#define` de las keywords para el estado dado, que va
+    /// justo tras `#version 450`. Valida antes las declaraciones y el
+    /// estado. Se renderiza en orden de declaración; sin keywords y con
+    /// estado vacío devuelve "" (la cabecera queda byte a byte).
+    fn keyword_defines(&self, state: &KeywordState) -> Result<String, GraphError> {
+        self.validate_keyword_declarations()?;
+
+        // Estado en orden alfabético para que el error sea determinista.
+        let mut entradas: Vec<(&String, &KeywordValue)> = state.iter().collect();
+        entradas.sort_by(|a, b| a.0.cmp(b.0));
+        for (clave, valor) in entradas {
+            let Some(kw) = self.keywords.iter().find(|k| &k.reference == clave) else {
+                return Err(GraphError::UnknownKeywordInState(clave.clone()));
+            };
+            let encaja = match (&kw.kind, valor) {
+                (KeywordKind::Boolean { .. }, KeywordValue::Bool(_)) => true,
+                (KeywordKind::Enum { values, .. }, KeywordValue::Enum(v)) => values.contains(v),
+                _ => false,
+            };
+            if !encaja {
+                return Err(GraphError::KeywordValueMismatch(clave.clone()));
+            }
+        }
+
+        let mut out = String::new();
+        for kw in &self.keywords {
+            match &kw.kind {
+                KeywordKind::Boolean { default } => {
+                    let activa = match state.get(&kw.reference) {
+                        Some(KeywordValue::Bool(b)) => *b,
+                        _ => *default,
+                    };
+                    if activa {
+                        out.push_str(&format!("#define {}\n", kw.reference));
+                    }
+                }
+                KeywordKind::Enum { values, default } => {
+                    let valor = match state.get(&kw.reference) {
+                        Some(KeywordValue::Enum(v)) => v.as_str(),
+                        _ if !default.is_empty() => default.as_str(),
+                        // `values` no está vacío: lo garantiza la validación.
+                        _ => values[0].as_str(),
+                    };
+                    out.push_str(&format!("#define {}_{}\n", kw.reference, valor));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Nombre de la variante compilada de un grafo para un estado de
+/// keywords. Estado vacío: `graph_<name>`. Si no:
+/// `graph_<name>__<REF>-<val>_<REF>-<val>`, con los segmentos ordenados
+/// por reference. No valida: la validación vive en `keyword_defines`.
+pub fn graph_variant_name(name: &str, state: &KeywordState) -> String {
+    if state.is_empty() {
+        return format!("graph_{name}");
+    }
+    let mut segmentos: Vec<(&String, &KeywordValue)> = state.iter().collect();
+    segmentos.sort_by(|a, b| a.0.cmp(b.0));
+    let sufijo = segmentos
+        .iter()
+        .map(|(reference, valor)| {
+            let val = match valor {
+                KeywordValue::Bool(true) => "true".to_string(),
+                KeywordValue::Bool(false) => "false".to_string(),
+                KeywordValue::Enum(v) => v.clone(),
+            };
+            format!("{reference}-{val}")
+        })
+        .collect::<Vec<_>>()
+        .join("_");
+    format!("graph_{name}__{sufijo}")
 }
 
 /// Discriminador de salida de un `ShaderGraph` (§1.1, §5).
@@ -997,6 +1173,21 @@ pub enum GraphError {
     DuplicateMasterBlock(&'static str, usize),
     #[error("el grafo usa 'master_stack' pero declara format_version 1 (el Master Stack exige v2)")]
     MasterStackRequiresV2,
+
+    #[error("la referencia de keyword '{0}' no es un identificador GLSL válido (debe cumplir [A-Z_][A-Z0-9_]*)")]
+    InvalidKeywordReference(String),
+    #[error("la keyword '{0}' está declarada dos veces")]
+    DuplicateKeyword(String),
+    #[error("el estado de compilación nombra la keyword '{0}', que el grafo no declara")]
+    UnknownKeywordInState(String),
+    #[error("el valor dado para la keyword '{0}' no encaja con su declaración (tipo o valor de enum no declarado)")]
+    KeywordValueMismatch(String),
+    #[error("el nodo {0} (KeywordSwitch) referencia la keyword '{1}', que el grafo no declara")]
+    KeywordSwitchUnknown(u32, String),
+    #[error("el nodo {0} (KeywordSwitch) referencia la keyword '{1}', que no es booleana")]
+    KeywordSwitchNotBoolean(u32, String),
+    #[error("el nodo {0} (KeywordSwitch) necesita las dos entradas conectadas: on_true y on_false")]
+    KeywordSwitchMissingInput(u32),
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -1140,7 +1331,16 @@ struct Compiler<'a> {
     /// Propiedades declaradas por el grafo, en el orden de
     /// `ShaderGraph::properties` (el orden de declaración es el que fija
     /// el índice posicional p<i> del UBO; ver `property_index`).
-    properties: &'a [PropertyDef],
+     properties: &'a [PropertyDef],
+    /// Keywords declaradas por el grafo, en el orden de
+    /// `ShaderGraph::keywords`. `KeywordSwitch` las consulta por nombre
+    /// para saber si puede emitir su `#ifdef`.
+    keywords: &'a [GraphKeyword],
+    /// Nodos que ya escribieron su propia declaración en `body`: los que
+    /// no caben en la línea estándar de `emit` (hoy, `KeywordSwitch`).
+    /// Con ellos `emit` se salta la materialización, pero los da de alta
+    /// en `emitted` igual que al resto.
+    materializados: std::collections::HashSet<u32>,
 }
 impl<'a> Compiler<'a> {
     /// Entradas válidas de cada tipo de nodo (además de las propiedades).
@@ -1153,6 +1353,7 @@ impl<'a> Compiler<'a> {
             NodeKind::VertexOutput => &["offset"],
             NodeKind::ValueNoise { .. } | NodeKind::GradientNoise { .. } | NodeKind::FbmNoise { .. } => &["uv"],
             NodeKind::TextureSample { .. } => &["uv"],
+            NodeKind::KeywordSwitch { .. } => &["on_true", "on_false"],
         NodeKind::Subtract | NodeKind::Divide => &["a", "b"],
         NodeKind::ChannelR | NodeKind::ChannelG | NodeKind::ChannelB | NodeKind::ChannelA => &["x"],
         NodeKind::Combine => &["r", "g", "b", "a"],
@@ -1290,11 +1491,21 @@ impl<'a> Compiler<'a> {
         let result = self.emit_node(&node);
         self.visiting.pop();
         let emitted = result?;
-        // Los nodos con coste se materializan en una variable para no
-        // repetir su cálculo si alimentan varias entradas.
+         // Los nodos con coste se materializan en una variable para no
+        // repetir su cálculo si alimentan varias entradas. Los que
+        // escriben su propia declaración en `body` (KeywordSwitch, con su
+        // `#ifdef`) se apuntan en `materializados` y `emit` se salta esta
+        // línea con ellos; el alta en `emitted` se hace igual, para no
+        // reemitirlos.
         let var = format!("n{}", id);
-        self.body
-            .push_str(&format!("    {} {} = {};\n", emitted.ty.name(), var, emitted.expr));
+        if !self.materializados.contains(&id) {
+            self.body.push_str(&format!(
+                "    {} {} = {};\n",
+                emitted.ty.name(),
+                var,
+                emitted.expr
+            ));
+        }
         self.emitted.insert(id, Emitted { expr: var, ty: emitted.ty });
         Ok(&self.emitted[&id])
     }
@@ -1609,6 +1820,64 @@ impl<'a> Compiler<'a> {
                 let t = coerce(&t.expr, t.ty, ty);
                 Ok(Emitted { expr: format!("mix({}, {}, {})", a, b, t), ty })
             }
+            NodeKind::KeywordSwitch { reference } => {
+                // La keyword tiene que existir y ser booleana: el `#ifdef`
+                // de abajo solo puede consultar un define booleano.
+                let booleana = self
+                    .keywords
+                    .iter()
+                    .find(|k| k.reference.as_str() == reference.as_str())
+                    .map(|k| matches!(k.kind, KeywordKind::Boolean { .. }))
+                    .ok_or_else(|| GraphError::KeywordSwitchUnknown(id, reference.clone()))?;
+                if !booleana {
+                    return Err(GraphError::KeywordSwitchNotBoolean(id, reference.clone()));
+                }
+
+                // Las dos ramas son obligatorias: sin una de ellas el
+                // `#ifdef` dejaría la variable sin asignar por uno de los
+                // dos caminos y el GLSL no compilaría.
+                let src_true = self
+                    .inputs
+                    .iter()
+                    .find(|((dst, nombre), _)| *dst == id && *nombre == "on_true")
+                    .map(|(_, src)| *src)
+                    .ok_or(GraphError::KeywordSwitchMissingInput(id))?;
+                let src_false = self
+                    .inputs
+                    .iter()
+                    .find(|((dst, nombre), _)| *dst == id && *nombre == "on_false")
+                    .map(|(_, src)| *src)
+                    .ok_or(GraphError::KeywordSwitchMissingInput(id))?;
+
+                // Se emiten las dos ramas y se copian sus expresiones antes
+                // de la siguiente llamada: `emit` toma `&mut self` y el
+                // préstamo que devuelve no sobrevive a la segunda.
+                let (expr_true, ty) = {
+                    let emitido = self.emit(src_true)?;
+                    (emitido.expr.clone(), emitido.ty)
+                };
+                let (expr_false, ty_false) = {
+                    let emitido = self.emit(src_false)?;
+                    (emitido.expr.clone(), emitido.ty)
+                };
+                let expr_false = coerce(&expr_false, ty_false, ty);
+
+                // La declaración la escribe este nodo: el `#ifdef` no cabe
+                // en la línea estándar de `emit`, así que el id queda en
+                // `materializados` para que `emit` no la repita.
+                self.body.push_str(&format!(
+                    "    {} n{};\n#ifdef {}\n    n{} = {};\n#else\n    n{} = {};\n#endif\n",
+                    ty.name(),
+                    id,
+                    reference,
+                    id,
+                    expr_true,
+                    id,
+                    expr_false
+                ));
+                self.materializados.insert(id);
+                Ok(Emitted { expr: format!("n{}", id), ty })
+            }
             NodeKind::Sine | NodeKind::Abs | NodeKind::OneMinus => {
                 let x = self.input_or(id, "x", scalar(0.0))?;
                 let expr = match node.kind {
@@ -1813,11 +2082,17 @@ impl ShaderGraph {
     /// obtenerlos usa `compile_fragment_detailed`. La ruta legacy nunca
     /// genera avisos.
     pub fn compile_fragment(&self) -> Result<String, GraphError> {
+        self.compile_fragment_with_keywords(&KeywordState::new())
+    }
+
+    /// Como `compile_fragment`, pero con el estado de keywords dado: sus
+    /// `#define` se insertan tras `#version 450`.
+    pub fn compile_fragment_with_keywords(&self, state: &KeywordState) -> Result<String, GraphError> {
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
-            return Ok(self.compile_fragment_master()?.0);
+            return Ok(self.compile_fragment_master(state)?.0);
         }
-        self.compile_fragment_legacy()
+        self.compile_fragment_legacy(state)
     }
 
     /// Como `compile_fragment`, pero devuelve además los avisos del compilador
@@ -1828,11 +2103,20 @@ impl ShaderGraph {
     /// en el orden de la tabla §1.3. La ruta legacy devuelve siempre una
     /// lista vacía.
     pub fn compile_fragment_detailed(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
+        self.compile_fragment_detailed_with_keywords(&KeywordState::new())
+    }
+
+    /// Como `compile_fragment_detailed`, pero con el estado de keywords
+    /// dado: sus `#define` se insertan tras `#version 450`.
+    pub fn compile_fragment_detailed_with_keywords(
+        &self,
+        state: &KeywordState,
+    ) -> Result<(String, Vec<GraphWarning>), GraphError> {
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
-            return self.compile_fragment_master();
+            return self.compile_fragment_master(state);
         }
-        Ok((self.compile_fragment_legacy()?, Vec::new()))
+        Ok((self.compile_fragment_legacy(state)?, Vec::new()))
     }
 
     /// Compilador de fragmentos de la ruta legacy (formato v1).
@@ -1843,7 +2127,7 @@ impl ShaderGraph {
     /// se comparte con el compilador Master: la reutilización de
     /// `Compiler::emit` y de los nodos existentes la hace el camino Master
     /// por su cuenta. Cualquier cambio aquí rompería el test golden.
-    fn compile_fragment_legacy(&self) -> Result<String, GraphError> {
+    fn compile_fragment_legacy(&self, state: &KeywordState) -> Result<String, GraphError> {
         let (nodes, inputs) = self.validated_maps()?;
         let output = self
             .nodes
@@ -1877,7 +2161,9 @@ impl ShaderGraph {
             visiting: Vec::new(),
             body: String::new(),
             stage: Stage::Fragment,
-            properties: &self.properties,
+                properties: &self.properties,
+            keywords: &self.keywords,
+            materializados: std::collections::HashSet::new(),
         };
 
         // El color final: la entrada "color" del Output (negro si no hay).
@@ -1893,8 +2179,9 @@ impl ShaderGraph {
         let extra_samplers = self.texture_extra_samplers(&alcanzables);
         let point_lights = self.point_lights_ubo_glsl(&alcanzables);
 
+        let defines = self.keyword_defines(state)?;
         Ok(format!(
-            "#version 450\n\
+            "#version 450\n{defines}\
              // Generado por el grafo de shaders «{name}» de GlassEngine.\n\
              layout(location = 0) in vec3 v_world_pos;\n\
              layout(location = 1) in vec3 v_normal;\n\
@@ -1950,7 +2237,7 @@ impl ShaderGraph {
     /// emission, alpha)`, sin niebla ni mapeo de tono. En R1a2 no hay set 2:
     /// `receive_shadows` no tiene efecto y el factor de sombra es el literal
     /// `1.0`.
-    fn compile_fragment_master(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
+    fn compile_fragment_master(&self, state: &KeywordState) -> Result<(String, Vec<GraphWarning>), GraphError> {
         // Un master_stack sin MasterFragment es un error, no un aviso.
         self.validate_output_mode()?;
 
@@ -2054,6 +2341,8 @@ impl ShaderGraph {
             body: String::new(),
             stage: Stage::Fragment,
             properties: &self.properties,
+            keywords: &self.keywords,
+            materializados: std::collections::HashSet::new(),
         };
 
         // Base Color: default de la tabla §1.3, coercionado a vec3.
@@ -2181,8 +2470,9 @@ impl ShaderGraph {
             // añade `v_tangent` y el texto de `ge_lit` entre los UBO y
             // `void main()`. El bloque de push constants es idéntico al de
             // Unlit y al del vértice, como exige el rango compartido.
+            let defines = self.keyword_defines(state)?;
             let glsl = format!(
-                "#version 450\n\
+                "#version 450\n{defines}\
                  // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack Lit).\n\
                  layout(location = 0) in vec3 v_world_pos;\n\
                  layout(location = 1) in vec3 v_normal;\n\
@@ -2295,8 +2585,9 @@ impl ShaderGraph {
         // Plantilla espejo de la legacy: mismos bindings de set 0, mismo
         // bloque de push constants (idéntico byte a byte al del vértice) y
         // mismos globales/ruidos. Sin `v_tangent` y sin TBN: eso es de R1a2c.
+        let defines = self.keyword_defines(state)?;
         let glsl = format!(
-            "#version 450\n\
+            "#version 450\n{defines}\
              // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack).\n\
              layout(location = 0) in vec3 v_world_pos;\n\
              layout(location = 1) in vec3 v_normal;\n\
@@ -2387,6 +2678,15 @@ impl ShaderGraph {
     }
 
     pub fn compile_vertex(&self) -> Result<Option<String>, GraphError> {
+        self.compile_vertex_with_keywords(&KeywordState::new())
+    }
+
+    /// Como `compile_vertex`, pero con el estado de keywords dado: sus
+    /// `#define` se insertan tras `#version 450`.
+    pub fn compile_vertex_with_keywords(
+        &self,
+        state: &KeywordState,
+    ) -> Result<Option<String>, GraphError> {
         // R1a2a: el Master Stack tiene su propio codegen de vértices. El
         // despacho va ANTES de buscar `VertexOutput` para que un grafo
         // master_stack sin MasterVertex devuelva error (vía
@@ -2394,7 +2694,7 @@ impl ShaderGraph {
         // etapa de vértices.
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
-            return Ok(Some(self.compile_vertex_master()?.0));
+            return Ok(Some(self.compile_vertex_master(state)?.0));
         }
 
         let Some(vertex_output) = self
@@ -2417,14 +2717,17 @@ impl ShaderGraph {
             body: String::new(),
             stage: Stage::Vertex,
             properties: &self.properties,
+            keywords: &self.keywords,
+            materializados: std::collections::HashSet::new(),
         };
         let e = compiler.emit(src)?;
         let offset_expr = coerce(&e.expr.clone(), e.ty, GlslType::Vec3);
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
+        let defines = self.keyword_defines(state)?;
         Ok(Some(format!(
-            "#version 450\n\
+            "#version 450\n{defines}\
              // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices).\n\
              layout(location = 0) in vec3 in_position;\n\
              layout(location = 1) in vec3 in_normal;\n\
@@ -2469,14 +2772,23 @@ impl ShaderGraph {
     pub fn compile_vertex_detailed(
         &self,
     ) -> Result<(Option<String>, Vec<GraphWarning>), GraphError> {
+        self.compile_vertex_detailed_with_keywords(&KeywordState::new())
+    }
+
+    /// Como `compile_vertex_detailed`, pero con el estado de keywords dado:
+    /// sus `#define` se insertan tras `#version 450`.
+    pub fn compile_vertex_detailed_with_keywords(
+        &self,
+        state: &KeywordState,
+    ) -> Result<(Option<String>, Vec<GraphWarning>), GraphError> {
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
             // Una sola llamada: se guarda la tupla y se devuelven sus dos partes.
-            let (glsl, avisos) = self.compile_vertex_master()?;
+            let (glsl, avisos) = self.compile_vertex_master(state)?;
             return Ok((Some(glsl), avisos));
         }
         // La ruta legacy delega en `compile_vertex` y nunca emite avisos.
-        Ok((self.compile_vertex()?, Vec::new()))
+        Ok((self.compile_vertex_with_keywords(state)?, Vec::new()))
     }
 
     /// Codegen de vértices del Master Stack (R1a2a, §1.2).
@@ -2494,7 +2806,7 @@ impl ShaderGraph {
     ///
     /// Devuelve el GLSL y la lista de avisos. En R1a2a la etapa de vértices
     /// nunca emite avisos, así que la lista siempre está vacía.
-    fn compile_vertex_master(&self) -> Result<(String, Vec<GraphWarning>), GraphError> {
+    fn compile_vertex_master(&self, state: &KeywordState) -> Result<(String, Vec<GraphWarning>), GraphError> {
         let (nodes, inputs) = self.validated_maps()?;
 
         // `validate_output_mode` ya garantiza que hay exactamente un
@@ -2528,6 +2840,8 @@ impl ShaderGraph {
             body: String::new(),
             stage: Stage::Vertex,
             properties: &self.properties,
+            keywords: &self.keywords,
+            materializados: std::collections::HashSet::new(),
         };
 
         // --- puerto `normal`: por defecto, el atributo de normal del vértice.
@@ -2571,8 +2885,9 @@ impl ShaderGraph {
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
+        let defines = self.keyword_defines(state)?;
         let glsl = format!(
-            "#version 450\n\
+            "#version 450\n{defines}\
              // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack).\n\
              layout(location = 0) in vec3 in_position;\n\
              layout(location = 1) in vec3 in_normal;\n\
@@ -2648,6 +2963,12 @@ impl ShaderGraph {
         if version == 1 && graph.output_kind == OutputKind::MasterStack {
             return Err(GraphLoadError::Graph(GraphError::MasterStackRequiresV2));
         }
+        // R1b-B2: las keywords declaradas se validan al cargar, no solo al
+        // compilar: una reference inválida, duplicada o un enum mal
+        // declarado es un documento roto, no un grafo que compila a medias.
+        graph
+            .validate_keyword_declarations()
+            .map_err(GraphLoadError::Graph)?;
         Ok(graph)
     }
 
@@ -2790,6 +3111,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -2847,6 +3169,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -2889,6 +3212,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -2927,6 +3251,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -2974,6 +3299,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -3037,6 +3363,7 @@ pub mod presets {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -3244,6 +3571,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let frag = g.compile_fragment().expect("fragmento compila");
@@ -3283,6 +3611,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(g.compile_fragment(), Err(GraphError::Cycle(_))));
@@ -3301,6 +3630,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert_eq!(sin_output.compile_fragment(), Err(GraphError::MissingOutput));
@@ -3319,6 +3649,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(mala.compile_fragment(), Err(GraphError::UnknownInput(2, _))));
@@ -3399,6 +3730,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -3450,6 +3782,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert_eq!(g.compile_fragment(), Err(GraphError::VertexOnlyNode(1)));
@@ -3473,6 +3806,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert_eq!(g.compile_vertex(), Err(GraphError::StageUnsupported(1)));
@@ -3518,6 +3852,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -3580,6 +3915,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let frag = g.compile_fragment().unwrap();
@@ -3644,6 +3980,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -3708,6 +4045,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3732,6 +4070,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let vert = g.compile_vertex().expect("compila").expect("hay vértice");
@@ -3764,6 +4103,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3803,6 +4143,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3836,6 +4177,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3882,6 +4224,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3925,6 +4268,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3958,6 +4302,7 @@ mod tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -3985,6 +4330,7 @@ fn property_no_textura_compila_y_declara_ubo() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     let glsl = graph.compile_fragment().expect("debe compilar");
@@ -4013,6 +4359,7 @@ fn property_float_usa_sufijo_x() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     let glsl = graph.compile_fragment().expect("debe compilar");
@@ -4035,6 +4382,7 @@ fn property_no_declarada_es_error() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     assert_eq!(
@@ -4061,6 +4409,7 @@ fn property_sobre_textura_es_error() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     assert_eq!(
@@ -4086,6 +4435,7 @@ fn properties_ubo_size_cuenta_solo_no_textura() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     assert_eq!(graph.properties_ubo_size(), 32);
@@ -4109,6 +4459,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         format_version: 1,
         output_kind: OutputKind::Legacy,
         graph_settings: GraphSettings::default(),
+        keywords: Vec::new(),
         kind: "graph".to_string(),
     };
     let glsl = g.compile_fragment().expect("debe compilar");
@@ -4138,6 +4489,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -4162,6 +4514,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -4191,6 +4544,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("compila");
@@ -4213,6 +4567,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(
@@ -4239,6 +4594,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(
@@ -4263,6 +4619,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("debe compilar");
@@ -4286,6 +4643,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let glsl = g.compile_fragment().expect("debe compilar");
@@ -4309,6 +4667,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(
@@ -4335,6 +4694,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };        assert!(matches!(
             g.compile_vertex(),
@@ -4388,6 +4748,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let json = g.to_json();
@@ -4423,6 +4784,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         }
     }
@@ -4584,6 +4946,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let err = g.validate_output_mode().expect_err("debe fallar");
@@ -4611,6 +4974,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let err = g.validate_output_mode().expect_err("debe fallar");
@@ -4633,6 +4997,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let err = g.validate_output_mode().expect_err("debe fallar");
@@ -4662,6 +5027,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         assert!(g.validate_output_mode().is_ok());
@@ -4689,6 +5055,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: ajustes,
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let sidecar = g.pipeline_sidecar().expect("un Master tiene sidecar");
@@ -4716,6 +5083,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         assert!(g.pipeline_sidecar().is_none());
@@ -4745,6 +5113,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         assert!(g.validate_output_mode().is_ok());
@@ -4835,6 +5204,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 sort_priority: 7,
                 allow_material_override: true,
             },
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         let json = original.to_json();
@@ -4887,6 +5257,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let err = g.validate_output_mode().expect_err("debe fallar");
@@ -4921,6 +5292,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             format_version: 2,
             output_kind: OutputKind::MasterStack,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let err = g.validate_output_mode().expect_err("debe fallar");
@@ -5010,6 +5382,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 material: MaterialMode::Lit,
                 ..GraphSettings::default()
             },
+            keywords: Vec::new(),
             kind: default_graph_kind(),
         };
         let guardado = g.to_json();
@@ -5177,6 +5550,7 @@ mod pack_property_values_tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(g.compile_vertex(), Err(GraphError::FragmentOnlyNode(1))));
@@ -5203,6 +5577,7 @@ mod pack_property_values_tests {
             format_version: 1,
             output_kind: OutputKind::Legacy,
             graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
             kind: "graph".to_string(),
         };
         assert!(matches!(
@@ -5817,7 +6192,7 @@ mod tests_r1a2b_dispatch {
         );
         let publico = g.compile_fragment().expect("el grafo legacy mínimo compila");
         let extraido = g
-            .compile_fragment_legacy()
+            .compile_fragment_legacy(&KeywordState::new())
             .expect("el grafo legacy mínimo compila");
         assert_eq!(publico, extraido, "la ruta legacy no cambia al extraerla");
     }
@@ -5841,7 +6216,7 @@ mod tests_r1a2b_dispatch {
         let g = grafo(&json_minimo("legacy"));
         let uno = g.compile_fragment().expect("compila");
         let dos = g.compile_fragment_detailed().expect("compila").0;
-        let tres = g.compile_fragment_legacy().expect("compila");
+        let tres = g.compile_fragment_legacy(&KeywordState::new()).expect("compila");
         assert_eq!(uno, dos);
         assert_eq!(dos, tres, "el compilador no guarda estado entre llamadas");
     }
@@ -6320,7 +6695,7 @@ mod tests_lit_master {
             "passes": ["opaque"]
         }"#;
         let legacy = grafo(legacy_json)
-            .compile_fragment_legacy()
+            .compile_fragment_legacy(&KeywordState::new())
             .expect("el camino legacy debe compilar el mismo grafo");
         assert!(
             legacy.contains("pos_range"),
@@ -6431,3 +6806,348 @@ mod tests_lit_master {
     }
 }
 
+
+#[cfg(test)]
+mod tests_r1b_b2_keywords {
+    use super::*;
+
+    fn nodo(id: u32, kind: NodeKind) -> GraphNode {
+        GraphNode { id, kind, position: [0.0, 0.0] }
+    }
+
+    fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into() }
+    }
+
+    fn bool_kw(reference: &str, default: bool) -> GraphKeyword {
+        GraphKeyword { reference: reference.into(), kind: KeywordKind::Boolean { default } }
+    }
+
+    fn enum_kw(reference: &str, values: &[&str], default: &str) -> GraphKeyword {
+        GraphKeyword {
+            reference: reference.into(),
+            kind: KeywordKind::Enum {
+                values: values.iter().map(|v| v.to_string()).collect(),
+                default: default.into(),
+            },
+        }
+    }
+
+    /// Grafo legacy mínimo con un KeywordSwitch: rojo si USE_RED, azul si no.
+    fn grafo_switch(keywords: Vec<GraphKeyword>) -> ShaderGraph {
+        ShaderGraph {
+            name: "switch".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [1.0, 0.0, 0.0, 1.0] }),
+                nodo(2, NodeKind::Color { rgba: [0.0, 0.0, 1.0, 1.0] }),
+                nodo(3, NodeKind::KeywordSwitch { reference: "USE_RED".into() }),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 3, "on_true"),
+                arista(2, 3, "on_false"),
+                arista(3, 4, "color"),
+            ],
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords,
+            kind: default_graph_kind(),
+        }
+    }
+
+    /// Grafo legacy mínimo sin switch: un color fijo al Output.
+    fn grafo_plano(keywords: Vec<GraphKeyword>) -> ShaderGraph {
+        ShaderGraph {
+            name: "plano".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.1, 0.3, 0.6, 1.0] }),
+                nodo(2, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "color")],
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords,
+            kind: default_graph_kind(),
+        }
+    }
+
+    #[test]
+    fn define_boolean_por_defecto_y_por_estado() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", false)]);
+        let apagado = g.compile_fragment_with_keywords(&KeywordState::new()).expect("compila");
+        assert!(apagado.contains("#ifdef USE_RED"), "el switch emite su #ifdef");
+        assert!(!apagado.contains("#define USE_RED\n"), "por defecto apagada no hay define");
+        let mut estado = KeywordState::new();
+        estado.insert("USE_RED".into(), KeywordValue::Bool(true));
+        let encendido = g.compile_fragment_with_keywords(&estado).expect("compila");
+        assert!(encendido.contains("#define USE_RED\n"), "con estado true sí hay define");
+        assert!(encendido.contains("#ifdef USE_RED"), "el #ifdef sigue ahí");
+    }
+
+    #[test]
+    fn define_boolean_por_defecto_true() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", true)]);
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("#define USE_RED\n"), "default true define sin estado");
+    }
+
+    #[test]
+    fn define_enum_valor_por_defecto_y_elegido() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", false), enum_kw("MODO", &["A", "B"], "A")]);
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("#define MODO_A\n"), "por defecto va el primer valor declarado");
+        let mut estado = KeywordState::new();
+        estado.insert("MODO".into(), KeywordValue::Enum("B".into()));
+        let glsl = g.compile_fragment_with_keywords(&estado).expect("compila");
+        assert!(glsl.contains("#define MODO_B\n"), "el estado elige el valor");
+        assert!(!glsl.contains("#define MODO_A\n"), "solo un valor por enum");
+    }
+
+    #[test]
+    fn define_enum_sin_default_usa_primer_valor() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", false), enum_kw("MODO", &["X", "Y"], "")]);
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("#define MODO_X\n"));
+    }
+
+    #[test]
+    fn errores_de_declaracion_y_de_estado() {
+        // Referencia inválida (minúsculas y guion).
+        let g = grafo_plano(vec![GraphKeyword {
+            reference: "usa-roja".into(),
+            kind: KeywordKind::Boolean { default: false },
+        }]);
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::InvalidKeywordReference(_))
+        ));
+        // Duplicada.
+        let g = grafo_plano(vec![bool_kw("USE_RED", false), bool_kw("USE_RED", true)]);
+        assert!(matches!(g.compile_fragment(), Err(GraphError::DuplicateKeyword(_))));
+        // Enum con default fuera de sus valores.
+        let g = grafo_plano(vec![enum_kw("MODO", &["A"], "Z")]);
+        assert!(matches!(g.compile_fragment(), Err(GraphError::KeywordValueMismatch(_))));
+        // Estado que nombra una keyword no declarada.
+        let g = grafo_plano(vec![bool_kw("USE_RED", false)]);
+        let mut estado = KeywordState::new();
+        estado.insert("OTRA".into(), KeywordValue::Bool(true));
+        assert!(matches!(
+            g.compile_fragment_with_keywords(&estado),
+            Err(GraphError::UnknownKeywordInState(_))
+        ));
+        // Estado con tipo que no encaja (Bool para un enum).
+        let g = grafo_switch(vec![bool_kw("USE_RED", false), enum_kw("MODO", &["A", "B"], "A")]);
+        let mut estado = KeywordState::new();
+        estado.insert("MODO".into(), KeywordValue::Bool(true));
+        assert!(matches!(
+            g.compile_fragment_with_keywords(&estado),
+            Err(GraphError::KeywordValueMismatch(_))
+        ));
+        // Estado con valor de enum no declarado.
+        let mut estado = KeywordState::new();
+        estado.insert("MODO".into(), KeywordValue::Enum("Z".into()));
+        assert!(matches!(
+            g.compile_fragment_with_keywords(&estado),
+            Err(GraphError::KeywordValueMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn errores_del_keyword_switch() {
+        // Referencia a una keyword que el grafo no declara.
+        let mut g = grafo_switch(vec![bool_kw("USE_RED", false)]);
+        g.nodes[2] = nodo(3, NodeKind::KeywordSwitch { reference: "OTRA".into() });
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::KeywordSwitchUnknown(3, _))
+        ));
+        // Referencia a una keyword no booleana.
+        let mut g = grafo_switch(vec![enum_kw("MODO", &["A", "B"], "A")]);
+        g.nodes[2] = nodo(3, NodeKind::KeywordSwitch { reference: "MODO".into() });
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::KeywordSwitchNotBoolean(3, _))
+        ));
+        // Falta una de las dos entradas.
+        let mut g = grafo_switch(vec![bool_kw("USE_RED", false)]);
+        g.edges.retain(|e| e.to_input != "on_false");
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::KeywordSwitchMissingInput(3))
+        ));
+    }
+
+    #[test]
+    fn nombre_de_variante() {
+        assert_eq!(graph_variant_name("olas", &KeywordState::new()), "graph_olas");
+        let mut estado = KeywordState::new();
+        estado.insert("USE_RED".into(), KeywordValue::Bool(true));
+        estado.insert("MODO".into(), KeywordValue::Enum("B".into()));
+        assert_eq!(
+            graph_variant_name("olas", &estado),
+            "graph_olas__MODO-B_USE_RED-true"
+        );
+    }
+
+    #[test]
+    fn serializacion_redonda_con_keywords_y_paridad_vieja() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", false), enum_kw("MODO", &["A", "B"], "A")]);
+        let json = g.to_json();
+        let leido = ShaderGraph::from_json(&json).expect("recarga");
+        assert_eq!(g, leido, "las keywords sobreviven a la ida y vuelta");
+        assert!(json.contains("\"keywords\""), "el JSON guarda las keywords");
+        // Un JSON viejo, sin el campo, carga con keywords vacías (paridad).
+        let viejo = r#"{"name":"viejo","nodes":[],"edges":[],"transparent":false,"properties":[],"passes":["opaque"],"format_version":1,"output_kind":"legacy","graph_settings":{},"kind":"graph"}"#;
+        let leido = ShaderGraph::from_json(viejo).expect("un JSON viejo debe cargar");
+        assert!(leido.keywords.is_empty());
+        // Y un grafo viejo sin keywords compila igual que uno nuevo vacío.
+        let plano_viejo = grafo_plano(vec![]);
+        assert_eq!(
+            plano_viejo.compile_fragment().expect("compila"),
+            ShaderGraph::from_json(&plano_viejo.to_json()).expect("recarga").compile_fragment().expect("compila")
+        );
+    }
+
+    #[test]
+    fn sin_keywords_el_glsl_no_cambia() {
+        // El mismo grafo sin keywords compila igual que antes de B2:
+        // la cabecera es byte a byte la de siempre (sin líneas de defines).
+        // La aserción es exacta: tras `#version 450` viene directamente el
+        // comentario de siempre (la plantilla no deja línea en blanco);
+        // una línea de define extra la rompería.
+        let g = grafo_plano(vec![]);
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.starts_with("#version 450\n// Generado por el grafo de shaders"),
+            "sin keywords la cabecera es la de siempre: {glsl:.80}"
+        );
+        assert!(!glsl.contains("#define "), "sin keywords no hay defines");
+        // Y el JSON de un grafo sin keywords no guarda el campo.
+        assert!(!g.to_json().contains("\"keywords\""), "el campo vacío se omite al serializar");
+    }
+
+    #[test]
+    fn switch_emite_bloque_completo_y_declaracion_antes() {
+        let g = grafo_switch(vec![bool_kw("USE_RED", false)]);
+        let glsl = g.compile_fragment().expect("compila");
+        let decl = glsl.find("vec4 n3;").expect("la variable se declara antes del #ifdef");
+        let pos_ifdef = glsl.find("#ifdef USE_RED").expect("hay #ifdef");
+        let els = glsl.find("#else").expect("hay #else");
+        let endif = glsl.find("#endif").expect("hay #endif");
+        assert!(decl < pos_ifdef && pos_ifdef < els && els < endif, "orden del bloque: {glsl}");
+        assert!(glsl.contains("n3 = n1;"), "la rama true asigna n1");
+        assert!(glsl.contains("n3 = n2;"), "la rama false asigna n2");
+    }
+
+    #[test]
+    fn switch_falta_on_true_tambien_falla() {
+        let mut g = grafo_switch(vec![bool_kw("USE_RED", false)]);
+        g.edges.retain(|e| e.to_input != "on_true");
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::KeywordSwitchMissingInput(3))
+        ));
+    }
+
+    #[test]
+    fn enum_sin_valores_y_parseo_invalido() {
+        // Enum sin valores: documento roto.
+        let g = grafo_plano(vec![enum_kw("MODO", &[], "A")]);
+        assert!(matches!(
+            g.compile_fragment(),
+            Err(GraphError::KeywordValueMismatch(_))
+        ));
+        // Una reference inválida ya no carga: from_json la rechaza (R3).
+        let mut g = grafo_plano(vec![GraphKeyword {
+            reference: "usa-roja".into(),
+            kind: KeywordKind::Boolean { default: false },
+        }]);
+        g.name = "roto".into();
+        let json = g.to_json();
+        assert!(ShaderGraph::from_json(&json).is_err(), "el JSON con reference inválida no carga");
+        // Ni un duplicado.
+        let g = grafo_plano(vec![bool_kw("USE_RED", false), bool_kw("USE_RED", true)]);
+        assert!(ShaderGraph::from_json(&g.to_json()).is_err(), "el JSON con duplicado no carga");
+    }
+
+    #[test]
+    fn switch_en_master_fragment() {
+        // El switch vale también en Master Stack: alimenta base_color.
+        let json = r#"{
+            "name": "switch_master",
+            "format_version": 2,
+            "output_kind": "master_stack",
+            "nodes": [
+                { "id": 1, "kind": {"kind": "MasterVertex", "inputs": [{"name": "position", "ty": "vec3"}, {"name": "normal", "ty": "vec3"}, {"name": "tangent", "ty": "vec3"}]} },
+                { "id": 2, "kind": {"kind": "MasterFragment", "inputs": []} },
+                { "id": 3, "kind": {"kind": "Color", "rgba": [1.0, 0.0, 0.0, 1.0]} },
+                { "id": 4, "kind": {"kind": "Color", "rgba": [0.0, 0.0, 1.0, 1.0]} },
+                { "id": 5, "kind": {"kind": "KeywordSwitch", "reference": "USE_RED"} }
+            ],
+            "edges": [
+                { "from_node": 3, "to_node": 5, "to_input": "on_true" },
+                { "from_node": 4, "to_node": 5, "to_input": "on_false" },
+                { "from_node": 5, "to_node": 2, "to_input": "base_color" }
+            ],
+            "properties": [],
+            "passes": ["opaque"],
+            "keywords": [{"reference": "USE_RED", "kind": {"type": "boolean", "default": false}}]
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("el JSON Master con switch carga");
+        let glsl = g.compile_fragment().expect("el Master con switch compila");
+        assert!(glsl.contains("#ifdef USE_RED"), "el Master emite el #ifdef del switch");
+        assert!(!glsl.contains("#define USE_RED\n"), "por defecto apagada no hay define");
+        let mut estado = KeywordState::new();
+        estado.insert("USE_RED".into(), KeywordValue::Bool(true));
+        let glsl = g.compile_fragment_with_keywords(&estado).expect("compila con estado");
+        assert!(glsl.contains("#define USE_RED\n"), "con estado true el Master define");
+    }
+
+    #[test]
+    fn switch_en_vertex_legacy() {
+        // El switch vale en la etapa de vértices: elige el offset.
+        let g = ShaderGraph {
+            name: "switch_vert".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.0, 1.0, 0.0, 1.0] }),
+                nodo(2, NodeKind::Color { rgba: [1.0, 0.0, 0.0, 1.0] }),
+                nodo(3, NodeKind::KeywordSwitch { reference: "USE_RED".into() }),
+                nodo(4, NodeKind::VertexOutput),
+                nodo(5, NodeKind::Color { rgba: [0.1, 0.3, 0.6, 1.0] }),
+                nodo(6, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 3, "on_true"),
+                arista(2, 3, "on_false"),
+                arista(3, 4, "offset"),
+                arista(5, 6, "color"),
+            ],
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: vec![bool_kw("USE_RED", false)],
+            kind: default_graph_kind(),
+        };
+        let vert = g.compile_vertex().expect("compila").expect("hay etapa de vértices");
+        assert!(vert.contains("#ifdef USE_RED"), "el vértice emite el #ifdef del switch");
+        assert!(!vert.contains("#define USE_RED\n"), "por defecto apagada no hay define");
+        let mut estado = KeywordState::new();
+        estado.insert("USE_RED".into(), KeywordValue::Bool(true));
+        let vert = g
+            .compile_vertex_with_keywords(&estado)
+            .expect("compila con estado")
+            .expect("hay etapa de vértices");
+        assert!(vert.contains("#define USE_RED\n"), "con estado true el vértice define");
+    }
+}

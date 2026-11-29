@@ -84,6 +84,7 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::ToonBands { .. } => "🔲 Bandas toon",
         NodeKind::Step { .. } => "🪜 Escalón (Step)",
         NodeKind::Modulo => "% Módulo",
+        NodeKind::KeywordSwitch { .. } => "🔀 Interruptor (keyword)",
     }
 }
 
