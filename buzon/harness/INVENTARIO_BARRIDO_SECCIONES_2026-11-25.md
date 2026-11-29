@@ -121,7 +121,7 @@
 - **Notas abiertas:** Fase B en curso al escribir esto; C–E pendientes por orden. Fuera con motivo (del expediente): Prefab Mode, Model Prefabs y el horneado en build.
 
 ### S23 · MCP — completitud (auditoría entregada, construcción desplazada)
-- **Cubre:** las 58 tools vivas y la lista anotada de la auditoría MCP del 2026-11-25 (14 ALTA + el arreglo de clasificación, 17 MEDIA, 3 de UI anotadas).
+- **Cubre:** las 79 tools del crate (76 antes del frente MCP UI + 3 nuevas: `glass_ui_create`, `glass_ui_style_get`, `glass_ui_style_set`; + `InputField`/`LayoutGroup` en `glass_component_get/set`) y la lista anotada de la auditoría MCP del 2026-11-25 (14 ALTA + el arreglo de clasificación, 17 MEDIA, 3 de UI anotadas — las 3 de UI ya construidas en el frente MCP UI, cerrado 2026-11-29). En vivo el editor sirve 72: la puerta del complemento MeshForge (en pausa) oculta sus 7 tools `glass_mesh_*`.
 - **Prueba (cuando se construya):** por tool nueva, llamada real contra la escena viva con su efecto medido (la tool de componentes lee y escribe un Collider y el Inspector lo confirma; `glass_play_control` entra y sale de Play con el estado leído de vuelta).
 - **Notas abiertas:** construcción **desplazada por el bloque de prefabs** (orden del 2026-11-25); las tools `glass_prefab_*` sí entran, pero por la Fase C de S22.
 
