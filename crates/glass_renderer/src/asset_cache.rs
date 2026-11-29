@@ -14,6 +14,19 @@ pub struct TextureUpload {
     pub set_layout: vk::DescriptorSetLayout,
 }
 
+/// Parámetros de subida para texturas de datos (UNORM, sin compresión BC).
+/// Agrupa la cola y el command pool para evitar firmas con demasiados
+/// argumentos en `insert_data_texture` y `ensure_flat_normal_texture`.
+/// Clave de la caché de sets de mapas de material (M2): las claves
+/// (modelo o ruta, índice de imagen) de los 4 slots del set 7
+/// [normal, MR, oclusión, emisivo]; None = respaldo neutro del slot.
+pub type MaterialMapsKey = [Option<(String, usize)>; 4];
+
+pub struct DataUpload {
+    pub queue: vk::Queue,
+    pub command_pool: vk::CommandPool,
+}
+
 pub struct AssetCache {
 /// Geometría CPU retenida de cada modelo importado (posiciones e
     /// índices, misma clave que `meshes`): la física la necesita para los
@@ -54,6 +67,17 @@ pub struct AssetCache {
     pub textures: HashMap<(String, usize), GpuTexture>,
     /// Descriptor set (set 0 del pipeline PBR) por (modelo, imagen).
     pub texture_sets: HashMap<(String, usize), vk::DescriptorSet>,
+    /// Texturas de DATOS ya subidas a VRAM en formato UNORM (mapas de
+    /// normal, metálico-rugosidad y oclusión), por la misma clave que
+    /// `textures`. Viven aparte porque la misma imagen no puede tener
+    /// dos vistas con formatos distintos sin formato mutable.
+    pub data_textures: HashMap<(String, usize), GpuTexture>,
+    /// La textura normal plana 1×1 (128,128,255,255) UNORM: el respaldo
+    /// del binding 0 del set 7 cuando un material no trae mapa normal.
+    flat_normal_texture: Option<GpuTexture>,
+    /// Descriptor sets del set 7 (mapas de material) ya compuestos, por
+    /// la tupla exacta de claves de los 4 slots.
+    material_maps_sets: Mutex<HashMap<MaterialMapsKey, vk::DescriptorSet>>,
     /// Set de la textura blanca 1×1 por defecto: lo que se enlaza cuando la
     /// entidad no tiene textura, para que el shader siempre tenga un set
     /// válido y el color plano se comporte como antes.
@@ -90,6 +114,9 @@ impl Default for AssetCache {
             objects: HashMap::new(),
             textures: HashMap::new(),
             texture_sets: HashMap::new(),
+            data_textures: HashMap::new(),
+            flat_normal_texture: None,
+            material_maps_sets: Mutex::new(HashMap::new()),
             default_set: None,
             default_texture: None,
             sampler: None,
@@ -269,20 +296,22 @@ impl AssetCache {
             self.sampler = unsafe { device.create_sampler(&sampler_info, None).ok() };
         }
         if self.descriptor_pool.is_none() {
-            // 1024 sets: con 256, un mundo procedural con muchos modelos
-            // texturizados agotaba el pool y las texturas caían en silencio
-            // a la blanca por defecto (solo quedaba el log de error).
+            // 4096 descriptores / 2048 sets: con 256, un mundo procedural
+            // con muchos modelos texturizados agotaba el pool y las texturas
+            // caían en silencio a la blanca por defecto (solo quedaba el log
+            // de error). Los sets de mapas de material (set 7) y los de
+            // grafos consumen 4 descriptores cada uno, duplicando la demanda
+            // respecto a la caché de texturas base.
             let pool_sizes = [vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(1024)];
+                .descriptor_count(4096)];
             let pool_info = vk::DescriptorPoolCreateInfo::default()
                 .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
                 .pool_sizes(&pool_sizes)
-                .max_sets(1024);
+                .max_sets(2048);
             self.descriptor_pool = unsafe { device.create_descriptor_pool(&pool_info, None).ok() };
         }
     }
-
     /// Reserva un descriptor set nuevo para `layout` y lo apunta a la vista
     /// dada con el sampler compartido. Devuelve None si no hay pool.
     fn allocate_and_write_set(
@@ -368,6 +397,11 @@ impl AssetCache {
         img: &GltfImageData,
     ) {
         let TextureUpload { queue, command_pool, set_layout } = upload;
+        self.ensure_flat_normal_texture(
+            device,
+            allocator,
+            DataUpload { queue, command_pool },
+        );
         let key = name.into();
         let tex_key = (key.clone(), image_index);
         self.ensure_descriptor_infra(device);
@@ -377,6 +411,9 @@ impl AssetCache {
                 if let Some(mut old) = self.textures.insert(tex_key.clone(), tex) {
                     old.destroy(device, allocator);
                 }
+                // Los sets de mapas de material que usan esta imagen como
+                // emisivo (slot 3) quedan obsoletos al recargarla.
+                self.purgar_sets_mapas_de(device, &tex_key);
                 if let Some(&set) = self.texture_sets.get(&tex_key) {
                     self.rewrite_set(device, set, view);
                 } else if let Some(set) = self.allocate_and_write_set(device, set_layout, view) {
@@ -396,6 +433,222 @@ impl AssetCache {
         }
     }
 
+    /// Sube una imagen de un modelo como textura de DATOS (formato UNORM,
+    /// sin compresión BC) y la guarda en `data_textures`. Los sets de mapas
+    /// de material cacheados que la usaban se purgan automáticamente.
+    pub fn insert_data_texture(
+        &mut self,
+        device: &ash::Device,
+        allocator: &mut Allocator,
+        upload: DataUpload,
+        name: impl Into<String>,
+        image_index: usize,
+        img: &GltfImageData,
+    ) {
+        let DataUpload { queue, command_pool } = upload;
+        self.ensure_flat_normal_texture(
+            device,
+            allocator,
+            DataUpload { queue, command_pool },
+        );
+        let key = name.into();
+        let tex_key = (key.clone(), image_index);
+        match MeshLoader::upload_texture_to_gpu_con_formato(
+            device,
+            allocator,
+            img,
+            queue,
+            command_pool,
+            vk::Format::R8G8B8A8_UNORM,
+        ) {
+            Ok(tex) => {
+                if let Some(mut old) = self.data_textures.insert(tex_key.clone(), tex) {
+                    old.destroy(device, allocator);
+                }
+                self.purgar_sets_mapas_de(device, &tex_key);
+                self.touch(&key);
+                log::info!("Textura de datos {} de '{}' registrada en AssetCache", image_index, key);
+            }
+            Err(e) => log::error!(
+                "AssetCache: fallo subiendo textura de datos {} de '{}': {}",
+                image_index,
+                key,
+                e,
+            ),
+        }
+    }
+
+    /// Devuelve la vista de una textura de datos (UNORM) previamente subida.
+    /// Sin respaldo: `None` si no existe (el respaldo lo decide
+    /// `material_maps_set` según el slot).
+    pub fn view_for_data_image(
+        &self,
+        model: Option<&str>,
+        image: Option<usize>,
+    ) -> Option<vk::ImageView> {
+        let key = (model?.to_owned(), image?);
+        self.data_textures.get(&key).map(|t| t.image_view)
+    }
+
+    /// Crea (si aún no existe) la textura normal plana 1×1 (128,128,255,255)
+    /// en formato UNORM, respaldo del binding 0 del set 7 cuando un material
+    /// no trae mapa normal. Idempotente.
+    pub fn ensure_flat_normal_texture(
+        &mut self,
+        device: &ash::Device,
+        allocator: &mut Allocator,
+        upload: DataUpload,
+    ) {
+        if self.flat_normal_texture.is_some() {
+            return;
+        }
+        let DataUpload { queue, command_pool } = upload;
+        let img = GltfImageData {
+            rgba: vec![128, 128, 255, 255],
+            width: 1,
+            height: 1,
+        };
+        match MeshLoader::upload_texture_to_gpu_con_formato(
+            device,
+            allocator,
+            &img,
+            queue,
+            command_pool,
+            vk::Format::R8G8B8A8_UNORM,
+        ) {
+            Ok(tex) => {
+                self.flat_normal_texture = Some(tex);
+            }
+            Err(e) => log::error!("AssetCache: fallo creando textura normal plana: {}", e),
+        }
+    }
+
+    /// Vista de la textura normal plana 1×1 UNORM, si ya se creó.
+    pub fn flat_normal_view(&self) -> Option<vk::ImageView> {
+        self.flat_normal_texture.as_ref().map(|t| t.image_view)
+    }
+
+    /// Retira de `material_maps_sets` toda entrada cuya tupla contenga
+    /// `Some(clave)` en cualquier slot y libera sus descriptor sets.
+    /// Con &self y Mutex interior (como `last_used`): componer y purgar
+    /// sets debe ser posible con la caché en lectura compartida, que
+    /// es como la tiene el bucle de dibujo al resolver materiales.
+    pub fn purgar_sets_mapas_de(
+        &self,
+        device: &ash::Device,
+        clave: &(String, usize),
+    ) {
+        let mut sets = match self.material_maps_sets.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let obsoletos: Vec<MaterialMapsKey> = sets
+            .keys()
+            .filter(|slots| slots.iter().any(|s| s.as_ref() == Some(clave)))
+            .cloned()
+            .collect();
+        if let Some(pool) = self.descriptor_pool {
+            for key in &obsoletos {
+                if let Some(set) = sets.remove(key) {
+                    unsafe {
+                        let _ = device.free_descriptor_sets(pool, &[set]);
+                    }
+                }
+            }
+        } else {
+            for key in &obsoletos {
+                sets.remove(key);
+            }
+        }
+    }
+
+    /// Devuelve (o aloja y escribe) un descriptor set del set 7 con los
+    /// 4 bindings COMBINED_IMAGE_SAMPLER de mapas de material:
+    ///   binding 0 = normal (data), 1 = metálico-rugosidad (data),
+    ///   2 = oclusión (data), 3 = emisivo (color SRGB).
+    /// Las vistas se resuelven con respaldos por slot: slot 0 → normal
+    /// plana, slots 1-2 → textura blanca por defecto, slot 3 → blanca por
+    /// de descriptores.
+    pub fn material_maps_set(
+        &self,
+        device: &ash::Device,
+        layout: vk::DescriptorSetLayout,
+        claves: MaterialMapsKey,
+    ) -> Option<vk::DescriptorSet> {
+        if let Ok(sets) = self.material_maps_sets.lock() {
+            if let Some(&set) = sets.get(&claves) {
+                return Some(set);
+            }
+        }
+        // Sin ensure previo: si la infraestructura de descriptores aún
+        // no existe (arranque), se devuelve None y el lote cae al set
+        // neutro del renderer; la caché la crea la subida de texturas.
+        let pool = self.descriptor_pool?;
+        let sampler = self.sampler?;
+
+        // Resolver vistas por slot con sus respaldos.
+        let default_view = self.view_for_image(None, None);
+        let flat_view = self.flat_normal_view();
+
+        let views: [vk::ImageView; 4] = [
+            // Slot 0: normal (data). Respaldo: normal plana.
+            self.view_for_data_image(
+                claves[0].as_ref().map(|(s, _)| s.as_str()),
+                claves[0].as_ref().map(|(_, i)| *i),
+            )
+            .or(flat_view)?,
+            // Slot 1: metálico-rugosidad (data). Respaldo: blanca por defecto.
+            self.view_for_data_image(
+                claves[1].as_ref().map(|(s, _)| s.as_str()),
+                claves[1].as_ref().map(|(_, i)| *i),
+            )
+            .or(default_view)?,
+            // Slot 2: oclusión (data). Respaldo: blanca por defecto.
+            self.view_for_data_image(
+                claves[2].as_ref().map(|(s, _)| s.as_str()),
+                claves[2].as_ref().map(|(_, i)| *i),
+            )
+            .or(default_view)?,
+            // Slot 3: emisivo (color SRGB). Respaldo: blanca por defecto.
+            self.view_for_image(
+                claves[3].as_ref().map(|(s, _)| s.as_str()),
+                claves[3].as_ref().map(|(_, i)| *i),
+            )
+            .or(default_view)?,
+        ];
+
+        let layouts = [layout];
+        let alloc_info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool)
+            .set_layouts(&layouts);
+        let set = unsafe { device.allocate_descriptor_sets(&alloc_info) }
+            .ok()?
+            .into_iter()
+            .next()?;
+
+        let image_infos: [vk::DescriptorImageInfo; 4] = core::array::from_fn(|i| {
+            vk::DescriptorImageInfo::default()
+                .sampler(sampler)
+                .image_view(views[i])
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        });
+        let writes: Vec<vk::WriteDescriptorSet> = (0..4)
+            .map(|binding| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(binding as u32)
+                    .dst_array_element(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(std::slice::from_ref(&image_infos[binding]))
+            })
+            .collect();
+        unsafe { device.update_descriptor_sets(&writes, &[]) };
+
+        if let Ok(mut sets) = self.material_maps_sets.lock() {
+            sets.insert(claves, set);
+        }
+        Some(set)
+    }
     /// El set a enlazar para dibujar con la imagen `image` de un modelo:
     /// el suyo si esa imagen está subida; si no, el de la textura blanca
     /// por defecto (el shader siempre muestrea, así que hace falta un set
@@ -568,6 +821,44 @@ impl AssetCache {
                     }
                 }
             }
+            // Texturas de datos y sets de mapas de material del modelo.
+            // Una sola pasada: retira y libera todos los sets cuya tupla
+            // mencione el modelo (cualquier slot cuya clave.0 == key).
+            let map_keys: Vec<MaterialMapsKey> =
+                match self.material_maps_sets.lock() {
+                    Ok(sets) => sets
+                        .keys()
+                        .filter(|slots| {
+                            slots
+                                .iter()
+                                .any(|s| s.as_ref().is_some_and(|(m, _)| m == key))
+                        })
+                        .cloned()
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+            if let Ok(mut sets) = self.material_maps_sets.lock() {
+                for map_key in map_keys {
+                    if let Some(set) = sets.remove(&map_key) {
+                        if let Some(pool) = self.descriptor_pool {
+                            unsafe {
+                                let _ = device.free_descriptor_sets(pool, &[set]);
+                            }
+                        }
+                    }
+                }
+            }
+            let data_keys: Vec<(String, usize)> = self
+                .data_textures
+                .keys()
+                .filter(|(m, _)| m == key)
+                .cloned()
+                .collect();
+            for data_key in data_keys {
+                if let Some(mut tex) = self.data_textures.remove(&data_key) {
+                    tex.destroy(device, allocator);
+                }
+            }
             self.materials.remove(key);
             self.primary_materials.remove(key);
             self.images.remove(key);
@@ -598,6 +889,18 @@ impl AssetCache {
         }
         if let Some(mut tex) = self.default_texture.take() {
             tex.destroy(device, allocator);
+        }
+        for ((name, image_index), mut tex) in self.data_textures.drain() {
+            log::debug!("Liberando textura de datos {} de '{}' de VRAM", image_index, name);
+            tex.destroy(device, allocator);
+        }
+        if let Some(mut tex) = self.flat_normal_texture.take() {
+            tex.destroy(device, allocator);
+        }
+        // Los sets de material_maps_sets se liberan implícitamente al
+        // destruir el pool de descriptores justo después.
+        if let Ok(mut sets) = self.material_maps_sets.lock() {
+            sets.clear();
         }
         // El pool libera todos los descriptor sets de golpe.
         if let Some(pool) = self.descriptor_pool.take() {

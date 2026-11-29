@@ -10,11 +10,11 @@ layout(push_constant) uniform PushConstants {
     mat4 mvp;                // 64 bytes (offset 0)
     mat4 model;              // 64 bytes (offset 64): matriz de modelo
     vec4 light_dir;          // 16 bytes (offset 128): xyz = light_dir, w = ambient
-    vec4 light_color;        // 16 bytes (offset 144): xyz = color*intensidad, w = reservado
+    vec4 light_color;        // 16 bytes (offset 144): xyz = color*intensidad, w = banderas del material
     vec4 material_params;    // 16 bytes (offset 160): x = metallic, y = roughness, z = ao, w = has_light
     vec4 object_color;       // 16 bytes (offset 176): rgb = albedo, a = opacity
-    vec4 camera_pos;         // 16 bytes (offset 192): xyz = posición de cámara en mundo
-    vec4 lm_params;          // x = índice de la entidad en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas en px
+    vec4 camera_pos;         // 16 bytes (offset 192): xyz = posición de cámara en mundo, w = alpha cutoff
+    vec4 lm_params;          // x = índice de la entidad en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas en px, z = normal_scale, w = occlusion_strength
     vec4 emissive;           // 16 bytes (offset 224): rgb = color emisivo, w = intensidad
     vec4 uv_transform;       // 16 bytes (offset 240): xy = tiling, zw = offset
 } u_push;
@@ -23,6 +23,15 @@ layout(push_constant) uniform PushConstants {
 // textura, el motor enlaza una textura blanca 1x1 y el resultado es el
 // color plano de siempre.
 layout(set = 0, binding = 0) uniform sampler2D base_color_tex;
+
+// Mapas de superficie del material PBR (set 7). El motor enlaza siempre
+// todas las ranuras: normal plana (128,128,255) y blancas para el resto
+// cuando el material no trae el mapa correspondiente. Por eso se muestrean
+// sin ramas.
+layout(set = 7, binding = 0) uniform sampler2D normal_tex;
+layout(set = 7, binding = 1) uniform sampler2D mr_tex;
+layout(set = 7, binding = 2) uniform sampler2D occlusion_tex;
+layout(set = 7, binding = 3) uniform sampler2D emissive_tex;
 
 // Mapa de sombras del sol (bloque de gráficos): UBO de frame con la VP
 // ortográfica de la luz y un sampler de COMPARACIÓN (el hardware filtra
@@ -160,6 +169,44 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+// Perturbación de la normal por mapa (marco cotangente por derivadas).
+// Construye T y B a partir de dFdx/dFdy de la posición de mundo y de la
+// UV base, sin tangentes de vértice. Si la UV es degenerada (determinante
+// de las derivadas ~0) o la normal geométrica degenerada, devuelve la
+// normal intacta: nada de NaN ni de división por cero.
+vec3 perturb_normal(vec3 N, vec2 uv, vec3 world_pos, vec3 n_texel) {
+    vec3 dp1 = dFdx(world_pos);
+    vec3 dp2 = dFdy(world_pos);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+
+    // Resolver T y B en el sistema (dp1, dp2) = (duv1, duv2) * (T, B)
+    float det = duv1.x * duv2.y - duv1.y * duv2.x;
+    if (abs(det) < 1e-8) return N;
+
+    vec3 T = (dp1 * duv2.y - dp2 * duv1.y) / det;
+    vec3 B = (dp2 * duv1.x - dp1 * duv2.x) / det;
+
+    // Si la normal es paralela a la superficie (proyección casi nula),
+    // el marco no es fiable: normal intacta.
+    float t_len = length(T);
+    float b_len = length(B);
+    if (t_len < 1e-8 || b_len < 1e-8) return N;
+    T /= t_len;
+    B /= b_len;
+
+    // Reortogonalizar contra la normal geométrica y completar el marco
+    // para que sea dextrógiro respecto a N.
+    T = normalize(T - N * dot(N, T));
+    vec3 B_fix = cross(N, T) * (dot(cross(B, N), T) < 0.0 ? -1.0 : 1.0);
+
+    vec3 n = n_texel;                 // ya viene en [-1,1] y con la escala xy aplicada
+    vec3 pert = T * n.x + B_fix * n.y + N * n.z;
+    float p_len = length(pert);
+    if (p_len < 1e-8) return N;
+    return pert / p_len;
+}
+
 // UV del lightmap para este fragmento: la cara se deduce de la
 // normal geométrica (derivadas de la posición de mundo, como hace
 // el horneado por caras) y la posición se proyecta en su plano.
@@ -189,14 +236,65 @@ bool lm_uv(out vec2 uv_out) {
 }
 
 void main() {
+    // Banderas del material: entero 0..31 transportado como float exacto.
+    // bit 1 = sombras, bit 2 = especular, bit 4 = entorno, bit 8 = preservar
+    // especular por alfa, bit 16 = recorte alfa.
+    int banderas = int(u_push.light_color.w + 0.5);
+    bool recibe_sombras = (banderas & 1) != 0;
+    bool tiene_especular = (banderas & 2) != 0;
+    bool tiene_entorno = (banderas & 4) != 0;
+    bool preservar_especular = (banderas & 8) != 0;
+    bool recorte_alfa = (banderas & 16) != 0;
+
     vec2 uv_base = v_uv * u_push.uv_transform.xy + u_push.uv_transform.zw;
-    vec3 albedo = u_push.object_color.rgb * texture(base_color_tex, uv_base).rgb;
+
+    // Muestreo único de la base: texel completo en vec4, del que salen
+    // el albedo y el alfa final.
+    vec4 base_tex = texture(base_color_tex, uv_base);
+    vec3 albedo = u_push.object_color.rgb * base_tex.rgb;
+    float alfa_final = u_push.object_color.a * base_tex.a;
+
+    // Mapas de superficie del set 7: siempre se muestrean (el motor enlaza
+    // neutros cuando el material no trae el mapa).
+    vec4 mapa_normal = texture(normal_tex, uv_base);
+    vec4 mapa_mr = texture(mr_tex, uv_base);
+    vec4 mapa_occ = texture(occlusion_tex, uv_base);
+    vec4 mapa_emisivo = texture(emissive_tex, uv_base);
+
+    // Recorte alfa: descarta antes de cualquier cálculo de iluminación.
+    if (recorte_alfa && (base_tex.a * u_push.object_color.a < u_push.camera_pos.w)) {
+        discard;
+    }
+
     float metallic = clamp(u_push.material_params.x, 0.0, 1.0);
     float roughness = clamp(u_push.material_params.y, 0.05, 1.0);
     float ao = clamp(u_push.material_params.z, 0.0, 1.0);
     float has_light = u_push.material_params.w;
 
+    // MR: los escalares se modulan por el mapa antes del clamp final
+    // (canales glTF: G = roughness, B = metallic).
+    roughness = clamp(roughness * mapa_mr.g, 0.05, 1.0);
+    metallic = clamp(metallic * mapa_mr.b, 0.0, 1.0);
+
+    // Oclusión glTF: el escalar se mezcla con el canal del mapa según
+    // occlusion_strength (lm_params.w).
+    ao = clamp(ao * (1.0 + u_push.lm_params.w * (mapa_occ.r - 1.0)), 0.0, 1.0);
+
     vec3 N = normalize(v_normal);
+
+    // Normal perturbada: el mapa siempre se muestrea; con el texel plano
+    // (≈(0.004,0.004,1)) la normal queda prácticamente intacta.
+    vec3 tn = mapa_normal.rgb * 2.0 - 1.0;
+    tn.xy *= u_push.lm_params.z;      // normal_scale
+    // Sin relieve real no se perturba: el texel plano de respaldo
+    // (128,128,255) decodifica a (0.004,0.004,1) y su inclinación de
+    // ~0.3° movería los brillos GGX de los materiales SIN mapa de
+    // normales, rompiendo la paridad con el render previo a M2. Por
+    // debajo de ~1° de inclinación el relieve es invisible: se salta.
+    if (dot(tn.xy, tn.xy) > 0.0004) {
+        N = perturb_normal(N, uv_base, v_world_pos, tn);
+    }
+
     vec3 L = normalize(u_push.light_dir.xyz);
     // Vector de vista real: desde la superficie hacia la cámara. Antes era una
     // constante (0,0,1), así que el término especular no dependía del punto de
@@ -224,12 +322,19 @@ void main() {
 
     float NdotL = max(dot(N, L), 0.0);
 
+    // Factor especular común: 0 si el material no tiene especular; con la
+    // bandera de preservar se compensa por el alfa para no perder brillo.
+    float espec_factor = (tiene_especular ? 1.0 : 0.0)
+        * (preservar_especular ? 1.0 / max(alfa_final, 0.05) : 1.0);
+
     // Iluminación directa solar
     vec3 radiance = u_push.light_color.rgb * has_light;
-    vec3 Lo = (kD * albedo / PI + specular) * radiance * NdotL;
+    vec3 Lo = (kD * albedo / PI + specular * espec_factor) * radiance * NdotL;
     // La sombra del sol atenúa SOLO la luz directa: el ambiente
     // hemisférico sigue llegando (es luz rebotada/difusa del cielo).
-    float shadow_f = shadow_factor(v_world_pos, N) * has_light + (1.0 - has_light);
+    // Sin la bandera de sombras el factor vale 1.0 (ni se evalúa).
+    float sun_shadow = recibe_sombras ? shadow_factor(v_world_pos, N) : 1.0;
+    float shadow_f = sun_shadow * has_light + (1.0 - has_light);
     Lo *= shadow_f;
 
     // Iluminación ambiental hemisférica ponderada por AO: las caras
@@ -246,7 +351,8 @@ void main() {
 
     // IBL (set 6): con entorno válido, el difuso ambiental sale del
     // cubemap del cielo (su mip más borroso) en vez del hemisférico.
-    if (u_ibl.params.z > 0.5) {
+    // La bandera de entorno (bit 4) decide si el IBL difuso se aplica.
+    if (tiene_entorno && u_ibl.params.z > 0.5) {
         vec3 env_diff = textureLod(ibl_cube, N, u_ibl.params.y).rgb;
         vec3 F_env_d = fresnelSchlick(max(dot(N, V), 0.0), F0);
         ambient = (vec3(1.0) - F_env_d) * (1.0 - metallic) * albedo
@@ -276,6 +382,8 @@ void main() {
         float Gp = GeometrySmith(N, V, Lp, roughness);
         vec3 specular_p = (NDFp * Gp * Fp) /
             (4.0 * max(dot(N, V), 0.0) * max(dot(N, Lp), 0.0) + 0.0001);
+        // El especular de cada puntual pasa por el mismo factor común.
+        specular_p *= espec_factor;
 
         vec3 kSp = Fp;
         vec3 kDp = vec3(1.0) - kSp;
@@ -295,7 +403,10 @@ void main() {
                 0.0, 1.0);
             radiance_p *= f_cono;
         }
-        radiance_p *= point_shadow_factor(i);
+        // Sin la bandera de sombras no se evalúa la sombra puntual (vale 1.0).
+        if (recibe_sombras) {
+            radiance_p *= point_shadow_factor(i);
+        }
 
         Lo_points += (kDp * albedo / PI + specular_p) * radiance_p * NdotLp;
     }
@@ -306,6 +417,9 @@ void main() {
     vec2 lm_uv_v;
     if (lm_uv(lm_uv_v)) {
         vec3 baked = texture(lm_tex, lm_uv_v).rgb;
+        // La rama horneada reutiliza specular: el factor común va incluido
+        // dentro de la variable para que ambas ramas compongan igual.
+        specular *= espec_factor;
         Lo = specular * radiance * NdotL * shadow_f;
         ambient = kD * albedo * baked;
     }
@@ -315,16 +429,17 @@ void main() {
     // Fresnel atenuado por la rugosidad. Sobrevive al bake: una
     // escena horneada sigue reflejando el cielo vivo.
     vec3 Lo_env = vec3(0.0);
-    if (u_ibl.params.z > 0.5) {
+    if (tiene_entorno && u_ibl.params.z > 0.5) {
         vec3 R = reflect(-V, N);
         vec3 env_spec = textureLod(ibl_cube, R, roughness * u_ibl.params.y).rgb;
         float ndv = max(dot(N, V), 0.0);
         vec3 F_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - ndv, 5.0);
-        Lo_env = env_spec * F_env * u_ibl.params.x;
+        // El IBL especular también pasa por el factor común.
+        Lo_env = env_spec * F_env * u_ibl.params.x * espec_factor;
     }
 
     vec3 final_color = ambient + Lo + Lo_env + Lo_points * has_light
-        + u_push.emissive.rgb * u_push.emissive.w;
+        + u_push.emissive.rgb * mapa_emisivo.rgb * u_push.emissive.w;
 
     // Niebla analítica lineal (Fase 2): mezcla hacia el color de niebla
     // entre la distancia de inicio y la total, con la distancia al ojo.
@@ -344,5 +459,5 @@ void main() {
     // bloom. La gamma sigue siendo única y la hace la presentación
     // (swapchain *_SRGB) aguas abajo de la pasada final, como siempre.
     // El gemelo con ACES dentro es pbr_legacy.frag (post desactivado).
-    out_color = vec4(final_color, u_push.object_color.a);
+    out_color = vec4(final_color, alfa_final);
 }

@@ -1698,12 +1698,60 @@ impl MeshLoader {
         queue: vk::Queue,
         command_pool: vk::CommandPool,
     ) -> Result<GpuTexture, String> {
+        Self::upload_texture_to_gpu_impl(
+            device,
+            allocator,
+            img,
+            queue,
+            command_pool,
+            vk::Format::R8G8B8A8_SRGB,
+            true,
+        )
+    }
+
+    /// Sube una imagen RGBA8 a VRAM con el formato Vulkan indicado,
+    /// sin compresión BC (los mapas de datos — normal, metálico-rugosidad,
+    /// oclusión — no deben pasar por la ruta BC ni decodificarse como sRGB).
+    pub fn upload_texture_to_gpu_con_formato(
+        device: &ash::Device,
+        allocator: &mut Allocator,
+        img: &GltfImageData,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        formato: vk::Format,
+    ) -> Result<GpuTexture, String> {
+        Self::upload_texture_to_gpu_impl(
+            device,
+            allocator,
+            img,
+            queue,
+            command_pool,
+            formato,
+            false,
+        )
+    }
+
+    /// Implementación interna de subida de textura RGBA8 a VRAM.
+    /// `formato` controla el formato de la imagen, la vista y el
+    /// `GpuTexture` devuelto. `permitir_bc` habilita la desviación a
+    /// la ruta de compresión BC cuando la GPU la soporta; los mapas de
+    /// datos lo deshabilitan para evitar artefactos de compresión con
+    /// pérdida en normales y parámetros lineales.
+    fn upload_texture_to_gpu_impl(
+        device: &ash::Device,
+        allocator: &mut Allocator,
+        img: &GltfImageData,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        formato: vk::Format,
+        permitir_bc: bool,
+    ) -> Result<GpuTexture, String> {
         let size = img.rgba.len() as u64;
         if size == 0 || img.width == 0 || img.height == 0 {
             return Err("Textura vacía".into());
         }
         // Fase 2: si la GPU soporta BC, se comprime en CPU y se sube en BC.
-        if texture_bc_enabled() && img.width >= 4 && img.height >= 4 {
+        if permitir_bc && texture_bc_enabled() && img.width >= 4 && img.height >= 4 {
             return Self::upload_texture_to_gpu_bc(device, allocator, img, queue, command_pool);
         }
         let mip_levels = mip_level_count(img.width, img.height);
@@ -1724,7 +1772,7 @@ impl MeshLoader {
             // 2. Imagen GPU.
             let image_info = vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_SRGB)
+                .format(formato)
                 .extent(vk::Extent3D { width: img.width, height: img.height, depth: 1 })
                 .mip_levels(mip_levels)
                 .array_layers(1)
@@ -1926,7 +1974,7 @@ impl MeshLoader {
             let view_info = vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_SRGB)
+                .format(formato)
                 .subresource_range(subresource);
             let image_view = device
                 .create_image_view(&view_info, None)
@@ -1945,13 +1993,12 @@ impl MeshLoader {
                 image_view,
                 width: img.width,
                 height: img.height,
-                format: vk::Format::R8G8B8A8_SRGB,
+                format: formato,
                 mip_levels,
                 vram_bytes,
             })
         }
     }
-
     /// Ruta BC de subida (Fase 2): imagen en formato BC con la cadena de
     /// mips generada y comprimida en CPU; una copia por nivel desde un
     /// único buffer staging. Mismo patrón de comandos de un solo uso y

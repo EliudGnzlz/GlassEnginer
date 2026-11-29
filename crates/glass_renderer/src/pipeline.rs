@@ -11,17 +11,20 @@ pub enum PipelineError {
 }
 
 /// Layouts de descriptores opcionales que enlaza una pipeline de
-/// mallas: sombras, luces puntuales, lightmaps e IBL. Viajan juntos
-/// porque todas las variantes de pipeline los comparten (agrupados
-/// por el lint too_many_arguments de Clippy).
+/// mallas: sombras, luces puntuales, lightmaps, IBL y mapas de
+/// superficie (set 7, solo familia PBR). Viajan juntos porque todas
+/// las variantes de pipeline los comparten (agrupados por el lint
+/// too_many_arguments de Clippy).
 #[derive(Clone, Copy, Default)]
 pub struct MeshPipelineLayouts {
     pub shadow: Option<vk::DescriptorSetLayout>,
     pub point_lights: Option<vk::DescriptorSetLayout>,
     pub lm: Option<(vk::DescriptorSetLayout, vk::DescriptorSetLayout)>,
     pub ibl: Option<vk::DescriptorSetLayout>,
+    /// Set 7 (mapas de superficie: normal, metálico-rugosidad,
+    /// oclusión y emisivo): solo lo declara la familia PBR.
+    pub material_maps: Option<vk::DescriptorSetLayout>,
 }
-
 pub struct GraphicsPipeline {
     pub device: Arc<ash::Device>,
     pub layout: vk::PipelineLayout,
@@ -59,6 +62,10 @@ pub struct GraphicsPipeline {
     /// Set 6 (IBL de skybox): cubemap de entorno + UBO de parámetros.
     /// Solo los pipelines cuyo fragmento es el PBR lo declaran.
     pub ibl_set_layout: Option<vk::DescriptorSetLayout>,
+    /// Set 7 (mapas de superficie: normal, metálico-rugosidad,
+    /// oclusión y emisivo). Solo los pipelines de la familia PBR
+    /// (opaco, variantes de material y piel) lo declaran.
+    pub material_maps_set_layout: Option<vk::DescriptorSetLayout>,
 }
 
 impl GraphicsPipeline {
@@ -178,6 +185,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -189,7 +197,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, vk::CullModeFlags::NONE)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, vk::CullModeFlags::NONE, None)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -202,7 +210,62 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, vk::CullModeFlags::NONE)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, vk::CullModeFlags::NONE, None)
+    }
+
+    /// Variante opaca con cull elegible: la familia de materiales PBR
+    /// registra así sus variantes `_cull_back` / `_cull_front` (el
+    /// registro es perezoso, ver `ensure_material_pipeline`).
+    pub fn new_mesh_pipeline_cull(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, cull_mode, None)
+    }
+
+    /// Variante transparente (mezcla por alfa) con cull elegible.
+    pub fn new_mesh_pipeline_transparent_cull(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, cull_mode, None)
+    }
+
+    /// Variante de mezcla personalizada (aditiva, multiplicativa…):
+    /// los factores de color los fija el llamante y mandan sobre las
+    /// ramas premultiplicada/transparente. Sin escritura de
+    /// profundidad (la mezcla siempre ordena y se pinta encima).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_mesh_pipeline_mezcla(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
+        src_color: vk::BlendFactor,
+        dst_color: vk::BlendFactor,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(
+            device,
+            render_pass,
+            vert_spv,
+            frag_spv,
+            None,
+            false,
+            false,
+            layouts,
+            cull_mode,
+            Some((src_color, dst_color)),
+        )
     }
 
     /// Variante PREMULTIPLICADA (V7, quad del canvas): mezcla
@@ -224,7 +287,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, cull_mode)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, cull_mode, None)
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -258,6 +321,7 @@ impl GraphicsPipeline {
             false,
             layouts,
             vk::CullModeFlags::NONE,
+            None,
         )
     }
 
@@ -272,12 +336,14 @@ impl GraphicsPipeline {
         premultiplied: bool,
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
+        mezcla_factores: Option<(vk::BlendFactor, vk::BlendFactor)>,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
             point_lights: point_lights_set_layout,
             lm: lm_set_layouts,
             ibl: ibl_set_layout,
+            material_maps: material_maps_layout,
         } = layouts;
         let vert_module = Self::create_shader_module(&device, vert_spv)?;
         let frag_module = Self::create_shader_module(&device, frag_spv)?;
@@ -356,7 +422,7 @@ impl GraphicsPipeline {
         // La variante premultiplicada (V7) tampoco escribe profundidad,
         // por la misma razón, y su test también se queda: es lo que
         // ocluye el canvas contra los modelos de la escena.
-        let mezcla = transparent || premultiplied;
+        let mezcla = transparent || premultiplied || mezcla_factores.is_some();
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
             .depth_write_enable(!mezcla)
@@ -373,14 +439,18 @@ impl GraphicsPipeline {
             .color_write_mask(vk::ColorComponentFlags::RGBA)
             .blend_enable(mezcla);
         if mezcla {
-            let src = if premultiplied {
-                vk::BlendFactor::ONE
+            // Factores personalizados (aditiva/multiplicativa) si el
+            // constructor los trae; si no, los de la variante pedida.
+            let (src, dst) = if let Some((s, d)) = mezcla_factores {
+                (s, d)
+            } else if premultiplied {
+                (vk::BlendFactor::ONE, vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             } else {
-                vk::BlendFactor::SRC_ALPHA
+                (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             };
             blend_attachment = blend_attachment
                 .src_color_blend_factor(src)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .dst_color_blend_factor(dst)
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -480,6 +550,15 @@ impl GraphicsPipeline {
             set_layouts.push(ibl);
         }
 
+        // Set 7 (mapas de superficie): solo la familia PBR lo pide;
+        // los huecos se rellenan como en los sets anteriores.
+        if let Some(mm) = material_maps_layout {
+            while set_layouts.len() < 7 {
+                set_layouts.push(descriptor_set_layout);
+            }
+            set_layouts.push(mm);
+        }
+
         let layout_info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&push_constant_ranges);
@@ -521,6 +600,7 @@ impl GraphicsPipeline {
             point_lights_set_layout,
             lm_set_layouts,
             ibl_set_layout,
+            material_maps_set_layout: material_maps_layout,
         })
     }
 
@@ -543,6 +623,7 @@ impl GraphicsPipeline {
             point_lights: point_lights_set_layout,
             lm: lm_set_layouts,
             ibl: ibl_set_layout,
+            material_maps: material_maps_layout,
         } = layouts;
         let vert_module = Self::create_shader_module(&device, vert_spv)?;
         let frag_module = Self::create_shader_module(&device, frag_spv)?;
@@ -692,6 +773,15 @@ impl GraphicsPipeline {
             set_layouts.push(ibl);
         }
 
+        // Set 7 (mapas de superficie): solo la familia PBR lo pide;
+        // los huecos se rellenan como en los sets anteriores.
+        if let Some(mm) = material_maps_layout {
+            while set_layouts.len() < 7 {
+                set_layouts.push(descriptor_set_layout);
+            }
+            set_layouts.push(mm);
+        }
+
         let layout_info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&push_constant_ranges);
@@ -735,6 +825,7 @@ impl GraphicsPipeline {
             point_lights_set_layout,
             lm_set_layouts,
             ibl_set_layout,
+            material_maps_set_layout: material_maps_layout,
         })
     }
 
@@ -1001,6 +1092,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -1142,6 +1234,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -1324,6 +1417,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -1453,6 +1547,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -1583,6 +1678,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 
@@ -1702,6 +1798,124 @@ impl GraphicsPipeline {
         Ok((pipelines[0], layout))
     }
 
+    /// Pipeline de profundidad de la familia PBR con recorte alfa
+    /// (vértice PBR + `depth_clip.frag`): la sombra del sol de un
+    /// material PBR con `alpha_clip` se proyecta con él. Solo declara
+    /// el set 0 (la textura base, de la que el depth_clip muestrea el
+    /// alfa); el umbral llega en `material_params.x` del push. Espejo
+    /// de `new_depth_pipeline_graph` con un único set y el fragmento
+    /// obligatorio.
+    pub fn new_depth_pipeline_pbr_clip(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        set0_layout: vk::DescriptorSetLayout,
+    ) -> Result<(vk::Pipeline, vk::PipelineLayout), PipelineError> {
+        let vert_module = Self::create_shader_module(&device, vert_spv)?;
+        let frag_module = Self::create_shader_module(&device, frag_spv)?;
+        let entry_point = c"main";
+        let shader_stages = [
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(vert_module)
+                .name(entry_point),
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(frag_module)
+                .name(entry_point),
+        ];
+
+        let binding_descriptions = [vk::VertexInputBindingDescription::default()
+            .binding(0)
+            .stride(std::mem::size_of::<crate::mesh::Vertex>() as u32)
+            .input_rate(vk::VertexInputRate::VERTEX)];
+        let attribute_descriptions = [
+            vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
+            vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
+            vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
+        ];
+        let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&binding_descriptions)
+            .vertex_attribute_descriptions(&attribute_descriptions);
+
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+            .topology(vk::PrimitiveTopology::TRIANGLE_LIST)
+            .primitive_restart_enable(false);
+
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic_state_info =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let viewport_state_info = vk::PipelineViewportStateCreateInfo::default()
+            .viewport_count(1)
+            .scissor_count(1);
+
+        let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
+            .depth_clamp_enable(false)
+            .rasterizer_discard_enable(false)
+            .polygon_mode(vk::PolygonMode::FILL)
+            .line_width(1.0)
+            .cull_mode(vk::CullModeFlags::NONE)
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+            .depth_bias_enable(true)
+            .depth_bias_constant_factor(1.0)
+            .depth_bias_slope_factor(1.5);
+
+        let multisampling = vk::PipelineMultisampleStateCreateInfo::default()
+            .sample_shading_enable(false)
+            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+
+        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_test_enable(true)
+            .depth_write_enable(true)
+            .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
+            .depth_bounds_test_enable(false)
+            .stencil_test_enable(false);
+
+        // Sin attachments de color: el array vacío es el contrato con
+        // el render pass de sombras (solo profundidad).
+        let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
+            .logic_op_enable(false)
+            .attachments(&[]);
+
+        let push_constant_ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+            .offset(0)
+            .size(crate::renderer::MESH_PUSH_CONSTANTS_SIZE)];
+
+        let set_layouts = [set0_layout];
+        let layout_info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&set_layouts)
+            .push_constant_ranges(&push_constant_ranges);
+        let layout = unsafe { device.create_pipeline_layout(&layout_info, None)? };
+
+        let pipeline_info = [vk::GraphicsPipelineCreateInfo::default()
+            .stages(&shader_stages)
+            .vertex_input_state(&vertex_input_info)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport_state_info)
+            .rasterization_state(&rasterizer)
+            .multisample_state(&multisampling)
+            .depth_stencil_state(&depth_stencil)
+            .color_blend_state(&color_blending)
+            .dynamic_state(&dynamic_state_info)
+            .layout(layout)
+            .render_pass(render_pass)
+            .subpass(0)];
+
+        let pipelines = unsafe {
+            device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &pipeline_info, None)
+                .map_err(|(_, err)| PipelineError::Driver(err))?
+        };
+        unsafe {
+            device.destroy_shader_module(vert_module, None);
+            device.destroy_shader_module(frag_module, None);
+        }
+        Ok((pipelines[0], layout))
+    }
+
+
 
     /// Pipeline de pantalla completa para las pasadas del post
     /// (bright-pass, blur, final): sin entrada de vértices (el triángulo
@@ -1803,6 +2017,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            material_maps_set_layout: None,
         })
     }
 

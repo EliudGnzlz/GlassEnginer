@@ -27,7 +27,7 @@ pub use post::PostSettings;
 pub use renderer::{
     CanvasQuadDrawItem, CanvasQuadPush, FrameDraws, GlassRenderer, GraphCaster, MeshDrawItem,
     MeshPushConstants, PointLightsUbo, PointShadowLight, PortalDrawItem, PortalPushConstants,
-    PostView, ShadowCasters, SkinnedDrawItem, StaticCaster, MAX_CANVAS_SETS, MAX_POINT_LIGHTS,
+    PostView, ShadowCasters, ClippedCaster, SkinnedDrawItem, StaticCaster, MAX_CANVAS_SETS, MAX_POINT_LIGHTS,
     ParticleBuffers, ParticleVertex, EditorLineBuffers, EditorLineVertex,
 };
 pub use skin::{AnimationClip, JointBuffer, SkinData};
