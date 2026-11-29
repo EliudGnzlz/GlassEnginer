@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use egui::{DragValue, Ui};
-use glass_core::scene::SceneState;
+use glass_core::scene::{SceneState, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
 
 use super::hierarchy::{EntityPreset, HierarchyPanel};
 
@@ -34,6 +34,7 @@ impl CanvasPanel {
         ui: &mut Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         seleccion: &mut Option<u64>,
+        canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
         let mut accion: Option<AccionCanvas> = None;
 
@@ -109,25 +110,68 @@ impl CanvasPanel {
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
                                         &mut canvas.render_mode,
-                                        "ScreenSpaceOverlay".into(),
+                                        MODO_OVERLAY.into(),
                                         "Screen Space - Overlay",
                                     );
                                     ui.selectable_value(
                                         &mut canvas.render_mode,
-                                        "ScreenSpaceCamera".into(),
+                                        MODO_CAMERA.into(),
                                         "Screen Space - Camera",
                                     );
                                     ui.selectable_value(
                                         &mut canvas.render_mode,
-                                        "WorldSpace".into(),
+                                        MODO_WORLD.into(),
                                         "World Space",
                                     );
                                 });
                         });
+                        // P4 (V7): orden de dibujo entre canvases
+                        // (D7): a mayor sorting_order, más encima.
+                        // A igualdad de orden manda la distancia a
+                        // la cámara (Camera/World); a igualdad de
+                        // distancia, el
+                        // orden de la jerarquía. El coplanar se rompe
+                        // por orden, no por geometría.
+                        ui.horizontal(|ui| {
+                            ui.label("Orden:");
+                            ui.add(DragValue::new(&mut canvas.sorting_order))
+                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                        });
+                        if canvas_sin_set.contains(&id) {
+                            ui.label(
+                                egui::RichText::new(
+                                    "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                )
+                                .color(egui::Color32::YELLOW),
+                            );
+                        }
+                        // P3 (V7): Q11 retiró — World ya pinta como
+                        // quad en la vista de juego. Ningún modo
+                        // muestra ya el aviso de «sin efecto».
+                        // P3c (peces: Opus3-M1): el aviso D8 también
+                        // va en este panel — sin él, un usuario con
+                        // solo el panel Canvas vería los campos en
+                        // gris sin explicación (antes el comentario
+                        // decía «ver aviso en el Inspector»).
+                        if canvas.render_mode == MODO_WORLD {
+                            ui.label(
+                                egui::RichText::new(
+                                    "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                )
+                                .color(egui::Color32::YELLOW),
+                            );
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Resolución Ref:");
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "));
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "));
+                            let en_world = canvas.render_mode == MODO_WORLD;
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                            );
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                            );
                         });
                         ui.horizontal(|ui| {
                             ui.label("Match W/H:");
@@ -330,6 +374,7 @@ mod tests {
             render_mode: "ScreenSpaceOverlay".into(),
             reference_resolution: [1920.0, 1080.0],
             match_width_or_height: 0.5,
+            ..Default::default()
         }
     }
 

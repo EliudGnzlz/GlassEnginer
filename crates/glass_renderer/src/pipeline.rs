@@ -310,7 +310,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None)
     }
 
 
@@ -326,7 +326,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -339,7 +339,29 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None)
+    }
+
+    /// Variante PREMULTIPLICADA (V7, quad del canvas): mezcla
+    /// ONE / ONE_MINUS_SRC_ALPHA y sin escritura de profundidad,
+    /// con test de profundidad activo. El color que llega ya es
+    /// premultiplicado (la RT del canvas lo guarda así, igual que
+    /// el pase Overlay); SRC_ALPHA lo oscurecería dos veces.
+    /// El test de profundidad (LESS_OR_EQUAL) es lo que hace que
+    /// un modelo entre la cámara y el canvas tape al canvas.
+    /// P3 (V7): el cull es parámetro — los quads de canvas usan
+    /// BACK (una sola cara, D5): la cara +Z de la malla es la
+    /// frontal (CCW en local, igual que la cara +Z del cubo
+    /// generado) y la −Z se descarta.
+    pub fn new_mesh_pipeline_premultiplied(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        cull_mode: vk::CullModeFlags,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode))
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -375,6 +397,8 @@ impl GraphicsPipeline {
             false,
             layouts,
             Some(state),
+            false,
+            None,
         )
     }
 
@@ -389,6 +413,8 @@ impl GraphicsPipeline {
         instanced: bool,
         layouts: MeshPipelineLayouts,
         graph_state: Option<GraphPipelineState>,
+        premultiplied: bool,
+        cull_override: Option<vk::CullModeFlags>,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
@@ -491,10 +517,15 @@ impl GraphicsPipeline {
             .scissor_count(1);
 
         // R1b-B1: el culling solo lo cambia un sidecar de Master Stack;
-        // sin `graph_state` se queda en NONE, como siempre.
-        let cull_mode = match graph_state {
-            Some(gs) => gs.cull,
-            None => vk::CullModeFlags::NONE,
+        // sin `graph_state` se queda en NONE, como siempre. V7: el
+        // llamador puede forzarlo con `cull_override` (los quads del
+        // canvas en el mundo usan BACK).
+        let cull_mode = match cull_override {
+            Some(c) => c,
+            None => match graph_state {
+                Some(gs) => gs.cull,
+                None => vk::CullModeFlags::NONE,
+            },
         };
         let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
             .depth_clamp_enable(false)
@@ -516,10 +547,14 @@ impl GraphicsPipeline {
         // invisible). El test de profundidad se queda: lo ya dibujado
         // (el agua, justo antes en el orden de la escena) sí lo ocluye.
         // R1b-B1: con `graph_state` manda el sidecar (`depth_write` ya
-        // resuelto); sin él, `!transparent`, igual que hoy.
+        // resuelto); sin él, no escribe si hay mezcla (`transparent` o
+        // la variante premultiplicada de V7, por la misma razón, y su
+        // test también se queda: es lo que ocluye el canvas contra los
+        // modelos de la escena).
+        let mezcla = transparent || premultiplied;
         let depth_write_enable = match graph_state {
             Some(gs) => gs.depth_write,
-            None => !transparent,
+            None => !mezcla,
         };
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
@@ -533,16 +568,24 @@ impl GraphicsPipeline {
         // siempre.
         // R1b-B1: si hay `graph_state`, el attachment sale de él (con
         // los mismos factores para el caso legacy); sin él, la
-        // construcción de siempre desde `transparent`.
+        // construcción de siempre desde la mezcla. La variante
+        // premultiplicada mezcla con factor de origen ONE porque el
+        // color ya viene multiplicado por alfa (SRC_ALPHA lo
+        // oscurecería dos veces, como en el pase UI).
         let blend_attachment = match graph_state {
             Some(gs) => gs.blend_attachment(),
             None => {
                 let mut legacy_attachment = vk::PipelineColorBlendAttachmentState::default()
                     .color_write_mask(vk::ColorComponentFlags::RGBA)
-                    .blend_enable(transparent);
-                if transparent {
+                    .blend_enable(mezcla);
+                if mezcla {
+                    let src = if premultiplied {
+                        vk::BlendFactor::ONE
+                    } else {
+                        vk::BlendFactor::SRC_ALPHA
+                    };
                     legacy_attachment = legacy_attachment
-                        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                        .src_color_blend_factor(src)
                         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                         .color_blend_op(vk::BlendOp::ADD)
                         .src_alpha_blend_factor(vk::BlendFactor::ONE)

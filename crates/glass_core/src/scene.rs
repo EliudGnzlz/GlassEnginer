@@ -1355,19 +1355,40 @@ impl LightProfileData {
     }
 }
 
+/// Modos de render del Canvas (V7): el canon. El campo sigue siendo
+/// String en el JSON (compatibilidad con escenas guardadas); estos
+/// consts son la única fuente de los literales.
+pub const MODO_OVERLAY: &str = "ScreenSpaceOverlay";
+pub const MODO_CAMERA: &str = "ScreenSpaceCamera";
+pub const MODO_WORLD: &str = "WorldSpace";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanvasData {
     pub render_mode: String, // "ScreenSpaceOverlay", "ScreenSpaceCamera", "WorldSpace"
     pub reference_resolution: [f32; 2],
     pub match_width_or_height: f32,
+    /// Cámara que fija el plano en modo Camera (id de entidad, patrón
+    /// `parent`/`children`). None = la cámara de la vista (P2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<u64>,
+    /// Distancia del plano a la cámara en modo Camera (mundo). None =
+    /// derivada d = (h/2)/tan(fov/2) (P2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_distance: Option<f32>,
+    /// Orden entre canvas del mismo modo (P4). Default 0.
+    #[serde(default)]
+    pub sorting_order: i32,
 }
 
 impl Default for CanvasData {
     fn default() -> Self {
         Self {
-            render_mode: "ScreenSpaceOverlay".into(),
+            render_mode: MODO_OVERLAY.into(),
             reference_resolution: [1920.0, 1080.0],
             match_width_or_height: 0.5,
+            camera: None,
+            plane_distance: None,
+            sorting_order: 0,
         }
     }
 }
@@ -3128,6 +3149,24 @@ pub fn serializar_escena(version: u32, entities: &[EntityData]) -> Result<String
     serde_json::to_string_pretty(&valor).map_err(|e| e.to_string())
 }
 
+/// Preset de entidad UI (frente MCP UI, M4): los mismos valores que el
+/// editor crea desde su menú (`HierarchyPanel::instantiate_preset`), para
+/// que el editor y `glass_ui_create` usen UNA sola definición. Los de
+/// grupo/rejilla existen para el editor; la tool MCP solo expone los 6
+/// presets cerrados (Panel, Imagen, Texto, Boton, InputField, Canvas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPreset {
+    Canvas,
+    Texto,
+    Boton,
+    Panel,
+    Imagen,
+    InputField,
+    GrupoFila,
+    GrupoColumna,
+    Rejilla,
+}
+
 impl SceneState {
     pub fn new() -> Self {
         Self::default()
@@ -3201,6 +3240,154 @@ impl SceneState {
         let pos = self.entities.len();
         self.entities.push(EntityData::new(id, name, components));
         self.id_index.borrow_mut().insert(id, pos);
+        id
+    }
+
+    /// Crea una entidad de un preset UI SIN emparentar (como el editor:
+    /// el llamador hace el reparent si hace falta). `nombre` sustituye
+    /// al nombre del preset cuando se da (y no está vacío).
+    pub fn create_ui_preset(&mut self, preset: UiPreset, nombre: Option<String>) -> u64 {
+        let (defecto, componentes): (&str, Vec<String>) = match preset {
+            UiPreset::Canvas => (
+                "Canvas",
+                vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+            ),
+            UiPreset::Texto => (
+                "Text (TMP)",
+                vec!["Transform".into(), "RectTransform".into(), "Text".into()],
+            ),
+            UiPreset::Boton => (
+                "Button",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Button".into(),
+                    "Text".into(),
+                ],
+            ),
+            UiPreset::Panel => (
+                "Panel",
+                vec!["Transform".into(), "RectTransform".into(), "Image".into()],
+            ),
+            UiPreset::Imagen => (
+                "Imagen",
+                vec!["Transform".into(), "RectTransform".into(), "Image".into()],
+            ),
+            UiPreset::InputField => (
+                "InputField",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "InputField".into(),
+                    "Image".into(),
+                ],
+            ),
+            UiPreset::GrupoFila => (
+                "Grupo Fila",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "LayoutGroup".into(),
+                ],
+            ),
+            UiPreset::GrupoColumna => (
+                "Grupo Columna",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "LayoutGroup".into(),
+                ],
+            ),
+            UiPreset::Rejilla => (
+                "Panel con rejilla",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "GridLayoutGroup".into(),
+                ],
+            ),
+        };
+        let nombre_final = nombre
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| defecto.to_string());
+        let id = self.create_entity(nombre_final, componentes);
+        let Some(ent) = self.get_entity_mut(id) else {
+            return id;
+        };
+        match preset {
+            UiPreset::Canvas | UiPreset::Texto => {}
+            UiPreset::Boton => {
+                if let Some(txt) = &mut ent.ui_text {
+                    txt.text = "Button".into();
+                }
+            }
+            // V4b: el pintor solo dibuja la imagen si hay sprite y el
+            // fondo solo sale de `background-color`; un panel recién
+            // creado con sprite vacío sería invisible. Por eso los
+            // presets con imagen ponen fondo blanco en el style_extra
+            // de su imagen (visible al crear; se cambia en el Inspector).
+            UiPreset::Panel | UiPreset::Imagen => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 200.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+            }
+            UiPreset::GrupoFila => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [400.0, 100.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                if let Some(lg) = &mut ent.layout_group {
+                    lg.direction = "horizontal".into();
+                    lg.spacing = 8.0;
+                    lg.padding = [0.0; 4];
+                    lg.alignment = "start".into();
+                }
+            }
+            UiPreset::GrupoColumna => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 300.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                if let Some(lg) = &mut ent.layout_group {
+                    lg.direction = "vertical".into();
+                    lg.spacing = 8.0;
+                    lg.padding = [0.0; 4];
+                    lg.alignment = "start".into();
+                }
+            }
+            UiPreset::Rejilla => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [400.0, 300.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+            }
+            UiPreset::InputField => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 40.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                // Texto oscuro sobre fondo blanco, como Unity: el
+                // default del componente es blanco y sobre blanco no
+                // se vería.
+                if let Some(campo) = &mut ent.ui_input_field {
+                    campo.color = [0.1, 0.1, 0.1, 1.0];
+                }
+            }
+        }
         id
     }
 
@@ -3726,6 +3913,30 @@ impl SceneState {
     /// Retorna la primera cámara activa disponible en la escena
     pub fn active_camera(&self) -> Option<&EntityData> {
         self.entities.iter().find(|e| e.active && e.camera.is_some())
+    }
+
+    /// Cámara de la vista (V7, P2b): la regla canónica que comparten
+    /// la app (el resolver del canvas) y el editor (el aviso de
+    /// fallback del Inspector). `selected_id` es la cámara elegida
+    /// en la GameView del editor (None en standalone); si apunta a
+    /// una entidad ACTIVA con cámara, esa es la cámara de la vista;
+    /// si no, la primera entidad ACTIVA con cámara. Devuelve el id;
+    /// None si no hay ninguna cámara válida. La cámara hardcodeada
+    /// de fallback del standalone NO es una entidad: no cuenta.
+    pub fn camara_de_la_vista(entities: &[EntityData], selected_id: Option<u64>) -> Option<u64> {
+        selected_id
+            .and_then(|cid| {
+                entities
+                    .iter()
+                    .find(|e| e.id == cid && e.active && e.camera.is_some())
+                    .map(|e| e.id)
+            })
+            .or_else(|| {
+                entities
+                    .iter()
+                    .find(|e| e.active && e.camera.is_some())
+                    .map(|e| e.id)
+            })
     }
 
     /// Retorna la luz direccional o principal activa en la escena
@@ -4763,6 +4974,68 @@ mod tests {
     }
 
     #[test]
+    fn create_ui_preset_reproduce_los_valores_del_editor() {
+        // M4: los 9 presets con los valores exactos del menú del editor
+        // (antes en HierarchyPanel::instantiate_preset); la creación no
+        // emparenta (el llamador hace el reparent).
+        let mut scene = SceneState::default();
+        let id = scene.create_ui_preset(UiPreset::Canvas, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.name, "Canvas");
+        assert!(ent.canvas.is_some());
+        assert!(ent.parent.is_none());
+
+        let id = scene.create_ui_preset(UiPreset::Texto, Some("MiTexto".into()));
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.name, "MiTexto");
+        assert!(ent.ui_text.is_some());
+
+        let id = scene.create_ui_preset(UiPreset::Boton, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.ui_text.as_ref().unwrap().text, "Button");
+
+        let id = scene.create_ui_preset(UiPreset::Panel, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert!(ent.parent.is_none(), "create_ui_preset no emparenta");
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
+        assert!(ent
+            .ui_image
+            .as_ref()
+            .unwrap()
+            .style_extra
+            .contains("background-color: #ffffff"));
+
+        let id = scene.create_ui_preset(UiPreset::Imagen, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
+
+        let id = scene.create_ui_preset(UiPreset::InputField, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 40.0]);
+        assert_eq!(
+            ent.ui_input_field.as_ref().unwrap().color,
+            [0.1, 0.1, 0.1, 1.0]
+        );
+
+        let id = scene.create_ui_preset(UiPreset::GrupoFila, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [400.0, 100.0]);
+        let lg = ent.layout_group.as_ref().unwrap();
+        assert_eq!(lg.direction, "horizontal");
+        assert_eq!(lg.spacing, 8.0);
+
+        let id = scene.create_ui_preset(UiPreset::GrupoColumna, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 300.0]);
+        assert_eq!(ent.layout_group.as_ref().unwrap().direction, "vertical");
+
+        let id = scene.create_ui_preset(UiPreset::Rejilla, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [400.0, 300.0]);
+        assert!(ent.grid_layout_group.is_some());
+    }
+
+    #[test]
     fn resolve_ui_rect_esquina_inferior_izquierda_sample_scene() {
         // El «Score HUD Text» de SampleScene/Nivel2: ancla y pivote en la
         // esquina inferior izquierda (convención Unity), desplazamiento
@@ -5262,6 +5535,219 @@ mod tests {
         assert_eq!(loaded_text.parent, Some(canvas_id));
 
         let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn canvas_campos_p2_roundtrip() {
+        // P2: camera / plane_distance / sorting_order sobreviven a
+        // guardar + cargar; una escena vieja sin los campos carga con
+        // los defaults (None / None / 0). P4: un sorting_order
+        // NEGATIVO también sobrevive (el orden no es un rango 0..N).
+        let mut scene = SceneState::new();
+        let cam_id = scene.create_entity(
+            "Cam".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        let canvas_id = scene.create_entity(
+            "Main Canvas".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_neg_id = scene.create_entity(
+            "Canvas Atrás".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        {
+            let canvas = scene.get_entity_mut(canvas_id).unwrap();
+            let c = canvas.canvas.as_mut().unwrap();
+            c.render_mode = MODO_CAMERA.into();
+            c.camera = Some(cam_id);
+            c.plane_distance = Some(2.5);
+            c.sorting_order = 3;
+        }
+        {
+            let canvas = scene.get_entity_mut(canvas_neg_id).unwrap();
+            canvas.canvas.as_mut().unwrap().sorting_order = -2;
+        }
+
+        let temp_path = std::env::temp_dir().join("test_scene_canvas_p2.json");
+        let temp_str = temp_path.to_str().unwrap();
+        assert!(scene.save_to_json(temp_str).is_ok());
+
+        let mut loaded = SceneState::new();
+        assert!(loaded.load_from_json(temp_str).is_ok());
+        let c = loaded
+            .get_entity(canvas_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(c.render_mode, MODO_CAMERA);
+        assert_eq!(c.camera, Some(cam_id));
+        assert_eq!(c.plane_distance, Some(2.5));
+        assert_eq!(c.sorting_order, 3);
+        let c_neg = loaded
+            .get_entity(canvas_neg_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(c_neg.sorting_order, -2);
+        let _ = std::fs::remove_file(temp_path);
+
+        // Escena vieja: el JSON del canvas no trae los campos nuevos.
+        let viejo = serde_json::json!({
+            "render_mode": "ScreenSpaceOverlay",
+            "reference_resolution": [1920.0, 1080.0],
+            "match_width_or_height": 0.5
+        });
+        let c_viejo: CanvasData = serde_json::from_value(viejo).unwrap();
+        assert_eq!(c_viejo.camera, None);
+        assert_eq!(c_viejo.plane_distance, None);
+        assert_eq!(c_viejo.sorting_order, 0);
+    }
+
+    #[test]
+    fn canvas_campos_p6_roundtrip() {
+        // P6 (A2): World + referencia no estándar + match 0 y 1, y
+        // sorting_order extremos sobreviven a guardar + cargar; una
+        // escena v1 con campos INVÁLIDOS los CONSERVA en disco (la
+        // migración no corre en v1 y guardar no normaliza: proteger
+        // es trabajo del runtime — guarda del pase + resolver).
+        let mut scene = SceneState::new();
+        let canvas_w_id = scene.create_entity(
+            "Canvas Mundo".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_max_id = scene.create_entity(
+            "Canvas Max".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_min_id = scene.create_entity(
+            "Canvas Min".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_inv_id = scene.create_entity(
+            "Canvas Inválido".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        {
+            let c = scene
+                .get_entity_mut(canvas_w_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = MODO_WORLD.into();
+            c.reference_resolution = [1280.0, 720.0];
+            c.match_width_or_height = 0.0;
+            c.sorting_order = 5;
+        }
+        {
+            let c = scene
+                .get_entity_mut(canvas_max_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.sorting_order = i32::MAX;
+            c.match_width_or_height = 1.0;
+        }
+        {
+            let c = scene
+                .get_entity_mut(canvas_min_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.sorting_order = i32::MIN;
+        }
+        {
+            // Cámara inexistente + distancia negativa + modo inválido:
+            // en disco se conservan tal cual (v1, sin migración).
+            let c = scene
+                .get_entity_mut(canvas_inv_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = MODO_CAMERA.into();
+            c.camera = Some(9999);
+            c.plane_distance = Some(-100.0);
+        }
+
+        let temp_path = std::env::temp_dir().join("test_scene_canvas_p6.json");
+        let temp_str = temp_path.to_str().unwrap();
+        assert!(scene.save_to_json(temp_str).is_ok());
+
+        let mut loaded = SceneState::new();
+        assert!(loaded.load_from_json(temp_str).is_ok());
+        assert_eq!(loaded.ui_schema_version, 1);
+        let cw = loaded
+            .get_entity(canvas_w_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cw.render_mode, MODO_WORLD);
+        assert_eq!(cw.reference_resolution, [1280.0, 720.0]);
+        assert_eq!(cw.match_width_or_height, 0.0);
+        assert_eq!(cw.sorting_order, 5);
+        let cmax = loaded
+            .get_entity(canvas_max_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cmax.sorting_order, i32::MAX);
+        assert_eq!(cmax.match_width_or_height, 1.0);
+        let cmin = loaded
+            .get_entity(canvas_min_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cmin.sorting_order, i32::MIN);
+        let cinv = loaded
+            .get_entity(canvas_inv_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cinv.camera, Some(9999));
+        assert_eq!(cinv.plane_distance, Some(-100.0));
+        let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn camara_de_la_vista_regla_canonica() {
+        // P2b: la seleccionada (activa con cámara) gana; si no apunta
+        // a ninguna válida, la primera activa con cámara; si no hay
+        // ninguna, None. OJO: SceneState::new() trae una escena por
+        // defecto (Main Camera id 1), así que el test construye las
+        // entidades a mano con EntityData::new.
+        let mut a = EntityData::new(5, "A".into(), vec!["Transform".into(), "Camera".into()]);
+        let b = EntityData::new(6, "B".into(), vec!["Transform".into(), "Camera".into()]);
+        let ents = vec![a.clone(), b.clone()];
+        assert_eq!(SceneState::camara_de_la_vista(&ents, Some(6)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(5));
+        assert_eq!(SceneState::camara_de_la_vista(&ents, Some(999)), Some(5));
+        assert_eq!(SceneState::camara_de_la_vista(&[], None), None);
+        a.active = false;
+        let mut c = EntityData::new(7, "C".into(), vec!["Transform".into(), "Camera".into()]);
+        c.active = false;
+        let ents2 = vec![a, c];
+        assert_eq!(SceneState::camara_de_la_vista(&ents2, Some(7)), None);
+        assert_eq!(SceneState::camara_de_la_vista(&ents2, None), None);
+        // P2c (pez Opus3-M1): la seleccionada inactiva y la
+        // seleccionada activa sin cámara caen a la primera activa
+        // con cámara.
+        let mut d = EntityData::new(8, "D".into(), vec!["Transform".into(), "Camera".into()]);
+        d.active = false;
+        let e_sin_camara = EntityData::new(9, "E".into(), vec!["Transform".into()]);
+        let ents3 = vec![d, e_sin_camara, b.clone()];
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(8)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(9)), Some(6));
+        assert_eq!(SceneState::camara_de_la_vista(&ents3, None), Some(6));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use egui::{Color32, DragValue, RichText, Slider, Ui};
 use glass_core::physics_material::{MaterialCombine, PhysicsMaterial};
+use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
 use glass_core::{
     AudioSourceData, CameraData, CanvasData, CharacterData, ColliderSpec, ContentSizeFitterData,
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
@@ -1739,6 +1740,10 @@ impl InspectorPanel {
         }
     }
 
+    // P4 (V7): 8 argumentos (7 + self) — el Inspector renderiza
+    // demasiadas cosas para agruparlas sin una refactorización mayor;
+    // el parámetro extra es el aviso de pool lleno del canvas.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         ui: &mut Ui,
@@ -1746,6 +1751,8 @@ impl InspectorPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         model_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
         assets_root: &Path,
+        camara_seleccionada: Option<u64>,
+        canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
@@ -1786,6 +1793,43 @@ impl InspectorPanel {
                 (fuente, estado, variante_de)
             })
         });
+
+        // Lista de cámaras de la escena (P2, V7): snapshot (id, nombre,
+        // fov) para el picker de cámara del Canvas. Se calcula ANTES de
+        // tomar la entidad seleccionada en mutable: dentro de las
+        // secciones la entidad está prestada y la escena no se puede
+        // recorrer.
+        let camaras_escena: Vec<(u64, String, f32)> = scene
+            .entities
+            .iter()
+            .filter(|e| e.camera.is_some())
+            .map(|e| {
+                (
+                    e.id,
+                    e.name.clone(),
+                    e.camera.as_ref().map(|c| c.fov).unwrap_or(60.0),
+                )
+            })
+            .collect();
+
+        // Fallback del Canvas seleccionado (P2b, V7): true si está en
+        // modo Camera y no tiene cámara válida (regla canónica: la
+        // cámara de la vista, o el campo `camera` si es esa misma).
+        // También se calcula ANTES de tomar la entidad en mutable.
+        let canvas_sin_camara: bool = selected_id
+            .and_then(|id| scene.get_entity(id))
+            .and_then(|e| e.canvas.as_ref())
+            .map(|c| {
+                c.render_mode == MODO_CAMERA
+                    && match glass_core::scene::SceneState::camara_de_la_vista(
+                        &scene.entities,
+                        camara_seleccionada,
+                    ) {
+                        Some(vista) => c.camera.map(|f| f != vista).unwrap_or(false),
+                        None => true,
+                    }
+            })
+            .unwrap_or(false);
 
         let entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
             Some(e) => e,
@@ -3144,15 +3188,118 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
                                 .selected_text(&canvas.render_mode)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut canvas.render_mode, "ScreenSpaceOverlay".into(), "Screen Space - Overlay");
-                                    ui.selectable_value(&mut canvas.render_mode, "ScreenSpaceCamera".into(), "Screen Space - Camera");
-                                    ui.selectable_value(&mut canvas.render_mode, "WorldSpace".into(), "World Space");
+                                    ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
+                                    ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
+                                    ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
                                 });
                         });
+                        // P4 (V7): orden de dibujo entre canvases
+                        // (D7): a mayor sorting_order, más encima.
+                        // A igualdad de orden manda la distancia a
+                        // la cámara (Camera/World); a igualdad de
+                        // distancia, el
+                        // orden de la jerarquía. El coplanar se rompe
+                        // por orden, no por geometría.
+                        ui.horizontal(|ui| {
+                            ui.label("Orden:");
+                            ui.add(DragValue::new(&mut canvas.sorting_order))
+                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                        });
+                        if canvas_sin_set.contains(&entity.id) {
+                            ui.label(egui::RichText::new(
+                                "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                            ).color(egui::Color32::YELLOW));
+                        }
+                        // P3 (V7): Q11 retiró — World ya pinta como
+                        // quad en la vista de juego. Ningún modo
+                        // muestra ya el aviso de «sin efecto».
+                        // P2: campos de Camera (solo en ese modo).
+                        if canvas.render_mode == MODO_CAMERA {
+                            // P2b (V7): aviso de fallback si no hay
+                            // cámara válida (el canvas se pinta como
+                            // Overlay; el detalle está en el log).
+                            if canvas_sin_camara {
+                                ui.label(egui::RichText::new(
+                                    "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                ).color(egui::Color32::YELLOW));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Cámara:");
+                                let texto_actual = canvas
+                                    .camera
+                                    .and_then(|id| {
+                                        camaras_escena
+                                            .iter()
+                                            .find(|(cid, _, _)| *cid == id)
+                                            .map(|(_, nombre, _)| nombre.clone())
+                                    })
+                                    .unwrap_or_else(|| "(Cámara de la vista)".to_string());
+                                egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
+                                    .selected_text(texto_actual)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut canvas.camera,
+                                            None,
+                                            "(Cámara de la vista)",
+                                        );
+                                        for (id, nombre, _) in &camaras_escena {
+                                            ui.selectable_value(
+                                                &mut canvas.camera,
+                                                Some(*id),
+                                                nombre,
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                // La distancia derivada con la altura de
+                                // referencia y el fov de la cámara elegida:
+                                // al activar la fija, el canvas conserva
+                                // su tamaño en pantalla.
+                                let fov_elegido = canvas
+                                    .camera
+                                    .and_then(|id| {
+                                        camaras_escena
+                                            .iter()
+                                            .find(|(cid, _, _)| *cid == id)
+                                            .map(|(_, _, fov)| *fov)
+                                    })
+                                    .unwrap_or(60.0);
+                                let derivada = (canvas.reference_resolution[1] / 2.0)
+                                    / (fov_elegido.to_radians() / 2.0).tan();
+                                let mut distancia_fija = canvas.plane_distance.is_some();
+                                if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
+                                    canvas.plane_distance =
+                                        if distancia_fija { Some(derivada) } else { None };
+                                }
+                                if let Some(d) = canvas.plane_distance.as_mut() {
+                                    ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
+                                } else {
+                                    ui.label(format!("derivada ({derivada:.1})"));
+                                }
+                            });
+                        }
+                        // P3 (V7, D8): en World Space el tamaño lo
+                        // fijan el rect (size_delta) y la escala del
+                        // Transform; la Resolución de referencia no
+                        // afecta al tamaño en el mundo — queda
+                        // deshabilitada, con aviso visible.
+                        if canvas.render_mode == MODO_WORLD {
+                            ui.label(egui::RichText::new(
+                                "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                            ).color(egui::Color32::YELLOW));
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Resolución Ref:");
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "));
-                            ui.add(DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "));
+                            let en_world = canvas.render_mode == MODO_WORLD;
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                            );
+                            ui.add_enabled(
+                                !en_world,
+                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                            );
                         });
                     });
                     ui.separator();

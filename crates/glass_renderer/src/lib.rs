@@ -27,10 +27,10 @@ pub use offscreen::OffscreenTarget;
 pub use pipeline::GraphicsPipeline;
 pub use post::PostSettings;
 pub use renderer::{
-    FrameDraws, GlassRenderer, GraphCaster, MeshDrawItem, MeshPushConstants, PointLightsUbo,
-    PointShadowLight, PortalDrawItem, PortalPushConstants, PostView, ShadowCascadeFrame,
-    ShadowCasters, SkinnedDrawItem,
-    StaticCaster, MAX_POINT_LIGHTS, ParticleBuffers, ParticleVertex,
+    CanvasQuadDrawItem, CanvasQuadPush, FrameDraws, GlassRenderer, GraphCaster, MeshDrawItem,
+    MeshPushConstants, PointLightsUbo, PointShadowLight, PortalDrawItem, PortalPushConstants,
+    PostView, ShadowCascadeFrame, ShadowCasters, SkinnedDrawItem,
+    StaticCaster, MAX_CANVAS_SETS, MAX_POINT_LIGHTS, ParticleBuffers, ParticleVertex,
     EditorLineBuffers, EditorLineVertex,
 };
 pub use skin::{AnimationClip, JointBuffer, SkinData};

@@ -692,6 +692,273 @@ pub fn resolver_estilos(nodo: &NodoDocumento, estado: &EstadoPseudo) -> StylePro
     salida
 }
 
+/// Las cuatro capas de la cascada por separado (para `glass_ui_style_get`):
+/// defecto del tipo, capa del componente, base del `style_extra` y capa del
+/// pseudo-estado pedido. Mismo orden y misma prioridad que `resolver_estilos`
+/// (disabled > active > hover > focus > selected); sin estado, la capa
+/// pseudo es vacía.
+pub fn capas_estilos(
+    nodo: &NodoDocumento,
+    estado: &EstadoPseudo,
+) -> (StyleProps, StyleProps, StyleProps, StyleProps) {
+    let defecto = defecto_tipo(nodo);
+    let componente = capa_componente(nodo);
+    let extra = parsear_estilo_extra(&nodo.style_extra);
+    let pseudo = if estado.disabled {
+        extra.disabled.clone()
+    } else if estado.active {
+        extra.active.clone()
+    } else if estado.hover {
+        extra.hover.clone()
+    } else if estado.focus {
+        extra.focus.clone()
+    } else if estado.selected {
+        extra.selected.clone()
+    } else {
+        StyleProps::default()
+    };
+    (defecto, componente, extra.base, pseudo)
+}
+
+/// Campos de componente que el estilo base pisa (misma comparación que el
+/// Inspector: presencia, no diferencia de valor — el estilo DECLARA el
+/// campo aunque el valor coincida con el del componente). Solo cuenta si
+/// existe el componente dueño del campo: `background-color` pisa el tinte
+/// de la Image o el color del Button; `color`/`font-size` pisan el texto
+/// (incluido el texto sintetizado de un InputField); `gap`/`padding`/
+/// `justify-content`/`align-items` pisan el LayoutGroup;
+/// `grid-template-columns` pisa el GridLayoutGroup. El resto de campos
+/// son solo estilo (no hay campo de componente que pisar).
+pub fn campos_pisados(base: &StyleProps, nodo: &NodoDocumento) -> Vec<&'static str> {
+    let mut fuera = Vec::new();
+    if base.background_color.is_some() && (nodo.imagen.is_some() || nodo.boton.is_some()) {
+        fuera.push("background-color");
+    }
+    if nodo.texto.is_some() {
+        if base.color.is_some() {
+            fuera.push("color");
+        }
+        if base.font_size.is_some() {
+            fuera.push("font-size");
+        }
+    }
+    if nodo.layout_group.is_some() {
+        if base.gap.is_some() {
+            fuera.push("gap");
+        }
+        if base.padding.is_some() {
+            fuera.push("padding");
+        }
+        if base.justify_content.is_some() {
+            fuera.push("justify-content");
+        }
+        if base.align_items.is_some() {
+            fuera.push("align-items");
+        }
+    }
+    if base.grid_template_columns.is_some() && nodo.grid_layout_group.is_some() {
+        fuera.push("grid-template-columns");
+    }
+    fuera
+}
+
+fn px(v: f32) -> String {
+    format!("{v}px")
+}
+
+fn dimension_a_css(d: &Dimension) -> String {
+    match d {
+        Dimension::Px(v) => px(*v),
+        Dimension::Porcentaje(v) => format!("{v}%"),
+        Dimension::Auto => "auto".to_string(),
+    }
+}
+
+/// Formatea un `StyleProps` como declaraciones CSS (propiedad → valor en
+/// texto), solo los campos fijados y en el orden canónico de `StyleProps`.
+/// Es la inversa del parser: re-parsear el texto resultante devuelve los
+/// mismos valores (round-trip), porque usa los mismos formatos que
+/// `aplicar_declaracion` acepta (colores `#rrggbb`/`rgba()`, dimensiones
+/// `Npx`/`N%`/`auto`, ángulo de degradado CSS = almacenado + 90,
+/// padding interno [izq, arr, der, abj] emitido como `arr der abj izq`).
+/// Los valores vienen del parser o de `component_set`, que ya rechazan no
+/// finitos, así que no se guarda aquí.
+pub fn estilos_a_css(props: &StyleProps) -> Vec<(String, String)> {
+    let mut fuera: Vec<(String, String)> = Vec::new();
+    if let Some(d) = &props.display {
+        let v = match d {
+            Display::Absoluto => "absolute",
+            Display::Flex => "flex",
+            Display::Grid => "grid",
+            Display::Ninguno => "none",
+        };
+        fuera.push(("display".to_string(), v.to_string()));
+    }
+    if let Some(v) = &props.flex_direction {
+        fuera.push(("flex-direction".to_string(), v.clone()));
+    }
+    if let Some(v) = props.gap {
+        fuera.push(("gap".to_string(), px(v)));
+    }
+    if let Some(p) = &props.padding {
+        fuera.push((
+            "padding".to_string(),
+            format!("{} {} {} {}", px(p[1]), px(p[2]), px(p[3]), px(p[0])),
+        ));
+    }
+    if let Some(v) = &props.justify_content {
+        fuera.push(("justify-content".to_string(), v.clone()));
+    }
+    if let Some(v) = &props.align_items {
+        fuera.push(("align-items".to_string(), v.clone()));
+    }
+    for (nombre, dim) in [
+        ("width", &props.width),
+        ("height", &props.height),
+        ("min-width", &props.min_width),
+        ("min-height", &props.min_height),
+        ("max-width", &props.max_width),
+        ("max-height", &props.max_height),
+    ] {
+        if let Some(d) = dim {
+            fuera.push((nombre.to_string(), dimension_a_css(d)));
+        }
+    }
+    if let Some(v) = props.aspect_ratio {
+        fuera.push(("aspect-ratio".to_string(), format!("{v}")));
+    }
+    if let Some(c) = props.background_color {
+        fuera.push(("background-color".to_string(), color_a_css(c)));
+    }
+    if let Some((angulo, paradas)) = &props.background_gradient {
+        let paradas_css: Vec<String> = paradas.iter().map(|c| color_a_css(*c)).collect();
+        fuera.push((
+            "background".to_string(),
+            format!("linear-gradient({}deg, {})", angulo + 90.0, paradas_css.join(", ")),
+        ));
+    }
+    if let Some(r) = &props.border_radius {
+        fuera.push((
+            "border-radius".to_string(),
+            format!("{} {} {} {}", px(r[0]), px(r[1]), px(r[2]), px(r[3])),
+        ));
+    }
+    if let Some((ancho, color)) = props.border {
+        fuera.push(("border".to_string(), format!("{} {}", px(ancho), color_a_css(color))));
+    }
+    if let Some(v) = props.letter_spacing {
+        fuera.push(("letter-spacing".to_string(), px(v)));
+    }
+    if let Some(s) = props.box_shadow {
+        fuera.push((
+            "box-shadow".to_string(),
+            format!(
+                "{} {} {} {}",
+                px(s.dx),
+                px(s.dy),
+                px(s.desenfoque),
+                color_a_css(s.color)
+            ),
+        ));
+    }
+    if let Some(v) = props.opacity {
+        fuera.push(("opacity".to_string(), format!("{v}")));
+    }
+    if let Some(v) = &props.overflow {
+        fuera.push(("overflow".to_string(), v.clone()));
+    }
+    if let Some(c) = props.color {
+        fuera.push(("color".to_string(), color_a_css(c)));
+    }
+    if let Some(v) = props.font_size {
+        fuera.push(("font-size".to_string(), px(v)));
+    }
+    if let Some(cols) = &props.grid_template_columns {
+        let partes: Vec<String> = cols
+            .iter()
+            .map(|c| match c {
+                TamanoColumna::Fija(v) => px(*v),
+                TamanoColumna::Fraccion(v) => format!("{v}fr"),
+                TamanoColumna::Relleno(v) => format!("repeat(auto-fill, {})", px(*v)),
+            })
+            .collect();
+        fuera.push(("grid-template-columns".to_string(), partes.join(" ")));
+    }
+    if let Some(v) = props.sort_order {
+        fuera.push(("sort-order".to_string(), format!("{v}")));
+    }
+    if let Some(v) = props.override_sorting {
+        fuera.push(("override-sorting".to_string(), format!("{v}")));
+    }
+    if let Some(t) = &props.text_overflow {
+        let v = match t {
+            TextOverflow::Envolver => "wrap",
+            TextOverflow::Truncar => "truncate",
+            TextOverflow::PuntosSuspensivos => "ellipsis",
+        };
+        fuera.push(("text-overflow".to_string(), v.to_string()));
+    }
+    fuera
+}
+
+fn texto_de_capa(props: &StyleProps) -> String {
+    estilos_a_css(props)
+        .iter()
+        .map(|(p, v)| format!("{p}: {v};"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fusiona el CSS `nuevo` sobre el `actual`, bloque a bloque: cada
+/// declaración del nuevo se aplica a su bloque (base o `:hover`/`:active`/
+/// `:disabled`/`:focus`/`:selected`) sin tocar los demás bloques ni
+/// perder la base. La fusión es campo a campo (lo fijado en el nuevo gana)
+/// y canónica: el texto resultante se reconstruye desde los `StyleProps`
+/// fusionados, así que `parsear_estilo_extra` del resultado devuelve
+/// exactamente la fusión. Devuelve también los avisos del `actual` y del
+/// `nuevo` (declaraciones inválidas y pseudo-clases no soportadas): el
+/// texto resultante es limpio, así que sin ellos lo inválido —también lo
+/// preexistente, que la fusión descarta— se perdería en silencio.
+pub fn fusionar_estilo_extra(actual: &str, nuevo: &str) -> (String, Vec<String>) {
+    let a = parsear_estilo_extra(actual);
+    let n = parsear_estilo_extra(nuevo);
+    let mut base = a.base.clone();
+    fusionar(&mut base, &n.base);
+    let mut hover = a.hover.clone();
+    fusionar(&mut hover, &n.hover);
+    let mut active = a.active.clone();
+    fusionar(&mut active, &n.active);
+    let mut disabled = a.disabled.clone();
+    fusionar(&mut disabled, &n.disabled);
+    let mut focus = a.focus.clone();
+    fusionar(&mut focus, &n.focus);
+    let mut selected = a.selected.clone();
+    fusionar(&mut selected, &n.selected);
+    let mut texto = texto_de_capa(&base);
+    for (nombre, capa) in [
+        ("hover", &hover),
+        ("active", &active),
+        ("disabled", &disabled),
+        ("focus", &focus),
+        ("selected", &selected),
+    ] {
+        let interior = texto_de_capa(capa);
+        if !interior.is_empty() {
+            if !texto.is_empty() {
+                texto.push(' ');
+            }
+            texto.push_str(&format!(":{nombre} {{ {interior} }}"));
+        }
+    }
+    let mut avisos = a.avisos;
+    for aviso in n.avisos {
+        if !avisos.contains(&aviso) {
+            avisos.push(aviso);
+        }
+    }
+    (texto, avisos)
+}
+
 /// Posición del primer bloque de pseudo-clase (`:hover{`, `:active{`,
 /// ...) en el CSS extra. Todo lo anterior es el bloque base. Las
 /// declaraciones se escriben siempre en el bloque base; los bloques de
@@ -1302,6 +1569,199 @@ rect_mask2d: None,
             assert!((color_borde[1] - 1.0).abs() < 0.01);
             assert!((color_borde[2] - 1.0).abs() < 0.01);
             assert!((color_borde[3] - 1.0).abs() < 0.01);
+        }
+    }
+
+    mod tests_estilos_a_css {
+        use super::*;
+
+        fn a_texto(pares: Vec<(String, String)>) -> String {
+            pares
+                .iter()
+                .map(|(p, v)| format!("{p}: {v};"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+
+        #[test]
+        fn estilos_a_css_hace_round_trip_con_el_parser() {
+            // M2 (frente MCP UI): el formateador es la inversa del parser
+            // para los 28 campos del conjunto cerrado.
+            let css = "display: flex; flex-direction: column; gap: 8px; \
+                padding: 4px 8px 12px 16px; justify-content: center; align-items: start; \
+                width: 120px; height: 50%; min-width: auto; aspect-ratio: 2; \
+                background-color: #1ed760; background: linear-gradient(90deg, #ff0000, #0000ff); \
+                border-radius: 2px 4px 6px 8px; border: 2px #ffffff; letter-spacing: 2px; \
+                box-shadow: 2px 3px 4px rgba(0, 0, 0, 0.5); opacity: 0.5; overflow: hidden; \
+                color: #ffffff; font-size: 18px; grid-template-columns: 100px 1fr repeat(auto-fill, 50px); \
+                sort-order: 3; override-sorting: true; text-overflow: ellipsis;";
+            let props = parsear_estilo_extra(css).base;
+            let texto = a_texto(estilos_a_css(&props));
+            let repro = parsear_estilo_extra(&texto).base;
+            assert_eq!(repro, props, "round-trip CSS: {texto}");
+            assert!(parsear_estilo_extra(&texto).avisos.is_empty(), "sin avisos: {texto}");
+        }
+
+        #[test]
+        fn estilos_a_css_solo_emite_campos_fijados() {
+            let props = StyleProps {
+                opacity: Some(0.25),
+                ..StyleProps::default()
+            };
+            let pares = estilos_a_css(&props);
+            assert_eq!(pares.len(), 1);
+            assert_eq!(pares[0], ("opacity".to_string(), "0.25".to_string()));
+        }
+
+        fn nodo_con_imagen_y_texto(css: &str) -> NodoDocumento {
+            use crate::derivacion::derivar_documentos;
+            use glass_core::scene::{EntityData, SceneState};
+            let mut escena = SceneState::new();
+            escena.entities.push(EntityData::new(
+                100,
+                "Canvas".into(),
+                vec!["Canvas".into(), "RectTransform".into()],
+            ));
+            escena.entities.push(EntityData::new(
+                101,
+                "Panel".into(),
+                vec!["Image".into(), "Text".into(), "RectTransform".into()],
+            ));
+            escena.reparent(101, Some(100));
+            {
+                let ent = escena.entities.iter_mut().find(|e| e.id == 101).unwrap();
+                ent.ui_image.as_mut().unwrap().style_extra = css.to_string();
+            }
+            derivar_documentos(&escena)
+                .into_iter()
+                .flat_map(|d| d.nodos)
+                .find(|n| n.entidad == 101)
+                .expect("nodo 101")
+        }
+
+        #[test]
+        fn capas_estilos_separan_defecto_componente_base_y_pseudo() {
+            let nodo = nodo_con_imagen_y_texto(
+                "background-color: #ff0000; :hover { opacity: 0.25; }",
+            );
+            let sin_estado = EstadoPseudo::default();
+            let (defecto, componente, base, pseudo) = capas_estilos(&nodo, &sin_estado);
+            // Defecto del tipo: absoluto (sin LayoutGroup).
+            assert_eq!(defecto.display, Some(Display::Absoluto));
+            // Componente: la Image blanca por defecto aporta su tinte.
+            assert_eq!(componente.background_color, Some([1.0, 1.0, 1.0, 1.0]));
+            // Base: el CSS fija el fondo rojo.
+            assert!(base.background_color.is_some());
+            // Sin estado no hay capa pseudo.
+            assert_eq!(pseudo, StyleProps::default());
+            let hover = EstadoPseudo {
+                hover: true,
+                ..EstadoPseudo::default()
+            };
+            let (_, _, _, pseudo_hover) = capas_estilos(&nodo, &hover);
+            assert_eq!(pseudo_hover.opacity, Some(0.25));
+            // La cascada completa resuelve el hover por encima de la base.
+            let efectivo = resolver_estilos(&nodo, &hover);
+            assert_eq!(efectivo.opacity, Some(0.25));
+            assert_eq!(efectivo.background_color, base.background_color);
+        }
+
+        #[test]
+        fn campos_pisados_sigue_la_tabla_y_la_presencia() {
+            let nodo = nodo_con_imagen_y_texto(
+                "background-color: #ff0000; color: #00ff00; font-size: 20px; gap: 8px;",
+            );
+            let base = parsear_estilo_extra(&nodo.style_extra).base;
+            let pisados = campos_pisados(&base, &nodo);
+            // background-color, color y font-size pisan (hay Image y Text);
+            // gap NO pisa nada (no hay LayoutGroup en el nodo).
+            assert!(pisados.contains(&"background-color"), "{pisados:?}");
+            assert!(pisados.contains(&"color"), "{pisados:?}");
+            assert!(pisados.contains(&"font-size"), "{pisados:?}");
+            assert!(!pisados.contains(&"gap"), "{pisados:?}");
+        }
+    }
+
+    mod tests_fusionar_estilo_extra {
+        use super::*;
+
+        #[test]
+        fn fusionar_anade_pseudo_sin_perder_la_base() {
+            // M3: añadir solo un :hover no borra la base.
+            let actual = "background-color: #ffffff; opacity: 1;";
+            let nuevo = ":hover { opacity: 0.25; }";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.background_color.is_some());
+            assert_eq!(extra.base.opacity, Some(1.0));
+            assert_eq!(extra.hover.opacity, Some(0.25));
+            assert!(extra.avisos.is_empty(), "sin avisos: {texto}");
+        }
+
+        #[test]
+        fn fusionar_sobrescribe_por_campo_y_fusiona_pseudo_existente() {
+            let actual = "opacity: 1; :hover { opacity: 0.1; }";
+            let nuevo = "opacity: 0.5; :hover { color: #ff0000; }";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert_eq!(extra.base.opacity, Some(0.5));
+            // El :hover conserva su opacity y gana el color.
+            assert_eq!(extra.hover.opacity, Some(0.1));
+            assert!(extra.hover.color.is_some());
+        }
+
+        #[test]
+        fn fusionar_descarta_lo_invalido_y_lo_avisa_en_la_entrada() {
+            let nuevo = "color-mal: rojo; color: #00ff00; opacity: banana;";
+            let (texto, avisos) = fusionar_estilo_extra("", nuevo);
+            // Los avisos viajan con la fusión (el resultado es limpio).
+            assert!(avisos.iter().any(|a| a.contains("color-mal")), "{avisos:?}");
+            assert!(avisos.iter().any(|a| a.contains("banana")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.color.is_some());
+            assert!(extra.base.opacity.is_none(), "el valor inválido no se aplica");
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
+        }
+
+        #[test]
+        fn fusionar_avisa_lo_invalido_preexistente() {
+            // M3 (peces DeepSeek): lo inválido del texto ACTUAL se
+            // descarta en la reconstrucción canónica, pero su aviso
+            // viaja con la fusión (no se pierde en silencio).
+            let actual = "color-mal: rojo; opacity: 1;";
+            let nuevo = "opacity: 0.5;";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.iter().any(|a| a.contains("color-mal")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert_eq!(extra.base.opacity, Some(0.5));
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
+        }
+
+        #[test]
+        fn fusionar_hace_round_trip_con_valores_ricos() {
+            // M3 (peces DeepSeek): rgba con alfa, degradado, grid con
+            // repeat, padding de 4 valores y dimensión % sobreviven a la
+            // fusión (la inversa de estilos_a_css, probada en M2).
+            let css = "background: linear-gradient(90deg, #ff0000, #0000ff); \
+                box-shadow: 2px 3px 4px rgba(0, 0, 0, 0.5); \
+                grid-template-columns: 100px 1fr repeat(auto-fill, 50px); \
+                padding: 4px 8px 12px 16px; height: 50%; opacity: 0.5;";
+            let (texto, avisos) = fusionar_estilo_extra("", css);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let antes = parsear_estilo_extra(css).base;
+            let despues = parsear_estilo_extra(&texto).base;
+            assert_eq!(despues, antes, "round-trip por fusión: {texto}");
+        }
+
+        #[test]
+        fn fusionar_descarta_pseudo_no_soportado() {
+            let (texto, avisos) = fusionar_estilo_extra("", ":visited { color: #ff0000; }");
+            assert!(avisos.iter().any(|a| a.contains("visited")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.color.is_none());
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
         }
     }
 

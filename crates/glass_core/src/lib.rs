@@ -42,7 +42,7 @@ pub use scene::{
     LayoutGroupData, LayoutElementData, ContentSizeFitterData, GridLayoutGroupData, RectMask2DData, LightData, LightProfileData, MaterialData, MeshColliderMode, MeshData,
     PhysicsData,
     RectTransformData, SceneState, ScriptComponentData, TransformData, UIButtonData, UITextData,
-    UIImageData, UIInputFieldData, UIDragData,
+    UIImageData, UIInputFieldData, UIDragData, UiPreset,
 };
 pub use scenes::{SceneError, SceneManager, SceneLoaded};
 pub use types::TransformFfi;
