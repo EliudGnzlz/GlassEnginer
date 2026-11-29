@@ -4617,7 +4617,8 @@ mod tests {
     fn canvas_campos_p2_roundtrip() {
         // P2: camera / plane_distance / sorting_order sobreviven a
         // guardar + cargar; una escena vieja sin los campos carga con
-        // los defaults (None / None / 0).
+        // los defaults (None / None / 0). P4: un sorting_order
+        // NEGATIVO también sobrevive (el orden no es un rango 0..N).
         let mut scene = SceneState::new();
         let cam_id = scene.create_entity(
             "Cam".into(),
@@ -4627,6 +4628,10 @@ mod tests {
             "Main Canvas".into(),
             vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
         );
+        let canvas_neg_id = scene.create_entity(
+            "Canvas Atrás".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
         {
             let canvas = scene.get_entity_mut(canvas_id).unwrap();
             let c = canvas.canvas.as_mut().unwrap();
@@ -4634,6 +4639,10 @@ mod tests {
             c.camera = Some(cam_id);
             c.plane_distance = Some(2.5);
             c.sorting_order = 3;
+        }
+        {
+            let canvas = scene.get_entity_mut(canvas_neg_id).unwrap();
+            canvas.canvas.as_mut().unwrap().sorting_order = -2;
         }
 
         let temp_path = std::env::temp_dir().join("test_scene_canvas_p2.json");
@@ -4652,6 +4661,13 @@ mod tests {
         assert_eq!(c.camera, Some(cam_id));
         assert_eq!(c.plane_distance, Some(2.5));
         assert_eq!(c.sorting_order, 3);
+        let c_neg = loaded
+            .get_entity(canvas_neg_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(c_neg.sorting_order, -2);
         let _ = std::fs::remove_file(temp_path);
 
         // Escena vieja: el JSON del canvas no trae los campos nuevos.

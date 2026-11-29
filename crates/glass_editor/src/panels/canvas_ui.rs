@@ -34,6 +34,7 @@ impl CanvasPanel {
         ui: &mut Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         seleccion: &mut Option<u64>,
+        canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
         let mut accion: Option<AccionCanvas> = None;
 
@@ -124,6 +125,26 @@ impl CanvasPanel {
                                     );
                                 });
                         });
+                        // P4 (V7): orden de dibujo entre canvases
+                        // (D7): a mayor sorting_order, más encima.
+                        // A igualdad de orden manda la distancia a
+                        // la cámara (Camera/World); a igualdad de
+                        // distancia, el
+                        // orden de la jerarquía. El coplanar se rompe
+                        // por orden, no por geometría.
+                        ui.horizontal(|ui| {
+                            ui.label("Orden:");
+                            ui.add(DragValue::new(&mut canvas.sorting_order))
+                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                        });
+                        if canvas_sin_set.contains(&id) {
+                            ui.label(
+                                egui::RichText::new(
+                                    "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                )
+                                .color(egui::Color32::YELLOW),
+                            );
+                        }
                         // P3 (V7): Q11 retiró — World ya pinta como
                         // quad en la vista de juego. Ningún modo
                         // muestra ya el aviso de «sin efecto».

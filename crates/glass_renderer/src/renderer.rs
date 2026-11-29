@@ -171,9 +171,12 @@ pub struct MeshPushConstants {
 pub const MESH_PUSH_CONSTANTS_SIZE: u32 = std::mem::size_of::<MeshPushConstants>() as u32;
 
 /// Máximo de sets de canvas simultáneos (V7, P2b): uno por RT de
-/// canvas. P2/P3 trabajan con un solo canvas; P4 (multi-canvas) lo
-/// revisará. El pool del renderer reserva este máximo.
-pub const MAX_CANVAS_SETS: usize = 8;
+/// canvas. P4 (multi-canvas) lo sube a 32: el pool dimensiona SETS de
+/// descriptor (baratos), no memoria — la memoria de las RTs es por
+/// canvas (clamp 4096, bytes en el log) y se mide en el físico. Más
+/// allá del tope, el pase degrada con gracia (warn + saltar ese canvas,
+/// sin abortar el frame).
+pub const MAX_CANVAS_SETS: usize = 32;
 
 /// Vértice de partícula ya expandido por la CPU (Fase 8P): la
 /// posición es la esquina del billboard en espacio de mundo.
@@ -4182,6 +4185,17 @@ impl GlassRenderer {
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(cmd, &begin_info)?;
 
+            // H-P4-1 (V7, P4): cada pase de UI reinicia el
+            // desplazamiento de vértices de sus atlas: los segmentos
+            // se añaden con offset en el mismo command buffer.
+            self.ui.reset_vertex_offset();
+            if let Some(ui_img) = &mut self.ui_images {
+                ui_img.reset_vertex_offset();
+            }
+            for pass in self.ui_named_fonts.values_mut() {
+                pass.reset_vertex_offset();
+            }
+
             // Segmentos en orden de pintor; cada pase de render es
             // LOAD/STORE, así que encadenan sobre el mismo target.
             for seg in segments {
@@ -4290,6 +4304,16 @@ impl GlassRenderer {
                 .cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
             self.device.cmd_end_render_pass(cmd);
 
+            // H-P4-1 (V7, P4): reinicio del desplazamiento de
+            // vértices de los atlas para esta RT (igual que en Overlay).
+            self.ui.reset_vertex_offset();
+            if let Some(ui_img) = &mut self.ui_images {
+                ui_img.reset_vertex_offset();
+            }
+            for pass in self.ui_named_fonts.values_mut() {
+                pass.reset_vertex_offset();
+            }
+
             // 2. Segmentos en orden de pintor (pase UI con LOAD).
             for seg in segments {
                 if seg.batch.is_empty() {
@@ -4325,10 +4349,15 @@ impl GlassRenderer {
     /// el estado en el que el pase UI deja la RT). El set vive lo que
     /// vive la RT: la app lo libera con `liberar_set_canvas` al
     /// destruirla. Máximo MAX_CANVAS_SETS sets simultáneos.
-    pub fn crear_set_canvas(
-        &mut self,
-        target: &OffscreenTarget,
-    ) -> Result<vk::DescriptorSet, RendererError> {
+    ///
+    /// P4 (V7, peces: Opus3-B1): la reserva y la vinculación van
+    /// SEPARADAS — el set se reserva ANTES de crear la RT y se vincula
+    /// DESPUÉS. Si la RT no se puede crear, el llamador libera el set
+    /// reservado; si el set no se puede reservar (pool lleno), no se
+    /// crea RT ninguna (sin fuga de GPU ni RT huérfana: antes la RT se
+    /// creaba primero y su `?` soltaba el local sin destruirlo, porque
+    /// `OffscreenTarget` no tiene Drop).
+    pub fn reservar_set_canvas(&mut self) -> Result<vk::DescriptorSet, RendererError> {
         if self.canvas_sets_en_uso >= MAX_CANVAS_SETS as u32 {
             return Err(RendererError::Descriptor(format!(
                 "sin sets de canvas libres (máximo {MAX_CANVAS_SETS})"
@@ -4340,6 +4369,16 @@ impl GlassRenderer {
                 .descriptor_pool(self.canvas_descriptor_pool)
                 .set_layouts(&layouts);
             let set = self.device.allocate_descriptor_sets(&alloc_info)?[0];
+            self.canvas_sets_en_uso += 1;
+            Ok(set)
+        }
+    }
+
+    /// Vincula un set reservado a la RT que va a muestrear (V7, P4):
+    /// escribe el image_info (color_view + sampler del target) en el
+    /// set. No falla (update_descriptor_sets no devuelve error).
+    pub fn vincular_set_canvas(&mut self, set: vk::DescriptorSet, target: &OffscreenTarget) {
+        unsafe {
             let image_info = [vk::DescriptorImageInfo::default()
                 .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                 .image_view(target.color_view)
@@ -4350,8 +4389,6 @@ impl GlassRenderer {
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(&image_info)];
             self.device.update_descriptor_sets(&write, &[]);
-            self.canvas_sets_en_uso += 1;
-            Ok(set)
         }
     }
 

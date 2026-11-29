@@ -1,5 +1,5 @@
-use glass_core::scene::{SceneState, MODO_OVERLAY};
-use glass_core::{CameraData, CanvasData, EntityData};
+use glass_core::scene::SceneState;
+use glass_core::{CameraData, EntityData};
 use glass_renderer::sdf_atlas::SdfAtlas;
 use glass_renderer::ui::{UiAtlasKind, UiBatch, UiSegment, MODO_BORDE, MODO_COLOR, MODO_IMAGEN, MODO_SOMBRA};
 use glass_ui::pintor::{MedidaImagen, ModoPintado, Segmento};
@@ -348,77 +348,154 @@ pub fn resolver_camara_canvas(
     })
 }
 
-/// Primer Canvas en una entidad ACTIVA (P2, V7): el que gobierna la UI
-/// hasta P4 (multi-canvas redefine la elección).
-pub fn canvas_principal(entities: &[EntityData]) -> Option<&CanvasData> {
-    canvas_principal_entidad(entities).and_then(|e| e.canvas.as_ref())
+/// Clave de orden de un canvas (V7, P4; D7-1): (sorting_order,
+/// profundidad, índice de entidad). El orden de pintor es
+/// lexicográfico: sorting_order ASC, profundidad DESC (el más cercano
+/// — menor profundidad sobre el forward de la vista — se dibuja
+/// DESPUÉS, encima), índice ASC. La profundidad es la Z de vista del
+/// centro del quad; los documentos Overlay/fallback llevan 0.0
+/// (constante: entre ellos la profundidad nunca discrimina).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClaveOrdenCanvas {
+    pub sorting_order: i32,
+    pub profundidad: f32,
+    pub indice: usize,
 }
 
-/// La ENTIDAD del primer Canvas activo (V7, P2b): el pase Camera
-/// necesita su id (clave de la RT) además de sus datos.
-pub fn canvas_principal_entidad(entities: &[EntityData]) -> Option<&EntityData> {
-    entities.iter().filter(|e| e.active).find(|e| e.canvas.is_some())
+impl ClaveOrdenCanvas {
+    /// Comparación de orden de pintor (V7, P4): sorting_order ASC,
+    /// profundidad DESC, índice ASC. La profundidad se compara con
+    /// `total_cmp` (orden TOTAL, P4c): un NaN es el mayor valor, así
+    /// que en DESC va primero (debajo, como el más lejano) y el
+    /// comparador nunca rompe la transitividad del sort.
+    pub fn comparar(&self, otra: &Self) -> std::cmp::Ordering {
+        self.sorting_order
+            .cmp(&otra.sorting_order)
+            .then(otra.profundidad.total_cmp(&self.profundidad))
+            .then(self.indice.cmp(&otra.indice))
+    }
 }
 
-/// Modo de render del Canvas que gobierna la UI (P1, V7): el `render_mode`
-/// del primer Canvas en una entidad ACTIVA; si no hay Canvas activo,
-/// "ScreenSpaceOverlay". Solo alimenta el aviso de fallback de P1; P2/P3
-/// lo consumen para Camera/World (y P4, con varios Canvas, redefine la
-/// elección).
-pub fn modo_canvas_principal(entities: &[EntityData]) -> String {
-    canvas_principal(entities)
-        .map(|c| c.render_mode.clone())
-        .unwrap_or_else(|| MODO_OVERLAY.to_string())
+/// Ordena una lista de (elemento, clave) por la clave de pintor (V7,
+/// P4): el primer elemento se dibuja primero (debajo) y el último
+/// encima. La clave es total (el índice desempata siempre), así que
+/// un sort inestable basta.
+pub fn ordenar_por_clave<T>(items: &mut [(T, ClaveOrdenCanvas)]) {
+    items.sort_by(|a, b| a.1.comparar(&b.1));
+}
+
+/// Canvas activos de la escena, en orden de entidad (V7, P4): cada
+/// entrada es (índice en `scene.entities`, entidad). Sustituye a
+/// `canvas_principal_entidad` (P2/P3: solo el primer canvas).
+pub fn canvases_activos(entities: &[EntityData]) -> Vec<(usize, &EntityData)> {
+    entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.active && e.canvas.is_some())
+        .collect()
+}
+
+/// Forward de una cámara desde su rotación Euler (V7, P4): R·(0,0,-1).
+/// Misma fórmula que `modelo_quad_canvas` (P2b).
+pub fn forward_camara(rotacion_euler: [f32; 3]) -> [f32; 3] {
+    use glass_core::math::{euler_deg_to_quat, quat_rotate_vec3};
+    quat_rotate_vec3(euler_deg_to_quat(rotacion_euler), [0.0, 0.0, -1.0])
+}
+
+/// Profundidad de un punto sobre el forward de la vista (V7, P4):
+/// proyección de (centro − pos_vista) sobre forward_vista. Es la Z de
+/// vista del centro. Negativa = centro detrás de la cámara: en el
+/// orden DESC de `ClaveOrdenCanvas` es la menor, así que se dibuja
+/// última (encima); un quad totalmente detrás no se rasteriza (el
+/// clipping lo descarta), así que en la práctica no se ve.
+pub fn profundidad_desde_vista(
+    centro: [f32; 3],
+    pos_vista: [f32; 3],
+    forward_vista: [f32; 3],
+) -> f32 {
+    (centro[0] - pos_vista[0]) * forward_vista[0]
+        + (centro[1] - pos_vista[1]) * forward_vista[1]
+        + (centro[2] - pos_vista[2]) * forward_vista[2]
+}
+
+/// Canvas que el pase Overlay debe pintar, en orden de pintor (V7,
+/// P4): los Overlay y los Camera en fallback (según el mapa de decisión
+/// del llamador), ordenados por (sorting_order ASC, índice ASC). El
+/// último de la lista pinta encima. Los World nunca van aquí (los pinta
+/// el pase World) y los Camera con cámara válida tampoco (los pinta el
+/// pase Camera). La decisión de fallback viene del llamador (una sola
+/// resolución por frame); aquí no se resuelve ninguna cámara. La
+/// profundidad es 0.0 (constante) para estos documentos: el orden lo da
+/// `ClaveOrdenCanvas::comparar`, la misma clave que los quads, para no
+/// duplicar la lógica de orden (P4c).
+pub fn orden_docs_overlay<'a>(
+    entities: &'a [EntityData],
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+) -> Vec<(usize, &'a EntityData)> {
+    use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY};
+    let mut lista: Vec<(usize, &EntityData)> = canvases_activos(entities)
+        .into_iter()
+        .filter(|(_, e)| {
+            let c = e.canvas.as_ref().unwrap();
+            c.render_mode == MODO_OVERLAY
+                || (c.render_mode == MODO_CAMERA
+                    && canvas_fallback.get(&e.id).copied().unwrap_or(false))
+        })
+        .collect();
+    lista.sort_by(|(ia, ea), (ib, eb)| {
+        ClaveOrdenCanvas {
+            sorting_order: ea.canvas.as_ref().unwrap().sorting_order,
+            profundidad: 0.0,
+            indice: *ia,
+        }
+        .comparar(&ClaveOrdenCanvas {
+            sorting_order: eb.canvas.as_ref().unwrap().sorting_order,
+            profundidad: 0.0,
+            indice: *ib,
+        })
+    });
+    lista
 }
 
 /// Construye los segmentos de dibujo V2 en orden de pintor, agrupados
 /// por atlas. Sin documento (escena sin Canvas) devuelve un vec vacío.
+///
+/// P4 (V7): pinta TODOS los documentos Overlay + TODOS los Camera en
+/// fallback, en el orden de `orden_docs_overlay` (sorting_order, índice
+/// de entidad); el último documento pinta entero encima del anterior
+/// (el lote agrupa por atlas dentro de cada documento y la concatenación
+/// preserva el orden entre documentos). Los World y los Camera con cámara
+/// válida no van aquí: los pintan sus pases con su RT y su quad.
 pub fn build_canvas_batch_v2(
     scene: &SceneState,
     fonts: &mut UiFonts<'_>,
     images: &UiSceneImages,
     screen_w: f32,
     screen_h: f32,
-    pintar_camera_en_fallback: bool,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
 ) -> Vec<UiSegment> {
     use glass_ui::derivacion::derivar_documentos;
 
     let docs = derivar_documentos(scene);
-    // P3 (V7): el pase Overlay solo pinta documentos Overlay.
-    // Un canvas Camera se pinta por su RT (P2b); uno World por su
-    // RT y su quad (P3b). El primer documento Overlay en orden de
-    // entidad (P4 redefine la elección).
-    //
-    // H-P2b-3 (fallback D1): si el canvas Camera no tiene cámara
-    // válida, el pase Overlay lo pinta como Overlay (la RT no se
-    // graba); sin este caso el canvas desaparecía en silencio
-    // durante el fallback. `pintar_camera_en_fallback` lo autoriza
-    // solo cuando el llamador ya resolvió que no hay cámara válida.
-    //
-    // P2c (pez DS-B1): World NO se saltaba por diseño — antes de
-    // P2b se pintaba el primer documento sin mirar el modo, y el
-    // selector de P2b lo dejó fuera por error (regresión). P3 quita
-    // World del selector: el pase World lo pinta como quad.
-    let Some(doc) = docs.iter().find(|d| {
-        let m = documento_modo(d);
-        m == glass_core::scene::MODO_OVERLAY
-            || (pintar_camera_en_fallback && m == glass_core::scene::MODO_CAMERA)
-    }) else {
-        return Vec::new();
-    };
-    build_canvas_batch_v2_documento(fonts, images, doc, screen_w, screen_h)
-}
-
-/// Modo de render del documento (V7, P2b): el `render_mode` del
-/// Canvas raíz del documento; Overlay si el documento no trae
-/// Canvas (no debería pasar: derivar_documentos solo crea
-/// documentos desde raíces Canvas).
-pub fn documento_modo(doc: &glass_ui::documento::Documento) -> String {
-    doc.nodos
-        .get(doc.canvas_raiz)
-        .and_then(|n| n.canvas.as_ref())
-        .map(|c| c.render_mode.clone())
-        .unwrap_or_else(|| glass_core::scene::MODO_OVERLAY.to_string())
+    let mut segs: Vec<UiSegment> = Vec::new();
+    for (_, ent) in orden_docs_overlay(&scene.entities, canvas_fallback) {
+        let Some(doc) = docs
+            .iter()
+            .find(|d| d.nodos[d.canvas_raiz].entidad == ent.id)
+        else {
+            continue;
+        };
+        // H-P4-1: NO se fusionan los segmentos por atlas aquí. El
+        // `record` del renderer añade los vértices de cada segmento
+        // con desplazamiento (offset), así que varios segmentos del
+        // mismo atlas conservan el orden exacto del pintor. Fusionar
+        // aquí rompería el entrelazado entre atlases (p. ej. un
+        // Font del documento superior antes de un Image del inferior).
+        segs.extend(build_canvas_batch_v2_documento(
+            fonts, images, doc, screen_w, screen_h,
+        ));
+    }
+    segs
 }
 
 /// Lote de UN documento (V7, P2b): el pase Camera construye el
@@ -571,7 +648,7 @@ pub fn mvp_quad_canvas(vp: &[f32; 16], modelo: &[f32; 16]) -> [f32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glass_core::scene::{CanvasData, MODO_CAMERA, MODO_WORLD};
+    use glass_core::scene::{CanvasData, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
     use glass_ui::api::RectColocado;
     use glass_ui::pintor::{ModoPintado, Segmento};
     use glass_renderer::sdf_atlas::SdfAtlas;
@@ -736,7 +813,7 @@ mod tests {
         assert_eq!(mvp, modelo);
     }
 
-    // --- modo_canvas_principal (P1, V7; peces P1: solo Canvas activo) ---
+    // --- orden multi-canvas (P4, V7) ---
 
     fn canvas_entidad(id: u64, modo: &str) -> EntityData {
         let mut e = EntityData::new(id, format!("canvas{id}"), Vec::new());
@@ -744,28 +821,227 @@ mod tests {
         e
     }
 
-    #[test]
-    fn modo_canvas_principal_toma_el_primer_canvas_activo() {
-        let entidades = vec![
-            canvas_entidad(1, MODO_WORLD),
-            canvas_entidad(2, MODO_CAMERA),
-        ];
-        assert_eq!(modo_canvas_principal(&entidades), MODO_WORLD);
+    fn canvas_orden(id: u64, modo: &str, sorting_order: i32) -> EntityData {
+        let mut e = canvas_entidad(id, modo);
+        e.canvas.as_mut().unwrap().sorting_order = sorting_order;
+        e
     }
 
     #[test]
-    fn modo_canvas_principal_salta_canvas_inactivo() {
+    fn clave_orden_canvas_ordena_sorting_luego_profundidad_luego_indice() {
+        // sorting_order manda; a igualdad, el más LEJANO (mayor
+        // profundidad) va PRIMERO (debajo) y el más cercano DESPUÉS
+        // (encima); a igualdad también, el índice menor primero.
+        let mut claves = [
+            ClaveOrdenCanvas { sorting_order: 1, profundidad: 100.0, indice: 0 },
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: 600.0, indice: 1 },
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: 300.0, indice: 2 },
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: 300.0, indice: 0 },
+        ];
+        claves.sort_by(|a, b| a.comparar(b));
+        assert_eq!(claves[0].indice, 1, "order 0, el más lejano primero");
+        assert_eq!(claves[1].indice, 0, "order 0, prof 300, índice menor");
+        assert_eq!(claves[2].indice, 2, "order 0, prof 300, índice mayor");
+        assert_eq!(claves[3].sorting_order, 1, "order 1, el último (encima)");
+    }
+
+    #[test]
+    fn clave_orden_canvas_nan_es_el_mas_lejano_y_total() {
+        // P4c (pez Opus3-M1): un NaN no debe romper la transitividad
+        // del sort. Con total_cmp el NaN es el mayor valor, así que en
+        // DESC va primero (debajo, como el más lejano) y el orden es
+        // total y determinista.
+        let mut claves = [
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: 300.0, indice: 1 },
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: f32::NAN, indice: 0 },
+            ClaveOrdenCanvas { sorting_order: 0, profundidad: 100.0, indice: 2 },
+        ];
+        claves.sort_by(|a, b| a.comparar(b));
+        assert_eq!(claves[0].indice, 0, "NaN primero (el más lejano)");
+        assert_eq!(claves[1].indice, 1, "después 300");
+        assert_eq!(claves[2].indice, 2, "último 100 (el más cercano)");
+        // Transitividad: comparar por pares no se contradice.
+        assert_eq!(
+            claves[0].comparar(&claves[1]),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            claves[1].comparar(&claves[2]),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            claves[0].comparar(&claves[2]),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn ordenar_por_clave_mueve_el_elemento_con_su_clave() {
+        let mut items: Vec<(&str, ClaveOrdenCanvas)> = vec![
+            ("arriba", ClaveOrdenCanvas { sorting_order: 1, profundidad: 0.0, indice: 0 }),
+            ("abajo", ClaveOrdenCanvas { sorting_order: 0, profundidad: 0.0, indice: 1 }),
+        ];
+        ordenar_por_clave(&mut items);
+        assert_eq!(items[0].0, "abajo");
+        assert_eq!(items[1].0, "arriba");
+    }
+
+    #[test]
+    fn profundidad_desde_vista_proyecta_sobre_forward() {
+        // Vista en el origen mirando a -Z: la profundidad es -z del
+        // centro; lo lateral no cuenta (no es distancia 3D).
+        let pos = [0.0, 0.0, 0.0];
+        let fwd = [0.0, 0.0, -1.0];
+        assert_eq!(profundidad_desde_vista([0.0, 0.0, -300.0], pos, fwd), 300.0);
+        assert_eq!(profundidad_desde_vista([10.0, 5.0, -300.0], pos, fwd), 300.0);
+        assert_eq!(profundidad_desde_vista([0.0, 0.0, 5.0], pos, fwd), -5.0);
+        // Vista girada 180° en Y (mira a +Z): el signo se invierte.
+        assert_eq!(
+            profundidad_desde_vista([0.0, 0.0, 300.0], pos, [0.0, 0.0, 1.0]),
+            300.0
+        );
+    }
+
+    #[test]
+    fn forward_camara_mira_a_menos_z() {
+        assert_eq!(forward_camara([0.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
+        let f = forward_camara([0.0, 180.0, 0.0]);
+        assert!((f[2] - 1.0).abs() < 1e-5, "f = {f:?}");
+        // P4c (pez Opus3-m5): pitch puro 90° — cubre Rx, que la
+        // rotación pura en Y no distingue. Convención del motor
+        // (Rz·Ry·Rx, regla de la mano derecha): pitch POSITIVO mira
+        // ARRIBA (R_x(90°)·[0,0,-1] = [0,1,0]); el test original lo
+        // esperaba al revés y el motor tenía razón.
+        let f = forward_camara([90.0, 0.0, 0.0]);
+        assert!((f[0]).abs() < 1e-5, "f = {f:?}");
+        assert!((f[1] - 1.0).abs() < 1e-5, "f = {f:?}");
+        assert!((f[2]).abs() < 1e-5, "f = {f:?}");
+    }
+
+    #[test]
+    fn canvases_activos_salta_inactivos_y_sin_canvas() {
         let mut inactivo = canvas_entidad(1, MODO_WORLD);
         inactivo.active = false;
-        let entidades = vec![inactivo, canvas_entidad(2, MODO_CAMERA)];
-        assert_eq!(modo_canvas_principal(&entidades), MODO_CAMERA);
+        let entidades = vec![
+            inactivo,
+            canvas_entidad(2, MODO_CAMERA),
+            EntityData::new(3, "sin canvas".to_string(), Vec::new()),
+            canvas_entidad(4, MODO_OVERLAY),
+        ];
+        let activos = canvases_activos(&entidades);
+        assert_eq!(activos.len(), 2);
+        assert_eq!(activos[0].0, 1);
+        assert_eq!(activos[0].1.id, 2);
+        assert_eq!(activos[1].0, 3);
+        assert_eq!(activos[1].1.id, 4);
+    }
+
+    #[test]
+    fn orden_docs_overlay_ordena_por_sorting_y_entidad() {
+        // Overlay order 1, Overlay order 0, Camera en fallback order 0,
+        // Camera con cámara (no va), World (no va), Overlay inactivo (no va).
+        let mut fb = std::collections::HashMap::new();
+        fb.insert(3, true);
+        let entidades = vec![
+            canvas_orden(1, MODO_OVERLAY, 1),
+            canvas_orden(2, MODO_OVERLAY, 0),
+            canvas_orden(3, MODO_CAMERA, 0),
+            canvas_orden(4, MODO_CAMERA, 0),
+            canvas_orden(5, MODO_WORLD, 0),
+            {
+                let mut e = canvas_orden(6, MODO_OVERLAY, 0);
+                e.active = false;
+                e
+            },
+        ];
+        let orden = orden_docs_overlay(&entidades, &fb);
+        // order 0 primero (índice asc): id 2, id 3 (fallback); luego order 1: id 1.
+        assert_eq!(orden.len(), 3);
+        assert_eq!(orden[0].1.id, 2);
+        assert_eq!(orden[1].1.id, 3);
+        assert_eq!(orden[2].1.id, 1);
+    }
+
+    #[test]
+    fn orden_docs_overlay_sin_canvas_devuelve_vacio() {
+        assert!(orden_docs_overlay(&[], &std::collections::HashMap::new()).is_empty());
         let solo_inactivo = vec![{
-            let mut e = canvas_entidad(1, MODO_WORLD);
+            let mut e = canvas_entidad(1, MODO_OVERLAY);
             e.active = false;
             e
         }];
-        assert_eq!(modo_canvas_principal(&solo_inactivo), MODO_OVERLAY);
-        assert_eq!(modo_canvas_principal(&[]), MODO_OVERLAY);
+        assert!(orden_docs_overlay(&solo_inactivo, &std::collections::HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn lote_overlay_dos_documentos_conserva_orden_pintor() {
+        // H-P4-1 (V7, P4): dos canvas Overlay, orden 0 (blanco) y
+        // orden 1 (azul). El lote debe traer un segmento Font por
+        // documento, en orden de pintor (el blanco primero, debajo);
+        // el renderer dibuja cada segmento con offset, así que los
+        // dos llegan a pantalla (antes, el segundo sobrescribía los
+        // vértices del primero y solo se veía el último documento).
+        use glass_core::{EntityData, RectTransformData};
+        fn raiz(id: u64, orden: i32, hijo: u64) -> EntityData {
+            let mut c = EntityData::new(id, format!("canvas{id}"), Vec::new());
+            c.active = true;
+            c.children = vec![hijo];
+            c.canvas = Some(CanvasData {
+                render_mode: MODO_OVERLAY.to_string(),
+                reference_resolution: [1280.0, 720.0],
+                match_width_or_height: 0.5,
+                sorting_order: orden,
+                ..Default::default()
+            });
+            c.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [0.0, 0.0],
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                pivot: [0.5, 0.5],
+            });
+            c
+        }
+        fn panel(id: u64, padre: u64, color: [f32; 4]) -> EntityData {
+            let mut p = EntityData::new(id, format!("panel{id}"), Vec::new());
+            p.active = true;
+            p.parent = Some(padre);
+            p.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [600.0, 400.0],
+                anchor_min: [0.5, 0.5],
+                anchor_max: [0.5, 0.5],
+                pivot: [0.5, 0.5],
+            });
+            p.ui_image = Some(glass_core::UIImageData {
+                color,
+                sprite: String::new(),
+                style_extra: String::new(),
+                ..Default::default()
+            });
+            p
+        }
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![
+            raiz(1, 0, 11),
+            panel(11, 1, [1.0, 1.0, 1.0, 1.0]),
+            raiz(2, 1, 12),
+            panel(12, 2, [0.0, 0.0, 1.0, 1.0]),
+        ]);
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 1280.0, 720.0, &std::collections::HashMap::new());
+        let no_vacios: Vec<_> = segs.iter().filter(|s| !s.batch.is_empty()).collect();
+        assert_eq!(no_vacios.len(), 2, "un segmento Font por documento");
+        assert_eq!(no_vacios[0].atlas, UiAtlasKind::Font);
+        assert_eq!(no_vacios[1].atlas, UiAtlasKind::Font);
+        // El primer segmento es el blanco (orden 0) y el segundo el
+        // azul (orden 1): el orden de pintor se conserva.
+        let blanco = no_vacios[0].batch.vertices().iter().any(|v| v.color == [1.0, 1.0, 1.0, 1.0]);
+        let azul = no_vacios[1].batch.vertices().iter().any(|v| v.color == [0.0, 0.0, 1.0, 1.0]);
+        assert!(blanco, "el primer segmento lleva el blanco (orden 0)");
+        assert!(azul, "el segundo segmento lleva el azul (orden 1)");
     }
 
     /// Función de búsqueda de UV de prueba.
@@ -1017,7 +1293,7 @@ mod tests {
         let imgs = imagenes([0.0, 0.0, 0.5, 0.5], (200, 100));
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &std::collections::HashMap::new());
         // La cascada V2 pinta el fondo del componente antes que su
         // contenido: fondo blanco de la imagen, la imagen, fondo azul
         // del botón + su texto (mismo atlas Font, un solo segmento).
@@ -1058,7 +1334,7 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &std::collections::HashMap::new());
         // Cadena de reserva: fuente de proyecto ausente -> atlas por
         // defecto; '€' se inserta dinámicamente; U+E000 no tiene
         // contorno y se sustituye por '?'. El lote es un solo segmento
@@ -1074,7 +1350,7 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &std::collections::HashMap::new());
         assert!(segs.is_empty());
     }
 
@@ -1112,17 +1388,35 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs_sin_fallback =
-            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        let segs_sin_fallback = build_canvas_batch_v2(
+            &scene,
+            &mut fonts,
+            &imgs,
+            800.0,
+            600.0,
+            &std::collections::HashMap::new(),
+        );
         assert!(
             segs_sin_fallback.is_empty(),
             "con cámara válida el pase Overlay salta el canvas Camera"
         );
+        let mut fb = std::collections::HashMap::new();
+        fb.insert(1, true);
         let segs_fallback =
-            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, true);
+            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &fb);
         assert_eq!(segs_fallback.len(), 1, "en fallback D1 se pinta como Overlay");
         assert_eq!(segs_fallback[0].atlas, UiAtlasKind::Font);
         assert_eq!(segs_fallback[0].batch.vertex_count(), 6);
+        // P4c (pez Opus3-m1): con {1: false} (en el mapa pero sin
+        // fallback) se comporta como sin fallback: no se pinta.
+        let mut fb_falso = std::collections::HashMap::new();
+        fb_falso.insert(1, false);
+        let segs_falso =
+            build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &fb_falso);
+        assert!(
+            segs_falso.is_empty(),
+            "con fallback=false el pase Overlay salta el canvas Camera"
+        );
     }
 
     #[test]
@@ -1159,7 +1453,7 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, false);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &std::collections::HashMap::new());
         assert_eq!(segs.len(), 0, "World no se pinta como Overlay (lo pinta el pase World)");
     }
 
@@ -1357,7 +1651,7 @@ mod tests {
         let imgs = UiSceneImages::new();
         let mut font = atlas();
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
-        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 1280.0, 720.0, false);
+        let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 1280.0, 720.0, &std::collections::HashMap::new());
         assert_eq!(segs.len(), 1);
         let verts = segs[0].batch.vertices();
         assert_eq!(verts.len(), 6);
@@ -1486,3 +1780,4 @@ mod tests_drag_escena {
         assert!(r2.ancho < 100.0, "el panel no debe estirarse: {:?}", r2);
     }
 }
+

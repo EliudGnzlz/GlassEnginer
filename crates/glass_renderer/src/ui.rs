@@ -341,6 +341,13 @@ pub struct UiRenderer {
     sampler: vk::Sampler,
     vertex_buffer: vk::Buffer,
     vertex_allocation: Option<Allocation>,
+    /// Desplazamiento (en vértices) dentro del buffer de vértices
+    /// para el `record` en curso (V7, P4, H-P4-1): cada segmento
+    /// añade sus vértices tras los del anterior y dibuja con
+    /// `first_vertex` = su desplazamiento, en vez de sobrescribir
+    /// desde 0. Se reinicia al inicio de cada `render_ui_overlay` /
+    /// `render_ui_en_rt` (un command buffer por llamada).
+    vertex_offset: usize,
 }
 
 impl UiRenderer {
@@ -820,6 +827,7 @@ impl UiRenderer {
                 sampler,
                 vertex_buffer,
                 vertex_allocation: Some(vertex_allocation),
+                vertex_offset: 0,
             })
         }
     }
@@ -833,6 +841,14 @@ impl UiRenderer {
     /// avance de frame, V3).
     pub fn font_mut(&mut self) -> &mut SdfAtlas {
         &mut self.font
+    }
+
+    /// Reinicia el desplazamiento de vértices para una nueva grabación
+    /// de segmentos (V7, P4, H-P4-1): lo llaman `render_ui_overlay` y
+    /// `render_ui_en_rt` al inicio de cada llamada, antes de grabar
+    /// sus segmentos en su command buffer.
+    pub fn reset_vertex_offset(&mut self) {
+        self.vertex_offset = 0;
     }
 
     /// Reinicia el presupuesto de inserción de glifos del frame
@@ -968,12 +984,23 @@ impl UiRenderer {
     /// porque el llamador espera el fence del frame anterior antes de
     /// grabar (ver `GlassRenderer::render_ui_overlay`).
     pub fn record(&mut self, cmd: vk::CommandBuffer, target: &OffscreenTarget, batch: &UiBatch) {
-        let count = batch.vertex_count().min(MAX_UI_VERTICES);
+        // H-P4-1 (V7, P4): los vértices se AÑADEN tras los ya
+        // grabados en este command buffer y se dibujan con
+        // `first_vertex` = el desplazamiento, en vez de sobrescribir
+        // desde 0. Antes, dos segmentos del mismo atlas (dos
+        // documentos, o un documento con Font-Imagen-Font) hacían que
+        // el segundo sobrescribiera los vértices del primero y solo
+        // se dibujara el último. El desplazamiento se reinicia en
+        // cada `render_ui_overlay` / `render_ui_en_rt`.
+        let disponible = MAX_UI_VERTICES.saturating_sub(self.vertex_offset);
+        let count = batch.vertex_count().min(disponible);
         if count < batch.vertex_count() {
             log::warn!(
-                "Lote de UI truncado: {} vértices pedidos, capacidad {}",
+                "Lote de UI truncado: {} vértices pedidos, capacidad disponible {} de {} (desplazamiento {})",
                 batch.vertex_count(),
-                MAX_UI_VERTICES
+                disponible,
+                MAX_UI_VERTICES,
+                self.vertex_offset
             );
         }
         if count == 0 {
@@ -985,7 +1012,7 @@ impl UiRenderer {
                 if let Some(ptr) = alloc.mapped_ptr() {
                     std::ptr::copy_nonoverlapping(
                         batch.vertices().as_ptr(),
-                        ptr.as_ptr() as *mut UiVertex,
+                        (ptr.as_ptr() as *mut UiVertex).add(self.vertex_offset),
                         count,
                     );
                 }
@@ -1044,7 +1071,9 @@ impl UiRenderer {
             );
             self.device
                 .cmd_bind_vertex_buffers(cmd, 0, &[self.vertex_buffer], &[0]);
-            self.device.cmd_draw(cmd, count as u32, 1, 0, 0);
+            self.device
+                .cmd_draw(cmd, count as u32, 1, self.vertex_offset as u32, 0);
+            self.vertex_offset += count;
 
             self.device.cmd_end_render_pass(cmd);
         }

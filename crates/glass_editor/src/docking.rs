@@ -103,6 +103,10 @@ pub struct EditorDockingLayout {
     /// Foto por frame de las fuentes en conversión (la escribe main.rs
     /// antes del render; el render se la pasa al panel Proyecto).
     pub conversiones_en_curso: Vec<std::path::PathBuf>,
+    /// Foto por frame de los canvas sin set de canvas libre (pool
+    /// lleno): la escribe main.rs antes del render (P4); la leen el
+    /// Inspector y el panel Canvas para avisar que no se pintan.
+    pub canvas_sin_set: std::collections::HashSet<u64>,
     /// Canal de vuelta del panel hacia main.rs: instante en que una
     /// importación terminó. Se copia desde
     /// `project.importacion_completada_en` en el render y main.rs lo
@@ -238,6 +242,7 @@ impl EditorDockingLayout {
             project: ProjectPanel::new(),
             soltados_encolados: Vec::new(),
             conversiones_en_curso: Vec::new(),
+            canvas_sin_set: std::collections::HashSet::new(),
             importacion_completada_en: None,
             aviso_dotnet: None,
             aviso_dotnet_oculto: false,
@@ -1607,6 +1612,7 @@ impl EditorDockingLayout {
             shader_graph: &mut self.shader_graph,
             mesh_tool: &mut self.mesh_tool,
             canvas_ui: &mut self.canvas_ui,
+            canvas_sin_set: &self.canvas_sin_set,
 
             scene_texture_id,
             game_texture_id,
@@ -2145,6 +2151,7 @@ struct EditorTabViewer<'a> {
     shader_graph: &'a mut ShaderGraphEditorPanel,
     mesh_tool: &'a mut MeshToolPanel,
     canvas_ui: &'a mut CanvasPanel,
+    canvas_sin_set: &'a std::collections::HashSet<u64>,
 
     scene_texture_id: Option<egui::TextureId>,
     game_texture_id: Option<egui::TextureId>,
@@ -2237,6 +2244,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                         mesh_bounds,
                         &assets_root,
                         self.viewport.selected_camera_id,
+                        self.canvas_sin_set,
                     );
                 }
             }
@@ -2274,8 +2282,12 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     .render_panel(ui, self.scene_state, seleccion.as_ref());
             }
             EditorTab::CanvasUi => {
-                self.canvas_ui
-                    .render(ui, self.scene_state, self.selected_entity_id);
+                self.canvas_ui.render(
+                    ui,
+                    self.scene_state,
+                    self.selected_entity_id,
+                    self.canvas_sin_set,
+                );
             }
         }
     }

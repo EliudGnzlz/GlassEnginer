@@ -1730,6 +1730,10 @@ impl InspectorPanel {
         }
     }
 
+    // P4 (V7): 8 argumentos (7 + self) — el Inspector renderiza
+    // demasiadas cosas para agruparlas sin una refactorización mayor;
+    // el parámetro extra es el aviso de pool lleno del canvas.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         ui: &mut Ui,
@@ -1738,6 +1742,7 @@ impl InspectorPanel {
         model_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
         assets_root: &Path,
         camara_seleccionada: Option<u64>,
+        canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
@@ -3112,6 +3117,23 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
                                 });
                         });
+                        // P4 (V7): orden de dibujo entre canvases
+                        // (D7): a mayor sorting_order, más encima.
+                        // A igualdad de orden manda la distancia a
+                        // la cámara (Camera/World); a igualdad de
+                        // distancia, el
+                        // orden de la jerarquía. El coplanar se rompe
+                        // por orden, no por geometría.
+                        ui.horizontal(|ui| {
+                            ui.label("Orden:");
+                            ui.add(DragValue::new(&mut canvas.sorting_order))
+                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                        });
+                        if canvas_sin_set.contains(&entity.id) {
+                            ui.label(egui::RichText::new(
+                                "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                            ).color(egui::Color32::YELLOW));
+                        }
                         // P3 (V7): Q11 retiró — World ya pinta como
                         // quad en la vista de juego. Ningún modo
                         // muestra ya el aviso de «sin efecto».

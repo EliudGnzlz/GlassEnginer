@@ -2261,6 +2261,11 @@ struct GlassEngineApp {
     /// en el último frame el canvas no tenía RectTransform. Solo se
     /// avisa al cambiar de estado (log), como el fallback.
     pub canvas_sin_rect: std::collections::HashMap<u64, bool>,
+    /// Canvas Camera/World sin set de descriptor libre (V7, P4): el
+    /// pool (MAX_CANVAS_SETS) se agotó y ese canvas no se emitió este
+    /// frame. Lo fija el pase; lo lee el Inspector (aviso) y lo purga
+    /// la limpieza de huérfanas.
+    pub canvas_sin_set: std::collections::HashSet<u64>,
     /// Atlas de CPU de las fuentes con nombre (assets/fonts) que
     /// la escena usa, y el registro de las que fallaron al cargar
     /// (para no reintentar ni repetir el aviso cada frame).
@@ -2692,37 +2697,24 @@ struct EstadoPaseCamera<'a> {
     canvas_rts: &'a mut std::collections::HashMap<u64, RtCanvas>,
     canvas_fallback: &'a mut std::collections::HashMap<u64, bool>,
     canvas_sin_rect: &'a mut std::collections::HashMap<u64, bool>,
+    canvas_sin_set: &'a mut std::collections::HashSet<u64>,
 }
 /// `render_mode` del primer Canvas; `viewport` es el tamaño en px del
 /// objetivo donde se graba. `a_juego` elige el objetivo: la vista de juego
 /// (`final_game_offscreen`) o la de escena (`final_offscreen`), vía
 /// `present_game`, que se restaura al salir (el PRESENT posterior lo lee).
-/// P1: todos los modos se pintan como Overlay; Camera/World caen aquí
-/// hasta P2/P3 (el aviso al autor vive en el Inspector, Q11).
+/// P4 (V7): pinta TODOS los canvas Overlay + TODOS los Camera en fallback
+/// (según el mapa de decisión del llamador, que resuelve el fallback UNA
+/// vez por frame); los World y los Camera con cámara válida los pintan
+/// sus pases con su RT y su quad. El Overlay no usa cámara.
 fn render_ui_pase(
     estado: EstadoUiPase<'_>,
     renderer: &mut GlassRenderer,
     vk_ctx: &VulkanContext,
-    camara: Option<&glass_core::scene::CameraData>,
     viewport: (f32, f32),
-    modo: &str,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
     a_juego: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if modo != glass_core::scene::MODO_OVERLAY {
-        // P2b: los canvas Camera ya no llegan aquí (los pinta el pase
-        // Camera); P3: los World tampoco (los pinta el pase World).
-        // H-P2b-3: en fallback D1 (Camera sin cámara válida) el pase
-        // Overlay sí pinta el canvas, como Overlay.
-        if modo == glass_core::scene::MODO_CAMERA && camara.is_none() {
-            log::debug!("Canvas en modo {modo} sin cámara válida: fallback D1, se pinta como Overlay");
-        } else {
-            log::debug!("Canvas en modo {modo}: lo pinta su pase (Camera/World), no el Overlay");
-        }
-    }
-    // P1: Overlay no usa la cámara; P2/P3 la usan (ADR D1). Se recibe
-    // ya resuelta por el llamador para que la firma no cambie.
-    // H-P2b-3: `camara.is_none()` con modo Camera = fallback D1.
-    let fallback_camera = modo == glass_core::scene::MODO_CAMERA && camara.is_none();
     let (ancho_pantalla, alto_pantalla) = viewport;
     let mut estado = estado;
     preparar_ui_estado(&mut estado, renderer, vk_ctx)?;
@@ -2738,7 +2730,7 @@ fn render_ui_pase(
                 estado.ui_images_map,
                 ancho_pantalla,
                 alto_pantalla,
-                fallback_camera,
+                canvas_fallback,
             ),
             Err(_) => Vec::new(),
         }
@@ -2800,6 +2792,37 @@ fn avisar_fallback(
     }
 }
 
+/// Resuelve el fallback D1 de TODOS los canvas Camera, UNA vez por
+/// frame (V7, P4; peces: Opus2-B2): la decisión es única — el llamador
+/// la calcula y los pases y el builder la LEEN, no la re-resuelven. Si
+/// cada uno resolviera por su lado, el pase podría emitir un quad Camera
+/// y el builder pintar el mismo canvas como Overlay en el mismo frame
+/// (doble dibujo), o viceversa. El aviso (warn-on-change) lo hace aquí
+/// y solo aquí (dueño único). Se llama desde render_frame ANTES de la
+/// puerta D3 (con o sin cube), así que el fallback Overlay funciona
+/// aunque el 3D no corra.
+fn resolver_fallback_canvas(
+    scene: &glass_core::scene::SceneState,
+    selected_id: Option<u64>,
+    canvas_fallback: &mut std::collections::HashMap<u64, bool>,
+) {
+    for (_, ent) in crate::ui_v2::canvases_activos(&scene.entities) {
+        let Some(canvas) = ent.canvas.as_ref() else {
+            continue;
+        };
+        if canvas.render_mode != glass_core::scene::MODO_CAMERA {
+            continue;
+        }
+        let en_fallback = crate::ui_v2::resolver_camara_canvas(
+            &scene.entities,
+            canvas.camera,
+            selected_id,
+        )
+        .is_none();
+        avisar_fallback(ent.id, &ent.name, en_fallback, canvas_fallback);
+    }
+}
+
 /// Aviso de canvas World sin RectTransform (V7, P3; peces: Opus1-7):
 /// un canvas World sin RectTransform no tiene tamaño de autor, así
 /// que el pase World no lo pinta (el rect sintetizado a pantalla
@@ -2854,9 +2877,16 @@ fn limpiar_rts_canvas_huerfanas(
     canvas_rts: &mut std::collections::HashMap<u64, RtCanvas>,
     canvas_fallback: &mut std::collections::HashMap<u64, bool>,
     canvas_sin_rect: &mut std::collections::HashMap<u64, bool>,
+    canvas_sin_set: &mut std::collections::HashSet<u64>,
     renderer: &mut GlassRenderer,
 ) {
-    let vivas: Vec<u64> = scene
+    // P4 (V7): `vivas` es un HashSet — con Vec + contains la limpieza
+    // era O(N²) por frame (N RTs × N canvas vivos). P4 también destruye
+    // la RT de un Camera EN FALLBACK (peces: Opus2-M3): en fallback el
+    // canvas pinta como Overlay y no necesita RT ni set; conservarla
+    // ocupaba un slot del pool durante todo el fallback. Al volver la
+    // cámara, el pase recrea la RT (primer frame).
+    let vivas: std::collections::HashSet<u64> = scene
         .entities
         .iter()
         .filter(|e| {
@@ -2871,36 +2901,101 @@ fn limpiar_rts_canvas_huerfanas(
     let huerfanas: Vec<u64> = canvas_rts
         .keys()
         .copied()
-        .filter(|id| !vivas.contains(id))
+        .filter(|id| {
+            !vivas.contains(id)
+                || canvas_fallback.get(id).copied().unwrap_or(false)
+        })
         .collect();
     for id in huerfanas {
+        // En fallback la RT se libera pero el aviso de fallback PERSISTE:
+        // si se purgara, la resolución del próximo frame lo reinsertaría
+        // y el warn se repetiría cada frame (P3c M3: primer frame avisa).
+        // Eso vale solo para un canvas VIVO en fallback: si el canvas ya
+        // no está en `vivas` (borrado, inactivo o cambiado de modo), sus
+        // avisos se purgan en el pase de abajo (P4c, peces Opus2b-Mayor
+        // y DeepSeek #4: si no, canvas_fallback y canvas_sin_rect
+        // retenían entradas de un canvas muerto para siempre).
+        let en_fallback = canvas_fallback.get(&id).copied().unwrap_or(false);
         if let Some(mut vieja) = canvas_rts.remove(&id) {
             renderer.liberar_set_canvas(vieja.set);
             vieja
                 .target
                 .destroy(&mut renderer.allocator.lock().unwrap());
-            canvas_fallback.remove(&id);
-            canvas_sin_rect.remove(&id);
-            log::info!("RT canvas #{id} destruida (canvas fuera de modo Camera/World)");
+            if en_fallback && vivas.contains(&id) {
+                log::info!("RT canvas #{id} destruida (canvas Camera en fallback: pinta como Overlay)");
+            } else {
+                log::info!("RT canvas #{id} destruida (canvas fuera de modo Camera/World)");
+            }
         }
+    }
+    // P4c (peces Opus2b-Mayor y DeepSeek #4): purga de avisos para
+    // canvas que ya no están vivos (borrado, inactivo o cambiado de
+    // modo), tengan o no RT. La limpieza solo recorría `canvas_rts`,
+    // así que un canvas sin RT (p. ej. un World sin rect borrado, o un
+    // Camera en fallback borrado) dejaba su entrada en canvas_fallback,
+    // canvas_sin_rect o canvas_sin_set para siempre. Un canvas vivo en
+    // fallback o sin rect SÍ está en `vivas`, así que su aviso persiste.
+    for id in canvas_fallback.keys().copied().collect::<Vec<_>>() {
+        if !vivas.contains(&id) {
+            canvas_fallback.remove(&id);
+        }
+    }
+    for id in canvas_sin_rect.keys().copied().collect::<Vec<_>>() {
+        if !vivas.contains(&id) {
+            canvas_sin_rect.remove(&id);
+        }
+    }
+    canvas_sin_set.retain(|id| vivas.contains(id));
+}
+
+/// Destruye la RT de un canvas si existe (libera su set y su target).
+/// P4c (pez DeepSeek #3): los `continue` tempranos de los pases (sin
+/// cámara, sin documento, sin rect, escala cero, rect degenerado)
+/// saltan ANTES del bloque que recrea la RT; si el canvas ya tenía una,
+/// se quedaba huérfana (fuga de RT y de set del pool) porque la
+/// limpieza no la ve huérfana (el canvas sigue activo y en modo
+/// Camera/World). Es un no-op si el canvas no tiene RT (la limpieza
+/// ya la destruyó, como en el caso fallback).
+fn destruir_rt_canvas(
+    canvas_rts: &mut std::collections::HashMap<u64, RtCanvas>,
+    renderer: &mut GlassRenderer,
+    canvas_id: u64,
+) {
+    if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
+        renderer.liberar_set_canvas(vieja.set);
+        vieja
+            .target
+            .destroy(&mut renderer.allocator.lock().unwrap());
     }
 }
 
-/// P2b (V7): pase Camera — pinta el canvas en su RT y devuelve su
-/// quad para `render_views`. Función libre por la misma razón que
-/// `render_ui_pase` (E0499 con `&mut self`). El llamador la invoca
-/// ANTES de `render_views` (el quad muestrea la RT dentro del pase
-/// 3D) y solo cuando hay vista de juego (`vp_game`).
+/// Pase Camera (V7, P2b; P4 multi-canvas): pinta CADA canvas activo en
+/// modo ScreenSpaceCamera en su RT y devuelve sus quads (0..N) con su
+/// clave de orden, para `FrameDraws.game_canvas_quads`. Función libre
+/// por la misma razón que `render_ui_pase` (E0499 con `&mut self`). El
+/// llamador la invoca ANTES de `render_views` (el quad muestrea la RT
+/// dentro del pase 3D) y solo cuando hay vista de juego (`vp_game`).
 ///
-/// - Sin canvas principal o con modo != Camera: no hace nada.
-/// - Sin cámara válida: fallback D1 (Overlay + aviso al cambiar de
-///   estado); el pase Overlay lo pinta. La RT persiste durante el
-///   fallback (no se recrea cada frame).
-/// - La RT se crea en la primera frame Camera y se recrea solo si
-///   cambia su extensión (rect raíz × s). Al cambiar de modo o
-///   borrarse el canvas, se destruye (con su set).
+/// Por canvas:
+/// - En fallback D1 (el mapa del llamador dice que no tiene cámara
+///   válida): se salta (sin RT, sin quad); el pase Overlay lo pinta. El
+///   aviso lo hizo el llamador (dueño único); si el canvas tenía RT, la
+///   limpieza ya la destruyó.
+/// - Sin cámara válida en la resolución propia (carrera: el llamador la
+///   vio y el pase ya no): se salta sin avisar (el llamador re-resuelve
+///   al frame siguiente).
+/// - Sin documento: se salta ANTES de crear la RT (P3c DS-m3).
+/// - La RT se crea en el primer frame Camera y se recrea solo si cambia
+///   su extensión (rect raíz × s). Set PRIMERO, RT después (P4, peces
+///   Opus3-B1); si el pool está lleno o la RT falla, warn + se marca en
+///   `canvas_sin_set` y se salta ESE canvas (los demás siguen; sin `?`,
+///   sin abortar el frame).
 /// - `linealizar` = 1 con post (el target es HDR lineal) y 0 sin
 ///   post (el target ya es sRGB).
+///
+/// La clave de orden es (sorting_order, profundidad, índice): la
+/// profundidad es la Z de vista del centro del quad (para un Camera
+/// delante de su cámara es exactamente d).
 fn pase_canvas_camera(
     estado: EstadoPaseCamera<'_>,
     renderer: &mut GlassRenderer,
@@ -2908,257 +3003,460 @@ fn pase_canvas_camera(
     vp_game: [f32; 16],
     viewport: (f32, f32),
     selected_id: Option<u64>,
-) -> Result<Vec<glass_renderer::CanvasQuadDrawItem>, Box<dyn std::error::Error>> {
+) -> Result<
+    Vec<(
+        glass_renderer::CanvasQuadDrawItem,
+        crate::ui_v2::ClaveOrdenCanvas,
+    )>,
+    Box<dyn std::error::Error>,
+> {
     use glass_core::scene::{canvas_scale_factor, MODO_CAMERA};
     use glass_ui::derivacion::derivar_documentos;
-    let EstadoPaseCamera { mut ui, canvas_rts, canvas_fallback, canvas_sin_rect: _ } = estado;
-    // 1. Canvas principal + cámara, con UNA toma del lock (se copian
-    // los datos y los documentos; el resto del pase no toca la escena).
-    let (canvas_id, canvas_nombre, canvas, camara, docs) = match ui.scene_state.lock() {
+    let EstadoPaseCamera {
+        mut ui,
+        canvas_rts,
+        canvas_fallback,
+        canvas_sin_rect: _,
+        canvas_sin_set,
+    } = estado;
+    // 1. Canvas Camera activos + su cámara resuelta + cámara de la vista
+    // + documentos, con UNA toma del lock (se copian los datos; el resto
+    // del pase no toca la escena). La cámara de la vista fija la métrica
+    // de profundidad (D7-2): todo quad Camera está delante de ella (un
+    // campo que apunta a otra cámara resuelve None → fallback, peces P2
+    // DeepSeek B1).
+    let (lista, vista, docs) = match ui.scene_state.lock() {
         Ok(scene) => {
-            // P2c: la limpieza de RTs huérfanas ya la hizo el
-            // llamador (render_frame) antes del pase, con o sin vp.
-            let Some(ent) = crate::ui_v2::canvas_principal_entidad(&scene.entities) else {
-                return Ok(Vec::new());
-            };
-            let canvas = ent.canvas.clone().unwrap();
-            if canvas.render_mode != MODO_CAMERA {
-                return Ok(Vec::new());
-            }
-            let camara = crate::ui_v2::resolver_camara_canvas(
-                &scene.entities,
-                canvas.camera,
-                selected_id,
-            );
+            let lista: Vec<(
+                usize,
+                u64,
+                String,
+                glass_core::CanvasData,
+                Option<crate::ui_v2::CamaraResuelta>,
+            )> = crate::ui_v2::canvases_activos(&scene.entities)
+                .into_iter()
+                .filter(|(_, e)| {
+                    e.canvas.as_ref().unwrap().render_mode == MODO_CAMERA
+                })
+                .map(|(i, e)| {
+                    let canvas = e.canvas.clone().unwrap();
+                    let camara = crate::ui_v2::resolver_camara_canvas(
+                        &scene.entities,
+                        canvas.camera,
+                        selected_id,
+                    );
+                    (i, e.id, e.name.clone(), canvas, camara)
+                })
+                .collect();
+            let vista =
+                crate::ui_v2::resolver_camara_canvas(&scene.entities, None, selected_id);
             let docs = derivar_documentos(&scene);
-            (ent.id, ent.name.clone(), canvas, camara, docs)
+            (lista, vista, docs)
         }
         Err(_) => return Ok(Vec::new()),
     };
-    // 2. Fallback: sin cámara válida el canvas se pinta como
-    // Overlay (el pase Overlay lo hace); aviso solo al cambiar.
-    // H-P2b-3: el aviso también se emite desde el llamador del pase
-    // Overlay cuando no hay vista de juego (este pase ni corre).
-    let en_fallback = camara.is_none();
-    avisar_fallback(canvas_id, &canvas_nombre, en_fallback, canvas_fallback);
-    let Some(camara) = camara else {
-        return Ok(Vec::new());
+    let (vista_pos, vista_forward) = match &vista {
+        Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
+        None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
     };
-    // 3. Extensión de la RT: rect raíz (la vista de juego) × s.
-    let s = canvas_scale_factor(&canvas, viewport.0, viewport.1);
-    let rt_w = ((viewport.0 * s).max(1.0).round() as u32).max(1);
-    let rt_h = ((viewport.1 * s).max(1.0).round() as u32).max(1);
-    // 4. RT: crear si no existe o si cambió la extensión.
-    let crear = match canvas_rts.get(&canvas_id) {
-        Some(rt) => rt.target.extent.width != rt_w || rt.target.extent.height != rt_h,
-        None => true,
-    };
-    if crear {
-        if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
-            renderer.liberar_set_canvas(vieja.set);
-            vieja
-                .target
-                .destroy(&mut renderer.allocator.lock().unwrap());
-        }
-        let target = glass_renderer::OffscreenTarget::new(
-            renderer.device.clone(),
-            &mut renderer.allocator.lock().unwrap(),
-            rt_w,
-            rt_h,
-        )?;
-        let set = renderer.crear_set_canvas(&target)?;
-        let bytes = rt_w as u64 * rt_h as u64 * 8; // UNORM 4 B + D32 4 B
-        log::info!(
-            "RT canvas #{canvas_id}: {rt_w}x{rt_h} | R8G8B8A8_UNORM + D32_SFLOAT | {bytes} bytes"
-        );
-        canvas_rts.insert(canvas_id, RtCanvas { target, set });
-    }
-    // 5. Lote del documento Camera (pantalla = extensión de la RT)
-    // y grabación en la RT.
     preparar_ui_estado(&mut ui, renderer, vk_ctx)?;
-    let Some(doc) = docs
-        .iter()
-        .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)
-    else {
-        return Ok(Vec::new());
-    };
-    let segments = {
-        let font = renderer.ui_font_mut();
-        crate::ui_v2::build_canvas_batch_v2_documento(
-            &mut crate::ui_v2::UiFonts {
-                default: font,
-                named: &mut *ui.ui_font_atlases,
+    let mut quads = Vec::new();
+    for (indice, canvas_id, canvas_nombre, canvas, camara_opt) in lista {
+        // 2. Fallback: el mapa del llamador lo dice (única resolución).
+        // Sin RT ni quad; el pase Overlay lo pinta. No necesita set.
+        // La limpieza ya destruyó su RT, pero si entró en fallback
+        // después de la limpieza (carrera), se destruye aquí (P4c).
+        if canvas_fallback.get(&canvas_id).copied().unwrap_or(false) {
+            canvas_sin_set.remove(&canvas_id);
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        }
+        // 3. Cámara propia: si es None por carrera, se salta sin avisar
+        // (el llamador re-resuelve al frame siguiente y avisa entonces).
+        // Si tenía RT de cuando tenía cámara, se destruye (P4c).
+        let Some(camara) = camara_opt else {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        };
+        // 4. Documento ANTES de crear la RT (P3c DS-m3): sin documento
+        // no hay RT huérfana que nunca se dibuja. Si tenía RT de cuando
+        // tenía documento, se destruye (P4c).
+        let Some(doc) = docs
+            .iter()
+            .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)
+        else {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        };
+        // 5. Extensión de la RT: rect raíz (la vista de juego) × s.
+        let s = canvas_scale_factor(&canvas, viewport.0, viewport.1);
+        let rt_w = ((viewport.0 * s).max(1.0).round() as u32).max(1);
+        let rt_h = ((viewport.1 * s).max(1.0).round() as u32).max(1);
+        // 6. RT: crear si no existe o si cambió la extensión. Set
+        // PRIMERO (P4, peces Opus3-B1): si el pool está lleno no se crea
+        // RT ninguna (sin fuga ni huérfana); si la RT falla, se libera
+        // el set reservado. En ambos casos se salta ESE canvas con warn.
+        let crear = match canvas_rts.get(&canvas_id) {
+            Some(rt) => rt.target.extent.width != rt_w || rt.target.extent.height != rt_h,
+            None => true,
+        };
+        if crear {
+            if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
+                renderer.liberar_set_canvas(vieja.set);
+                vieja
+                    .target
+                    .destroy(&mut renderer.allocator.lock().unwrap());
+            }
+            let set = match renderer.reservar_set_canvas() {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!(
+                        "Canvas '{canvas_nombre}' (#{canvas_id}): sin set de canvas libre ({e}): no se pinta este frame"
+                    );
+                    canvas_sin_set.insert(canvas_id);
+                    continue;
+                }
+            };
+            // El guard del allocator se suelta en su propio bloque:
+            // si la creación falla, el brazo Err libera el set (préstamo
+            // mutable de renderer) y el guard no puede seguir vivo.
+            let target = {
+                let mut alloc = renderer.allocator.lock().unwrap();
+                glass_renderer::OffscreenTarget::new(
+                    renderer.device.clone(),
+                    &mut alloc,
+                    rt_w,
+                    rt_h,
+                )
+            };
+            let target = match target {
+                Ok(t) => t,
+                Err(e) => {
+                    renderer.liberar_set_canvas(set);
+                    log::warn!(
+                        "Canvas '{canvas_nombre}' (#{canvas_id}): no se pudo crear su RT ({e}): no se pinta este frame"
+                    );
+                    canvas_sin_set.insert(canvas_id);
+                    continue;
+                }
+            };
+            renderer.vincular_set_canvas(set, &target);
+            let bytes = rt_w as u64 * rt_h as u64 * 8; // UNORM 4 B + D32 4 B
+            log::info!(
+                "RT canvas #{canvas_id}: {rt_w}x{rt_h} | R8G8B8A8_UNORM + D32_SFLOAT | {bytes} bytes"
+            );
+            canvas_rts.insert(canvas_id, RtCanvas { target, set });
+        }
+        canvas_sin_set.remove(&canvas_id);
+        // 7. Lote del documento Camera (pantalla = extensión de la RT)
+        // y grabación en la RT.
+        let segments = {
+            let font = renderer.ui_font_mut();
+            crate::ui_v2::build_canvas_batch_v2_documento(
+                &mut crate::ui_v2::UiFonts {
+                    default: font,
+                    named: &mut *ui.ui_font_atlases,
+                },
+                ui.ui_images_map,
+                doc,
+                rt_w as f32,
+                rt_h as f32,
+            )
+        };
+        let rt = canvas_rts.get(&canvas_id).unwrap();
+        // P4c (pez Opus2a-M1): un fallo al grabar en la RT salta ESE
+        // canvas con warn, sin abortar el pase (con `?` se perdían
+        // todos los canvas restantes del frame). La RT se conserva y
+        // se reintenta al frame siguiente.
+        if let Err(e) =
+            renderer.render_ui_en_rt(vk_ctx.graphics_queue, &rt.target, &segments)
+        {
+            log::warn!(
+                "Canvas '{canvas_nombre}' (#{canvas_id}): no se pudo grabar su RT ({e}): no se pinta este frame"
+            );
+            continue;
+        }
+        // 8. Quad: distancia (fija o derivada), modelo, MVP, clave.
+        // P2c (pez DS-M2): el quad mide el VIEWPORT, no la RT. La RT
+        // es viewport×s (resolución); el lote se maqueta con screen =
+        // extent de la RT (escala s²), así que el contenido llega a
+        // pantalla con la escala s de Overlay y el canvas entero llena
+        // la vista. Con el quad = RT, s≠1 recortaba (s>1) o encogía
+        // (s<1) el canvas frente a Overlay. A s=1 no cambia nada.
+        let d = match canvas.plane_distance {
+            Some(f) => f,
+            None => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
+        };
+        let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, viewport.0, viewport.1);
+        let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
+        // El centro del quad es la traslación del modelo (columna 3).
+        let centro = [modelo[12], modelo[13], modelo[14]];
+        let profundidad =
+            crate::ui_v2::profundidad_desde_vista(centro, vista_pos, vista_forward);
+        let linealizar = if renderer.post_enabled { 1 } else { 0 };
+        let rt = canvas_rts.get(&canvas_id).unwrap();
+        quads.push((
+            glass_renderer::CanvasQuadDrawItem {
+                vertex_buffer: renderer.canvas_quad_mesh.vertex_buffer,
+                index_buffer: renderer.canvas_quad_mesh.index_buffer,
+                push: glass_renderer::CanvasQuadPush { mvp, linealizar, _pad: [0; 3] },
+                set: rt.set,
+                range: (0, renderer.canvas_quad_mesh.index_count),
             },
-            ui.ui_images_map,
-            doc,
-            rt_w as f32,
-            rt_h as f32,
-        )
-    };
-    let rt = canvas_rts.get(&canvas_id).unwrap();
-    renderer.render_ui_en_rt(vk_ctx.graphics_queue, &rt.target, &segments)?;
-    // 6. Quad: distancia (fija o derivada), modelo, MVP.
-    let d = match canvas.plane_distance {
-        Some(f) => f,
-        None => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
-    };
-    // P2c (pez DS-M2): el quad mide el VIEWPORT, no la RT. La RT
-    // es viewport×s (resolución); el lote se maqueta con screen =
-    // extent de la RT (escala s²), así que el contenido llega a
-    // pantalla con la escala s de Overlay y el canvas entero llena
-    // la vista. Con el quad = RT, s≠1 recortaba (s>1) o encogía
-    // (s<1) el canvas frente a Overlay. A s=1 no cambia nada.
-    let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, viewport.0, viewport.1);
-    let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
-    let linealizar = if renderer.post_enabled { 1 } else { 0 };
-    let rt = canvas_rts.get(&canvas_id).unwrap();
-    Ok(vec![glass_renderer::CanvasQuadDrawItem {
-        vertex_buffer: renderer.canvas_quad_mesh.vertex_buffer,
-        index_buffer: renderer.canvas_quad_mesh.index_buffer,
-        push: glass_renderer::CanvasQuadPush { mvp, linealizar, _pad: [0; 3] },
-        set: rt.set,
-        range: (0, renderer.canvas_quad_mesh.index_count),
-    }])
+            crate::ui_v2::ClaveOrdenCanvas {
+                sorting_order: canvas.sorting_order,
+                profundidad,
+                indice,
+            },
+        ));
+    }
+    Ok(quads)
 }
 
-/// Pase World (V7, P3): espejo de `pase_canvas_camera` para el modo
-/// WorldSpace, 1 canvas. Diferencias: no resuelve cámara (el quad
-/// lo coloca el Transform del canvas, no una cámara); el modelo es
-/// `modelo_quad_mundo` (pivote + escala del Transform); el layout
-/// se maqueta con s = 1 y el tamaño del rect; sin fallback D1 (no
-/// hay cámara que resolver). Sin vista de juego no corre (igual que
-/// Camera): el llamador lo invoca solo con `vp_game_opt`.
-/// Devuelve el quad (0 o 1) para `FrameDraws.game_canvas_quads`.
+/// Pase World (V7, P3; P4 multi-canvas): espejo de `pase_canvas_camera`
+/// para el modo WorldSpace. Pinta CADA canvas activo en modo WorldSpace
+/// en su RT y devuelve sus quads (0..N) con su clave de orden. Diferencias
+/// con Camera: no resuelve cámara para el quad (lo coloca el Transform
+/// del canvas, no una cámara); el modelo es `modelo_quad_mundo` (pivote +
+/// escala del Transform); el layout se maqueta con s = 1 y el tamaño del
+/// rect; sin fallback D1 (no hay cámara que resolver). La cámara de la
+/// vista solo se usa para la métrica de profundidad (D7-2) — por eso el
+/// pase recibe `selected_id` (deuda P3c). Sin vista de juego no corre
+/// (igual que Camera): el llamador lo invoca solo con `vp_game_opt`.
+/// Por canvas: sin RectTransform → aviso + no se pinta; escala cero/no
+/// finita o rect degenerado → sin RT ni quad; sin documento → sin RT;
+/// pool lleno o RT fallida → warn + `canvas_sin_set` + se salta ESE
+/// canvas (los demás siguen).
 fn pase_canvas_world(
     estado: EstadoPaseCamera<'_>,
     renderer: &mut GlassRenderer,
     vk_ctx: &VulkanContext,
     vp_game: [f32; 16],
-) -> Result<Vec<glass_renderer::CanvasQuadDrawItem>, Box<dyn std::error::Error>> {
+    selected_id: Option<u64>,
+) -> Result<
+    Vec<(
+        glass_renderer::CanvasQuadDrawItem,
+        crate::ui_v2::ClaveOrdenCanvas,
+    )>,
+    Box<dyn std::error::Error>,
+> {
     use glass_core::scene::MODO_WORLD;
     use glass_ui::derivacion::derivar_documentos;
-    let EstadoPaseCamera { mut ui, canvas_rts, canvas_fallback: _, canvas_sin_rect } = estado;
-    // 1. Canvas principal + Transform + rect, con UNA toma del lock.
-    let (canvas_id, transform, rect, docs) = match ui.scene_state.lock() {
+    let EstadoPaseCamera {
+        mut ui,
+        canvas_rts,
+        canvas_fallback: _,
+        canvas_sin_rect,
+        canvas_sin_set,
+    } = estado;
+    // 1. Canvas World activos + Transform + rect + cámara de la vista +
+    // documentos, con UNA toma del lock.
+    let (lista, vista, docs) = match ui.scene_state.lock() {
         Ok(scene) => {
-            let Some(ent) = crate::ui_v2::canvas_principal_entidad(&scene.entities) else {
-                return Ok(Vec::new());
-            };
-            let canvas = ent.canvas.clone().unwrap();
-            if canvas.render_mode != MODO_WORLD {
-                return Ok(Vec::new());
-            }
-            // Sin RectTransform no hay tamaño de autor: se avisa
-            // (warn-on-change) y no se pinta (peces P3: Opus1-7).
-            let sin_rect = ent.rect_transform.is_none();
-            avisar_sin_rect(ent.id, &ent.name, sin_rect, canvas_sin_rect);
-            let Some(rect) = ent.rect_transform.clone() else {
-                return Ok(Vec::new());
-            };
+            let lista: Vec<(
+                usize,
+                u64,
+                String,
+                glass_core::CanvasData,
+                glass_core::TransformData,
+                Option<glass_core::RectTransformData>,
+            )> = crate::ui_v2::canvases_activos(&scene.entities)
+                .into_iter()
+                .filter(|(_, e)| {
+                    e.canvas.as_ref().unwrap().render_mode == MODO_WORLD
+                })
+                .map(|(i, e)| {
+                    (
+                        i,
+                        e.id,
+                        e.name.clone(),
+                        e.canvas.clone().unwrap(),
+                        e.transform.clone(),
+                        e.rect_transform.clone(),
+                    )
+                })
+                .collect();
+            let vista =
+                crate::ui_v2::resolver_camara_canvas(&scene.entities, None, selected_id);
             let docs = derivar_documentos(&scene);
-            (ent.id, ent.transform.clone(), rect, docs)
+            (lista, vista, docs)
         }
         Err(_) => return Ok(Vec::new()),
     };
-    // 2. Escala con componente cero o no finita: el quad degenera
-    // (matriz singular, posible NaN) — no se emite (peces P3:
-    // Opus1-5). P3c (peces: Opus2-m7): también se salta si la
-    // escala no es finita (NaN no es == 0.0 y se colaría).
-    // Escala negativa: espejado con cara invertida (definido, se
-    // emite y el cull BACK lo muestra desde detrás).
-    if !transform.scale[0].is_finite()
-        || !transform.scale[1].is_finite()
-        || transform.scale[0] == 0.0
-        || transform.scale[1] == 0.0
-    {
-        return Ok(Vec::new());
-    }
-    // 2b. Rect degenerado (tamaño 0, negativo o NaN): sin tamaño
-    // de autor no hay quad que pintar — no se crea RT ni se emite
-    // (peces P3c: Opus2-M2/m8; el clamp min 1 solo vale para el
-    // extent, no para el contrato).
-    if !(rect.size_delta[0] > 0.0 && rect.size_delta[1] > 0.0) {
-        return Ok(Vec::new());
-    }
-    // 3. Tamaño de layout = size_delta del rect (s = 1, D8; sin
-    // clamp de 10 px — un panel de 4×3 es legítimo). La RT mide
-    // ese tamaño (mín. 1×1, máx. 4096×4096 — un rect mayor es un
-    // error de autoría y una RT desmedida agotaría la VRAM;
-    // peces P3c: DS-m5).
-    let rt_w = (rect.size_delta[0].round() as u32).clamp(1, 4096);
-    let rt_h = (rect.size_delta[1].round() as u32).clamp(1, 4096);
-    // 3b. Documento del canvas: se resuelve ANTES de crear la RT
-    // (peces P3c: DS-m3) — si no hay documento, no se crea una RT
-    // huérfana que nunca se dibuja.
-    let Some(doc) = docs
-        .iter()
-        .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)
-    else {
-        return Ok(Vec::new());
+    let (vista_pos, vista_forward) = match &vista {
+        Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
+        None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
     };
-    // 4. RT: crear si no existe o si cambió la extensión.
-    let crear = match canvas_rts.get(&canvas_id) {
-        Some(rt) => rt.target.extent.width != rt_w || rt.target.extent.height != rt_h,
-        None => true,
-    };
-    if crear {
-        if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
-            renderer.liberar_set_canvas(vieja.set);
-            vieja
-                .target
-                .destroy(&mut renderer.allocator.lock().unwrap());
-        }
-        let target = glass_renderer::OffscreenTarget::new(
-            renderer.device.clone(),
-            &mut renderer.allocator.lock().unwrap(),
-            rt_w,
-            rt_h,
-        )?;
-        let set = renderer.crear_set_canvas(&target)?;
-        let bytes = rt_w as u64 * rt_h as u64 * 8; // UNORM 4 B + D32 4 B
-        log::info!(
-            "RT canvas #{canvas_id}: {rt_w}x{rt_h} | R8G8B8A8_UNORM + D32_SFLOAT | {bytes} bytes"
-        );
-        canvas_rts.insert(canvas_id, RtCanvas { target, set });
-    }
-    // 5. Lote del documento World (s = 1, pantalla = tamaño del
-    // rect) y grabación en la RT.
     preparar_ui_estado(&mut ui, renderer, vk_ctx)?;
-    let segments = {
-        let font = renderer.ui_font_mut();
-        crate::ui_v2::build_canvas_batch_v2_documento_mundo(
-            &mut crate::ui_v2::UiFonts {
-                default: font,
-                named: &mut *ui.ui_font_atlases,
-            },
-            ui.ui_images_map,
-            doc,
+    let mut quads = Vec::new();
+    for (indice, canvas_id, canvas_nombre, canvas, transform, rect_opt) in lista {
+        // 2. Sin RectTransform no hay tamaño de autor: se avisa
+        // (warn-on-change) y no se pinta (peces P3: Opus1-7). Si tenía
+        // RT de cuando tenía rect, se destruye (P4c, pez DeepSeek #3).
+        let sin_rect = rect_opt.is_none();
+        avisar_sin_rect(canvas_id, &canvas_nombre, sin_rect, canvas_sin_rect);
+        let Some(rect) = rect_opt else {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        };
+        // 3. Escala con componente cero o no finita: el quad degenera
+        // (matriz singular, posible NaN) — no se emite (peces P3:
+        // Opus1-5). P3c (peces: Opus2-m7): también se salta si la
+        // escala no es finita (NaN no es == 0.0 y se colaría).
+        // Escala negativa: espejado con cara invertida (definido, se
+        // emite y el cull BACK lo muestra desde detrás).
+        // Si tenía RT, se destruye (P4c, pez DeepSeek #3).
+        if !transform.scale[0].is_finite()
+            || !transform.scale[1].is_finite()
+            || transform.scale[0] == 0.0
+            || transform.scale[1] == 0.0
+        {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        }
+        // 3b. Rect degenerado (tamaño 0, negativo o NaN): sin tamaño
+        // de autor no hay quad que pintar — no se crea RT ni se emite
+        // (peces P3c: Opus2-M2/m8; el clamp min 1 solo vale para el
+        // extent, no para el contrato). Si tenía RT, se destruye (P4c).
+        if !(rect.size_delta[0] > 0.0 && rect.size_delta[1] > 0.0) {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        }
+        // 4. Tamaño de layout = size_delta del rect (s = 1, D8; sin
+        // clamp de 10 px — un panel de 4×3 es legítimo). La RT mide
+        // ese tamaño (mín. 1×1, máx. 4096×4096 — un rect mayor es un
+        // error de autoría y una RT desmedida agotaría la VRAM;
+        // peces P3c: DS-m5).
+        let rt_w = (rect.size_delta[0].round() as u32).clamp(1, 4096);
+        let rt_h = (rect.size_delta[1].round() as u32).clamp(1, 4096);
+        // 4b. Documento del canvas: se resuelve ANTES de crear la RT
+        // (peces P3c: DS-m3) — si no hay documento, no se crea una RT
+        // huérfana que nunca se dibuja. Si tenía RT de cuando tenía
+        // documento, se destruye (P4c, pez DeepSeek #3).
+        let Some(doc) = docs
+            .iter()
+            .find(|d| d.nodos[d.canvas_raiz].entidad == canvas_id)
+        else {
+            destruir_rt_canvas(canvas_rts, renderer, canvas_id);
+            continue;
+        };
+        // 5. RT: crear si no existe o si cambió la extensión. Set
+        // PRIMERO (P4, peces Opus3-B1): si el pool está lleno no se
+        // crea RT ninguna; si la RT falla, se libera el set reservado.
+        // En ambos casos se salta ESE canvas con warn.
+        let crear = match canvas_rts.get(&canvas_id) {
+            Some(rt) => rt.target.extent.width != rt_w || rt.target.extent.height != rt_h,
+            None => true,
+        };
+        if crear {
+            if let Some(mut vieja) = canvas_rts.remove(&canvas_id) {
+                renderer.liberar_set_canvas(vieja.set);
+                vieja
+                    .target
+                    .destroy(&mut renderer.allocator.lock().unwrap());
+            }
+            let set = match renderer.reservar_set_canvas() {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!(
+                        "Canvas '{canvas_nombre}' (#{canvas_id}): sin set de canvas libre ({e}): no se pinta este frame"
+                    );
+                    canvas_sin_set.insert(canvas_id);
+                    continue;
+                }
+            };
+            // El guard del allocator se suelta en su propio bloque:
+            // si la creación falla, el brazo Err libera el set (préstamo
+            // mutable de renderer) y el guard no puede seguir vivo.
+            let target = {
+                let mut alloc = renderer.allocator.lock().unwrap();
+                glass_renderer::OffscreenTarget::new(
+                    renderer.device.clone(),
+                    &mut alloc,
+                    rt_w,
+                    rt_h,
+                )
+            };
+            let target = match target {
+                Ok(t) => t,
+                Err(e) => {
+                    renderer.liberar_set_canvas(set);
+                    log::warn!(
+                        "Canvas '{canvas_nombre}' (#{canvas_id}): no se pudo crear su RT ({e}): no se pinta este frame"
+                    );
+                    canvas_sin_set.insert(canvas_id);
+                    continue;
+                }
+            };
+            renderer.vincular_set_canvas(set, &target);
+            let bytes = rt_w as u64 * rt_h as u64 * 8; // UNORM 4 B + D32 4 B
+            log::info!(
+                "RT canvas #{canvas_id}: {rt_w}x{rt_h} | R8G8B8A8_UNORM + D32_SFLOAT | {bytes} bytes"
+            );
+            canvas_rts.insert(canvas_id, RtCanvas { target, set });
+        }
+        canvas_sin_set.remove(&canvas_id);
+        // 6. Lote del documento World (s = 1, pantalla = tamaño del
+        // rect) y grabación en la RT.
+        let segments = {
+            let font = renderer.ui_font_mut();
+            crate::ui_v2::build_canvas_batch_v2_documento_mundo(
+                &mut crate::ui_v2::UiFonts {
+                    default: font,
+                    named: &mut *ui.ui_font_atlases,
+                },
+                ui.ui_images_map,
+                doc,
+                rt_w as f32,
+                rt_h as f32,
+            )
+        };
+        let rt = canvas_rts.get(&canvas_id).unwrap();
+        // P4c (pez Opus2a-M1): un fallo al grabar en la RT salta ESE
+        // canvas con warn, sin abortar el pase (con `?` se perdían
+        // todos los canvas restantes del frame). La RT se conserva y
+        // se reintenta al frame siguiente.
+        if let Err(e) =
+            renderer.render_ui_en_rt(vk_ctx.graphics_queue, &rt.target, &segments)
+        {
+            log::warn!(
+                "Canvas '{canvas_nombre}' (#{canvas_id}): no se pudo grabar su RT ({e}): no se pinta este frame"
+            );
+            continue;
+        }
+        // 7. Quad: modelo por el Transform (pivote + escala), MVP con
+        // la VP de la vista de juego, clave de orden.
+        let modelo = crate::ui_v2::modelo_quad_mundo(
+            transform.position,
+            transform.rotation_quat(),
+            rect.pivot,
             rt_w as f32,
             rt_h as f32,
-        )
-    };
-    let rt = canvas_rts.get(&canvas_id).unwrap();
-    renderer.render_ui_en_rt(vk_ctx.graphics_queue, &rt.target, &segments)?;
-    // 6. Quad: modelo por el Transform (pivote + escala), MVP con
-    // la VP de la vista de juego.
-    let modelo = crate::ui_v2::modelo_quad_mundo(
-        transform.position,
-        transform.rotation_quat(),
-        rect.pivot,
-        rt_w as f32,
-        rt_h as f32,
-        transform.scale,
-    );
-    let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
-    let linealizar = if renderer.post_enabled { 1 } else { 0 };
-    let rt = canvas_rts.get(&canvas_id).unwrap();
-    Ok(vec![glass_renderer::CanvasQuadDrawItem {
-        vertex_buffer: renderer.canvas_quad_mesh.vertex_buffer,
-        index_buffer: renderer.canvas_quad_mesh.index_buffer,
-        push: glass_renderer::CanvasQuadPush { mvp, linealizar, _pad: [0; 3] },
-        set: rt.set,
-        range: (0, renderer.canvas_quad_mesh.index_count),
-    }])
+            transform.scale,
+        );
+        let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
+        // El centro del quad es la traslación del modelo (columna 3).
+        let centro = [modelo[12], modelo[13], modelo[14]];
+        let profundidad =
+            crate::ui_v2::profundidad_desde_vista(centro, vista_pos, vista_forward);
+        let linealizar = if renderer.post_enabled { 1 } else { 0 };
+        let rt = canvas_rts.get(&canvas_id).unwrap();
+        quads.push((
+            glass_renderer::CanvasQuadDrawItem {
+                vertex_buffer: renderer.canvas_quad_mesh.vertex_buffer,
+                index_buffer: renderer.canvas_quad_mesh.index_buffer,
+                push: glass_renderer::CanvasQuadPush { mvp, linealizar, _pad: [0; 3] },
+                set: rt.set,
+                range: (0, renderer.canvas_quad_mesh.index_count),
+            },
+            crate::ui_v2::ClaveOrdenCanvas {
+                sorting_order: canvas.sorting_order,
+                profundidad,
+                indice,
+            },
+        ));
+    }
+    Ok(quads)
 }
 
 impl GlassEngineApp {
@@ -3385,6 +3683,7 @@ impl GlassEngineApp {
             canvas_rts: std::collections::HashMap::new(),
             canvas_fallback: std::collections::HashMap::new(),
             canvas_sin_rect: std::collections::HashMap::new(),
+            canvas_sin_set: std::collections::HashSet::new(),
             ui_font_atlases: std::collections::HashMap::new(),
             materiales: std::collections::HashMap::new(),
             materiales_failed: std::collections::HashSet::new(),
@@ -7438,6 +7737,19 @@ for name in wanted {
             self.script_host
                 .dispatch_state_event(*entidad, &cambio.state, cambio.entered);
         }
+        // P4 (V7): resolución ÚNICA del fallback D1 por frame (peces
+        // Opus2-B2): el llamador es el dueño único de `avisar_fallback`
+        // y de la decisión; los pases y el builder solo leen el mapa.
+        // Corre siempre (con o sin vista de juego), DESPUÉS del bloque
+        // FSM y antes del bloque 3D (P4c, pez DeepSeek #2: la FSM puede
+        // cambiar cámaras; resolver antes la dejaba obsoleta un frame),
+        // para que el pase Overlay pinte el fallback aunque el pase
+        // Camera no corra.
+        if let Ok(scene) = self.scene_state.lock() {
+            resolver_fallback_canvas(&scene, selected_id, &mut self.canvas_fallback);
+        } else {
+            log::warn!("Render: no se pudo resolver el fallback de canvas (lock de escena envenenado); se conservan los valores del frame anterior");
+        }
         // La recolección entera cuelga de la malla de respaldo «cube»:
         // sin ella no hay con qué dibujar las entidades sin modelo.
         // `preparar_assets` la registra siempre (generador integrado),
@@ -8947,18 +9259,17 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     &mut self.canvas_rts,
                     &mut self.canvas_fallback,
                     &mut self.canvas_sin_rect,
+                    &mut self.canvas_sin_set,
                     renderer,
                 );
             }
-            // P2b (V7): pase Camera — la RT del canvas + su quad,
-            // ANTES de render_views (el quad muestrea la RT dentro
-            // del pase 3D). Solo cuando hay vista de juego.
-            // P3 (V7): pase World — mismo sitio, mismo criterio.
-            // Cada pase devuelve vacío si el modo no es el suyo (el
-            // primer canvas decide el modo; multi-canvas es P4), así
-            // que como mucho hay UN quad. `selected_id` se resolvió
-            // antes del bloque 3D (la necesita también el pase
-            // Overlay, después).
+            // P4 (V7): pases Camera + World — una lista de quads por
+            // canvas (0..N), ordenada por (sorting_order, profundidad,
+            // índice) ANTES de render_views. Sin cortocircuito (P3c
+            // M5 eliminado): los dos pases leen cada uno sus canvases
+            // y el orden lo fija la clave, no el pase. El fallback D1
+            // ya lo resolvió el llamador (antes del bloque 3D); los
+            // pases solo leen el mapa.
             let game_canvas_quads = if let Some(vp_game) = vp_game_opt {
                 let viewport_juego = (
                     renderer.game_offscreen.extent.width as f32,
@@ -8976,6 +9287,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         canvas_rts: &mut self.canvas_rts,
                         canvas_fallback: &mut self.canvas_fallback,
                         canvas_sin_rect: &mut self.canvas_sin_rect,
+                        canvas_sin_set: &mut self.canvas_sin_set,
                     },
                     renderer,
                     vk_ctx,
@@ -8983,33 +9295,35 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     viewport_juego,
                     selected_id,
                 )?;
-                // P3c (peces: Opus2-M5): el World solo corre si el
-                // Camera no emitió quad. Los dos pases leen el mismo
-                // canvas principal, pero entre sus dos lecturas del
-                // lock la escena podría mutar y cada uno ver un
-                // canvas distinto — el cortocircuito hace cumplir
-                // la invariante "como mucho UN quad" en código, no
-                // solo en el comentario.
-                if quads.is_empty() {
-                    quads.extend(pase_canvas_world(
-                        EstadoPaseCamera {
-                            ui: EstadoUiPase {
-                                scene_state: &self.scene_state,
-                                ui_images_key: &mut self.ui_images_key,
-                                ui_images_map: &mut self.ui_images_map,
-                                ui_font_atlases: &mut self.ui_font_atlases,
-                                ui_font_failed: &mut self.ui_font_failed,
-                            },
-                            canvas_rts: &mut self.canvas_rts,
-                            canvas_fallback: &mut self.canvas_fallback,
-                            canvas_sin_rect: &mut self.canvas_sin_rect,
+                quads.extend(pase_canvas_world(
+                    EstadoPaseCamera {
+                        ui: EstadoUiPase {
+                            scene_state: &self.scene_state,
+                            ui_images_key: &mut self.ui_images_key,
+                            ui_images_map: &mut self.ui_images_map,
+                            ui_font_atlases: &mut self.ui_font_atlases,
+                            ui_font_failed: &mut self.ui_font_failed,
                         },
-                        renderer,
-                        vk_ctx,
-                        vp_game,
-                    )?);
-                }
+                        canvas_rts: &mut self.canvas_rts,
+                        canvas_fallback: &mut self.canvas_fallback,
+                        canvas_sin_rect: &mut self.canvas_sin_rect,
+                        canvas_sin_set: &mut self.canvas_sin_set,
+                    },
+                    renderer,
+                    vk_ctx,
+                    vp_game,
+                    selected_id,
+                )?);
+                // D7: una sola lista Camera+World, ordenada por la
+                // clave (sorting_order, profundidad, índice). El
+                // último en dibujarse queda encima (cull BACK +
+                // LESS OR EQUAL: el orden de la lista decide el
+                // solape).
+                crate::ui_v2::ordenar_por_clave(&mut quads);
                 quads
+                    .into_iter()
+                    .map(|(quad, _clave)| quad)
+                    .collect::<Vec<_>>()
             } else {
                 Vec::new()
             };
@@ -9044,46 +9358,12 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             renderer.present_game = render_standalone;
         }
 
-        // P1 (V7): el pase UI parametrizado (ADR D6). En standalone pinta el
-        // Canvas sobre la vista de juego, como antes; en el editor pinta la UI
-        // runtime en la GameView (mínimo de D-V4-4). Todos los modos siguen
-        // siendo Overlay: `modo_canvas` es el `render_mode` del primer Canvas
-        // y `camara_ui` la cámara resuelta por el llamador (P2: la cámara de
-        // la vista, o el campo `camera` del canvas si es esa misma; P1 aún
-        // no la usa). `selected_id` se resolvió antes de render_views
-        // (la necesita también el pase Camera, P2b).
-        let (modo_canvas, camara_ui) = match self.scene_state.lock() {
-            Ok(scene) => {
-                let principal = crate::ui_v2::canvas_principal(&scene.entities);
-                let modo = crate::ui_v2::modo_canvas_principal(&scene.entities);
-                let camara = principal.and_then(|c| {
-                    crate::ui_v2::resolver_camara_canvas(
-                        &scene.entities,
-                        c.camera,
-                        selected_id,
-                    )
-                });
-                // H-P2b-3: el aviso de fallback D1 también se emite
-                // aquí, porque cuando no hay vista de juego el pase
-                // Camera ni siquiera corre (y `avisar_fallback` es
-                // idempotente por estado: si el pase Camera ya avisó
-                // este frame, este segundo aviso es un no-op).
-                if modo == glass_core::scene::MODO_CAMERA {
-                    if let Some(ent) =
-                        crate::ui_v2::canvas_principal_entidad(&scene.entities)
-                    {
-                        avisar_fallback(
-                            ent.id,
-                            &ent.name,
-                            camara.is_none(),
-                            &mut self.canvas_fallback,
-                        );
-                    }
-                }
-                (modo, camara)
-            }
-            Err(_) => (glass_core::scene::MODO_OVERLAY.to_string(), None),
-        };
+        // P4 (V7): el pase UI (Overlay + fallbacks Camera) ya no
+        // necesita modo ni cámara: el fallback lo resolvió el
+        // llamador (antes del bloque 3D) y el pase ordena por
+        // (sorting_order, índice). En standalone pinta el Canvas
+        // sobre la vista de juego; en el editor pinta la UI runtime
+        // en la GameView (mínimo de D-V4-4).
         if render_standalone {
             let viewport = (
                 renderer.offscreen.extent.width as f32,
@@ -9099,9 +9379,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                 },
                 renderer,
                 vk_ctx,
-                camara_ui.as_ref().map(|r| &r.datos),
                 viewport,
-                &modo_canvas,
+                &self.canvas_fallback,
                 true,
             )?;
         }
@@ -9124,9 +9403,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                 },
                 renderer,
                 vk_ctx,
-                camara_ui.as_ref().map(|r| &r.datos),
                 viewport,
-                &modo_canvas,
+                &self.canvas_fallback,
                 true,
             )?;
         }
@@ -9328,6 +9606,10 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     editor_layout.hub_disponible = self.hub_disponible;
                     editor_layout.conversiones_en_curso =
                         glass_renderer::watcher::conversiones_en_curso();
+                    // P4 (V7): foto por frame de los canvas sin set
+                    // libre (pool lleno): la escriben los pases y la
+                    // leen el Inspector y el panel Canvas.
+                    editor_layout.canvas_sin_set = self.canvas_sin_set.clone();
                     editor_layout.render(
                         ui,
                         scene_tid,
