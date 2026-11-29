@@ -125,7 +125,13 @@ impl SesionArrastre {
         let origen_deseado = [x - self.agarre[0], y - self.agarre[1]];
         [
             self.anclado_inicial[0] + (origen_deseado[0] - self.origen_inicial[0]),
-            self.anclado_inicial[1] + (origen_deseado[1] - self.origen_inicial[1]),
+            // P6 (D16): la Y de `anchored_position` crece hacia ARRIBA
+            // (Unity; `resolve_ui_rect_in` la RESTA) y la Y del canvas
+            // crece hacia abajo — el delta en Y va invertido. Sin esto,
+            // arrastrar hacia abajo movía el elemento hacia arriba
+            // (D16 lo midió: +100 en pantalla → −115 en Y). El drag de
+            // autoría del editor ya lo invertía así (viewport.rs:457).
+            self.anclado_inicial[1] - (origen_deseado[1] - self.origen_inicial[1]),
         ]
     }
 

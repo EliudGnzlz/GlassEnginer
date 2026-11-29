@@ -679,7 +679,9 @@ rect_mask2d: None,
         assert_eq!(sesion.accion_inicio, "begin");
         assert_eq!(sesion.accion_fin, "end");
         assert_eq!(sesion.agarre, [50.0, 50.0]);
-        assert_eq!(sesion.follow(500.0, 400.0), [100.0, 100.0]);
+        // P6 (D16): la Y va invertida (anchored_position crece hacia
+        // arriba): arrastrar +100 en Y baja el puntero y SUBE el anclado.
+        assert_eq!(sesion.follow(500.0, 400.0), [100.0, -100.0]);
         assert!(arrastre_pulsar(&doc, &colocado, 10.0, 10.0).is_none());
     }
 

@@ -419,6 +419,96 @@ mod tests {
     }
 
     #[test]
+    fn puerta_version_v0_corrige_v1_no_toca() {
+        // P6 (A1, DS-4): el gate de versión. Una escena v0 con
+        // cámara inexistente y distancia negativa se corrige y sube
+        // a v1; la misma escena en v1 NO se toca (los campos
+        // inválidos se conservan en disco y los protege el runtime).
+        use glass_core::scene::SceneState;
+        let mut scene = SceneState::new();
+        let cam_id = scene.create_entity(
+            "Cam".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        let canvas_id = scene.create_entity(
+            "Canvas".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        {
+            let c = scene
+                .get_entity_mut(canvas_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = "ScreenSpaceCamera".into();
+            c.camera = Some(9999);
+            c.plane_distance = Some(-100.0);
+        }
+        scene.ui_schema_version = 0;
+        migrar_escena_cargada(&mut scene, None, false);
+        assert_eq!(scene.ui_schema_version, 1);
+        let c = scene.get_entity(canvas_id).unwrap().canvas.as_ref().unwrap();
+        assert_eq!(c.camera, None);
+        assert_eq!(c.plane_distance, None);
+
+        // Misma escena, ya en v1: no se toca.
+        let mut scene_v1 = SceneState::new();
+        let _ = scene_v1.create_entity(
+            "Cam".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        let canvas_v1 = scene_v1.create_entity(
+            "Canvas".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        {
+            let c = scene_v1
+                .get_entity_mut(canvas_v1)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = "ScreenSpaceCamera".into();
+            c.camera = Some(9999);
+            c.plane_distance = Some(-100.0);
+        }
+        assert_eq!(scene_v1.ui_schema_version, 1);
+        migrar_escena_cargada(&mut scene_v1, None, false);
+        let c = scene_v1
+            .get_entity(canvas_v1)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(c.camera, Some(9999));
+        assert_eq!(c.plane_distance, Some(-100.0));
+        let _ = cam_id;
+    }
+
+    #[test]
+    fn prefab_con_canvas_invalido_se_corrige() {
+        // P6 (A7): migrar_prefab no tiene gate de versión — un prefab
+        // con canvas Camera inválido se corrige siempre al instanciar.
+        let mut canvas = entidad_con_canvas(1, "HUD", "ScreenSpaceCamera");
+        canvas.canvas.as_mut().unwrap().camera = Some(99);
+        canvas.canvas.as_mut().unwrap().plane_distance = Some(-5.0);
+        let mut prefab = glass_core::Prefab {
+            format_version: 1,
+            name: "Hud".to_string(),
+            root_entity: canvas,
+            descendant_entities: vec![entidad_con_camara(2, "Cam")],
+            variant_of: None,
+            variant_overrides: None,
+        };
+        let informe = migrar_prefab(&mut prefab);
+        assert!(informe.aplicada);
+        let c = prefab.root_entity.canvas.as_ref().unwrap();
+        assert_eq!(c.camera, None);
+        assert_eq!(c.plane_distance, None);
+    }
+
+    #[test]
     fn copia_pre_ui_una_sola_vez() {
         let dir = std::env::temp_dir().join(format!(
             "glass_ui_migracion_copia_pre_ui_{}",

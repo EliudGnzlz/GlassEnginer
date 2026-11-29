@@ -3194,9 +3194,18 @@ fn pase_canvas_camera(
         // pantalla con la escala s de Overlay y el canvas entero llena
         // la vista. Con el quad = RT, s≠1 recortaba (s>1) o encogía
         // (s<1) el canvas frente a Overlay. A s=1 no cambia nada.
+        // P6 (A1): el guarda es la MISMA regla que el mapeador y que
+        // la migración 1b (finita y > 0 → derivada si no): una escena
+        // versión 1 con plane_distance inválida nunca pasa por 1b, y
+        // sin este guarda el quad saldría detrás de la cámara (d ≤ 0)
+        // o degenerado (d no finita). SIN el guarda de near del
+        // mapeador a propósito: con d < near el quad queda dentro del
+        // plano near (invisible) Y el mapeador devuelve None (no
+        // clicable) — coherentes; si el pase usara la derivada, el
+        // quad se vería pero no se podría clicar.
         let d = match canvas.plane_distance {
-            Some(f) => f,
-            None => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
+            Some(f) if f.is_finite() && f > 0.0 => f,
+            _ => crate::ui_v2::distancia_derivada(camara.datos.fov, viewport.1),
         };
         let modelo = crate::ui_v2::modelo_quad_canvas(&camara, d, viewport.0, viewport.1);
         let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
@@ -7053,6 +7062,10 @@ let resueltos = if body.has_collider {
                         if let Some(session) = self.ui_drag_session.take() {
                             self.ui_drag_canvas = None;
                             DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
+                            // P6 (re-auditoría Opus de P5, M2): también
+                            // el drop target — si no, el MCP lee un
+                            // destino activo de un gesto ya abortado.
+                            DROP_TARGET_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
                             if let Ok(mut scene) = self.scene_state.lock() {
                                 if let Some(ent) = scene
                                     .entities
@@ -7110,6 +7123,10 @@ let resueltos = if body.has_collider {
                     }
                     if cancelar_suelta {
                         DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
+                        // P6 (re-auditoría Opus de P5, M2): también el
+                        // drop target (mismo motivo que en la
+                        // cancelación del bucle held).
+                        DROP_TARGET_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
                         if let Ok(mut scene) = self.scene_state.lock() {
                             if let Some(ent) = scene
                                 .entities

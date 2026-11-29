@@ -4683,6 +4683,118 @@ mod tests {
     }
 
     #[test]
+    fn canvas_campos_p6_roundtrip() {
+        // P6 (A2): World + referencia no estándar + match 0 y 1, y
+        // sorting_order extremos sobreviven a guardar + cargar; una
+        // escena v1 con campos INVÁLIDOS los CONSERVA en disco (la
+        // migración no corre en v1 y guardar no normaliza: proteger
+        // es trabajo del runtime — guarda del pase + resolver).
+        let mut scene = SceneState::new();
+        let canvas_w_id = scene.create_entity(
+            "Canvas Mundo".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_max_id = scene.create_entity(
+            "Canvas Max".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_min_id = scene.create_entity(
+            "Canvas Min".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        let canvas_inv_id = scene.create_entity(
+            "Canvas Inválido".into(),
+            vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+        );
+        {
+            let c = scene
+                .get_entity_mut(canvas_w_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = MODO_WORLD.into();
+            c.reference_resolution = [1280.0, 720.0];
+            c.match_width_or_height = 0.0;
+            c.sorting_order = 5;
+        }
+        {
+            let c = scene
+                .get_entity_mut(canvas_max_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.sorting_order = i32::MAX;
+            c.match_width_or_height = 1.0;
+        }
+        {
+            let c = scene
+                .get_entity_mut(canvas_min_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.sorting_order = i32::MIN;
+        }
+        {
+            // Cámara inexistente + distancia negativa + modo inválido:
+            // en disco se conservan tal cual (v1, sin migración).
+            let c = scene
+                .get_entity_mut(canvas_inv_id)
+                .unwrap()
+                .canvas
+                .as_mut()
+                .unwrap();
+            c.render_mode = MODO_CAMERA.into();
+            c.camera = Some(9999);
+            c.plane_distance = Some(-100.0);
+        }
+
+        let temp_path = std::env::temp_dir().join("test_scene_canvas_p6.json");
+        let temp_str = temp_path.to_str().unwrap();
+        assert!(scene.save_to_json(temp_str).is_ok());
+
+        let mut loaded = SceneState::new();
+        assert!(loaded.load_from_json(temp_str).is_ok());
+        assert_eq!(loaded.ui_schema_version, 1);
+        let cw = loaded
+            .get_entity(canvas_w_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cw.render_mode, MODO_WORLD);
+        assert_eq!(cw.reference_resolution, [1280.0, 720.0]);
+        assert_eq!(cw.match_width_or_height, 0.0);
+        assert_eq!(cw.sorting_order, 5);
+        let cmax = loaded
+            .get_entity(canvas_max_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cmax.sorting_order, i32::MAX);
+        assert_eq!(cmax.match_width_or_height, 1.0);
+        let cmin = loaded
+            .get_entity(canvas_min_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cmin.sorting_order, i32::MIN);
+        let cinv = loaded
+            .get_entity(canvas_inv_id)
+            .unwrap()
+            .canvas
+            .as_ref()
+            .unwrap();
+        assert_eq!(cinv.camera, Some(9999));
+        assert_eq!(cinv.plane_distance, Some(-100.0));
+        let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
     fn camara_de_la_vista_regla_canonica() {
         // P2b: la seleccionada (activa con cámara) gana; si no apunta
         // a ninguna válida, la primera activa con cámara; si no hay

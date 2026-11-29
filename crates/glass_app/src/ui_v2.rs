@@ -432,12 +432,18 @@ pub fn orden_docs_overlay<'a>(
     entities: &'a [EntityData],
     canvas_fallback: &std::collections::HashMap<u64, bool>,
 ) -> Vec<(usize, &'a EntityData)> {
-    use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY};
+    use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
     let mut lista: Vec<(usize, &EntityData)> = canvases_activos(entities)
         .into_iter()
         .filter(|(_, e)| {
             let c = e.canvas.as_ref().unwrap();
+            // P6 (A2): un render_mode inválido pinta como Overlay, la
+            // misma política que la migración (paso 1: inválido →
+            // Overlay). Una escena versión 1 con modo inválido nunca
+            // pasa por 1b; sin esta rama el canvas no pintaba en
+            // ningún pase (ni Overlay, ni Camera, ni World).
             c.render_mode == MODO_OVERLAY
+                || (c.render_mode != MODO_CAMERA && c.render_mode != MODO_WORLD)
                 || (c.render_mode == MODO_CAMERA
                     && canvas_fallback.get(&e.id).copied().unwrap_or(false))
         })
@@ -748,9 +754,18 @@ pub fn mapear_puntero_camera(
     if !px.is_finite() || !py.is_finite() {
         return None;
     }
+    // P6 (A1): d inválida → derivada, la MISMA regla que el pase y
+    // que la migración 1b («se usa la distancia derivada»). Una
+    // escena v1 con plane_distance inválida nunca pasa por 1b; si el
+    // mapeador devolviera None y el pase pintara con la derivada, el
+    // canvas se vería pero no se podría clicar. (Antes, en P5, el
+    // mapeador devolvía None con d inválida — coherente entonces
+    // porque el pase usaba la d tal cual y el quad quedaba detrás de
+    // la cámara; al guardar el pase, el mapeador debe seguirlo.)
+    let d_derivada = distancia_derivada(camara.datos.fov, viewport.1);
     let d = match canvas.plane_distance {
-        Some(f) => f,
-        None => distancia_derivada(camara.datos.fov, viewport.1),
+        Some(f) if f.is_finite() && f > 0.0 => f,
+        _ => d_derivada,
     };
     if !d.is_finite() || d <= 0.0 {
         return None;
@@ -763,7 +778,6 @@ pub fn mapear_puntero_camera(
     if d < camara.datos.near_clip {
         return None;
     }
-    let d_derivada = distancia_derivada(camara.datos.fov, viewport.1);
     if !d_derivada.is_finite() || d_derivada <= 0.0 {
         return None;
     }
@@ -935,14 +949,17 @@ fn lista_quads_orden(
                 else {
                     continue;
                 };
+                // P6 (A1): d inválida → derivada, la MISMA regla que el
+                // pase y que el mapeador (migración 1b: «se usa la
+                // distancia derivada»). Antes (P5c DS-M4) un d degenerado
+                // no entraba en la lista — coherente entonces porque el
+                // pase usaba la d tal cual y el quad quedaba detrás de
+                // la cámara; al guardar el pase, la lista debe seguirlo
+                // o el canvas se vería pero no se podría clicar.
                 let d = match canvas.plane_distance {
-                    Some(f) => f,
-                    None => distancia_derivada(camara.datos.fov, viewport.1),
+                    Some(f) if f.is_finite() && f > 0.0 => f,
+                    _ => distancia_derivada(camara.datos.fov, viewport.1),
                 };
-                // P5c (pez DeepSeek DS-M4): las mismas guardas que el
-                // mapeador — un d degenerado no entra en la lista (el
-                // sort usa total_cmp y no rompería, pero el quad no es
-                // clicable y no debe ordenar).
                 if !d.is_finite() || d <= 0.0 {
                     continue;
                 }
@@ -1050,7 +1067,16 @@ pub fn mapear_puntero_en_canvas(
             let rect = ent.rect_transform.as_ref()?;
             mapear_puntero_world(&ent.transform, rect, &vista, viewport, px, py)
         }
-        _ => None,
+        // P6 (A2): modo inválido → Overlay (identidad), la misma
+        // política que la migración (paso 1) y que orden_docs_overlay:
+        // si el canvas pinta como Overlay, también se clica como tal.
+        _ => {
+            if px.is_finite() && py.is_finite() {
+                Some([px, py])
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -1104,7 +1130,9 @@ pub fn colocar_documento_canvas(
             let (rect_w, rect_h) = extension_rt_world(rect);
             (rect_w, rect_h)
         }
-        _ => return None,
+        // P6 (A2): modo inválido → Overlay (viewport), la misma
+        // política que la migración (paso 1) y que orden_docs_overlay.
+        _ => (viewport.0, viewport.1),
     };
     let (doc, colocado) = match canvas.render_mode.as_str() {
         MODO_WORLD => {
@@ -1551,16 +1579,24 @@ mod tests {
     }
 
     #[test]
-    fn mapeo_camera_d_degenerada_es_none() {
+    fn mapeo_camera_d_degenerada_usa_derivada() {
+        // P6 (A1): una plane_distance inválida (0, negativa, NaN,
+        // Inf) se trata como None → derivada, la misma regla que el
+        // pase y que la migración 1b. Antes (P5) devolvía None; eso
+        // dejaba el canvas visible (pase con derivada) pero no
+        // clicable. La d efectiva inválida solo queda si la derivada
+        // misma degenera (viewport inválido, cubierto por el guarda
+        // de arriba).
         let cam = camara_resuelta([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let esperado =
+            mapear_puntero_camera(&canvas_camera_d(None), &cam, (1280.0, 720.0), 640.0, 360.0)
+                .expect("la derivada debe mapear");
         for d in [Some(0.0), Some(-100.0), Some(f32::NAN), Some(f32::INFINITY)] {
             let canvas = canvas_camera_d(d);
-            assert!(
-                mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 640.0, 360.0).is_none(),
-                "d = {d:?} debe dar None"
-            );
+            let p = mapear_puntero_camera(&canvas, &cam, (1280.0, 720.0), 640.0, 360.0);
+            assert_eq!(p, Some(esperado), "d = {d:?} debe mapear como la derivada");
         }
-        // Y una d válida sí mapea.
+        // Y una d válida sí mapea con su propio factor.
         assert!(
             mapear_puntero_camera(&canvas_camera_d(Some(300.0)), &cam, (1280.0, 720.0), 640.0, 360.0)
                 .is_some()
@@ -1675,6 +1711,118 @@ mod tests {
             (ancho_rt - 267.0).abs() < 5.0,
             "sin fallback: ancho = {ancho_rt} (esperado ~267)"
         );
+    }
+
+    // --- P6 (V7): modo inválido → Overlay; extremos de sorting_order ---
+
+    #[test]
+    fn orden_docs_overlay_modo_invalido_pinta_como_overlay() {
+        // P6 (A2): un render_mode inválido en una escena versión 1
+        // (que nunca pasa por la migración 1) pinta como Overlay, la
+        // misma política que el paso 1 de migración. Sin el fix, el
+        // canvas no aparecía en ninguna lista (ni Overlay, ni quads).
+        let entidades = vec![
+            canvas_orden(1, "screenSpaceOverlay", 0),
+            canvas_orden(2, MODO_WORLD, 0),
+            canvas_orden(3, MODO_CAMERA, 0),
+        ];
+        let orden = orden_docs_overlay(&entidades, &std::collections::HashMap::new());
+        assert_eq!(orden.len(), 1, "solo el modo inválido va a Overlay");
+        assert_eq!(orden[0].1.id, 1);
+    }
+
+    #[test]
+    fn mapeo_modo_invalido_es_identidad() {
+        // P6 (A2): si pinta como Overlay, también se clica como tal.
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![canvas_entidad(1, "Basura")]);
+        let p = mapear_puntero_en_canvas(
+            &scene,
+            1,
+            &std::collections::HashMap::new(),
+            None,
+            (1280.0, 720.0),
+            300.0,
+            200.0,
+        );
+        assert_eq!(p, Some([300.0, 200.0]));
+    }
+
+    #[test]
+    fn colocar_modo_invalido_usa_viewport() {
+        // P6 (A2): el documento de un modo inválido se coloca con el
+        // viewport (como Overlay): el panel 600×400 mide ~400 px de
+        // ancho (escala 0.667), no ~267 (escala RT).
+        use glass_core::{EntityData, RectTransformData};
+        fn raiz(id: u64, hijo: u64) -> EntityData {
+            let mut c = EntityData::new(id, format!("canvas{id}"), Vec::new());
+            c.active = true;
+            c.children = vec![hijo];
+            c.canvas = Some(CanvasData {
+                render_mode: "NoEsUnModo".to_string(),
+                reference_resolution: [1920.0, 1080.0],
+                match_width_or_height: 0.5,
+                ..Default::default()
+            });
+            c.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [0.0, 0.0],
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                pivot: [0.5, 0.5],
+            });
+            c
+        }
+        fn panel(id: u64, padre: u64) -> EntityData {
+            let mut p = EntityData::new(id, format!("panel{id}"), Vec::new());
+            p.active = true;
+            p.parent = Some(padre);
+            p.rect_transform = Some(RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [600.0, 400.0],
+                anchor_min: [0.5, 0.5],
+                anchor_max: [0.5, 0.5],
+                pivot: [0.5, 0.5],
+            });
+            p.ui_image = Some(glass_core::UIImageData {
+                color: [1.0, 1.0, 1.0, 1.0],
+                sprite: String::new(),
+                style_extra: String::new(),
+                ..Default::default()
+            });
+            p
+        }
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![raiz(1, 2), panel(2, 1)]);
+        let (_, colocado) = colocar_documento_canvas(
+            &scene,
+            1,
+            &std::collections::HashMap::new(),
+            (1280.0, 720.0),
+        )
+        .expect("debe colocar como Overlay");
+        let ancho = colocado.nodos[1].rect.ancho;
+        assert!(
+            (ancho - 400.0).abs() < 5.0,
+            "modo inválido: ancho = {ancho} (esperado ~400)"
+        );
+    }
+
+    #[test]
+    fn orden_docs_overlay_extremos_sorting_order() {
+        // P6 (A4): i32::MAX e i32::MIN ordenan sin aritmética
+        // (comparar usa .cmp, no restas): MAX encima de todo, MIN
+        // debajo de todo.
+        let entidades = vec![
+            canvas_orden(1, MODO_OVERLAY, i32::MAX),
+            canvas_orden(2, MODO_OVERLAY, 0),
+            canvas_orden(3, MODO_OVERLAY, i32::MIN),
+        ];
+        let orden = orden_docs_overlay(&entidades, &std::collections::HashMap::new());
+        assert_eq!(orden.len(), 3);
+        assert_eq!(orden[0].1.id, 3);
+        assert_eq!(orden[1].1.id, 2);
+        assert_eq!(orden[2].1.id, 1);
     }
 
     #[test]
