@@ -98,7 +98,27 @@ pub struct GltfMaterial {
     /// Índice dentro de `LoadedModel::images` de la textura base, si el
     /// material declara baseColorTexture.
     pub base_color_image: Option<usize>,
+    /// Factor emisivo glTF.
+    pub emissive_factor: [f32; 3],
+    /// Índice dentro de `LoadedModel::images` de la textura emisiva.
+    pub emissive_image: Option<usize>,
+    /// Índice dentro de `LoadedModel::images` de la textura normal.
+    pub normal_image: Option<usize>,
+    /// Escala del mapa normal.
+    pub normal_scale: f32,
+    /// Índice dentro de `LoadedModel::images` de la textura
+    /// metallicRoughness.
+    pub metallic_roughness_image: Option<usize>,
+    /// Índice dentro de `LoadedModel::images` de la textura de oclusión.
+    pub occlusion_image: Option<usize>,
+    /// Fuerza de la oclusión.
+    pub occlusion_strength: f32,
+    /// "opaque", "mask" o "blend".
+    pub alpha_mode: String,
+    pub alpha_cutoff: f32,
+    pub double_sided: bool,
 }
+
 
 /// Imagen decodificada de un glTF, normalizada a RGBA8.
 #[derive(Debug, Clone, PartialEq)]
@@ -1210,6 +1230,7 @@ impl MeshLoader {
         let (document, buffers, images) =
             gltf::import_slice(bytes).map_err(|e| format!("Error importando glTF: {}", e))?;
 
+// SUSTITUYE: construcción de `materials` en load_model_from_glb_bytes
         let materials: Vec<GltfMaterial> = document
             .materials()
             .map(|m| {
@@ -1222,9 +1243,38 @@ impl MeshLoader {
                     base_color_image: pbr
                         .base_color_texture()
                         .map(|info| info.texture().source().index()),
+                    emissive_factor: m.emissive_factor(),
+                    emissive_image: m
+                        .emissive_texture()
+                        .map(|info| info.texture().source().index()),
+                    normal_image: m
+                        .normal_texture()
+                        .map(|info| info.texture().source().index()),
+                    normal_scale: m
+                        .normal_texture()
+                        .map(|info| info.scale())
+                        .unwrap_or(1.0),
+                    metallic_roughness_image: pbr
+                        .metallic_roughness_texture()
+                        .map(|info| info.texture().source().index()),
+                    occlusion_image: m
+                        .occlusion_texture()
+                        .map(|info| info.texture().source().index()),
+                    occlusion_strength: m
+                        .occlusion_texture()
+                        .map(|info| info.strength())
+                        .unwrap_or(1.0),
+                    alpha_mode: match m.alpha_mode() {
+                        gltf::material::AlphaMode::Opaque => "opaque".to_string(),
+                        gltf::material::AlphaMode::Mask => "mask".to_string(),
+                        gltf::material::AlphaMode::Blend => "blend".to_string(),
+                    },
+                    alpha_cutoff: m.alpha_cutoff().unwrap_or(0.5),
+                    double_sided: m.double_sided(),
                 }
             })
             .collect();
+
 
         let images: Vec<GltfImageData> = images
             .iter()
@@ -2699,6 +2749,137 @@ mod tests {
         let mat = model.primary_material().expect("material principal");
         assert_eq!(mat.base_color_image, Some(0));
     }
+
+// AÑADIR: helper nuevo en los tests de mesh.rs
+    fn build_test_glb_material_completo() -> Vec<u8> {
+        // BIN: posiciones (36 B) @0, índices u16 (6 B) @36, PNG @44.
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let indices: [u16; 3] = [0, 1, 2];
+        let mut bin: Vec<u8> = Vec::new();
+        for v in positions {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in indices {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut cur = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cur, image::ImageFormat::Png)
+            .expect("codificar PNG de prueba");
+        let png = cur.into_inner();
+        let png_offset = bin.len();
+        bin.extend_from_slice(&png);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "buffers": [ { "byteLength": bin.len() } ],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": 36, "byteLength": 6 },
+                { "buffer": 0, "byteOffset": png_offset, "byteLength": png.len() }
+            ],
+            "accessors": [
+                {
+                    "bufferView": 0,
+                    "componentType": 5126,
+                    "count": 3,
+                    "type": "VEC3",
+                    "min": [0.0, 0.0, 0.0],
+                    "max": [1.0, 1.0, 0.0]
+                },
+                {
+                    "bufferView": 1,
+                    "componentType": 5123,
+                    "count": 3,
+                    "type": "SCALAR"
+                }
+            ],
+            "images": [ { "bufferView": 2, "mimeType": "image/png" } ],
+            "textures": [ { "source": 0 } ],
+            "materials": [ {
+                "name": "Completo",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 0.0, 0.0, 1.0],
+                    "metallicFactor": 0.8,
+                    "roughnessFactor": 0.25,
+                    "baseColorTexture": { "index": 0 },
+                    "metallicRoughnessTexture": { "index": 0 }
+                },
+                "emissiveFactor": [0.1, 0.2, 0.3],
+                "emissiveTexture": { "index": 0 },
+                "normalTexture": { "index": 0, "scale": 0.7 },
+                "occlusionTexture": { "index": 0, "strength": 0.6 },
+                "alphaMode": "MASK",
+                "alphaCutoff": 0.33,
+                "doubleSided": true
+            } ],
+            "meshes": [ {
+                "primitives": [ {
+                    "attributes": { "POSITION": 0 },
+                    "indices": 1,
+                    "material": 0
+                } ]
+            } ]
+        });
+        let json_bytes = serde_json::to_vec(&json).expect("serializar JSON de prueba");
+
+        let mut glb: Vec<u8> = Vec::new();
+        let json_padded = json_bytes.len().div_ceil(4) * 4;
+        let total = 12 + 8 + json_padded + 8 + bin.len();
+        glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes()); // 'glTF'
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_padded as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // 'JSON'
+        glb.extend_from_slice(&json_bytes);
+        glb.resize(12 + 8 + json_padded, b' ');
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // 'BIN\0'
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+// AÑADIR: test nuevo en los tests de mesh.rs
+    #[test]
+    fn glb_importa_material_completo() {
+        let glb = build_test_glb_material_completo();
+        let model =
+            MeshLoader::load_model_from_glb_bytes(&glb).expect("importar glb completo");
+
+        assert_eq!(model.vertices.len(), 3);
+        assert_eq!(model.primitive_materials, vec![Some(0)]);
+
+        let mat = model.primary_material().expect("material principal");
+        assert_eq!(mat.name, "Completo");
+        assert_eq!(mat.base_color_factor, [1.0, 0.0, 0.0, 1.0]);
+        assert!((mat.metallic - 0.8).abs() < 1e-6);
+        assert!((mat.roughness - 0.25).abs() < 1e-6);
+        assert_eq!(mat.base_color_image, Some(0));
+
+        assert_eq!(mat.emissive_factor, [0.1, 0.2, 0.3]);
+        assert_eq!(mat.emissive_image, Some(0));
+
+        assert_eq!(mat.normal_image, Some(0));
+        assert!((mat.normal_scale - 0.7).abs() < 1e-6);
+
+        assert_eq!(mat.metallic_roughness_image, Some(0));
+
+        assert_eq!(mat.occlusion_image, Some(0));
+        assert!((mat.occlusion_strength - 0.6).abs() < 1e-6);
+
+        assert_eq!(mat.alpha_mode, "mask");
+        assert!((mat.alpha_cutoff - 0.33).abs() < 1e-6);
+        assert!(mat.double_sided);
+    }
+
 
     /// .glb en memoria con UNA malla de DOS primitivas (un triángulo cada
     /// una) y dos materiales distintos. BIN: posiciones A (36 B) @0,

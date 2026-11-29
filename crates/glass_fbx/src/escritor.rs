@@ -311,6 +311,21 @@ pub fn escribir_glb(escena: &EscenaIr) -> Vec<u8> {
             if m.emision != [0.0, 0.0, 0.0] {
                 mat.insert("emissiveFactor".into(), json!(m.emision));
             }
+            if let Some(t) = m.textura_normal.filter(|&t| t < n_texturas) {
+                mat.insert(
+                    "normalTexture".into(),
+                    json!({ "index": t, "scale": 1.0 }),
+                );
+            }
+            if let Some(t) = m.textura_oclusion.filter(|&t| t < n_texturas) {
+                mat.insert(
+                    "occlusionTexture".into(),
+                    json!({ "index": t, "strength": 1.0 }),
+                );
+            }
+            if let Some(t) = m.textura_emision.filter(|&t| t < n_texturas) {
+                mat.insert("emissiveTexture".into(), json!({ "index": t }));
+            }
             if m.doble_cara {
                 mat.insert("doubleSided".into(), json!(true));
             }

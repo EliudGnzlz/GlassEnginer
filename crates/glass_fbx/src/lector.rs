@@ -492,6 +492,59 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
             None
         };
 
+        let mapa_normal = if usar_pbr {
+            &material.pbr.normal_map
+        } else {
+            &material.fbx.normal_map
+        };
+        let textura_normal = if mapa_normal.texture_enabled {
+            mapa_normal.texture.as_ref().and_then(|textura| {
+                resolver_textura(
+                    textura.as_ref(),
+                    ruta,
+                    &mut texturas,
+                    &mut texturas_resueltas,
+                    &mut avisos,
+                )
+            })
+        } else {
+            None
+        };
+
+        // El modo FBX clásico no tiene mapa de AO separado: solo PBR.
+        let textura_oclusion = if usar_pbr && material.pbr.ambient_occlusion.texture_enabled {
+            material
+                .pbr
+                .ambient_occlusion
+                .texture
+                .as_ref()
+                .and_then(|textura| {
+                    resolver_textura(
+                        textura.as_ref(),
+                        ruta,
+                        &mut texturas,
+                        &mut texturas_resueltas,
+                        &mut avisos,
+                    )
+                })
+        } else {
+            None
+        };
+
+        let textura_emision = if mapa_emision.texture_enabled {
+            mapa_emision.texture.as_ref().and_then(|textura| {
+                resolver_textura(
+                    textura.as_ref(),
+                    ruta,
+                    &mut texturas,
+                    &mut texturas_resueltas,
+                    &mut avisos,
+                )
+            })
+        } else {
+            None
+        };
+
         let rugosidad = if material.pbr.roughness.has_value {
             material.pbr.roughness.value_vec4.x as f32
         } else {
@@ -524,6 +577,9 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
             nombre: material.element.name.to_string(),
             color_base,
             textura_base,
+            textura_normal,
+            textura_oclusion,
+            textura_emision,
             metalico,
             rugosidad,
             emision,

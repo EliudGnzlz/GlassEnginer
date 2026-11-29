@@ -8,6 +8,7 @@ pub mod lighting_stats;
 pub mod lightmap;
 pub mod events;
 pub mod math;
+pub mod material;
 pub mod prefab;
 pub mod componentes;
 pub mod primitives;

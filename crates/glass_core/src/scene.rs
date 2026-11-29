@@ -112,6 +112,11 @@ pub struct MeshData {
     /// color de la entidad y los valores históricos).
     #[serde(default)]
     pub material: String,
+    /// Multimaterial por primitiva (Materiales v2): nombres de activos
+    /// en el orden de las primitivas del modelo; None = manda el
+    /// `material` único de siempre. Lo consume otro paquete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Vec<String>>,
     /// Valores de las propiedades del shader de grafo de esta entidad
     /// (solo tienen efecto si `shader` es "graph:<nombre>" y el grafo
     /// declara esas propiedades; ver glass_core::shader_graph).
@@ -128,6 +133,7 @@ impl Default for MeshData {
             object: String::new(),
             shader: "triangle.vert.spv".into(),
             material: String::new(),
+            materials: None,
             shader_properties: Default::default(),
         }
     }
@@ -2005,76 +2011,10 @@ pub struct UIDragData {
     pub on_drop: String,
 }
 
-/// Activo de material estilo Unity (Canvas no: materiales 3D,
-/// bloque «Materiales v1»): vive en
-/// `assets/materials/<nombre>.material.json` y una entidad lo
-/// referencia con `MeshData.material`. Sustituye por completo a
-/// los parámetros por defecto (y a los del glTF) de la entidad.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MaterialData {
-    /// Color albedo (rgba); la componente a es la opacidad.
-    #[serde(default = "default_material_albedo")]
-    pub albedo: [f32; 4],
-    /// Textura base: ruta relativa a `assets/` ("" = sin textura,
-    /// se muestrea el blanco 1×1).
-    #[serde(default)]
-    pub texture: String,
-    #[serde(default)]
-    pub metallic: f32,
-    /// 0.45 es el histórico del motor cuando no hay material.
-    #[serde(default = "default_material_roughness")]
-    pub roughness: f32,
-    /// Color emisivo (rgb); se suma tal cual × intensidad (HDR:
-    /// con intensidad > 1 alimenta el bloom del post-procesado).
-    #[serde(default)]
-    pub emissive: [f32; 3],
-    #[serde(default)]
-    pub emissive_intensity: f32,
-    /// Repeticiones de la UV (tiling de Unity).
-    #[serde(default = "default_material_tiling")]
-    pub tiling: [f32; 2],
-    /// Desplazamiento de la UV.
-    #[serde(default)]
-    pub offset: [f32; 2],
-    /// true = pipeline transparente (mezcla por alfa, sin
-    /// escritura de profundidad).
-    #[serde(default)]
-    pub transparent: bool,
-}
-
-/// Albedo por defecto: blanco opaco.
-fn default_material_albedo() -> [f32; 4] {
-    [1.0, 1.0, 1.0, 1.0]
-}
-
-/// Rugosidad histórica del motor (0.45).
-fn default_material_roughness() -> f32 {
-    0.45
-}
-
-/// Tiling por defecto: sin repetición.
-fn default_material_tiling() -> [f32; 2] {
-    [1.0, 1.0]
-}
-
-impl Default for MaterialData {
-    fn default() -> Self {
-        // Coherente con las funciones `default_*`: no usar
-        // `#[derive(Default)]` porque `roughness` y `tiling`
-        // no son ceros.
-        Self {
-            albedo: default_material_albedo(),
-            texture: String::new(),
-            metallic: 0.0,
-            roughness: default_material_roughness(),
-            emissive: [0.0, 0.0, 0.0],
-            emissive_intensity: 0.0,
-            tiling: default_material_tiling(),
-            offset: [0.0, 0.0],
-            transparent: false,
-        }
-    }
-}
+/// Activo de material estilo Unity: el formato vive en
+/// `crate::material` (Materiales v2); se re-exporta aquí por
+/// compatibilidad con los caminos existentes.
+pub use crate::material::MaterialData;
 
 /// Componente de animación de una entidad con modelo con piel (skinning).
 /// Es deliberadamente mínimo: qué clip suena, a qué velocidad y si está
@@ -3291,6 +3231,7 @@ impl SceneState {
                     model: String::new(),
                     object: String::new(),
                     material: String::new(),
+                    materials: None,
                     shader_properties: Default::default(),
                 });
             }
@@ -6174,6 +6115,7 @@ mod tests_material {
             tiling: [3.0, 4.0],
             offset: [0.25, 0.75],
             transparent: true,
+            ..Default::default()
         };
 
         let json = serde_json::to_string(&original).unwrap();
