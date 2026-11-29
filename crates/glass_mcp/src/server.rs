@@ -94,6 +94,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_scene_new"
             | "glass_physmat_set"
             | "glass_set_ui_text"
+            | "glass_ui_style_set"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -451,6 +452,19 @@ impl McpServer {
                                 "properties": {
                                     "entity_id": { "type": "integer", "description": "ID numérico de la entidad" },
                                     "state": { "type": "string", "description": "Pseudo-estado: base, hover, active, disabled, focus o selected (defecto base)" }
+                                },
+                                "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_ui_style_set",
+                            "description": "Escribe estilo CSS en un control UI (frente MCP UI): un objeto 'styles' (propiedad CSS → valor en texto) que se fusiona en el bloque base, y/o 'style_extra' (texto CSS completo, incluidos bloques :hover/:active/...), que se fusiona bloque a bloque sin perder la base; 'style_extra: \"\"' borra el estilo. La validación es tolerante como el editor: se aplica lo válido y lo inválido se devuelve en 'warnings' sin aplicarse. Devuelve el style_extra resultante y el estilo efectivo base. Mutante: pasa por la Command Queue.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad" },
+                                    "styles": { "type": "object", "description": "Declaraciones CSS para el bloque base (p. ej. { \"background-color\": \"#ff0000\" })", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+                                    "style_extra": { "type": "string", "description": "Texto CSS completo (base y bloques de pseudo-estado); cadena vacía borra el estilo" }
                                 },
                                 "required": ["entity_id"]
                             }
@@ -3322,6 +3336,176 @@ impl McpServer {
                 )
             }
 
+            "glass_ui_style_set" => {
+                // M3 (frente MCP UI): escribe estilo CSS en un control.
+                // Mutante: pasa por la Command Queue como las demás
+                // escrituras. Orden en la llamada: primero se fusiona
+                // `style_extra` (por bloques) y después `styles` en la
+                // base (los `styles` ganan en conflicto). Validación
+                // tolerante como el editor: lo válido se aplica y lo
+                // inválido se devuelve en `warnings` sin aplicarse.
+                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
+                    Some(v) => v,
+                    None => {
+                        return McpResponse::invalid_params(id, "Field 'entity_id' is required")
+                    }
+                };
+                let styles_obj = match args.get("styles") {
+                    None => None,
+                    Some(v) => match v.as_object() {
+                        Some(o) => Some(o),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'styles' must be an object",
+                            )
+                        }
+                    },
+                };
+                let style_extra_texto: Option<String> = match args.get("style_extra") {
+                    None => None,
+                    Some(v) => match v.as_str() {
+                        Some(s) => Some(s.to_string()),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'style_extra' must be a string",
+                            )
+                        }
+                    },
+                };
+                // Validación de tipos ANTES de tocar la escena: un valor
+                // no escalar en `styles` es un error duro de la petición
+                // (no una declaración CSS inválida, que sería tolerante)
+                // y falla antes de mutar nada, sin descartar a medias un
+                // `style_extra` válido de la misma llamada.
+                let fragmento_styles: Option<String> = match styles_obj {
+                    None => None,
+                    Some(obj) => {
+                        let mut fragmento = String::new();
+                        for (prop, valor) in obj {
+                            let v = match valor {
+                                serde_json::Value::String(s) => s.clone(),
+                                serde_json::Value::Number(n) => n.to_string(),
+                                serde_json::Value::Bool(b) => b.to_string(),
+                                _ => {
+                                    return McpResponse::invalid_params(
+                                        id,
+                                        &format!(
+                                            "Field 'styles.{prop}' must be a string, number or boolean"
+                                        ),
+                                    )
+                                }
+                            };
+                            // Un valor de `styles` es UNA declaración del
+                            // bloque base: `;` o llaves inyectarían otras
+                            // declaraciones o bloques fuera de la base (el
+                            // fragmento se parsea como CSS). Es error duro
+                            // de la petición, no aviso tolerante.
+                            if v.contains([';', '{', '}']) {
+                                return McpResponse::invalid_params(
+                                    id,
+                                    &format!(
+                                        "Field 'styles.{prop}' must be a single CSS value (no ';', '{{' or '}}')"
+                                    ),
+                                );
+                            }
+                            if !fragmento.is_empty() {
+                                fragmento.push(' ');
+                            }
+                            fragmento.push_str(&format!("{prop}: {v};"));
+                        }
+                        Some(fragmento)
+                    }
+                };
+                // Mutación en un bloque propio: el préstamo de la entidad
+                // termina antes de derivar el nodo para el efectivo.
+                let (dueno, texto, mut warnings) = {
+                    let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
+                        return McpResponse::error(id, -32004, "Entity not found");
+                    };
+                    let dueno: &'static str = if ent.ui_image.is_some() {
+                        "Image"
+                    } else if ent.ui_text.is_some() {
+                        "Text"
+                    } else if ent.ui_button.is_some() {
+                        "Button"
+                    } else {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!(
+                                "Entity #{entity_id} has no style owner (no Image, Text or Button component)"
+                            ),
+                        );
+                    };
+                    let Some(estilo) = ent.style_extra_mut() else {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!("Entity #{entity_id} has no style owner"),
+                        );
+                    };
+                    let mut warnings: Vec<String> = Vec::new();
+                    let mut texto = estilo.clone();
+                    if let Some(se) = &style_extra_texto {
+                        if se.is_empty() {
+                            texto = String::new();
+                        } else {
+                            let (nuevo_texto, avisos_nuevo) =
+                                glass_ui::parser::fusionar_estilo_extra(&texto, se);
+                            warnings.extend(avisos_nuevo);
+                            texto = nuevo_texto;
+                        }
+                    }
+                    if let Some(fragmento) = &fragmento_styles {
+                        if !fragmento.is_empty() {
+                            let (nuevo_texto, avisos_nuevo) =
+                                glass_ui::parser::fusionar_estilo_extra(&texto, fragmento);
+                            warnings.extend(avisos_nuevo);
+                            texto = nuevo_texto;
+                        }
+                    }
+                    *estilo = texto.clone();
+                    (dueno, texto, warnings)
+                };
+                // Avisos del texto resultante (p. ej. preexistentes) que
+                // no estén ya en los de la entrada.
+                for a in glass_ui::parser::parsear_estilo_extra(&texto).avisos {
+                    if !warnings.contains(&a) {
+                        warnings.push(a);
+                    }
+                }
+                let ent = scene.entities.iter().find(|e| e.id == entity_id).unwrap();
+                let nodo = glass_ui::derivacion::derivar_documentos(&scene)
+                    .into_iter()
+                    .flat_map(|d| d.nodos)
+                    .find(|n| n.entidad == entity_id)
+                    .unwrap_or_else(|| glass_ui::derivacion::nodo_suelto(ent));
+                let efectivo = glass_ui::parser::resolver_estilos(
+                    &nodo,
+                    &glass_ui::api::EstadoPseudo::default(),
+                );
+                let mut mapa = serde_json::Map::new();
+                for (prop, valor) in glass_ui::parser::estilos_a_css(&efectivo) {
+                    mapa.insert(prop, serde_json::Value::String(valor));
+                }
+                let datos = json!({
+                    "entity_id": entity_id,
+                    "owner": dueno,
+                    "style_extra": texto,
+                    "effective": serde_json::Value::Object(mapa),
+                    "warnings": warnings,
+                });
+                McpResponse::success(
+                    id,
+                    json!({
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&datos).unwrap()
+                        }]
+                    }),
+                )
+            }
+
             "glass_transform_stats" => {
                 let s = glass_core::transform_stats::snapshot();
                 let datos = json!({
@@ -6099,6 +6283,328 @@ mod tests_catchup {
             json!({ "entity_id": 5004, "state": "loco" }),
         );
         assert!(r.contains("-32602"), "estado inválido: {r}");
+    }
+
+    #[test]
+    fn glass_ui_style_set_base_y_roundtrip_get_set_get() {
+        // M3: styles se fusiona en la base; el get posterior devuelve lo
+        // puesto (round-trip get→modificar→set del criterio de M2).
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "background-color": "#ff0000", "opacity": 0.5 } }),
+        );
+        assert_eq!(d["owner"], "Image");
+        assert_eq!(d["effective"]["background-color"], "#ff0000");
+        assert_eq!(d["effective"]["opacity"], "0.5");
+        assert!(d["warnings"].as_array().unwrap().is_empty());
+
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["effective"]["background-color"], "#ff0000");
+        assert_eq!(d["effective"]["opacity"], "0.5");
+        assert_eq!(d["style_extra"], "background-color: #ff0000; opacity: 0.5;");
+    }
+
+    #[test]
+    fn glass_ui_style_set_fusiona_pseudo_sin_perder_base() {
+        // M3: añadir solo un :hover no borra la base.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+        llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": "background-color: #ffffff;" }),
+        );
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": ":hover { opacity: 0.25; }" }),
+        );
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_get",
+            json!({ "entity_id": 5001, "state": "hover" }),
+        );
+        assert_eq!(d["effective"]["opacity"], "0.25");
+    }
+
+    #[test]
+    fn glass_ui_style_set_tolerante_y_borrado() {
+        // M3: lo inválido se avisa sin aplicarse (pero lo válido sí se
+        // aplica) y "" borra el estilo entero.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "color-mal": "rojo", "opacity": 0.5 } }),
+        );
+        assert_eq!(d["effective"]["opacity"], "0.5");
+        assert!(
+            d["warnings"].as_array().unwrap().iter().any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("color-mal")),
+            "avisos: {}",
+            d["warnings"]
+        );
+
+        // Un valor inválido de una propiedad CONOCIDA también se avisa
+        // (aplicar_declaracion) y no se aplica: la opacity válida queda.
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "opacity": "banana" } }),
+        );
+        assert_eq!(d["effective"]["opacity"], "0.5");
+        assert!(
+            d["warnings"].as_array().unwrap().iter().any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("banana")),
+            "avisos: {}",
+            d["warnings"]
+        );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": "" }),
+        );
+        assert_eq!(d["style_extra"], "");
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["style_extra"], "");
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+    }
+
+    #[test]
+    fn glass_ui_style_set_styles_mas_style_extra_y_errores() {
+        // M3: en la misma llamada style_extra va primero y styles gana
+        // en conflicto; sin dueño (ni Canvas) da error.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+        agregar_hijo_ui(
+            &srv,
+            5005,
+            "Suelta",
+            vec!["Transform".into()],
+        );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "opacity": 0.3 }, "style_extra": "opacity: 0.9; background-color: #00ff00;" }),
+        );
+        assert_eq!(d["effective"]["opacity"], "0.3");
+        assert_eq!(d["effective"]["background-color"], "#00ff00");
+
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5005, "styles": { "opacity": 0.5 } }),
+        );
+        assert!(r.contains("-32602"), "sin dueño: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5000, "styles": { "opacity": 0.5 } }),
+        );
+        assert!(r.contains("-32602"), "Canvas sin dueño: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 99999, "styles": { "opacity": 0.5 } }),
+        );
+        assert!(r.contains("-32004"), "entidad inexistente: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": "no-objeto" }),
+        );
+        assert!(r.contains("-32602"), "styles no objeto: {r}");
+    }
+
+    #[test]
+    fn glass_ui_style_set_borrado_mas_styles_y_solo_id() {
+        // M3 (peces Opus): "" borra y styles en la misma llamada se
+        // aplica sobre el vacío; solo entity_id es un no-op que devuelve
+        // el estado actual.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+        llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "background-color": "#ff0000" } }),
+        );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": "", "styles": { "opacity": 0.3 } }),
+        );
+        assert_eq!(d["style_extra"], "opacity: 0.3;");
+        assert_eq!(d["effective"]["opacity"], "0.3");
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+
+        let d = llamar_json(&srv, "glass_ui_style_set", json!({ "entity_id": 5001 }));
+        assert_eq!(d["style_extra"], "opacity: 0.3;");
+        assert_eq!(d["effective"]["opacity"], "0.3");
+    }
+
+    #[test]
+    fn glass_ui_style_set_valor_no_escalar_no_muta_nada() {
+        // M3 (peces Opus): un valor no escalar en styles es error duro
+        // de la petición y falla ANTES de mutar: el style_extra válido
+        // de la misma llamada tampoco se aplica.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": "background-color: #00ff00;", "styles": { "opacity": { "value": 0.5 } } }),
+        );
+        assert!(r.contains("-32602"), "valor no escalar: {r}");
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["style_extra"], "");
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+    }
+
+    #[test]
+    fn glass_ui_style_set_errores_de_tipo_y_dueno_por_precedencia() {
+        // M3 (peces DeepSeek): style_extra no-string y entity_id
+        // ausente son -32602; el dueño sigue Image > Text > Button.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(
+            &srv,
+            5006,
+            "Todo",
+            vec!["Image".into(), "Text".into(), "Button".into(), "RectTransform".into()],
+        );
+        agregar_hijo_ui(
+            &srv,
+            5007,
+            "TextoBoton",
+            vec!["Text".into(), "Button".into(), "RectTransform".into()],
+        );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5006, "styles": { "opacity": 0.5 } }),
+        );
+        assert_eq!(d["owner"], "Image");
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5007, "styles": { "opacity": 0.5 } }),
+        );
+        assert_eq!(d["owner"], "Text");
+
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5006, "style_extra": 42 }),
+        );
+        assert!(r.contains("-32602"), "style_extra no-string: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "styles": { "opacity": 0.5 } }),
+        );
+        assert!(r.contains("-32602"), "entity_id ausente: {r}");
+    }
+
+    #[test]
+    fn glass_ui_style_set_valor_con_punto_y_coma_no_inyecta() {
+        // M3 (peces DeepSeek): un valor de styles con `;` inyectaría
+        // otra declaración fuera de la base: es error duro y no muta.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "opacity": "0.5; background-color: #ff0000" } }),
+        );
+        assert!(r.contains("-32602"), "valor con ';': {r}");
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["style_extra"], "");
+        assert_eq!(d["effective"]["background-color"], "#ffffff");
+    }
+
+    #[test]
+    fn glass_ui_style_set_avisos_preexistentes_y_borrado_de_pseudo() {
+        // M3 (peces DeepSeek): el texto actual puede traer inválidos
+        // (escritos por el editor, no por MCP, que siempre canonicaliza);
+        // la fusión los descarta pero el aviso viaja en warnings. Y ""
+        // borra también los bloques pseudo.
+        let srv = servidor();
+        escena_ui_con_canvas(&srv);
+        agregar_hijo_ui(&srv, 5001, "Panel", vec!["Image".into(), "RectTransform".into()]);
+        {
+            let mut sc = srv.scene.lock().unwrap();
+            let ent = sc.entities.iter_mut().find(|e| e.id == 5001).unwrap();
+            ent.ui_image.as_mut().unwrap().style_extra =
+                "color-mal: rojo; opacity: 0.5; :hover { opacity: 0.25; }".to_string();
+        }
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "opacity": 0.4 } }),
+        );
+        assert_eq!(d["effective"]["opacity"], "0.4");
+        assert!(
+            d["warnings"].as_array().unwrap().iter().any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("color-mal")),
+            "avisos preexistentes: {}",
+            d["warnings"]
+        );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "style_extra": "" }),
+        );
+        assert_eq!(d["style_extra"], "");
+        let d = llamar_json(
+            &srv,
+            "glass_ui_style_get",
+            json!({ "entity_id": 5001, "state": "hover" }),
+        );
+        assert!(d["effective"].get("opacity").is_none(), "pseudo borrado: {}", d["effective"]);
+    }
+
+    #[test]
+    fn glass_ui_style_tools_declaradas_y_clasificadas() {
+        // M2+M3: las dos tools nuevas están en tools/list; solo el set
+        // es mutante (el get es consulta).
+        let srv = servidor();
+        let resp = srv
+            .handle_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_or_default();
+        assert!(resp.contains("glass_ui_style_get"), "tools/list: {resp}");
+        assert!(resp.contains("glass_ui_style_set"), "tools/list: {resp}");
+        assert!(is_mutating_tool("glass_ui_style_set"));
+        assert!(!is_mutating_tool("glass_ui_style_get"));
     }
 
     #[test]

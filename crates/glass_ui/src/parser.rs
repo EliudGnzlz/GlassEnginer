@@ -901,6 +901,64 @@ pub fn estilos_a_css(props: &StyleProps) -> Vec<(String, String)> {
     fuera
 }
 
+fn texto_de_capa(props: &StyleProps) -> String {
+    estilos_a_css(props)
+        .iter()
+        .map(|(p, v)| format!("{p}: {v};"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fusiona el CSS `nuevo` sobre el `actual`, bloque a bloque: cada
+/// declaración del nuevo se aplica a su bloque (base o `:hover`/`:active`/
+/// `:disabled`/`:focus`/`:selected`) sin tocar los demás bloques ni
+/// perder la base. La fusión es campo a campo (lo fijado en el nuevo gana)
+/// y canónica: el texto resultante se reconstruye desde los `StyleProps`
+/// fusionados, así que `parsear_estilo_extra` del resultado devuelve
+/// exactamente la fusión. Devuelve también los avisos del `actual` y del
+/// `nuevo` (declaraciones inválidas y pseudo-clases no soportadas): el
+/// texto resultante es limpio, así que sin ellos lo inválido —también lo
+/// preexistente, que la fusión descarta— se perdería en silencio.
+pub fn fusionar_estilo_extra(actual: &str, nuevo: &str) -> (String, Vec<String>) {
+    let a = parsear_estilo_extra(actual);
+    let n = parsear_estilo_extra(nuevo);
+    let mut base = a.base.clone();
+    fusionar(&mut base, &n.base);
+    let mut hover = a.hover.clone();
+    fusionar(&mut hover, &n.hover);
+    let mut active = a.active.clone();
+    fusionar(&mut active, &n.active);
+    let mut disabled = a.disabled.clone();
+    fusionar(&mut disabled, &n.disabled);
+    let mut focus = a.focus.clone();
+    fusionar(&mut focus, &n.focus);
+    let mut selected = a.selected.clone();
+    fusionar(&mut selected, &n.selected);
+    let mut texto = texto_de_capa(&base);
+    for (nombre, capa) in [
+        ("hover", &hover),
+        ("active", &active),
+        ("disabled", &disabled),
+        ("focus", &focus),
+        ("selected", &selected),
+    ] {
+        let interior = texto_de_capa(capa);
+        if !interior.is_empty() {
+            if !texto.is_empty() {
+                texto.push(' ');
+            }
+            texto.push_str(&format!(":{nombre} {{ {interior} }}"));
+        }
+    }
+    let mut avisos = a.avisos;
+    for aviso in n.avisos {
+        if !avisos.contains(&aviso) {
+            avisos.push(aviso);
+        }
+    }
+    (texto, avisos)
+}
+
 /// Posición del primer bloque de pseudo-clase (`:hover{`, `:active{`,
 /// ...) en el CSS extra. Todo lo anterior es el bloque base. Las
 /// declaraciones se escriben siempre en el bloque base; los bloques de
@@ -1621,6 +1679,89 @@ rect_mask2d: None,
             assert!(pisados.contains(&"color"), "{pisados:?}");
             assert!(pisados.contains(&"font-size"), "{pisados:?}");
             assert!(!pisados.contains(&"gap"), "{pisados:?}");
+        }
+    }
+
+    mod tests_fusionar_estilo_extra {
+        use super::*;
+
+        #[test]
+        fn fusionar_anade_pseudo_sin_perder_la_base() {
+            // M3: añadir solo un :hover no borra la base.
+            let actual = "background-color: #ffffff; opacity: 1;";
+            let nuevo = ":hover { opacity: 0.25; }";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.background_color.is_some());
+            assert_eq!(extra.base.opacity, Some(1.0));
+            assert_eq!(extra.hover.opacity, Some(0.25));
+            assert!(extra.avisos.is_empty(), "sin avisos: {texto}");
+        }
+
+        #[test]
+        fn fusionar_sobrescribe_por_campo_y_fusiona_pseudo_existente() {
+            let actual = "opacity: 1; :hover { opacity: 0.1; }";
+            let nuevo = "opacity: 0.5; :hover { color: #ff0000; }";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert_eq!(extra.base.opacity, Some(0.5));
+            // El :hover conserva su opacity y gana el color.
+            assert_eq!(extra.hover.opacity, Some(0.1));
+            assert!(extra.hover.color.is_some());
+        }
+
+        #[test]
+        fn fusionar_descarta_lo_invalido_y_lo_avisa_en_la_entrada() {
+            let nuevo = "color-mal: rojo; color: #00ff00; opacity: banana;";
+            let (texto, avisos) = fusionar_estilo_extra("", nuevo);
+            // Los avisos viajan con la fusión (el resultado es limpio).
+            assert!(avisos.iter().any(|a| a.contains("color-mal")), "{avisos:?}");
+            assert!(avisos.iter().any(|a| a.contains("banana")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.color.is_some());
+            assert!(extra.base.opacity.is_none(), "el valor inválido no se aplica");
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
+        }
+
+        #[test]
+        fn fusionar_avisa_lo_invalido_preexistente() {
+            // M3 (peces DeepSeek): lo inválido del texto ACTUAL se
+            // descarta en la reconstrucción canónica, pero su aviso
+            // viaja con la fusión (no se pierde en silencio).
+            let actual = "color-mal: rojo; opacity: 1;";
+            let nuevo = "opacity: 0.5;";
+            let (texto, avisos) = fusionar_estilo_extra(actual, nuevo);
+            assert!(avisos.iter().any(|a| a.contains("color-mal")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert_eq!(extra.base.opacity, Some(0.5));
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
+        }
+
+        #[test]
+        fn fusionar_hace_round_trip_con_valores_ricos() {
+            // M3 (peces DeepSeek): rgba con alfa, degradado, grid con
+            // repeat, padding de 4 valores y dimensión % sobreviven a la
+            // fusión (la inversa de estilos_a_css, probada en M2).
+            let css = "background: linear-gradient(90deg, #ff0000, #0000ff); \
+                box-shadow: 2px 3px 4px rgba(0, 0, 0, 0.5); \
+                grid-template-columns: 100px 1fr repeat(auto-fill, 50px); \
+                padding: 4px 8px 12px 16px; height: 50%; opacity: 0.5;";
+            let (texto, avisos) = fusionar_estilo_extra("", css);
+            assert!(avisos.is_empty(), "sin avisos: {avisos:?}");
+            let antes = parsear_estilo_extra(css).base;
+            let despues = parsear_estilo_extra(&texto).base;
+            assert_eq!(despues, antes, "round-trip por fusión: {texto}");
+        }
+
+        #[test]
+        fn fusionar_descarta_pseudo_no_soportado() {
+            let (texto, avisos) = fusionar_estilo_extra("", ":visited { color: #ff0000; }");
+            assert!(avisos.iter().any(|a| a.contains("visited")), "{avisos:?}");
+            let extra = parsear_estilo_extra(&texto);
+            assert!(extra.base.color.is_none());
+            assert!(extra.avisos.is_empty(), "el resultado es limpio: {texto}");
         }
     }
 
