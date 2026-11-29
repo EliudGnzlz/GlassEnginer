@@ -1036,142 +1036,24 @@ impl HierarchyPanel {
                 }
                 id
             }
-            EntityPreset::Canvas => {
-                scene.create_entity(
-                    "Canvas".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
-                )
-            }
-            EntityPreset::UIText => {
-                scene.create_entity(
-                    "Text (TMP)".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Text".into()],
-                )
-            }
-            EntityPreset::UIButton => {
-                let id = scene.create_entity(
-                    "Button".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Button".into(), "Text".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(txt) = &mut ent.ui_text {
-                        txt.text = "Button".into();
-                    }
-                }
-                id
-            }
-            // V4b: el pintor solo dibuja la imagen si hay sprite y el
-            // fondo solo sale de `background-color`; un panel recién
-            // creado con sprite vacío sería invisible. Por eso los tres
-            // presets ponen fondo blanco en el style_extra de su imagen
-            // (visible al crear; se cambia en el Inspector).
-            EntityPreset::UIPanel => {
-                let id = scene.create_entity(
-                    "Panel".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Image".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [200.0, 200.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                }
-                id
-            }
+            // Los presets UI viven en glass_core (create_ui_preset, M4
+            // del frente MCP UI): el editor y glass_ui_create usan los
+            // mismos valores. Aquí solo se delega; el reparent lo hace
+            // el llamador (CreateChild / panel Canvas).
+            EntityPreset::Canvas => scene.create_ui_preset(glass_core::UiPreset::Canvas, None),
+            EntityPreset::UIText => scene.create_ui_preset(glass_core::UiPreset::Texto, None),
+            EntityPreset::UIButton => scene.create_ui_preset(glass_core::UiPreset::Boton, None),
+            EntityPreset::UIPanel => scene.create_ui_preset(glass_core::UiPreset::Panel, None),
             EntityPreset::UIGroupRow => {
-                let id = scene.create_entity(
-                    "Grupo Fila".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Image".into(), "LayoutGroup".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [400.0, 100.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                    if let Some(lg) = &mut ent.layout_group {
-                        lg.direction = "horizontal".into();
-                        lg.spacing = 8.0;
-                        lg.padding = [0.0; 4];
-                        lg.alignment = "start".into();
-                    }
-                }
-                id
+                scene.create_ui_preset(glass_core::UiPreset::GrupoFila, None)
             }
             EntityPreset::UIGroupColumn => {
-                let id = scene.create_entity(
-                    "Grupo Columna".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Image".into(), "LayoutGroup".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [200.0, 300.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                    if let Some(lg) = &mut ent.layout_group {
-                        lg.direction = "vertical".into();
-                        lg.spacing = 8.0;
-                        lg.padding = [0.0; 4];
-                        lg.alignment = "start".into();
-                    }
-                }
-                id
+                scene.create_ui_preset(glass_core::UiPreset::GrupoColumna, None)
             }
-            EntityPreset::UIGrid => {
-                let id = scene.create_entity(
-                    "Panel con rejilla".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Image".into(), "GridLayoutGroup".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [400.0, 300.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                }
-                id
-            }
-            EntityPreset::UIImage => {
-                let id = scene.create_entity(
-                    "Imagen".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "Image".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [200.0, 200.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                }
-                id
-            }
+            EntityPreset::UIGrid => scene.create_ui_preset(glass_core::UiPreset::Rejilla, None),
+            EntityPreset::UIImage => scene.create_ui_preset(glass_core::UiPreset::Imagen, None),
             EntityPreset::UIInputField => {
-                let id = scene.create_entity(
-                    "InputField".into(),
-                    vec!["Transform".into(), "RectTransform".into(), "InputField".into(), "Image".into()],
-                );
-                if let Some(ent) = scene.get_entity_mut(id) {
-                    if let Some(rt) = &mut ent.rect_transform {
-                        rt.size_delta = [200.0, 40.0];
-                    }
-                    if let Some(img) = &mut ent.ui_image {
-                        img.style_extra = "background-color: #ffffff;".into();
-                    }
-                    // Texto oscuro sobre fondo blanco, como Unity: el
-                    // default del componente es blanco y sobre blanco no
-                    // se vería.
-                    if let Some(campo) = &mut ent.ui_input_field {
-                        campo.color = [0.1, 0.1, 0.1, 1.0];
-                    }
-                }
-                id
+                scene.create_ui_preset(glass_core::UiPreset::InputField, None)
             }
         }
     }

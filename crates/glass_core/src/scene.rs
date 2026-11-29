@@ -2657,6 +2657,24 @@ pub fn serializar_escena(version: u32, entities: &[EntityData]) -> Result<String
     serde_json::to_string_pretty(&valor).map_err(|e| e.to_string())
 }
 
+/// Preset de entidad UI (frente MCP UI, M4): los mismos valores que el
+/// editor crea desde su menú (`HierarchyPanel::instantiate_preset`), para
+/// que el editor y `glass_ui_create` usen UNA sola definición. Los de
+/// grupo/rejilla existen para el editor; la tool MCP solo expone los 6
+/// presets cerrados (Panel, Imagen, Texto, Boton, InputField, Canvas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPreset {
+    Canvas,
+    Texto,
+    Boton,
+    Panel,
+    Imagen,
+    InputField,
+    GrupoFila,
+    GrupoColumna,
+    Rejilla,
+}
+
 impl SceneState {
     pub fn new() -> Self {
         Self::default()
@@ -2730,6 +2748,154 @@ impl SceneState {
         let pos = self.entities.len();
         self.entities.push(EntityData::new(id, name, components));
         self.id_index.borrow_mut().insert(id, pos);
+        id
+    }
+
+    /// Crea una entidad de un preset UI SIN emparentar (como el editor:
+    /// el llamador hace el reparent si hace falta). `nombre` sustituye
+    /// al nombre del preset cuando se da (y no está vacío).
+    pub fn create_ui_preset(&mut self, preset: UiPreset, nombre: Option<String>) -> u64 {
+        let (defecto, componentes): (&str, Vec<String>) = match preset {
+            UiPreset::Canvas => (
+                "Canvas",
+                vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
+            ),
+            UiPreset::Texto => (
+                "Text (TMP)",
+                vec!["Transform".into(), "RectTransform".into(), "Text".into()],
+            ),
+            UiPreset::Boton => (
+                "Button",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Button".into(),
+                    "Text".into(),
+                ],
+            ),
+            UiPreset::Panel => (
+                "Panel",
+                vec!["Transform".into(), "RectTransform".into(), "Image".into()],
+            ),
+            UiPreset::Imagen => (
+                "Imagen",
+                vec!["Transform".into(), "RectTransform".into(), "Image".into()],
+            ),
+            UiPreset::InputField => (
+                "InputField",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "InputField".into(),
+                    "Image".into(),
+                ],
+            ),
+            UiPreset::GrupoFila => (
+                "Grupo Fila",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "LayoutGroup".into(),
+                ],
+            ),
+            UiPreset::GrupoColumna => (
+                "Grupo Columna",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "LayoutGroup".into(),
+                ],
+            ),
+            UiPreset::Rejilla => (
+                "Panel con rejilla",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Image".into(),
+                    "GridLayoutGroup".into(),
+                ],
+            ),
+        };
+        let nombre_final = nombre
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| defecto.to_string());
+        let id = self.create_entity(nombre_final, componentes);
+        let Some(ent) = self.get_entity_mut(id) else {
+            return id;
+        };
+        match preset {
+            UiPreset::Canvas | UiPreset::Texto => {}
+            UiPreset::Boton => {
+                if let Some(txt) = &mut ent.ui_text {
+                    txt.text = "Button".into();
+                }
+            }
+            // V4b: el pintor solo dibuja la imagen si hay sprite y el
+            // fondo solo sale de `background-color`; un panel recién
+            // creado con sprite vacío sería invisible. Por eso los
+            // presets con imagen ponen fondo blanco en el style_extra
+            // de su imagen (visible al crear; se cambia en el Inspector).
+            UiPreset::Panel | UiPreset::Imagen => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 200.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+            }
+            UiPreset::GrupoFila => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [400.0, 100.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                if let Some(lg) = &mut ent.layout_group {
+                    lg.direction = "horizontal".into();
+                    lg.spacing = 8.0;
+                    lg.padding = [0.0; 4];
+                    lg.alignment = "start".into();
+                }
+            }
+            UiPreset::GrupoColumna => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 300.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                if let Some(lg) = &mut ent.layout_group {
+                    lg.direction = "vertical".into();
+                    lg.spacing = 8.0;
+                    lg.padding = [0.0; 4];
+                    lg.alignment = "start".into();
+                }
+            }
+            UiPreset::Rejilla => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [400.0, 300.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+            }
+            UiPreset::InputField => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [200.0, 40.0];
+                }
+                if let Some(img) = &mut ent.ui_image {
+                    img.style_extra = "background-color: #ffffff;".into();
+                }
+                // Texto oscuro sobre fondo blanco, como Unity: el
+                // default del componente es blanco y sobre blanco no
+                // se vería.
+                if let Some(campo) = &mut ent.ui_input_field {
+                    campo.color = [0.1, 0.1, 0.1, 1.0];
+                }
+            }
+        }
         id
     }
 
@@ -4142,6 +4308,68 @@ mod regression_physics_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_ui_preset_reproduce_los_valores_del_editor() {
+        // M4: los 9 presets con los valores exactos del menú del editor
+        // (antes en HierarchyPanel::instantiate_preset); la creación no
+        // emparenta (el llamador hace el reparent).
+        let mut scene = SceneState::default();
+        let id = scene.create_ui_preset(UiPreset::Canvas, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.name, "Canvas");
+        assert!(ent.canvas.is_some());
+        assert!(ent.parent.is_none());
+
+        let id = scene.create_ui_preset(UiPreset::Texto, Some("MiTexto".into()));
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.name, "MiTexto");
+        assert!(ent.ui_text.is_some());
+
+        let id = scene.create_ui_preset(UiPreset::Boton, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.ui_text.as_ref().unwrap().text, "Button");
+
+        let id = scene.create_ui_preset(UiPreset::Panel, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert!(ent.parent.is_none(), "create_ui_preset no emparenta");
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
+        assert!(ent
+            .ui_image
+            .as_ref()
+            .unwrap()
+            .style_extra
+            .contains("background-color: #ffffff"));
+
+        let id = scene.create_ui_preset(UiPreset::Imagen, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
+
+        let id = scene.create_ui_preset(UiPreset::InputField, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 40.0]);
+        assert_eq!(
+            ent.ui_input_field.as_ref().unwrap().color,
+            [0.1, 0.1, 0.1, 1.0]
+        );
+
+        let id = scene.create_ui_preset(UiPreset::GrupoFila, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [400.0, 100.0]);
+        let lg = ent.layout_group.as_ref().unwrap();
+        assert_eq!(lg.direction, "horizontal");
+        assert_eq!(lg.spacing, 8.0);
+
+        let id = scene.create_ui_preset(UiPreset::GrupoColumna, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 300.0]);
+        assert_eq!(ent.layout_group.as_ref().unwrap().direction, "vertical");
+
+        let id = scene.create_ui_preset(UiPreset::Rejilla, None);
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [400.0, 300.0]);
+        assert!(ent.grid_layout_group.is_some());
+    }
 
     #[test]
     fn resolve_ui_rect_esquina_inferior_izquierda_sample_scene() {

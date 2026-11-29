@@ -95,6 +95,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_physmat_set"
             | "glass_set_ui_text"
             | "glass_ui_style_set"
+            | "glass_ui_create"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -116,6 +117,63 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_particle_emitter"
             | "glass_particle_emit"
     )
+}
+
+/// Valida `styles` (objeto CSS propiedad → valor) y construye el
+/// fragmento CSS para fusionar en el bloque base (M3/M4). Error duro
+/// (para -32602) si no es objeto, si una CLAVE no es un nombre de
+/// propiedad CSS (`^[a-z][a-z0-9-]*$`, sin `:` ni `;`: una clave como
+/// `"opacity: 0.9; background-color"` inyectaría declaraciones), si un
+/// valor no es escalar (texto, número o booleano), o si un valor contiene
+/// `;`, `{` o `}` (inyectaría otras declaraciones o bloques fuera de la
+/// base al parsearse el fragmento como CSS). `campo` es el nombre del
+/// parámetro (`styles`/`style`) para los mensajes. `None` = sin styles.
+fn validar_styles_fragmento(
+    styles: Option<&serde_json::Value>,
+    campo: &str,
+) -> Result<Option<String>, String> {
+    let Some(obj) = styles else {
+        return Ok(None);
+    };
+    let Some(obj) = obj.as_object() else {
+        return Err(format!("Field '{campo}' must be an object"));
+    };
+    let mut fragmento = String::new();
+    for (prop, valor) in obj {
+        let clave = prop.trim().to_ascii_lowercase();
+        let clave_ok = {
+            let mut cs = clave.chars();
+            cs.next().is_some_and(|c| c.is_ascii_lowercase())
+                && clave
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        if !clave_ok {
+            return Err(format!(
+                "Field '{campo}.{prop}' is not a valid CSS property name"
+            ));
+        }
+        let v = match valor {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            _ => {
+                return Err(format!(
+                    "Field '{campo}.{prop}' must be a string, number or boolean"
+                ))
+            }
+        };
+        if v.contains([';', '{', '}']) {
+            return Err(format!(
+                "Field '{campo}.{prop}' must be a single CSS value (no ';', '{{' or '}}')"
+            ));
+        }
+        if !fragmento.is_empty() {
+            fragmento.push(' ');
+        }
+        fragmento.push_str(&format!("{prop}: {v};"));
+    }
+    Ok(Some(fragmento))
 }
 
 impl McpServer {
@@ -467,6 +525,22 @@ impl McpServer {
                                     "style_extra": { "type": "string", "description": "Texto CSS completo (base y bloques de pseudo-estado); cadena vacía borra el estilo" }
                                 },
                                 "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_ui_create",
+                            "description": "Crea un control UI de un preset (frente MCP UI): Panel, Imagen, Texto, Boton, InputField o Canvas, con los mismos valores que el editor. La creación es atómica: si algún parámetro es inválido no se crea nada. 'canvas_id' es obligatorio salvo para Canvas, o bien 'parent_id' bajo un Canvas (la entidad nace bajo ese Canvas); 'parent_id' opcional cuelga la entidad bajo otro control (debe tener RectTransform y descender de un Canvas; si también se da canvas_id, el padre debe descender de ese Canvas). Un Canvas es siempre raíz: no admite canvas_id, parent_id ni style. 'rect' es un parcial de RectTransform y 'style' un objeto CSS como el de glass_ui_style_set (se fusiona sobre el estilo del preset). Mutante: pasa por la Command Queue.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "preset": { "type": "string", "description": "Panel, Imagen, Texto, Boton, InputField o Canvas" },
+                                    "canvas_id": { "type": "integer", "description": "ID del Canvas bajo el que nace (obligatorio salvo preset Canvas)" },
+                                    "parent_id": { "type": "integer", "description": "ID del control padre (debe tener RectTransform y descender de un Canvas)" },
+                                    "name": { "type": "string", "description": "Nombre de la entidad (defecto: el del preset)" },
+                                    "rect": { "type": "object", "description": "Parcial de RectTransform (anchored_position, size_delta, anchor_min, anchor_max, pivot)" },
+                                    "style": { "type": "object", "description": "Declaraciones CSS que se fusionan sobre el estilo del preset (prohibido con Canvas). El dueño es Image > Text > Button, como en glass_ui_style_set (en un Boton el estilo va al texto).", "additionalProperties": { "type": ["string", "number", "boolean"] } }
+                                },
+                                "required": ["preset"]
                             }
                         },
                         {
@@ -3350,18 +3424,7 @@ impl McpServer {
                         return McpResponse::invalid_params(id, "Field 'entity_id' is required")
                     }
                 };
-                let styles_obj = match args.get("styles") {
-                    None => None,
-                    Some(v) => match v.as_object() {
-                        Some(o) => Some(o),
-                        None => {
-                            return McpResponse::invalid_params(
-                                id,
-                                "Field 'styles' must be an object",
-                            )
-                        }
-                    },
-                };
+                let styles_obj = args.get("styles");
                 let style_extra_texto: Option<String> = match args.get("style_extra") {
                     None => None,
                     Some(v) => match v.as_str() {
@@ -3374,49 +3437,14 @@ impl McpServer {
                         }
                     },
                 };
-                // Validación de tipos ANTES de tocar la escena: un valor
-                // no escalar en `styles` es un error duro de la petición
-                // (no una declaración CSS inválida, que sería tolerante)
-                // y falla antes de mutar nada, sin descartar a medias un
+                // Validación de tipos ANTES de tocar la escena: un
+                // `styles` mal formado es error duro de la petición (no
+                // una declaración CSS inválida, que sería tolerante) y
+                // falla antes de mutar nada, sin descartar a medias un
                 // `style_extra` válido de la misma llamada.
-                let fragmento_styles: Option<String> = match styles_obj {
-                    None => None,
-                    Some(obj) => {
-                        let mut fragmento = String::new();
-                        for (prop, valor) in obj {
-                            let v = match valor {
-                                serde_json::Value::String(s) => s.clone(),
-                                serde_json::Value::Number(n) => n.to_string(),
-                                serde_json::Value::Bool(b) => b.to_string(),
-                                _ => {
-                                    return McpResponse::invalid_params(
-                                        id,
-                                        &format!(
-                                            "Field 'styles.{prop}' must be a string, number or boolean"
-                                        ),
-                                    )
-                                }
-                            };
-                            // Un valor de `styles` es UNA declaración del
-                            // bloque base: `;` o llaves inyectarían otras
-                            // declaraciones o bloques fuera de la base (el
-                            // fragmento se parsea como CSS). Es error duro
-                            // de la petición, no aviso tolerante.
-                            if v.contains([';', '{', '}']) {
-                                return McpResponse::invalid_params(
-                                    id,
-                                    &format!(
-                                        "Field 'styles.{prop}' must be a single CSS value (no ';', '{{' or '}}')"
-                                    ),
-                                );
-                            }
-                            if !fragmento.is_empty() {
-                                fragmento.push(' ');
-                            }
-                            fragmento.push_str(&format!("{prop}: {v};"));
-                        }
-                        Some(fragmento)
-                    }
+                let fragmento_styles = match validar_styles_fragmento(styles_obj, "styles") {
+                    Ok(f) => f,
+                    Err(msg) => return McpResponse::invalid_params(id, &msg),
                 };
                 // Mutación en un bloque propio: el préstamo de la entidad
                 // termina antes de derivar el nodo para el efectivo.
@@ -3493,6 +3521,290 @@ impl McpServer {
                     "owner": dueno,
                     "style_extra": texto,
                     "effective": serde_json::Value::Object(mapa),
+                    "warnings": warnings,
+                });
+                McpResponse::success(
+                    id,
+                    json!({
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&datos).unwrap()
+                        }]
+                    }),
+                )
+            }
+
+            "glass_ui_create" => {
+                // M4 (frente MCP UI): crea un control de un preset.
+                // Mutante: pasa por la Command Queue. ATÓMICO: se valida
+                // TODO (preset, canvas/padre, rect, style) ANTES de
+                // crear; si algo falla no se crea nada.
+                let preset_nombre = match args.get("preset").and_then(|v| v.as_str()) {
+                    Some(p) => p,
+                    None => {
+                        return McpResponse::invalid_params(id, "Field 'preset' is required")
+                    }
+                };
+                let preset = match preset_nombre {
+                    "Panel" => glass_core::UiPreset::Panel,
+                    "Imagen" => glass_core::UiPreset::Imagen,
+                    "Texto" => glass_core::UiPreset::Texto,
+                    "Boton" => glass_core::UiPreset::Boton,
+                    "InputField" => glass_core::UiPreset::InputField,
+                    "Canvas" => glass_core::UiPreset::Canvas,
+                    otro => {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!(
+                                "Invalid preset: '{otro}' (Panel, Imagen, Texto, Boton, InputField, Canvas)"
+                            ),
+                        )
+                    }
+                };
+                let es_canvas = matches!(preset, glass_core::UiPreset::Canvas);
+                let canvas_id = match args.get("canvas_id") {
+                    None => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) => Some(n),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'canvas_id' must be an integer",
+                            )
+                        }
+                    },
+                };
+                let parent_id = match args.get("parent_id") {
+                    None => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) => Some(n),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'parent_id' must be an integer",
+                            )
+                        }
+                    },
+                };
+                let nombre = match args.get("name") {
+                    None => None,
+                    Some(v) => match v.as_str() {
+                        Some(s) => Some(s.to_string()),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'name' must be a string",
+                            )
+                        }
+                    },
+                };
+                let rect_val = match args.get("rect") {
+                    None => None,
+                    Some(v) => {
+                        if !v.is_object() {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'rect' must be an object",
+                            );
+                        }
+                        Some(v.clone())
+                    }
+                };
+                let fragmento_style = match validar_styles_fragmento(args.get("style"), "style") {
+                    Ok(f) => f,
+                    Err(msg) => return McpResponse::invalid_params(id, &msg),
+                };
+                // El preset Canvas es raíz: no admite canvas_id, padre
+                // ni style (no tiene dueño de estilo).
+                if es_canvas {
+                    if canvas_id.is_some() {
+                        return McpResponse::invalid_params(
+                            id,
+                            "A Canvas preset takes no canvas_id",
+                        );
+                    }
+                    if parent_id.is_some() {
+                        return McpResponse::invalid_params(
+                            id,
+                            "A Canvas preset takes no parent_id",
+                        );
+                    }
+                    if fragmento_style.is_some() {
+                        return McpResponse::invalid_params(
+                            id,
+                            "A Canvas preset takes no style",
+                        );
+                    }
+                }
+                // El rect se valida ANTES de crear, aplicándolo a una
+                // entidad de prueba (mismo camino que component_set:
+                // objeto, finitud, claves y deserialización).
+                if let Some(rect) = &rect_val {
+                    let mut prueba =
+                        glass_core::EntityData::new(0, "scratch".into(), vec!["RectTransform".into()]);
+                    if let Err(msg) = glass_core::componentes::aplicar_componente(
+                        &mut prueba,
+                        "RectTransform",
+                        rect,
+                    ) {
+                        return McpResponse::invalid_params(id, &msg);
+                    }
+                }
+                // Resolver el padre y el Canvas efectivo. El padre debe
+                // tener RectTransform y su cadena de ancestros contener
+                // un Canvas (ese Canvas si se dio canvas_id).
+                let (padre_final, canvas_efectivo): (Option<u64>, Option<u64>) = if es_canvas {
+                    (None, None)
+                } else if let Some(pid) = parent_id {
+                    let Some(padre) = scene.entities.iter().find(|e| e.id == pid) else {
+                        return McpResponse::error(id, -32004, "Parent entity not found");
+                    };
+                    if padre.rect_transform.is_none() {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!("Parent entity #{pid} has no RectTransform"),
+                        );
+                    }
+                    // Si también se dio canvas_id, debe ser un Canvas
+                    // real (si no, el error de la cadena sería confuso).
+                    if let Some(pedido) = canvas_id {
+                        let Some(c) = scene.entities.iter().find(|e| e.id == pedido) else {
+                            return McpResponse::error(id, -32004, "Canvas not found");
+                        };
+                        if c.canvas.is_none() {
+                            return McpResponse::invalid_params(
+                                id,
+                                &format!("Entity #{pedido} is not a Canvas"),
+                            );
+                        }
+                    }
+                    let mut canvas_en_cadena: Vec<u64> = Vec::new();
+                    let mut actual = Some(pid);
+                    // Visitados, no tope fijo: la cadena no puede tener
+                    // ciclos (reparent es seguro ante ciclos), pero un
+                    // fichero de escena editado a mano sí podría traer
+                    // uno; el corte es por ciclo, no por profundidad.
+                    let mut visitados = std::collections::HashSet::new();
+                    while let Some(cur) = actual {
+                        if !visitados.insert(cur) {
+                            break;
+                        }
+                        if let Some(e) = scene.entities.iter().find(|e| e.id == cur) {
+                            if e.canvas.is_some() {
+                                canvas_en_cadena.push(cur);
+                            }
+                            actual = e.parent;
+                        } else {
+                            break;
+                        }
+                    }
+                    match canvas_en_cadena.first() {
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                &format!("Parent entity #{pid} is not under any Canvas"),
+                            )
+                        }
+                        Some(cid) => {
+                            if let Some(pedido) = canvas_id {
+                                if !canvas_en_cadena.contains(&pedido) {
+                                    return McpResponse::invalid_params(
+                                        id,
+                                        &format!(
+                                            "Parent entity #{pid} is not under canvas #{pedido}"
+                                        ),
+                                    );
+                                }
+                            }
+                            (Some(pid), Some(*cid))
+                        }
+                    }
+                } else if let Some(cid) = canvas_id {
+                    let Some(canvas) = scene.entities.iter().find(|e| e.id == cid) else {
+                        return McpResponse::error(id, -32004, "Canvas not found");
+                    };
+                    if canvas.canvas.is_none() {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!("Entity #{cid} is not a Canvas"),
+                        );
+                    }
+                    (Some(cid), Some(cid))
+                } else {
+                    return McpResponse::invalid_params(
+                        id,
+                        "Field 'canvas_id' is required (or 'parent_id' under a Canvas)",
+                    );
+                };
+                // Crear (sin emparentar: create_ui_preset no emparenta).
+                let new_id = scene.create_ui_preset(preset, nombre);
+                // El rect ya está validado: la aplicación no puede fallar
+                // (misma base RectTransformData que la entidad de prueba);
+                // si fallara, se borra la entidad creada (rollback).
+                if let Some(rect) = &rect_val {
+                    if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == new_id) {
+                        if let Err(msg) = glass_core::componentes::aplicar_componente(
+                            ent,
+                            "RectTransform",
+                            rect,
+                        ) {
+                            scene.delete_entity(new_id);
+                            return McpResponse::invalid_params(id, &msg);
+                        }
+                    }
+                }
+                // El style se fusiona sobre el style_extra del preset
+                // (p. ej. el fondo blanco del Panel).
+                let mut warnings: Vec<String> = Vec::new();
+                if let Some(fragmento) = &fragmento_style {
+                    if !fragmento.is_empty() {
+                        if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == new_id) {
+                            if let Some(estilo) = ent.style_extra_mut() {
+                                let (nuevo, avisos) =
+                                    glass_ui::parser::fusionar_estilo_extra(estilo, fragmento);
+                                warnings.extend(avisos);
+                                *estilo = nuevo;
+                            }
+                        }
+                    }
+                }
+                if let Some(pid) = padre_final {
+                    if !scene.reparent(new_id, Some(pid)) {
+                        scene.delete_entity(new_id);
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!("Could not parent entity #{new_id} under #{pid}"),
+                        );
+                    }
+                }
+                let ent = scene.entities.iter().find(|e| e.id == new_id).unwrap();
+                let style_extra = if let Some(img) = &ent.ui_image {
+                    img.style_extra.clone()
+                } else if let Some(txt) = &ent.ui_text {
+                    txt.style_extra.clone()
+                } else if let Some(btn) = &ent.ui_button {
+                    btn.style_extra.clone()
+                } else {
+                    String::new()
+                };
+                let ref_res = if es_canvas {
+                    ent.canvas
+                        .as_ref()
+                        .map(|c| c.reference_resolution)
+                } else {
+                    canvas_efectivo
+                        .and_then(|cid| scene.entities.iter().find(|e| e.id == cid))
+                        .and_then(|c| c.canvas.as_ref())
+                        .map(|c| c.reference_resolution)
+                };
+                let datos = json!({
+                    "entity_id": new_id,
+                    "preset": preset_nombre,
+                    "parent": padre_final,
+                    "name": ent.name,
+                    "rect_transform": serde_json::to_value(&ent.rect_transform).unwrap_or(serde_json::Value::Null),
+                    "reference_resolution": ref_res,
+                    "style_extra": style_extra,
                     "warnings": warnings,
                 });
                 McpResponse::success(
@@ -6376,6 +6688,17 @@ mod tests_catchup {
             d["warnings"]
         );
 
+        // Una CLAVE que no es nombre de propiedad CSS (inyectaría
+        // declaraciones) es error duro y no muta nada.
+        let r = llamar(
+            &srv,
+            "glass_ui_style_set",
+            json!({ "entity_id": 5001, "styles": { "opacity: 0.9; background-color": "#ff0000" } }),
+        );
+        assert!(r.contains("-32602"), "clave inyectada: {r}");
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": 5001 }));
+        assert_eq!(d["effective"]["opacity"], "0.5");
+
         let d = llamar_json(
             &srv,
             "glass_ui_style_set",
@@ -6591,6 +6914,297 @@ mod tests_catchup {
             json!({ "entity_id": 5001, "state": "hover" }),
         );
         assert!(d["effective"].get("opacity").is_none(), "pseudo borrado: {}", d["effective"]);
+    }
+
+    #[test]
+    fn glass_ui_create_seis_presets() {
+        // M4: los 6 presets con los valores del editor (mismos que
+        // create_ui_preset en glass_core).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["name"], "Canvas");
+        assert!(d["parent"].is_null());
+        assert_eq!(d["reference_resolution"], json!([1920.0, 1080.0]));
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas }),
+        );
+        assert_eq!(d["name"], "Panel");
+        assert_eq!(d["parent"], canvas);
+        assert_eq!(d["rect_transform"]["size_delta"], json!([200.0, 200.0]));
+        assert_eq!(d["style_extra"], "background-color: #ffffff;");
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Imagen", "canvas_id": canvas }),
+        );
+        assert_eq!(d["name"], "Imagen");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([200.0, 200.0]));
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Texto", "canvas_id": canvas, "name": "Titulo" }),
+        );
+        assert_eq!(d["name"], "Titulo");
+        let ent = srv
+            .scene
+            .lock()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == d["entity_id"].as_u64().unwrap())
+            .unwrap()
+            .clone();
+        assert!(ent.ui_text.is_some());
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Boton", "canvas_id": canvas }),
+        );
+        assert_eq!(d["name"], "Button");
+        let ent = srv
+            .scene
+            .lock()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == d["entity_id"].as_u64().unwrap())
+            .unwrap()
+            .clone();
+        assert_eq!(ent.ui_text.as_ref().unwrap().text, "Button");
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "InputField", "canvas_id": canvas }),
+        );
+        assert_eq!(d["name"], "InputField");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([200.0, 40.0]));
+        let ent = srv
+            .scene
+            .lock()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == d["entity_id"].as_u64().unwrap())
+            .unwrap()
+            .clone();
+        assert_eq!(
+            ent.ui_input_field.as_ref().unwrap().color,
+            [0.1, 0.1, 0.1, 1.0]
+        );
+    }
+
+    #[test]
+    fn glass_ui_create_parent_id_rect_y_style() {
+        // M4: parent_id cuelga bajo un Panel con LayoutGroup; rect y
+        // style opcionales se aplican (style fusiona sobre el blanco
+        // del preset).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": panel, "component": "LayoutGroup", "values": { "direction": "horizontal" } }),
+        );
+        assert!(r.contains("actualizado"), "component_set: {r}");
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({
+                "preset": "Boton", "parent_id": panel,
+                "rect": { "size_delta": [300, 150] },
+                "style": { "background-color": "#ff0000" }
+            }),
+        );
+        assert_eq!(d["parent"], panel);
+        assert_eq!(d["rect_transform"]["size_delta"], json!([300.0, 150.0]));
+        assert_eq!(d["reference_resolution"], json!([1920.0, 1080.0]));
+        assert_eq!(d["style_extra"], "background-color: #ff0000;");
+        assert!(d["warnings"].as_array().unwrap().is_empty());
+        let hijo = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(&srv, "glass_ui_style_get", json!({ "entity_id": hijo }));
+        assert_eq!(d["effective"]["background-color"], "#ff0000");
+    }
+
+    #[test]
+    fn glass_ui_create_style_conserva_el_fondo_del_preset_y_avisa() {
+        // M4 (peces DeepSeek): el style se fusiona SOBRE el fondo blanco
+        // del preset (no lo borra salvo el campo pisado) y los avisos
+        // de la fusión llegan en la respuesta.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas, "style": { "opacity": 0.5 } }),
+        );
+        assert_eq!(d["style_extra"], "background-color: #ffffff; opacity: 0.5;");
+        assert!(d["warnings"].as_array().unwrap().is_empty());
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas, "style": { "color-mal": "rojo" } }),
+        );
+        assert!(d["style_extra"]
+            .as_str()
+            .unwrap()
+            .contains("background-color: #ffffff"));
+        assert!(
+            d["warnings"].as_array().unwrap().iter().any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("color-mal")),
+            "avisos: {}",
+            d["warnings"]
+        );
+    }
+
+    #[test]
+    fn glass_ui_create_codigos_exactos_y_parent_es_canvas() {
+        // M4 (peces DeepSeek): los códigos exactos por caso (el test
+        // atómico acepta -32602/-32004 en bloque y no los distingue), y
+        // parent_id que ES un Canvas funciona como padre.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+
+        let r = llamar(&srv, "glass_ui_create", json!({ "preset": "NoExiste" }));
+        assert!(r.contains("-32602"), "preset inválido: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": 99999 }),
+        );
+        assert!(r.contains("-32004"), "canvas inexistente: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "parent_id": panel, "canvas_id": 99999 }),
+        );
+        assert!(r.contains("-32004"), "canvas inexistente con padre: {r}");
+        let r = llamar(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Canvas", "style": { "opacity": 0.5 } }),
+        );
+        assert!(r.contains("-32602"), "Canvas con style: {r}");
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "parent_id": canvas }),
+        );
+        assert_eq!(d["parent"], canvas);
+    }
+
+    #[test]
+    fn glass_ui_create_atomico() {
+        // M4: cualquier parámetro inválido no crea nada (el conteo de
+        // entidades no cambia).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        srv.scene.lock().unwrap().entities.push(
+            glass_core::scene::EntityData::new(5004, "Suelta".into(), vec!["Transform".into()]),
+        );
+        srv.scene.lock().unwrap().entities.push(
+            glass_core::scene::EntityData::new(
+                5005,
+                "ImagenSuelta".into(),
+                vec!["Image".into(), "RectTransform".into()],
+            ),
+        );
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas_b = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+        let antes = srv.scene.lock().unwrap().entities.len();
+
+        let casos: Vec<serde_json::Value> = vec![
+            json!({ "preset": "NoExiste" }),
+            json!({ "preset": "Panel" }),
+            json!({ "preset": "Panel", "canvas_id": 99999 }),
+            json!({ "preset": "Panel", "canvas_id": 5004 }),
+            json!({ "preset": "Panel", "parent_id": 99999 }),
+            json!({ "preset": "Panel", "parent_id": 5004 }),
+            json!({ "preset": "Panel", "parent_id": 5005 }),
+            json!({ "preset": "Panel", "parent_id": canvas, "canvas_id": canvas_b }),
+            json!({ "preset": "Panel", "parent_id": panel, "canvas_id": 5004 }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "rect": { "campo-mal": 1 } }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "rect": { "size_delta": "no-array" } }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "rect": "no-objeto" }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "style": { "opacity": { "value": 0.5 } } }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "style": { "opacity": "0.5; color: #ff0000" } }),
+            json!({ "preset": "Panel", "canvas_id": canvas, "style": { "opacity: 0.9; background-color": "#ff0000" } }),
+            json!({ "preset": "Canvas", "style": { "opacity": 0.5 } }),
+            json!({ "preset": "Canvas", "canvas_id": canvas }),
+            json!({ "preset": "Canvas", "parent_id": canvas }),
+        ];
+        for args in casos {
+            let r = llamar(&srv, "glass_ui_create", args.clone());
+            assert!(
+                r.contains("-32602") || r.contains("-32004"),
+                "error esperado para {args}: {r}"
+            );
+            assert_eq!(
+                srv.scene.lock().unwrap().entities.len(),
+                antes,
+                "nada creado tras {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn glass_ui_create_segundo_canvas_y_declarada_mutante() {
+        // M4: un segundo Canvas es raíz independiente; la tool está en
+        // tools/list y es mutante.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas_a = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas_b = d["entity_id"].as_u64().unwrap();
+        assert_ne!(canvas_a, canvas_b);
+        assert!(d["parent"].is_null());
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas_b }),
+        );
+        assert_eq!(d["parent"], canvas_b);
+
+        let resp = srv
+            .handle_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_or_default();
+        assert!(resp.contains("glass_ui_create"), "tools/list: {resp}");
+        assert!(is_mutating_tool("glass_ui_create"));
     }
 
     #[test]
