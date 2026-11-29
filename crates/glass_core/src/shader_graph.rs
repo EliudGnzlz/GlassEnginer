@@ -7926,7 +7926,6 @@ mod tests_r1c_a_subgraph {
 #[cfg(test)]
 mod tests_r1c_b_expansion {
     use super::*;
-    use tests_r1c_a_subgraph as a;
 
     fn nodo(id: u32, kind: NodeKind) -> GraphNode {
         GraphNode { id, kind, position: [0.0, 0.0] }
@@ -8376,7 +8375,6 @@ mod tests_r1c_b_expansion {
 #[cfg(test)]
 mod tests_r1c_revision {
     use super::*;
-    use tests_r1c_b_expansion as b;
 
     fn nodo(id: u32, kind: NodeKind) -> GraphNode {
         GraphNode { id, kind, position: [0.0, 0.0] }
