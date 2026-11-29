@@ -4671,12 +4671,14 @@ fn grafo_sin_propiedades_no_declara_ubo() {
     fn sidecar_solo_para_master_y_copia_los_campos() {
         // R1b-B1: el sidecar de pipeline existe solo para Master Stack y
         // copia los cinco campos de pipeline de `graph_settings`.
-        let mut ajustes = GraphSettings::default();
-        ajustes.surface = SurfaceMode::Transparent;
-        ajustes.blend = BlendMode::Additive;
-        ajustes.depth_write = DepthWrite::Off;
-        ajustes.render_face = RenderFace::Both;
-        ajustes.sort_priority = 7;
+        let ajustes = GraphSettings {
+            surface: SurfaceMode::Transparent,
+            blend: BlendMode::Additive,
+            depth_write: DepthWrite::Off,
+            render_face: RenderFace::Both,
+            sort_priority: 7,
+            ..GraphSettings::default()
+        };
         let g = ShaderGraph {
             name: "con_sidecar".to_string(),
             nodes: vec![],
