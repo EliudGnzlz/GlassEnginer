@@ -5883,6 +5883,70 @@ for stem in &referenciados {
         }
     }
 
+    /// Aplica el refresco en caliente de un material editado en el
+    /// Inspector (M3): sustituye el asset en la caché y retira sus
+    /// texturas de los conjuntos de seguimiento para que se recarguen
+    /// (insert_texture sustituye y destruye la textura vieja). También
+    /// consume el renombrado seguro de materiales del panel Proyecto:
+    /// reescribe las referencias de la escena abierta y de la caché.
+    #[cfg(feature = "editor")]
+    fn apply_pending_material_refresh(&mut self) {
+        if let Some((nombre, valor)) = self
+            .editor_layout
+            .inspector
+            .pending_material_refresh
+            .take()
+        {
+            for ruta in [&valor.texture, &valor.emissive_texture] {
+                if !ruta.is_empty() {
+                    self.material_textures.remove(ruta);
+                }
+            }
+            for ruta in [
+                &valor.normal_texture,
+                &valor.metallic_roughness_texture,
+                &valor.occlusion_texture,
+            ] {
+                if !ruta.is_empty() {
+                    self.material_data_textures.remove(ruta);
+                }
+            }
+            self.materiales.insert(nombre.clone(), valor);
+            self.materiales_failed.remove(&nombre);
+            log::info!("Material '{nombre}' actualizado en caliente desde el Inspector.");
+        }
+
+        if let Some((viejo, nuevo)) = self
+            .editor_layout
+            .project
+            .pending_material_renombrado
+            .take()
+        {
+            if let Ok(mut scene) = self.scene_state.lock() {
+                for entidad in &mut scene.entities {
+                    let Some(mesh) = entidad.mesh.as_mut() else {
+                        continue;
+                    };
+                    if mesh.material == viejo {
+                        mesh.material = nuevo.clone();
+                    }
+                    if let Some(materials) = mesh.materials.as_mut() {
+                        for m in materials.iter_mut() {
+                            if *m == viejo {
+                                *m = nuevo.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(v) = self.materiales.remove(&viejo) {
+                self.materiales.insert(nuevo.clone(), v);
+            }
+            self.materiales_failed.remove(&viejo);
+            log::info!("Material renombrado en la escena: '{viejo}' → '{nuevo}'.");
+        }
+    }
+
     /// Sustituye la biblioteca compartida por una anclada a la raíz
     /// del proyecto vigente (al abrir proyecto: la caché anterior es
     /// de otra raíz y no debe sobrevivir).
@@ -10130,6 +10194,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             self.handle_play_transitions();
             #[cfg(feature = "editor")]
             self.apply_pending_physmat_refresh();
+            #[cfg(feature = "editor")]
+            self.apply_pending_material_refresh();
             self.apply_pending_scene_load();
 
             return Ok(());
@@ -10714,6 +10780,8 @@ self.salir_del_proceso = true;
         self.handle_play_transitions();
         #[cfg(feature = "editor")]
         self.apply_pending_physmat_refresh();
+        #[cfg(feature = "editor")]
+        self.apply_pending_material_refresh();
         self.apply_pending_scene_load();
 
         if request_build {

@@ -818,6 +818,45 @@ fn nombre_physmat(ruta: &Path) -> String {
     }
 }
 
+/// Nombre del archivo sin el sufijo ".material.json"; None si no lo tiene.
+pub fn nombre_material(ruta: &Path) -> Option<String> {
+    const SUFIJO: &str = ".material.json";
+    let nombre = ruta
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())?;
+    if nombre.len() > SUFIJO.len() && nombre.to_ascii_lowercase().ends_with(SUFIJO) {
+        Some(nombre[..nombre.len() - SUFIJO.len()].to_string())
+    } else {
+        None
+    }
+}
+
+/// Entidades de la escena abierta que usan el material `nombre` (por el
+/// campo `mesh.material` o por `mesh.materials[i]`). Formato:
+/// "NombreEntidad — material" / "NombreEntidad — materials[i]".
+fn referencias_a_material(scene: &SceneState, nombre: &str) -> Vec<String> {
+    let mut resultado: Vec<String> = Vec::new();
+    if nombre.is_empty() {
+        return resultado;
+    }
+    for entidad in &scene.entities {
+        let Some(mesh) = &entidad.mesh else {
+            continue;
+        };
+        if mesh.material == nombre {
+            resultado.push(format!("{} — material", entidad.name));
+        }
+        if let Some(materials) = &mesh.materials {
+            for (i, m) in materials.iter().enumerate() {
+                if m == nombre {
+                    resultado.push(format!("{} — materials[{i}]", entidad.name));
+                }
+            }
+        }
+    }
+    resultado
+}
+
 /// Lista las referencias de los `.physmat.json` del proyecto,
 /// relativas a la raíz de Assets con '/', ordenadas y sin duplicados.
 /// Los errores de lectura se ignoran (una carpeta ilegible no aporta).
@@ -1513,6 +1552,25 @@ pub struct InspectorPanel {
     /// (referencia relativa a Assets con '/', valor nuevo) pendiente de
     /// refresco en caliente; lo consume la app.
     pub pending_physmat_refresh: Option<(String, PhysicsMaterial)>,
+    // (a) Campos nuevos junto a los del physmat.
+    /// Asset .material.json cargado en el editor del Inspector (M3).
+    material_ruta: Option<PathBuf>,
+    /// Copia editable del material.
+    material_valor: Option<glass_core::MaterialData>,
+    /// Error de carga del archivo actual (JSON inválido o lectura fallida).
+    material_error: Option<String>,
+    /// Último valor que coincide con el contenido del archivo.
+    material_guardado: Option<glass_core::MaterialData>,
+    /// Error de la última escritura del archivo.
+    material_error_guardado: Option<String>,
+    /// (nombre del material, valor nuevo) pendiente de refresco en caliente;
+    /// lo consume la app.
+    pub pending_material_refresh: Option<(String, glass_core::MaterialData)>,
+    /// Textura de preview (esfera con el color base) cacheada.
+    material_preview_tex: Option<egui::TextureHandle>,
+    /// Albedo en bytes con el que se generó la textura de preview.
+    material_preview_albedo: Option<[u8; 4]>,
+
 }
 
 impl InspectorPanel {
@@ -1536,6 +1594,15 @@ impl InspectorPanel {
             physmat_guardado: None,
             physmat_error_guardado: None,
             pending_physmat_refresh: None,
+        material_ruta: None,
+        material_valor: None,
+        material_error: None,
+        material_guardado: None,
+        material_error_guardado: None,
+        pending_material_refresh: None,
+        material_preview_tex: None,
+        material_preview_albedo: None,
+
             portapapeles: None,
             portapapeles_collider: None,
             physmat_disponibles: Vec::new(),
@@ -1726,6 +1793,421 @@ impl InspectorPanel {
             Err(e) => {
                 self.physmat_error_guardado =
                     Some(format!("No se pudo guardar {}: {e}", ruta.display()));
+            }
+        }
+    }
+
+    fn cargar_material(&mut self, ruta: &Path) {
+        let resultado = std::fs::read_to_string(ruta)
+            .map_err(|e| format!("no se pudo leer el archivo: {e}"))
+            .and_then(|texto| {
+                serde_json::from_str::<glass_core::MaterialData>(&texto)
+                    .map_err(|e| format!("JSON inválido: {e}"))
+            });
+        match resultado {
+            Ok(material) => {
+                self.material_valor = Some(material.clone());
+                self.material_guardado = Some(material);
+                self.material_error = None;
+            }
+            Err(error) => {
+                self.material_valor = None;
+                self.material_guardado = None;
+                self.material_error = Some(error);
+            }
+        }
+        self.material_error_guardado = None;
+        self.material_ruta = Some(ruta.to_path_buf());
+    }
+
+    /// Escribe el archivo solo si el valor editado difiere del último
+    /// guardado, y deja el pendiente de refresco en caliente.
+    fn guardar_material_si_cambio(&mut self, ruta: &Path, nombre: &str) {
+        let Some(valor) = self.material_valor.as_ref() else {
+            return;
+        };
+        let json = match serde_json::to_string_pretty(valor) {
+            Ok(json) => json,
+            Err(e) => {
+                self.material_error_guardado =
+                    Some(format!("No se pudo serializar el material: {e}"));
+                return;
+            }
+        };
+        let sin_cambios = self
+            .material_guardado
+            .as_ref()
+            .and_then(|g| serde_json::to_string_pretty(g).ok())
+            .is_some_and(|guardado| guardado == json);
+        if sin_cambios {
+            return;
+        }
+        match std::fs::write(ruta, &json) {
+            Ok(()) => {
+                let nuevo = valor.clone();
+                self.material_guardado = Some(nuevo.clone());
+                self.material_error_guardado = None;
+                self.pending_material_refresh = Some((nombre.to_string(), nuevo));
+            }
+            Err(e) => {
+                self.material_error_guardado =
+                    Some(format!("No se pudo guardar {}: {e}", ruta.display()));
+            }
+        }
+    }
+
+    pub fn render_material(
+        &mut self,
+        ui: &mut Ui,
+        ruta: &Path,
+        assets_root: &Path,
+        scene_state: &Arc<Mutex<SceneState>>,
+    ) {
+        if self.material_ruta.as_deref() != Some(ruta) {
+            self.cargar_material(ruta);
+        }
+
+        let nombre = nombre_material(ruta).unwrap_or_else(|| ruta.display().to_string());
+        let ruta_visible = match ruta.strip_prefix(assets_root) {
+            Ok(rel) => {
+                let partes: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                format!("Assets/{}", partes.join("/"))
+            }
+            Err(_) => ruta.display().to_string(),
+        };
+
+        ui.heading("🔍 Inspector");
+        ui.separator();
+        ui.label(
+            RichText::new(format!("🎨 {} (Material)", nombre))
+                .strong()
+                .size(15.0),
+        );
+        ui.weak(format!("Ruta: {ruta_visible}"));
+        ui.separator();
+
+        if let Some(error) = self.material_error.clone() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("No se puede editar el material: {error}"),
+            );
+            if ui.button("Reintentar").clicked() {
+                // Fuerza la relectura en el siguiente frame.
+                self.material_ruta = None;
+                ui.ctx().request_repaint();
+            }
+        } else {
+            // Preview (antes del préstamo mutable de material_valor).
+            if let Some(albedo) = self.material_valor.as_ref().map(|v| v.albedo) {
+                let albedo_bytes: [u8; 4] = [
+                    (albedo[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (albedo[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (albedo[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (albedo[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ];
+                let necesita = self.material_preview_tex.is_none()
+                    || self.material_preview_albedo != Some(albedo_bytes);
+                if necesita {
+                    let modelo = super::miniatura_modelo::modelo_esfera_preview(albedo);
+                    let pixeles = super::miniatura_modelo::renderizar_miniatura_modelo(
+                        &modelo, 128,
+                    );
+                    let imagen = egui::ColorImage::from_rgba_unmultiplied(
+                        [128, 128],
+                        &pixeles,
+                    );
+                    let tex = ui.ctx().load_texture(
+                        format!("material_preview_{}", ruta.display()),
+                        imagen,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.material_preview_tex = Some(tex);
+                    self.material_preview_albedo = Some(albedo_bytes);
+                }
+            }
+            if let Some(tex) = &self.material_preview_tex {
+                ui.image((tex.id(), egui::vec2(128.0, 128.0)));
+            }
+            ui.weak(
+                "Vista previa simple: esfera con el color base \
+                 (sin texturas ni PBR completo).",
+            );
+            ui.separator();
+
+            let mut consolidar = false;
+            if let Some(valor) = self.material_valor.as_mut() {
+                // --- Shader ---
+                let es_grafo = valor.shader.starts_with("graph:");
+                ui.horizontal(|ui| {
+                    ui.label("Shader:");
+                    egui::ComboBox::from_id_salt("material_shader_combo")
+                        .selected_text(if es_grafo {
+                            "Grafo"
+                        } else {
+                            "PBR (integrado)"
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(!es_grafo, "PBR (integrado)")
+                                .clicked()
+                                && es_grafo
+                            {
+                                valor.shader = "pbr".to_string();
+                                consolidar = true;
+                            }
+                            if ui.selectable_label(es_grafo, "Grafo").clicked() && !es_grafo {
+                                valor.shader = "graph:".to_string();
+                            }
+                        });
+                });
+                if valor.shader.starts_with("graph:") {
+                    let mut nombre_grafo = valor
+                        .shader
+                        .strip_prefix("graph:")
+                        .unwrap_or("")
+                        .to_string();
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut nombre_grafo)
+                            .hint_text("nombre del grafo"),
+                    );
+                    if r.changed() {
+                        if nombre_grafo.trim().is_empty() {
+                            valor.shader = "pbr".to_string();
+                        } else {
+                            valor.shader = format!("graph:{nombre_grafo}");
+                        }
+                        consolidar = true;
+                    }
+                    consolidar |= control_consolidado(&r);
+                }
+
+                // --- Superficie ---
+                ui.separator();
+                ui.strong("Superficie");
+                ui.horizontal(|ui| {
+                    ui.label("Albedo:");
+                    let r = ui.color_edit_button_rgba_unmultiplied(&mut valor.albedo);
+                    consolidar |= control_consolidado(&r);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Textura:");
+                    let r = ui.text_edit_singleline(&mut valor.texture);
+                    consolidar |= control_consolidado(&r);
+                });
+                let r = ui.add(
+                    egui::Slider::new(&mut valor.metallic, 0.0..=1.0).text("Metallic"),
+                );
+                consolidar |= control_consolidado(&r);
+                let r = ui.add(
+                    egui::Slider::new(&mut valor.roughness, 0.0..=1.0).text("Roughness"),
+                );
+                consolidar |= control_consolidado(&r);
+                ui.horizontal(|ui| {
+                    ui.label("Mapa de normales:");
+                    let r = ui.text_edit_singleline(&mut valor.normal_texture);
+                    consolidar |= control_consolidado(&r);
+                });
+                let r = ui.add(
+                    egui::DragValue::new(&mut valor.normal_scale)
+                        .range(0.0..=4.0)
+                        .speed(0.01)
+                        .prefix("Escala de normales: "),
+                );
+                consolidar |= control_consolidado(&r);
+                ui.horizontal(|ui| {
+                    ui.label("Mapa metálico/rugosidad:");
+                    let r = ui.text_edit_singleline(&mut valor.metallic_roughness_texture);
+                    consolidar |= control_consolidado(&r);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Mapa de oclusión:");
+                    let r = ui.text_edit_singleline(&mut valor.occlusion_texture);
+                    consolidar |= control_consolidado(&r);
+                });
+                let r = ui.add(
+                    egui::DragValue::new(&mut valor.occlusion_strength)
+                        .range(0.0..=2.0)
+                        .speed(0.01)
+                        .prefix("Fuerza de oclusión: "),
+                );
+                consolidar |= control_consolidado(&r);
+                ui.horizontal(|ui| {
+                    ui.label("Emisivo:");
+                    let mut emisivo_rgba = [
+                        valor.emissive[0],
+                        valor.emissive[1],
+                        valor.emissive[2],
+                        1.0,
+                    ];
+                    let r = ui.color_edit_button_rgba_unmultiplied(&mut emisivo_rgba);
+                    if r.changed() {
+                        valor.emissive =
+                            [emisivo_rgba[0], emisivo_rgba[1], emisivo_rgba[2]];
+                    }
+                    consolidar |= control_consolidado(&r);
+                });
+                let r = ui.add(
+                    egui::DragValue::new(&mut valor.emissive_intensity)
+                        .range(0.0..=10.0)
+                        .speed(0.01)
+                        .prefix("Intensidad emisiva: "),
+                );
+                consolidar |= control_consolidado(&r);
+                ui.horizontal(|ui| {
+                    ui.label("Textura emisiva:");
+                    let r = ui.text_edit_singleline(&mut valor.emissive_texture);
+                    consolidar |= control_consolidado(&r);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Tiling:");
+                    let r0 = ui.add(egui::DragValue::new(&mut valor.tiling[0]).speed(0.01));
+                    consolidar |= control_consolidado(&r0);
+                    let r1 = ui.add(egui::DragValue::new(&mut valor.tiling[1]).speed(0.01));
+                    consolidar |= control_consolidado(&r1);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Offset:");
+                    let r0 = ui.add(egui::DragValue::new(&mut valor.offset[0]).speed(0.01));
+                    consolidar |= control_consolidado(&r0);
+                    let r1 = ui.add(egui::DragValue::new(&mut valor.offset[1]).speed(0.01));
+                    consolidar |= control_consolidado(&r1);
+                });
+
+                // --- Opciones ---
+                ui.separator();
+                ui.strong("Opciones");
+                let r = ui.checkbox(&mut valor.transparent, "Transparente");
+                consolidar |= control_consolidado(&r);
+                let r = ui.checkbox(&mut valor.alpha_clip, "Recorte alfa");
+                consolidar |= control_consolidado(&r);
+                let r = ui.add(
+                    egui::DragValue::new(&mut valor.alpha_cutoff)
+                        .range(0.0..=1.0)
+                        .speed(0.01)
+                        .prefix("Corte: "),
+                );
+                consolidar |= control_consolidado(&r);
+                ui.horizontal(|ui| {
+                    ui.label("Cull:");
+                    egui::ComboBox::from_id_salt("material_cull_combo")
+                        .selected_text(match valor.cull.as_str() {
+                            "back" => "Traseras (back)",
+                            "front" => "Delanteras (front)",
+                            _ => "Doble cara (both)",
+                        })
+                        .show_ui(ui, |ui| {
+                            for opcion in ["both", "back", "front"] {
+                                let etiqueta = match opcion {
+                                    "back" => "Traseras (back)",
+                                    "front" => "Delanteras (front)",
+                                    _ => "Doble cara (both)",
+                                };
+                                if ui
+                                    .selectable_value(
+                                        &mut valor.cull,
+                                        opcion.to_string(),
+                                        etiqueta,
+                                    )
+                                    .changed()
+                                {
+                                    consolidar = true;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Mezcla:");
+                    ui.add_enabled_ui(valor.transparent, |ui| {
+                        egui::ComboBox::from_id_salt("material_blend_combo")
+                            .selected_text(valor.blend_mode.clone())
+                            .show_ui(ui, |ui| {
+                                for opcion in
+                                    ["alpha", "premultiply", "additive", "multiply"]
+                                {
+                                    if ui
+                                        .selectable_value(
+                                            &mut valor.blend_mode,
+                                            opcion.to_string(),
+                                            opcion,
+                                        )
+                                        .changed()
+                                    {
+                                        consolidar = true;
+                                    }
+                                }
+                            });
+                    });
+                });
+                let r = ui.checkbox(&mut valor.preserve_specular, "Preservar especular");
+                consolidar |= control_consolidado(&r);
+                let r = ui.checkbox(&mut valor.receive_shadows, "Recibe sombras");
+                consolidar |= control_consolidado(&r);
+                let r = ui.checkbox(&mut valor.specular_highlights, "Brillos especulares");
+                consolidar |= control_consolidado(&r);
+                let r = ui.checkbox(&mut valor.env_reflections, "Reflejos de entorno");
+                consolidar |= control_consolidado(&r);
+                let r = ui.add(
+                    egui::DragValue::new(&mut valor.render_queue)
+                        .range(0..=5000)
+                        .speed(1)
+                        .prefix("Cola de render: "),
+                );
+                consolidar |= control_consolidado(&r);
+
+                // --- Variante ---
+                ui.separator();
+                ui.strong("Variante");
+                let mut variant_str = valor.variant_of.clone().unwrap_or_default();
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut variant_str)
+                        .hint_text("material base (opcional)"),
+                );
+                if r.changed() {
+                    let t = variant_str.trim();
+                    valor.variant_of =
+                        if t.is_empty() { None } else { Some(t.to_string()) };
+                }
+                consolidar |= control_consolidado(&r);
+                ui.weak(
+                    "La resolución de variantes (base + diferencias) llega en M4; \
+                     aquí solo se edita la declaración.",
+                );
+                if let Some(overrides) = &valor.variant_overrides {
+                    ui.weak(format!(
+                        "Diferencias declaradas: {} clave(s).",
+                        overrides.len()
+                    ));
+                }
+                ui.weak(format!(
+                    "Propiedades de grafo: {} (su edición llega con los metadatos, M6).",
+                    valor.shader_properties.len()
+                ));
+            }
+            if consolidar {
+                self.guardar_material_si_cambio(ruta, nombre.as_str());
+            }
+            if let Some(error) = &self.material_error_guardado {
+                ui.colored_label(ui.visuals().error_fg_color, error.clone());
+            }
+        }
+
+        ui.separator();
+        ui.strong("Referenciado por");
+        let referencias = scene_state
+            .lock()
+            .map(|scene| referencias_a_material(&scene, nombre.as_str()))
+            .unwrap_or_default();
+        if referencias.is_empty() {
+            ui.weak("(ninguna entidad lo referencia todavía)");
+        } else {
+            for linea in &referencias {
+                ui.label(linea);
             }
         }
     }
@@ -2257,10 +2739,12 @@ impl InspectorPanel {
                                 .clicked()
                             {
                                 let _ = std::fs::create_dir_all("assets/materials");
-                                // JSON del MaterialData por defecto,
-                                // escrito a mano: glass_editor no
-                                // depende de serde_json.
-                                let texto = "{\n  \"albedo\": [1.0, 1.0, 1.0, 1.0],\n  \"texture\": \"\",\n  \"metallic\": 0.0,\n  \"roughness\": 0.45,\n  \"emissive\": [0.0, 0.0, 0.0],\n  \"emissive_intensity\": 0.0,\n  \"tiling\": [1.0, 1.0],\n  \"offset\": [0.0, 0.0],\n  \"transparent\": false\n}\n";
+                                // JSON del MaterialData por defecto (v2),
+                                // serializado desde el tipo real.
+                                let texto = serde_json::to_string_pretty(
+                                    &glass_core::MaterialData::default(),
+                                )
+                                .unwrap_or_else(|_| "{}".to_string());
                                 let _ = std::fs::write(&ruta, texto);
                             }
                         }
@@ -5720,4 +6204,83 @@ mod tests {
         assert_eq!(localizar_anadida(&ents, 1, Some(0), "Arbol", 0), Some(7));
     }
 
+}
+
+#[cfg(test)]
+mod tests_material_editor {
+    use super::*;
+
+    fn crear_dir(nombre: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "glass_editor_{nombre}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cargar_material_ok_y_guardar_escribe() {
+        let dir = crear_dir("mat_ok");
+        let ruta = dir.join("oro.material.json");
+        // JSON v1 mínimo (campos que el importador rellena con defaults).
+        let inicial = r#"{
+  "albedo": [1.0, 1.0, 1.0, 1.0],
+  "texture": "",
+  "metallic": 0.0,
+  "roughness": 0.45,
+  "emissive": [0.0, 0.0, 0.0],
+  "emissive_intensity": 0.0,
+  "tiling": [1.0, 1.0],
+  "offset": [0.0, 0.0],
+  "transparent": false
+}"#;
+        std::fs::write(&ruta, inicial).unwrap();
+
+        let mut panel = InspectorPanel::default();
+        panel.cargar_material(&ruta);
+        assert!(panel.material_error.is_none(), "carga sin error");
+        let cargado = panel.material_valor.as_ref().unwrap();
+        assert!((cargado.roughness - 0.45).abs() < f32::EPSILON);
+
+        panel.material_valor.as_mut().unwrap().roughness = 0.7;
+        panel.guardar_material_si_cambio(&ruta, "oro");
+
+        let reescrito = std::fs::read_to_string(&ruta).unwrap();
+        let releido: glass_core::MaterialData =
+            serde_json::from_str(&reescrito).unwrap();
+        assert!((releido.roughness - 0.7).abs() < f32::EPSILON);
+
+        let (nombre, valor) = panel
+            .pending_material_refresh
+            .as_ref()
+            .expect("pending_material_refresh debe quedar puesto");
+        assert_eq!(nombre, "oro");
+        assert!((valor.roughness - 0.7).abs() < f32::EPSILON);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cargar_material_invalido_da_error_y_no_toca_el_archivo() {
+        let dir = crear_dir("mat_mal");
+        let ruta = dir.join("roto.material.json");
+        let contenido = "{ esto no es json }";
+        std::fs::write(&ruta, contenido).unwrap();
+
+        let mut panel = InspectorPanel::default();
+        panel.cargar_material(&ruta);
+        assert!(
+            panel.material_error.is_some(),
+            "un JSON inválido debe dejar error"
+        );
+        assert!(panel.material_valor.is_none());
+
+        // El archivo no se modificó al cargar.
+        let leido = std::fs::read_to_string(&ruta).unwrap();
+        assert_eq!(leido, contenido);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
