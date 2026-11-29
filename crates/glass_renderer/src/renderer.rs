@@ -4082,6 +4082,58 @@ impl GlassRenderer {
         self.render_offscreen_mesh(queue, None)
     }
 
+    /// Limpia el objetivo LDR de la vista de juego
+    /// (`final_game_offscreen`) sin dibujar nada: un pase vacío con
+    /// LOAD CLEAR. H-M5-2: la UI de la GameView hace LOAD sobre este
+    /// objetivo y nada lo escribe cuando la vista de juego no quedó
+    /// fresca (legacy siempre; HDR con la puerta D3 cerrada), así
+    /// que sin esta limpieza queda la UI de la escena anterior. La
+    /// app lo llama solo en ese caso: con HDR y vista fresca el post
+    /// ya lo escribió y limpiarlo borraría el 3D.
+    pub fn limpiar_final_game_offscreen(&mut self, queue: vk::Queue) -> Result<(), RendererError> {
+        unsafe {
+            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            self.device.reset_fences(&[self.fence])?;
+            let cmd = self.command_buffer;
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(cmd, &begin_info)?;
+            let target = &self.final_game_offscreen;
+            let clear_values = [
+                vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [0.02, 0.02, 0.03, 1.0],
+                    },
+                },
+                vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 1.0,
+                        stencil: 0,
+                    },
+                },
+            ];
+            let render_pass_begin_info = vk::RenderPassBeginInfo::default()
+                .render_pass(target.render_pass)
+                .framebuffer(target.framebuffer)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: target.extent,
+                })
+                .clear_values(&clear_values);
+            self.device.cmd_begin_render_pass(
+                cmd,
+                &render_pass_begin_info,
+                vk::SubpassContents::INLINE,
+            );
+            self.device.cmd_end_render_pass(cmd);
+            self.device.end_command_buffer(cmd)?;
+            let command_buffers = [cmd];
+            let submit_info = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            self.device.queue_submit(queue, &submit_info, self.fence)?;
+        }
+        Ok(())
+    }
+
     /// Métricas de la fuente de la UI, para que la app construya los
     /// lotes del Canvas (`UiBatch`) con el mismo atlas que muestrea el
     /// pase 2D.

@@ -3610,7 +3610,12 @@ impl GlassEngineApp {
             || is_m7_test
             || is_m8_test
             || is_m9_test
-            || is_m10_test;
+            || is_m10_test
+            // H-P3-1: el arranque con --scene también necesita la
+            // precarga diferida (cargando + precarga_pendiente): sin
+            // ella preparar_assets no corre, falta la malla «cube» y
+            // la puerta D3 salta todo el 3D (GameView negro).
+            || scene_to_load.is_some();
         Self {
             window_config: WindowConfig::default(),
             vulkan_config: VulkanConfig::default(),
@@ -9603,6 +9608,14 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
         } else {
             renderer.render_offscreen(vk_ctx.graphics_queue)?;
         }
+        // H-M5-2: la vista de juego solo queda fresca en
+        // final_game_offscreen cuando el post la escribió (HDR y
+        // puerta D3 abierta); en legacy el 3D de juego va a
+        // final_offscreen y en el resto de casos nada escribe
+        // final_game_offscreen: la UI haría LOAD sobre un frame
+        // viejo y quedaría la UI de la escena anterior.
+        #[cfg(feature = "editor")]
+        let vista_juego_fresca = renderer.post_enabled && cube_mesh_opt.is_some();
         drop(cache);
 
         let profile_render_us: u64 = profile_t_render.elapsed().as_micros() as u64;
@@ -9612,15 +9625,18 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
         let render_standalone = self.is_standalone;
         #[cfg(not(feature = "editor"))]
         let render_standalone = true;
-        // En el binario CON editor, el standalone presenta la vista
-        // de JUEGO (blit + Canvas), como el binario puro: sin esto
-        // se presentaba la vista de escena del editor y el FOV de
-        // la cámara de juego (la mira con zoom) nunca llegaba a
-        // pantalla.
-        #[cfg(feature = "editor")]
-        {
-            renderer.present_game = render_standalone;
-        }
+        // En standalone se presenta la vista de JUEGO (blit + Canvas):
+        // sin esto se presentaba la vista de escena y el FOV de la
+        // cámara de juego (la mira con zoom) nunca llegaba a pantalla.
+        // H-P5-1 / H-P2c-1: esta asignación estaba bajo cfg(editor),
+        // así que en el binario PURO present_game quedaba en false y
+        // el blit mostraba final_offscreen (la vista de escena en HDR)
+        // mientras la UI Overlay y los quads Camera iban a
+        // final_game_offscreen y nunca llegaban a pantalla. Sin el
+        // cfg vale para los dos binarios: en el editor no-standalone
+        // render_standalone es false y no cambia nada (el blit no
+        // corre y la GameView usa su textura).
+        renderer.present_game = render_standalone;
 
         // P4 (V7): el pase UI (Overlay + fallbacks Camera) ya no
         // necesita modo ni cámara: el fallback lo resolvió el
@@ -9657,6 +9673,12 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                 renderer.final_game_offscreen.extent.width as f32,
                 renderer.final_game_offscreen.extent.height as f32,
             );
+            // H-M5-2: sin vista de juego fresca, limpiar el objetivo
+            // antes de que la UI haga LOAD sobre él (si no, queda la
+            // UI de la escena anterior).
+            if !vista_juego_fresca {
+                renderer.limpiar_final_game_offscreen(vk_ctx.graphics_queue)?;
+            }
             render_ui_pase(
                 EstadoUiPase {
                     scene_state: &self.scene_state,
