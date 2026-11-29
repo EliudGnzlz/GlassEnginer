@@ -3990,9 +3990,12 @@ fn lanzar_hub_al_salir() {
                                 graph.name.clone(),
                                 graph.properties.clone(),
                             );
+                            // En Master Stack los pases se derivan de los ajustes del grafo
+                            // (Forward siempre, más Shadow/Outline según cast_shadows y outline);
+                            // en legacy se usa la declaración v1 de siempre.
                             glass_core::shader_graph::register_graph_passes(
                                 graph.name.clone(),
-                                graph.passes.clone(),
+                                graph.effective_passes(),
                             );
                             if std::path::Path::new(&format!(
                                 "assets/shaders/graph_{}.transparent",
