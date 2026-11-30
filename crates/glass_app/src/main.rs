@@ -267,9 +267,37 @@ impl EngineMaterialBridge {
     }
 
     fn validar_rangos_material(m: &glass_core::MaterialData) -> Result<(), String> {
+        let defs = glass_core::material::defs_propiedades_pbr();
+        for (campo, v) in [("metallic", m.metallic), ("roughness", m.roughness)] {
+            let def = defs
+                .iter()
+                .find(|def| def.name == campo)
+                .ok_or_else(|| {
+                    format!("valor fuera de rango en '{campo}': {v} (se espera [0,1])")
+                })?;
+            match (def.min, def.max) {
+                (Some(min), Some(max)) => {
+                    if !(min..=max).contains(&v) {
+                        return Err(format!(
+                            "valor fuera de rango en '{campo}': {v} (se espera [{min},{max}])"
+                        ));
+                    }
+                }
+                (Some(min), None) => {
+                    if v < min || v.is_nan() {
+                        return Err(format!(
+                            "valor fuera de rango en '{campo}': {v} (se espera >= {min})"
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "valor fuera de rango en '{campo}': {v} (se espera [0,1])"
+                    ));
+                }
+            }
+        }
         for (campo, v) in [
-            ("metallic", m.metallic),
-            ("roughness", m.roughness),
             ("alpha_cutoff", m.alpha_cutoff),
             ("occlusion_strength", m.occlusion_strength),
         ] {
@@ -15105,5 +15133,38 @@ mod tests_validacion_material {
             ..Default::default()
         };
         err_con(m, "normal_scale");
+    }
+
+    #[test]
+    fn metallic_usa_el_rango_de_la_def() {
+        let def = glass_core::material::defs_propiedades_pbr()
+            .into_iter()
+            .find(|def| def.name == "metallic")
+            .expect("def de metallic");
+        let min = def.min.expect("min de metallic");
+        let max = def.max.expect("max de metallic");
+
+        let en_rango = glass_core::MaterialData {
+            metallic: 0.0,
+            ..Default::default()
+        };
+        assert!(EngineMaterialBridge::validar_rangos_material(&en_rango).is_ok());
+
+        let en_rango = glass_core::MaterialData {
+            metallic: 1.0,
+            ..Default::default()
+        };
+        assert!(EngineMaterialBridge::validar_rangos_material(&en_rango).is_ok());
+
+        let fuera = glass_core::MaterialData {
+            metallic: 1.0001,
+            ..Default::default()
+        };
+        let e = EngineMaterialBridge::validar_rangos_material(&fuera).unwrap_err();
+        assert!(e.contains("metallic"), "mensaje sin 'metallic': {e}");
+        assert!(
+            e.contains(&format!("[{min},{max}]")),
+            "mensaje sin el rango de la def ([{min},{max}]): {e}"
+        );
     }
 }

@@ -123,11 +123,11 @@ fn las_nueve_defs_pbr_coinciden_campo_a_campo_con_material_default() {
         vec![
             "Albedo",
             "Textura",
-            "Metalico",
+            "Metálico",
             "Rugosidad",
             "Emisivo",
             "Intensidad emisiva",
-            "Repeticion",
+            "Repetición",
             "Desplazamiento",
             "Transparente",
         ]
