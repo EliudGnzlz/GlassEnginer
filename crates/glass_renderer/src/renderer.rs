@@ -3143,6 +3143,7 @@ impl GlassRenderer {
                 } else {
                     None
                 },
+                ibl: Some(self.ibl_set_layout),
                 ..Default::default()
             },
             spec,
@@ -3166,6 +3167,7 @@ impl GlassRenderer {
                 } else {
                     None
                 },
+                ibl: Some(self.ibl_set_layout),
                 ..Default::default()
             },
             spec,

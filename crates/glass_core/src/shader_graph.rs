@@ -297,11 +297,40 @@ vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float 
     // lightmaps, sin ambiente de escena y sin material_params: el parámetro
     // ao modula la oclusión y kD conserva la conservación de energía.
     vec3 ambient = kD * albedo * ao * vec3(0.03);
+    // IBL (copia de pbr.frag): con entorno sustituye al ambiente.
+    if (u_ibl.params.z > 0.5) {
+        vec3 env_diff = textureLod(ibl_cube, N, u_ibl.params.y).rgb;
+        vec3 F_env_d = fresnelSchlick(max(dot(N, V), 0.0), F0);
+        ambient = (vec3(1.0) - F_env_d) * (1.0 - metallic) * albedo
+            * env_diff * u_ibl.params.x * ao;
+    }
+
+    // Especular de entorno (copia de pbr.frag): cero sin entorno.
+    vec3 Lo_env = vec3(0.0);
+    if (u_ibl.params.z > 0.5) {
+        vec3 R = reflect(-V, N);
+        vec3 env_spec = textureLod(ibl_cube, R, roughness * u_ibl.params.y).rgb;
+        float ndv = max(dot(N, V), 0.0);
+        vec3 F_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - ndv, 5.0);
+        Lo_env = env_spec * F_env * u_ibl.params.x;
+    }
 
     // Salida lineal HDR: sin niebla, sin emisión (llega por puerto) y sin
     // mapeo de tono. El main que invoca decide lo de fuera.
-    return ambient + Lo + Lo_points;
+    return ambient + Lo + Lo_env + Lo_points;
 }
+"#
+}
+
+
+/// Declaraciones del set 6 (IBL), copiadas de `pbr.frag`. Solo las declara
+/// la plantilla Master Lit; `ge_lit` las usa con la guarda de entorno.
+pub(crate) fn ibl_glsl() -> &'static str {
+    r#"// u_ibl.params: x = intensidad, y = mip máximo, z = 1 si hay entorno.
+layout(set = 6, binding = 0) uniform samplerCube ibl_cube;
+layout(set = 6, binding = 1, std140) uniform IblParams {
+    vec4 params;
+} u_ibl;
 "#
 }
 
@@ -348,7 +377,7 @@ layout(set = 2, binding = 2) uniform samplerCubeArray u_point_shadow_cubes;
 /// las usa. De `pbr.frag` se toma también el ambiente hemisférico de escena
 /// del `main` (sin `kD`, como el PBR).
 ///
-/// Lo que NO incluye, a propósito: niebla, IBL, lightmaps y los uniforms
+/// Lo que NO incluye, a propósito: niebla, lightmaps y los uniforms
 /// `has_light` / `material_params` (un grafo no interpreta `material_params`).
 /// Tampoco repite las declaraciones del set 2: van en `shadow_ubo_glsl`, que
 /// la plantilla inserta aparte. Da por declarados fuera `v_world_pos`,
@@ -639,10 +668,27 @@ vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float 
     vec3 amb_pole = (amb_ny >= 0.0) ? u_shadow.ambient_sky.rgb : u_shadow.ambient_ground.rgb;
     vec3 ambient_color = mix(u_shadow.ambient_equator.rgb, amb_pole, abs(amb_ny));
     vec3 ambient = ambient_color * ambient_intensity * albedo * ao;
+    // IBL (copia de pbr.frag): con entorno sustituye al ambiente hemisférico.
+    if (u_ibl.params.z > 0.5) {
+        vec3 env_diff = textureLod(ibl_cube, N, u_ibl.params.y).rgb;
+        vec3 F_env_d = fresnelSchlick(max(dot(N, V), 0.0), F0);
+        ambient = (vec3(1.0) - F_env_d) * (1.0 - metallic) * albedo
+            * env_diff * u_ibl.params.x * ao;
+    }
+
+    // Especular de entorno (copia de pbr.frag): cero sin entorno.
+    vec3 Lo_env = vec3(0.0);
+    if (u_ibl.params.z > 0.5) {
+        vec3 R = reflect(-V, N);
+        vec3 env_spec = textureLod(ibl_cube, R, roughness * u_ibl.params.y).rgb;
+        float ndv = max(dot(N, V), 0.0);
+        vec3 F_env = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - ndv, 5.0);
+        Lo_env = env_spec * F_env * u_ibl.params.x;
+    }
 
     // Salida lineal HDR: sin niebla, sin emisión (llega por puerto) y sin
     // mapeo de tono. El main que invoca decide lo de fuera.
-    return ambient + Lo + Lo_points;
+    return ambient + Lo + Lo_env + Lo_points;
 }
 "#;
 
@@ -4323,6 +4369,7 @@ impl ShaderGraph {
                  {props_ubo}\
                  {point_lights}\
                  {set2_glsl}\
+                 {ibl_glsl}\
                  {spec_glsl}\
                  {noise}\
                  {custom_fns}\
@@ -4345,6 +4392,7 @@ impl ShaderGraph {
                 props_ubo = props_ubo,
                 point_lights = point_lights,
                 set2_glsl = set2_glsl,
+                ibl_glsl = ibl_glsl(),
                 spec_glsl = spec_glsl,
                 noise = NOISE_GLSL,
                 ge_lit_txt = ge_lit_txt,
@@ -9850,8 +9898,8 @@ mod tests_ge_lit {
             "sampler2DShadow",
             "point_shadow_factor",
             "lm_uv",
-            "ibl_cube",
-            "textureLod",
+            // R3-IBL: ibl_cube/textureLod salen de la lista — ge_lit ya
+            // muestrea el entorno (ver los tests ibl_* de este módulo).
         ] {
             assert!(
                 !glsl.contains(prohibido),
@@ -9875,6 +9923,37 @@ mod tests_ge_lit {
             glsl.contains("radiance_p *= 1.0;"),
             "falta el factor de sombra literal 1.0 en las luces puntuales"
         );
+    }
+
+    #[test]
+    fn ibl_ge_lit_sin_sombras_usa_ibl() {
+        let glsl = ge_lit_glsl();
+        assert!(glsl.contains("textureLod(ibl_cube, N, u_ibl.params.y)"));
+        assert!(glsl.contains("textureLod(ibl_cube, R, roughness * u_ibl.params.y)"));
+        assert!(glsl.contains("u_ibl.params.z > 0.5"));
+        assert!(glsl.contains("return ambient + Lo + Lo_env + Lo_points;"));
+    }
+
+    #[test]
+    fn ibl_ge_lit_con_sombras_usa_ibl() {
+        for gobernado in [false, true] {
+            let glsl = ge_lit_shadow_glsl(gobernado);
+            assert!(glsl.contains("textureLod(ibl_cube, N, u_ibl.params.y)"));
+            assert!(glsl.contains("textureLod(ibl_cube, R, roughness * u_ibl.params.y)"));
+            assert!(glsl.contains("u_ibl.params.z > 0.5"));
+            assert!(glsl.contains("return ambient + Lo + Lo_env + Lo_points;"));
+        }
+    }
+
+    #[test]
+    fn ibl_declaraciones_set_6() {
+        let d = ibl_glsl();
+        assert!(d.contains("layout(set = 6, binding = 0) uniform samplerCube ibl_cube;"));
+        assert!(d.contains("layout(set = 6, binding = 1, std140) uniform IblParams"));
+        assert!(d.contains("} u_ibl;"));
+        // Las declaraciones viven SOLO en ibl_glsl(), no en las funciones.
+        assert!(!ge_lit_glsl().contains("set = 6"));
+        assert!(!ge_lit_shadow_glsl(false).contains("set = 6"));
     }
 
     #[test]
@@ -10000,6 +10079,36 @@ mod tests_lit_master {
             glsl.contains("point_shadow_factor"),
             "R2 usa point_shadow_factor:\n{glsl}"
         );
+    }
+
+    #[test]
+    fn lit_declara_set_6_ibl() {
+        let glsl = grafo_lit_minimo()
+            .compile_fragment()
+            .expect("el grafo Lit mínimo debe compilar");
+        assert!(
+            glsl.contains("layout(set = 6, binding = 0) uniform samplerCube ibl_cube;"),
+            "la plantilla Lit debe declarar el set 6:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("textureLod(ibl_cube, N, u_ibl.params.y)"),
+            "ge_lit debe muestrear el difuso de entorno:\n{glsl}"
+        );
+        assert!(
+            glsl.contains("textureLod(ibl_cube, R, roughness * u_ibl.params.y)"),
+            "ge_lit debe muestrear el especular de entorno:\n{glsl}"
+        );
+    }
+
+    #[test]
+    fn unlit_no_declara_set_6() {
+        // El grafo mínimo en modo Unlit (default de graph_settings) no
+        // ilumina con ge_lit: la plantilla Unlit no declara el set 6.
+        let glsl = grafo(&json_lit_minimo())
+            .compile_fragment()
+            .expect("el grafo Unlit mínimo debe compilar");
+        assert!(!glsl.contains("ibl_cube"), "Unlit no debe tocar el IBL:\n{glsl}");
+        assert!(!glsl.contains("set = 6"), "Unlit no debe declarar el set 6:\n{glsl}");
     }
 
     #[test]
