@@ -2456,9 +2456,9 @@ struct GlassEngineApp {
     /// S4): el aviso de grafo no disponible se emite una sola vez
     /// por grafo y sesión.
     graph_error_logged: std::collections::HashSet<String>,
-    /// Grafos cuyo material es transparente (marcador .transparent
-    /// junto a su .spv): la ordenación de draws de S6 los manda al
-    /// final de cada lista para no romper la mezcla.
+    /// Grafos cuyo material es transparente (campo `transparent` de su
+    /// JSON): la ordenación de draws de S6 los manda al final de cada
+    /// lista para no romper la mezcla.
     transparent_graphs: std::collections::HashSet<String>,
     /// Prioridad de ordenación declarada por cada grafo Master Stack
     /// (`graph_settings.sort_priority`), leída en el arranque. Los grafos
@@ -4955,19 +4955,14 @@ fn lanzar_hub_al_salir() {
                                 graph.name.clone(),
                                 graph.effective_passes(),
                             );
-                            if std::path::Path::new(&format!(
-                                "assets/shaders/graph_{}.transparent",
-                                graph.name
-                            ))
-                            .exists()
-                            {
+                            if graph.transparent {
                                 self.transparent_graphs.insert(graph.name.clone());
                             }
                             // R1b-B1: los grafos Master Stack publican
                             // su estado de pipeline en un sidecar junto a
                             // los .spv, con el mismo estilo de ruta
-                            // relativa que el marcador `.transparent` de
-                            // arriba. Un grafo que volvió a legacy no debe
+                            // relativa que usa el campo `transparent` del
+                            // JSON de arriba. Un grafo que volvió a legacy no debe
                             // conservar estado Master en disco.
                             let sidecar_path =
                                 format!("assets/shaders/graph_{}.settings.json", graph.name);

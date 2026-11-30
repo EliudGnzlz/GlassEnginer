@@ -3339,9 +3339,9 @@ impl GlassRenderer {
     /// Carga como materiales todos los `graph_<nombre>.frag.spv` de un
     /// directorio de shaders. Si junto a un fragmento existe su hermano
     /// `graph_<nombre>.vert.spv` (el grafo declara etapa de vértices), el
-    /// pipeline se crea con ese vértice. Si existe el marcador
-    /// `graph_<nombre>.transparent` (el grafo se declara transparente en
-    /// su JSON), el pipeline se crea con mezcla alfa y sin escritura de
+    /// pipeline se crea con ese vértice. Si el `.graph.json` del grafo
+    /// declara `transparent: true` (resolviendo el vínculo si lo es), el
+    /// pipeline se crea con mezcla alfa y sin escritura de
     /// profundidad. Un archivo que falle se registra y se sigue.
     /// Recarga en caliente de los materiales de grafo (auditoría C2):
     /// espera a que la GPU quede libre y vuelve a registrar todos los
@@ -3361,9 +3361,9 @@ impl GlassRenderer {
     /// El estado de pipeline sale del sidecar
     /// `graph_<nombre>.settings.json` (lo publica la app para los grafos
     /// Master Stack) cuando existe y parsea: MANDA sobre el marcador
-    /// `.transparent`. Sin sidecar se usa el marcador de siempre
-    /// (`GraphPipelineState::legacy`); con sidecar ilegible se avisa y se
-    /// cae también al marcador.
+    /// campo `transparent` del JSON del grafo. Sin sidecar se usa ese
+    /// campo (`GraphPipelineState::legacy`); con sidecar ilegible se
+    /// avisa y se cae también al campo `transparent` del JSON.
     pub fn load_graph_materials(&mut self, shaders_dir: &std::path::Path) {
         // R4-A: proyecto primero, librería después. Un nombre en
         // proyecto tapa al de librería (se avisa con el warning de
@@ -3430,12 +3430,6 @@ impl GlassRenderer {
                                     None
                                 }
                             };
-                            // El marcador de transparencia es un
-                            // fichero (posiblemente vacío) junto al
-                            // .spv, como el .vert.spv hermano: su mera
-                            // presencia declara el pipeline transparente.
-                            let transparent =
-                                dir_spv.join(format!("graph_{}.transparent", name)).exists();
                             // R2: fragmento de sombra sintetizado del Master
                             // (solo lo escribe el editor si el grafo recorta
                             // alfa). Su ausencia es el caso normal, sin aviso;
@@ -3472,8 +3466,8 @@ impl GlassRenderer {
                             };
                             // R1b-B1: el sidecar de un Master Stack manda
                             // sobre el marcador. Si existe pero no parsea,
-                            // se avisa y se sigue con el marcador, que es
-                            // lo que hacía el grafo antes de tener ajustes.
+                            // se avisa y se sigue con el campo `transparent`
+                            // del JSON, que es lo que hacía el grafo antes de tener ajustes.
                             // R2: el struct parseado se conserva (`sidecar_ok`)
                             // porque de él salen el estado, las constantes de
                             // especialización y la ruta del set 2 real.
@@ -3491,7 +3485,7 @@ impl GlassRenderer {
                                             Ok(sidecar) => Some(sidecar),
                                             Err(e) => {
                                                 log::warn!(
-                                                    "Renderer: el sidecar {:?} del grafo '{}' no parsea ({}); se usa el marcador legacy",
+                                                    "Renderer: el sidecar {:?} del grafo '{}' no parsea ({}); se usa el campo `transparent` del JSON",
                                                     sidecar_path, name, e
                                                 );
                                                 None
@@ -3500,7 +3494,7 @@ impl GlassRenderer {
                                     }
                                     Err(e) => {
                                         log::warn!(
-                                            "Renderer: no se pudo leer el sidecar {:?} del grafo '{}' ({}); se usa el marcador legacy",
+                                            "Renderer: no se pudo leer el sidecar {:?} del grafo '{}' ({}); se usa el campo `transparent` del JSON",
                                             sidecar_path, name, e
                                         );
                                         None
@@ -3509,15 +3503,11 @@ impl GlassRenderer {
                             } else {
                                 None
                             };
-                            let state = sidecar_ok
-                                .as_ref()
-                                .map(GraphPipelineState::from_sidecar)
-                                .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
                             // (c2): si el .graph.json del grafo existe y usa
                             // SceneColor/SceneDepth, el pipeline lleva el set 4.
-                            // Ausente o inválido → false, sin aviso: la app ya
-                            // avisa de que falta el .graph.json.
-                            let usa_texturas_escena = {
+                            // El parseo se comparte con `transparent` (abajo):
+                            // ausente o inválido → opaco, con aviso.
+                            let grafo_resuelto = {
                                 let ruta = &ruta_grafo;
                                 std::fs::read_to_string(ruta)
                                     .ok()
@@ -3527,16 +3517,34 @@ impl GlassRenderer {
                                     .map(|g| {
                                         // R4-B: un vínculo usa las texturas
                                         // de escena de su origen resuelto.
-                                        let g = if g.link.is_some() {
+                                        if g.link.is_some() {
                                             g.resolve_link().map(|(r, _)| r).unwrap_or(g)
                                         } else {
                                             g
-                                        };
-                                        let (color, depth) = g.uses_scene_textures();
-                                        color || depth
+                                        }
                                     })
-                                    .unwrap_or(false)
                             };
+                            let usa_texturas_escena = grafo_resuelto
+                                .as_ref()
+                                .map(|g| {
+                                    let (color, depth) = g.uses_scene_textures();
+                                    color || depth
+                                })
+                                .unwrap_or(false);
+                            let transparent = match grafo_resuelto.as_ref() {
+                                Some(g) => g.transparent,
+                                None => {
+                                    log::warn!(
+                                        "Renderer: no se pudo leer/parsear el .graph.json del grafo '{}'; se trata como opaco",
+                                        name
+                                    );
+                                    false
+                                }
+                            };
+                            let state = sidecar_ok
+                                .as_ref()
+                                .map(GraphPipelineState::from_sidecar)
+                                .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
                             if let Err(e) = self.register_graph_pipeline(
                                 &name,
                                 vert_bytes.as_deref(),

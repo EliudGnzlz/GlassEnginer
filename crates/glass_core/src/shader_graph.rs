@@ -46,14 +46,14 @@
 //! Grafos transparentes (bloque «estela suave»): un grafo puede
 //! declararse `transparent` en su JSON. El alfa del fragmento ya salía
 //! del Output (la plantilla escribe el vec4 completo), pero TODOS los
-//! pipelines del motor nacían opacos, así que el alfa se ignoraba. Al
-//! regenerar el .spv de un grafo transparente, junto a él se deja el
-//! marcador `graph_<nombre>.transparent` —el mismo patrón que el
-//! `.vert.spv` hermano— y el cargador de materiales crea su pipeline
-//! con mezcla alfa y SIN escritura de profundidad (el orden de dibujo
-//! de la escena pone el agua justo antes que la espuma, así que los
-//! transparentes se componen sobre ella como calcomanías). Sin el
-//! marcador, un grafo es opaco bit a bit como siempre. El nodo
+//! pipelines del motor nacían opacos, así que el alfa se ignoraba. El
+//! campo `transparent` del JSON del grafo (resolviendo el vínculo si
+//! lo es) es la única fuente de verdad: el cargador de materiales crea
+//! su pipeline con mezcla alfa y SIN escritura de profundidad cuando
+//! vale `true` (el orden de dibujo de la escena pone el agua justo
+//! antes que la espuma, así que los transparentes se componen sobre
+//! ella como calcomanías). Con `false`, un grafo es opaco bit a bit
+//! como siempre. El nodo
 //! [`NodeKind::RadialUv`] es la pieza que faltaba para construir el
 //! alfa: el set de nodos no tiene Dot/Length ni resta, así que —como
 //! las distancias de `InteractionPoint`— la distancia radial a la UV
@@ -1428,9 +1428,9 @@ pub struct ShaderGraph {
     pub edges: Vec<GraphEdge>,
     /// Si el material de este grafo se dibuja con mezcla alfa (y sin
     /// escritura de profundidad) en vez de opaco. Declaración de
-    /// intenciones del autor: el runtime no lee el JSON, lee el
-    /// marcador `graph_<nombre>.transparent` que acompaña al .spv
-    /// regenerado (ver la doc del módulo). Sin el campo, opaco.
+    /// intenciones del autor: el runtime lee este campo directamente
+    /// (el renderer al registrar el pipeline y la app al clasificar el
+    /// grafo para el orden de draws). Sin el campo, opaco.
     #[serde(default)]
     pub transparent: bool,
     /// Propiedades declaradas por el grafo: entradas editables desde el
@@ -3369,7 +3369,7 @@ type MapasValidados<'a> = (HashMap<u32, &'a GraphNode>, HashMap<(u32, &'a str), 
 
 impl ShaderGraph {
     /// Sidecar del grafo, o `None` si es legacy (que se queda con el
-    /// marcador `.transparent` de siempre).
+    /// campo `transparent` del JSON de siempre).
     ///
     /// Los cinco campos de R1b-B1 se copian tal cual de `graph_settings` y los
     /// nuevos de R2-B (material, sombras, contorno, recorte) también: el
