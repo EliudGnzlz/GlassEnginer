@@ -2249,8 +2249,9 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             }
             EditorTab::Inspector => {
                 // Modo del Inspector (E2): manda la última selección que
-                // cambió — si fue un .physmat.json en el panel Proyecto,
-                // se edita el asset; si fue una entidad, su Inspector.
+                // cambió — si fue un .physmat.json o un .material.json en el
+                // panel Proyecto, se edita el asset; si fue una entidad, su
+                // Inspector.
                 let entidad_actual = *self.selected_entity_id;
                 if entidad_actual != *self.inspector_prev_entidad {
                     *self.inspector_prev_entidad = entidad_actual;
@@ -2258,22 +2259,39 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                 }
                 if self.project.seleccion != *self.inspector_prev_asset {
                     let seleccion = self.project.seleccion.clone();
-                    *self.inspector_muestra_asset = seleccion
-                        .as_deref()
-                        .is_some_and(|p| p.is_file() && es_ruta_physmat(p));
+                    *self.inspector_muestra_asset = seleccion.as_deref().is_some_and(|p| {
+                        p.is_file()
+                            && (es_ruta_physmat(p) || es_ruta_material(p))
+                    });
                     *self.inspector_prev_asset = seleccion;
                 }
 
-                let ruta_physmat = if *self.inspector_muestra_asset {
-                    self.project.seleccion.clone().filter(|p| es_ruta_physmat(p))
+                let ruta_asset = if *self.inspector_muestra_asset {
+                    self.project
+                        .seleccion
+                        .clone()
+                        .filter(|p| es_ruta_physmat(p) || es_ruta_material(p))
                 } else {
                     None
                 };
 
-                if let Some(ruta) = ruta_physmat {
+                if let Some(ruta) = ruta_asset {
                     let assets_root = self.project.assets_root.clone();
-                    self.inspector
-                        .render_physmat(ui, &ruta, &assets_root, self.scene_state);
+                    if es_ruta_physmat(&ruta) {
+                        self.inspector.render_physmat(
+                            ui,
+                            &ruta,
+                            &assets_root,
+                            self.scene_state,
+                        );
+                    } else {
+                        self.inspector.render_material(
+                            ui,
+                            &ruta,
+                            &assets_root,
+                            self.scene_state,
+                        );
+                    }
                 } else {
                     let mesh_bounds = &self.viewport.mesh_bounds;
                     let assets_root = self.project.assets_root.clone();
@@ -2509,3 +2527,10 @@ mod tests_aviso_dotnet {
         assert!(layout.aviso_dotnet.is_some());
     }
 }
+
+fn es_ruta_material(ruta: &std::path::Path) -> bool {
+    ruta.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".material.json"))
+}
+

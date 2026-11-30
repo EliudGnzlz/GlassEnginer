@@ -238,6 +238,125 @@ fn normalizar(a: [f32; 3]) -> Option<[f32; 3]> {
     }
 }
 
+/// Construye el modelo de preview de un material: una esfera UV generada
+/// en código con un único material cuyo color base es `albedo`, lista
+/// para `renderizar_miniatura_modelo`.
+pub fn modelo_esfera_preview(albedo: [f32; 4]) -> LoadedModel {
+    use glass_renderer::mesh::{GltfMaterial, PrimitiveRange};
+
+    const SEGMENTOS: u32 = 24;
+    const ANILLOS: u32 = 16;
+    let mut vertices: Vec<Vertex> = Vec::with_capacity((ANILLOS * SEGMENTOS) as usize);
+    for i in 0..ANILLOS {
+        let theta = std::f32::consts::PI * i as f32 / (ANILLOS - 1) as f32;
+        let (sin_t, cos_t) = theta.sin_cos();
+        for j in 0..SEGMENTOS {
+            let phi = 2.0 * std::f32::consts::PI * j as f32 / SEGMENTOS as f32;
+            let (sin_p, cos_p) = phi.sin_cos();
+            let x = 0.5 * sin_t * cos_p;
+            let y = 0.5 * cos_t;
+            let z = 0.5 * sin_t * sin_p;
+            // Normal = posición normalizada (radio 0.5 → factor 2).
+            let normal = [x * 2.0, y * 2.0, z * 2.0];
+            let u = j as f32 / SEGMENTOS as f32;
+            let v = 1.0 - i as f32 / (ANILLOS - 1) as f32;
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal,
+                uv: [u, v],
+            });
+        }
+    }
+
+    let mut indices: Vec<u32> = Vec::new();
+    for i in 0..(ANILLOS - 1) {
+        for j in 0..SEGMENTOS {
+            let j1 = (j + 1) % SEGMENTOS;
+            let a = i * SEGMENTOS + j;
+            let b = i * SEGMENTOS + j1;
+            let c = (i + 1) * SEGMENTOS + j;
+            let d = (i + 1) * SEGMENTOS + j1;
+            indices.push(a);
+            indices.push(c);
+            indices.push(b);
+            indices.push(b);
+            indices.push(c);
+            indices.push(d);
+        }
+    }
+    let index_count = indices.len() as u32;
+
+    let material = GltfMaterial {
+        name: "preview".to_string(),
+        base_color_factor: albedo,
+        metallic: 0.0,
+        roughness: 0.45,
+        base_color_image: None,
+        emissive_factor: [0.0, 0.0, 0.0],
+        emissive_image: None,
+        normal_image: None,
+        normal_scale: 1.0,
+        metallic_roughness_image: None,
+        occlusion_image: None,
+        occlusion_strength: 1.0,
+        alpha_mode: "opaque".to_string(),
+        alpha_cutoff: 0.5,
+        double_sided: false,
+    };
+
+    LoadedModel {
+        vertices,
+        indices,
+        materials: vec![material],
+        images: Vec::new(),
+        primitive_materials: vec![Some(0)],
+        primitive_ranges: vec![PrimitiveRange {
+            first_index: 0,
+            index_count,
+            material: Some(0),
+        }],
+        skin: None,
+        animations: Vec::new(),
+        vertex_joints: Vec::new(),
+        vertex_weights: Vec::new(),
+        objects: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests_esfera_preview {
+    use super::*;
+
+    #[test]
+    fn esfera_preview_rasteriza_con_su_color() {
+        let albedo = [0.8, 0.2, 0.2, 1.0];
+        let modelo = modelo_esfera_preview(albedo);
+        let lado = 64u32;
+        let pixeles = renderizar_miniatura_modelo(&modelo, lado);
+        assert_eq!(pixeles.len(), (lado * lado * 4) as usize);
+
+        // Hay píxeles totalmente opacos (la esfera se ve).
+        let hay_opacos = pixeles.as_chunks::<4>().0.iter().any(|px| px[3] == 255);
+        assert!(hay_opacos, "la esfera debe producir píxeles opacos");
+
+        // El píxel más brillante del canal rojo se acerca a albedo[0]*255.
+        let max_rojo = pixeles
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .map(|px| px[0])
+            .max()
+            .unwrap_or(0);
+        let esperado = (albedo[0] * 255.0).round() as i32;
+        let diff = (max_rojo as i32 - esperado).abs();
+        assert!(
+            diff <= 40,
+            "rojo máximo {max_rojo} lejos de {esperado} (dif {diff})"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

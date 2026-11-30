@@ -456,6 +456,138 @@ pub fn renombrar(ruta: &Path, nuevo_nombre: &str) -> Result<PathBuf, String> {
     Ok(destino)
 }
 
+/// Nombre de material (sin extensión) de una ruta `.material.json`.
+pub fn nombre_material_asset(ruta: &Path) -> Option<String> {
+    const SUFIJO: &str = ".material.json";
+    let nombre = ruta
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())?;
+    if nombre.len() > SUFIJO.len() && nombre.to_ascii_lowercase().ends_with(SUFIJO) {
+        Some(nombre[..nombre.len() - SUFIJO.len()].to_string())
+    } else {
+        None
+    }
+}
+
+/// Renombre seguro de materiales (M3, contrato 6.6): reescribe las
+/// referencias al material `viejo` en los assets de texto del proyecto
+/// (escenas, prefabs y otros materiales) y devuelve cuántos archivos
+/// cambiaron. La reescritura es genérica sobre el árbol JSON: cualquier
+/// clave "material" (string), "materials" (array de strings) o
+/// "variant_of" (string) igual a `viejo` pasa a `nuevo`.
+pub fn actualizar_referencias_material(
+    assets_root: &Path,
+    viejo: &str,
+    nuevo: &str,
+) -> Result<usize, String> {
+    fn es_asset_de_texto(nombre: &str) -> bool {
+        let n = nombre.to_ascii_lowercase();
+        n.ends_with(".scene.json")
+            || n.ends_with(".prefab.json")
+            || n.ends_with(".material.json")
+    }
+
+    fn reescribir(valor: &mut serde_json::Value, viejo: &str, nuevo: &str) -> bool {
+        let mut cambio = false;
+        match valor {
+            serde_json::Value::Object(mapa) => {
+                for (clave, v) in mapa.iter_mut() {
+                    match clave.as_str() {
+                        "material" => {
+                            if let serde_json::Value::String(s) = v {
+                                if s == viejo {
+                                    *s = nuevo.to_string();
+                                    cambio = true;
+                                }
+                            }
+                        }
+                        "materials" => {
+                            if let serde_json::Value::Array(arr) = v {
+                                for item in arr.iter_mut() {
+                                    if let serde_json::Value::String(s) = item {
+                                        if s == viejo {
+                                            *s = nuevo.to_string();
+                                            cambio = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "variant_of" => {
+                            if let serde_json::Value::String(s) = v {
+                                if s == viejo {
+                                    *s = nuevo.to_string();
+                                    cambio = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if reescribir(v, viejo, nuevo) {
+                        cambio = true;
+                    }
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr.iter_mut() {
+                    if reescribir(item, viejo, nuevo) {
+                        cambio = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        cambio
+    }
+
+    fn recorrer(
+        directorio: &Path,
+        viejo: &str,
+        nuevo: &str,
+        contador: &mut usize,
+    ) -> Result<(), String> {
+        let entradas = std::fs::read_dir(directorio).map_err(|e| {
+            format!("No se pudo leer {}: {e}", directorio.display())
+        })?;
+        for entrada in entradas {
+            let entrada = entrada.map_err(|e| {
+                format!("Error de directorio en {}: {e}", directorio.display())
+            })?;
+            let ruta = entrada.path();
+            if ruta.is_dir() {
+                recorrer(&ruta, viejo, nuevo, contador)?;
+                continue;
+            }
+            let nombre = ruta.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !es_asset_de_texto(nombre) {
+                continue;
+            }
+            // Si no se puede leer o no parsea, se salta sin error
+            // (puede ser un JSON ajeno al motor).
+            let Ok(texto) = std::fs::read_to_string(&ruta) else {
+                continue;
+            };
+            let Ok(mut valor) = serde_json::from_str::<serde_json::Value>(&texto) else {
+                continue;
+            };
+            if reescribir(&mut valor, viejo, nuevo) {
+                let salida = serde_json::to_string_pretty(&valor).map_err(|e| {
+                    format!("No se pudo serializar {}: {e}", ruta.display())
+                })?;
+                std::fs::write(&ruta, format!("{salida}\n")).map_err(|e| {
+                    format!("No se pudo escribir {}: {e}", ruta.display())
+                })?;
+                *contador += 1;
+            }
+        }
+        Ok(())
+    }
+
+    let mut contador = 0usize;
+    recorrer(assets_root, viejo, nuevo, &mut contador)?;
+    Ok(contador)
+}
+
 /// Mueve un elemento a `destino_dir` (dentro de `assets_root`).
 pub fn mover_elemento(
     ruta: &Path,
@@ -1208,6 +1340,10 @@ pub struct ProjectPanel {
     /// Cola consumida por `EditorApp`: reconvertir un .blend/.fbx a .glb
     /// (la misma maquinaria que la conversión al soltar en la escena).
     pub pending_conversion: Option<PathBuf>,
+    /// Renombrado de material pendiente de aplicar en caliente a la
+    /// escena abierta y a la caché de materiales ((viejo, nuevo)).
+    pub pending_material_renombrado: Option<(String, String)>,
+
     /// Asset cuyo arrastre hacia la escena o la jerarquía está en curso.
     pub arrastre_asset: Option<PathBuf>,
     /// Texto del buscador del panel (filtra el listado por nombre).
@@ -1266,6 +1402,8 @@ impl ProjectPanel {
             pending_scene_load: None,
             pending_prefab_instantiate: None,
             pending_conversion: None,
+        pending_material_renombrado: None,
+
             arrastre_asset: None,
             busqueda: String::new(),
             arbol_carpetas: Vec::new(),
@@ -1527,8 +1665,45 @@ impl ProjectPanel {
                 self.rename_target = None;
                 self.rename_focus = false;
                 self.seleccion = Some(destino.clone());
+
+                // Renombre seguro de materiales (M3, contrato 6.6):
+                // reescribir las referencias ANTES de refrescar.
+                let mut info_final: Option<String> = None;
+                let mut error_final: Option<String> = None;
+                if let (Some(viejo), Some(nuevo_n)) =
+                    (nombre_material_asset(&origen), nombre_material_asset(&destino))
+                {
+                    if viejo != nuevo_n {
+                        match actualizar_referencias_material(
+                            &self.assets_root,
+                            &viejo,
+                            &nuevo_n,
+                        ) {
+                            Ok(n) => {
+                                self.pending_material_renombrado =
+                                    Some((viejo, nuevo_n));
+                                info_final = Some(format!(
+                                    "Renombrado → {} ({n} archivo(s) con referencias actualizadas)",
+                                    destino.display()
+                                ));
+                            }
+                            Err(e) => {
+                                error_final = Some(format!(
+                                    "Renombrado, pero no se pudieron actualizar las referencias: {e}"
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 self.refrescar();
-                self.set_info(format!("Renombrado → {}", destino.display()));
+                if let Some(e) = error_final {
+                    self.set_error(e);
+                } else {
+                    self.set_info(info_final.unwrap_or_else(|| {
+                        format!("Renombrado → {}", destino.display())
+                    }));
+                }
             }
             // Se mantiene la edición abierta para corregir el nombre.
             Err(e) => self.set_error(e),
@@ -4316,4 +4491,122 @@ fn gemelos_convertidos_no_incluye_sidecar_sin_glb() {
         );
     }
 
+}
+
+#[cfg(test)]
+mod tests_renombrado_material {
+    use super::*;
+
+    fn crear_dir(nombre: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "glass_editor_{nombre}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn renombre_seguro_actualiza_escenas_prefabs_y_variantes() {
+        let dir = crear_dir("renombre_mat");
+
+        // Escena en forma de array desnudo con mesh material "oro" y
+        // materials ["oro", "mate"].
+        let escena_arr = dir.join("escena_arr.scene.json");
+        std::fs::write(
+            &escena_arr,
+            r#"[
+  {"name": "Cubo", "mesh": {"material": "oro", "materials": ["oro", "mate"]}}
+]"#,
+        )
+        .unwrap();
+
+        // Escena en forma de objeto con material "oro".
+        let escena_obj = dir.join("escena_obj.scene.json");
+        std::fs::write(
+            &escena_obj,
+            r#"{"entities": [{"name": "Esfera", "mesh": {"material": "oro"}}]}"#,
+        )
+        .unwrap();
+
+        // Prefab con material "oro".
+        let prefab = dir.join("mi_prefab.prefab.json");
+        std::fs::write(
+            &prefab,
+            r#"{"entities": [{"mesh": {"material": "oro"}}]}"#,
+        )
+        .unwrap();
+
+        // Material "hijo" con variant_of "oro".
+        let material_hijo = dir.join("hijo.material.json");
+        std::fs::write(
+            &material_hijo,
+            r#"{"albedo": [1.0, 1.0, 1.0, 1.0], "variant_of": "oro"}"#,
+        )
+        .unwrap();
+
+        // Archivo .json ajeno (no casa con los sufijos): NO debe tocarse.
+        let ajeno = dir.join("notas.txt.json");
+        std::fs::write(&ajeno, r#"{"material": "oro", "otra": "cosa"}"#).unwrap();
+
+        // Escena de "plata": intacta byte a byte.
+        let escena_plata = dir.join("plata.scene.json");
+        let contenido_plata = r#"{"entities": [{"mesh": {"material": "plata"}}]}"#;
+        std::fs::write(&escena_plata, contenido_plata).unwrap();
+
+        let n = actualizar_referencias_material(&dir, "oro", "nuevo").unwrap();
+        assert_eq!(n, 4, "deben actualizarse 4 archivos");
+
+        // Escena array: material y materials[] reescritos, "mate" intacto.
+        let leido = std::fs::read_to_string(&escena_arr).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&leido).unwrap();
+        assert_eq!(v[0]["mesh"]["material"], "nuevo");
+        assert_eq!(v[0]["mesh"]["materials"][0], "nuevo");
+        assert_eq!(v[0]["mesh"]["materials"][1], "mate");
+
+        // Escena objeto.
+        let leido = std::fs::read_to_string(&escena_obj).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&leido).unwrap();
+        assert_eq!(v["entities"][0]["mesh"]["material"], "nuevo");
+
+        // Prefab.
+        let leido = std::fs::read_to_string(&prefab).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&leido).unwrap();
+        assert_eq!(v["entities"][0]["mesh"]["material"], "nuevo");
+
+        // Material hijo: variant_of actualizado.
+        let leido = std::fs::read_to_string(&material_hijo).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&leido).unwrap();
+        assert_eq!(v["variant_of"], "nuevo");
+
+        // .txt.json intacto (no casa con los sufijos).
+        let leido = std::fs::read_to_string(&ajeno).unwrap();
+        assert!(
+            leido.contains("\"oro\""),
+            "el .txt.json no debió tocarse"
+        );
+
+        // Escena de "plata" intacta byte a byte.
+        let leido = std::fs::read_to_string(&escena_plata).unwrap();
+        assert_eq!(leido, contenido_plata);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn actualizar_referencias_sin_coincidencias_devuelve_cero() {
+        let dir = crear_dir("renombre_cero");
+        let escena = dir.join("escena.scene.json");
+        std::fs::write(
+            &escena,
+            r#"{"entities": [{"mesh": {"material": "otro"}}]}"#,
+        )
+        .unwrap();
+
+        let n = actualizar_referencias_material(&dir, "oro", "nuevo").unwrap();
+        assert_eq!(n, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

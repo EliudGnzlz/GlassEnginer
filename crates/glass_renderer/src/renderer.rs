@@ -1,7 +1,8 @@
 use crate::context::VulkanContext;
 use crate::mesh::GpuMesh;
 use crate::offscreen::{OffscreenTarget, SceneTextures};
-use crate::pipeline::{GraphBlend, GraphPipelineState, GraphSpecConstants, GraphicsPipeline, MeshPipelineLayouts};
+use crate::pipeline::{GraphBlend, GraphPipelineState, GraphSpecConstants, GraphicsPipeline, MeshPipelineLayouts, PipelineError};
+
 use crate::swapchain::SwapchainContext;
 use crate::sdf_atlas::SdfAtlas;
 use crate::ui::{UiAtlasKind, UiRenderer, UiSegment};
@@ -90,6 +91,17 @@ pub type GraphCaster<'a> = (
     Option<Vec<(u32, u32)>>,
 );
 
+/// Proyector PBR con recorte alfa: (malla, modelo, set 0 con la
+/// textura base, umbral de recorte YA AJUSTADO por el alfa del factor
+/// —lo divide la app—, rangos).
+pub type ClippedCaster<'a> = (
+    &'a GpuMesh,
+    [f32; 16],
+    vk::DescriptorSet,
+    f32,
+    Option<Vec<(u32, u32)>>,
+);
+
 /// Proyectores del pase de sombras de un frame: mallas rígidas (malla +
 /// matriz de modelo) y mallas con piel (malla + modelo + set de
 /// articulaciones de la entidad). La MVP de luz la compone el renderer
@@ -104,8 +116,12 @@ pub struct ShadowCasters<'a> {
     /// (malla, matriz de modelo, nombre del grafo, set de texturas del
     /// grafo, umbral de recorte alfa si el grafo declara `alpha_clip`).
     pub graph_statics: &'a [GraphCaster<'a>],
+    /// Proyectores de materiales PBR con `alpha_clip`: (malla, modelo,
+    /// set 0 con la textura base, umbral de recorte ya ajustado por el
+    /// alfa del factor, rangos). Se dibujan con el pipeline de
+    /// profundidad PBR + `depth_clip.frag`.
+    pub clipped_statics: &'a [ClippedCaster<'a>],
 }
-
 /// Qué vista procesa `render_post` (la de escena o la de juego).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PostView {
@@ -116,8 +132,10 @@ pub enum PostView {
 /// Lote de dibujo de una malla CON piel, para una primitiva: malla (con
 /// vértices `SkinnedVertex`), push constants como en el lote normal, set 0
 /// con la textura del material y set 1 con el SSBO de articulaciones DE
-/// ESA ENTIDAD (cada instancia animada tiene su propia pose), y el rango
-/// de índices de la primitiva.
+/// ESA ENTIDAD (cada instancia animada tiene su propia pose), el rango
+/// de índices de la primitiva, la ranura de luces del objeto (0 = global)
+/// y, al final, el set 7 con los mapas de superficie del material
+/// (quien compone el lote pasa el set neutro si la piel no trae mapas).
 pub type SkinnedDrawItem<'a> = (
     &'a GpuMesh,
     MeshPushConstants,
@@ -126,6 +144,8 @@ pub type SkinnedDrawItem<'a> = (
     (u32, u32),
     // Ranura de luces del objeto; 0 = global.
     u32,
+    // Set 7 (mapas de superficie); el neutro si el material no trae.
+    vk::DescriptorSet,
 );
 
 #[derive(Error, Debug)]
@@ -160,11 +180,11 @@ pub struct MeshPushConstants {
     /// el vertex shader necesita transformar la normal.
     pub model: [f32; 16],
     pub light_dir: [f32; 4],       // xyz = dirección hacia la luz, w = ambiente
-    pub light_color: [f32; 4],     // xyz = color * intensidad, w = reservado (sin uso)
+    pub light_color: [f32; 4],     // xyz = color * intensidad, w = banderas del material (M2: entero 0..31 como float)
     pub material_params: [f32; 4], // x=metallic, y=roughness, z=ao, w=has_light (fuente única)
     pub object_color: [f32; 4],    // rgb = albedo, a = opacidad
-    pub camera_pos: [f32; 4],      // xyz = posición de la cámara en mundo
-    pub lm_params: [f32; 4],       // x = índice en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas px
+    pub camera_pos: [f32; 4],      // xyz = posición de la cámara en mundo, w = alpha_cutoff (M2)
+    pub lm_params: [f32; 4],       // x = índice en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas px, z = normal_scale (M2), w = occlusion_strength (M2)
     pub emissive: [f32; 4],        // rgb = color emisivo, w = intensidad (Materiales v1; 0 = sin emisión)
     pub uv_transform: [f32; 4],    // xy = tiling, zw = offset de la UV de la textura base
 }
@@ -415,8 +435,15 @@ pub type MeshDrawItem<'a> = (
     Option<vk::DescriptorSet>,
     // Ranura de luces del objeto; 0 = global.
     u32,
+    // Set 7 (mapas de superficie del material PBR); null en los lotes
+    // de grafo y en los internos (si el pipeline lo declara y el lote
+    // no trae set, se enlaza el neutro del renderer).
+    vk::DescriptorSet,
+    // Cola de render del material (render_queue): la consume la app
+    // al ordenar los lotes; aquí el orden ya viene fijado.
+    // 2000 = la de siempre.
+    i32,
 );
-
 const IDENTITY_MAT4: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0,
     0.0, 1.0, 0.0, 0.0,
@@ -430,11 +457,11 @@ impl Default for MeshPushConstants {
             mvp: IDENTITY_MAT4,
             model: IDENTITY_MAT4,
             light_dir: [0.5, 1.0, 0.7, 1.0],
-            light_color: [1.0, 1.0, 1.0, 0.2],
+            light_color: [1.0, 1.0, 1.0, 7.0], // w = banderas por defecto (sombras+especular+entorno)
             material_params: [0.2, 0.5, 1.0, 1.0],
             object_color: [0.18, 0.55, 0.92, 1.0],
-            camera_pos: [0.0, 0.0, 0.0, 1.0],
-            lm_params: [-1.0, 0.0, 0.0, 0.0],
+            camera_pos: [0.0, 0.0, 0.0, 0.5], // w = alpha_cutoff por defecto
+            lm_params: [-1.0, 0.0, 1.0, 1.0], // z/w = escalas de mapas por defecto (M2)
             emissive: [0.0, 0.0, 0.0, 0.0],
             uv_transform: [1.0, 1.0, 0.0, 0.0],
         }
@@ -637,6 +664,25 @@ fn create_ibl_set_layout(device: &ash::Device) -> Result<vk::DescriptorSetLayout
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT),
     ];
+    let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+    unsafe { device.create_descriptor_set_layout(&info, None) }
+}
+
+/// Layout del set 7 (mapas de superficie del material PBR): 4
+/// muestreadores (normal, metálico-rugosidad, oclusión, emisivo),
+/// solo fragmento. Una única instancia para todo el renderer: la
+/// comparten los pipelines de la familia PBR y los sets que compone
+/// la caché de assets.
+fn create_material_maps_set_layout(device: &ash::Device) -> Result<vk::DescriptorSetLayout, vk::Result> {
+    let bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..4)
+        .map(|binding| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(binding)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        })
+        .collect();
     let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
     unsafe { device.create_descriptor_set_layout(&info, None) }
 }
@@ -1051,6 +1097,25 @@ pub struct GlassRenderer {
     /// aunque el proyector no traiga el `alpha_clip` legacy.
     pub graph_shadow_sintetizado: std::collections::HashSet<String>,
     pub graph_depth_clip_pipelines: std::collections::HashMap<String, (vk::Pipeline, vk::PipelineLayout)>,
+    /// Layout del set 7 (mapas de superficie del material PBR): una
+    /// única instancia que comparten todos los pipelines de la
+    /// familia PBR y los sets que compone la caché de assets.
+    pub material_maps_layout: vk::DescriptorSetLayout,
+    /// Pipeline de profundidad con recorte alfa para materiales PBR
+    /// (vértice PBR + depth_clip.frag): la sombra del sol de un
+    /// material con alpha_clip se proyecta con él.
+    pub pbr_depth_clip_pipeline: (vk::Pipeline, vk::PipelineLayout),
+    /// Set 7 neutro del renderer (normal plana + blancas): respaldo
+    /// para los lotes PBR sin set de mapas (dibujos internos) cuando
+    /// el pipeline declara el set 7.
+    pub material_maps_neutral_set: vk::DescriptorSet,
+    /// Pool propio del set neutro (1 set, 4 descriptores).
+    material_maps_neutral_pool: vk::DescriptorPool,
+    /// Sampler del set neutro.
+    material_maps_neutral_sampler: vk::Sampler,
+    /// Texturas 1×1 del set neutro (plana UNORM, blanca): se conservan
+    /// para que sus vistas sigan vivas.
+    material_maps_neutral_textures: Option<(crate::mesh::GpuTexture, crate::mesh::GpuTexture)>,
     pub graph_outline_pipelines: std::collections::HashMap<String, GraphicsPipeline>,
     pub graph_outline_pipelines_legacy: std::collections::HashMap<String, GraphicsPipeline>,
     /// Contadores de enlaces del frame (Fase 2S, S6): se reinician al
@@ -1595,16 +1660,18 @@ impl GlassRenderer {
         // una sola vez; el descriptor set de cada vista lo escribe
         // SceneTextures al (re)crearse. Ningún pipeline lo usa en R2.
         let scene_set4_layout = create_scene_set_layout(&device);
+        let material_maps_layout = create_material_maps_set_layout(&device)?;
         let mesh_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
         let mesh_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
-        let pbr_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
-        let pbr_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
+        let pbr_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
         // Gemelos instanciados del PBR opaco: mismos layouts que pbr_pipeline;
         // el vertex lee model/object_color/lm_params del binding 1.
-        let pbr_pipeline_instanced = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
-        let pbr_pipeline_instanced_legacy = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), final_offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
-        let skinned_pipeline = GraphicsPipeline::new_skinned_pipeline(device.clone(), offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
-        let skinned_pipeline_legacy = GraphicsPipeline::new_skinned_pipeline(device.clone(), final_offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_pipeline_instanced = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: None })?;
+        let pbr_pipeline_instanced_legacy = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), final_offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: None })?;
+        let skinned_pipeline = GraphicsPipeline::new_skinned_pipeline(device.clone(), offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
+        let skinned_pipeline_legacy = GraphicsPipeline::new_skinned_pipeline(device.clone(), final_offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
+
         // Objetivos y pipelines de las vistas de portal (bloque
         // Portales): dos HDR de 1024² (las vistas desde cada
         // portal de la pareja), sus pipelines de superficie
@@ -1711,8 +1778,9 @@ impl GlassRenderer {
         // así que NO pueden crearse como pipelines de grafo) con
         // mezcla por alfa. Se registran en los mapas de pipelines
         // con nombre reservado tras construir el renderer.
-        let pbr_transparent = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
-        let pbr_transparent_legacy = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_transparent = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
+        let pbr_transparent_legacy = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
+
 
         // Recursos del mapa de sombras: imagen D32, UBO de frame, set
         // real (set 2 del PBR/piel) y de relleno (set 2 de grafos) y
@@ -1732,6 +1800,20 @@ impl GlassRenderer {
                 .ok_or_else(|| RendererError::Descriptor("pipeline PBR sin layout de textura".into()))?,
             PBR_VERT_SPV,
             PBR_SKINNED_VERT_SPV,
+        )?;
+
+        // Pipeline de profundidad con recorte alfa de la familia PBR
+        // (vértice PBR + depth_clip.frag sobre el render pass de
+        // sombras): la pasada del sol lo usa para los materiales con
+        // alpha_clip (M2); su set 0 es el layout de textura del PBR.
+        let pbr_depth_clip_pipeline = GraphicsPipeline::new_depth_pipeline_pbr_clip(
+            device.clone(),
+            shadow.render_pass,
+            PBR_VERT_SPV,
+            DEPTH_CLIP_FRAG_SPV,
+            pbr_pipeline
+                .descriptor_set_layout
+                .ok_or_else(|| RendererError::Descriptor("pipeline PBR sin layout de textura".into()))?,
         )?;
 
 // post-procesado.
@@ -2181,6 +2263,76 @@ impl GlassRenderer {
             )
         };
 
+        // 6d-bis. Set 7 neutro del renderer (mapas de superficie):
+        // normal plana UNORM y blanca 1×1 propias, con su pool y su
+        // sampler. Lo enlaza el bucle de dibujo cuando un lote de la
+        // familia PBR llega sin set de mapas (dibujos internos como
+        // render_offscreen_scene, que no pasan por la caché).
+        let (material_maps_neutral_pool, material_maps_neutral_set, material_maps_neutral_sampler, material_maps_neutral_textures) = unsafe {
+            let pool_sizes = [vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(4)];
+            let pool_info = vk::DescriptorPoolCreateInfo::default()
+                .pool_sizes(&pool_sizes)
+                .max_sets(1);
+            let pool = device.create_descriptor_pool(&pool_info, None)?;
+            let sampler_info = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR);
+            let sampler = device.create_sampler(&sampler_info, None)?;
+            let plana = crate::mesh::MeshLoader::upload_texture_to_gpu_con_formato(
+                &device,
+                &mut allocator.lock().unwrap(),
+                &crate::mesh::GltfImageData { width: 1, height: 1, rgba: vec![128, 128, 255, 255] },
+                context.graphics_queue,
+                command_pool,
+                vk::Format::R8G8B8A8_UNORM,
+            )
+            .map_err(RendererError::Descriptor)?;
+            let blanca = crate::mesh::MeshLoader::upload_texture_to_gpu(
+                &device,
+                &mut allocator.lock().unwrap(),
+                &crate::mesh::ImagenModelo::Rgba(crate::mesh::GltfImageData { width: 1, height: 1, rgba: vec![255, 255, 255, 255] }),
+                context.graphics_queue,
+                command_pool,
+            )
+            .map_err(RendererError::Descriptor)?;
+            let layouts_ne = [material_maps_layout];
+            let set_alloc_info = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(&layouts_ne);
+            let set = device
+                .allocate_descriptor_sets(&set_alloc_info)?
+                .into_iter()
+                .next()
+                .ok_or(RendererError::Descriptor("pool de mapas sin set neutro".into()))?;
+            let vistas = [plana.image_view, blanca.image_view, blanca.image_view, blanca.image_view];
+            let image_infos: Vec<vk::DescriptorImageInfo> = vistas
+                .iter()
+                .map(|v| {
+                    vk::DescriptorImageInfo::default()
+                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .image_view(*v)
+                        .sampler(sampler)
+                })
+                .collect();
+            let writes: Vec<vk::WriteDescriptorSet> = (0..4)
+                .map(|b| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(b)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(std::slice::from_ref(&image_infos[b as usize]))
+                })
+                .collect();
+            device.update_descriptor_sets(&writes, &[]);
+            (pool, set, sampler, (plana, blanca))
+        };
+
         // 6e. IBL (set 6): pool propio, UBO de parámetros a ceros,
         // muestreador lineal con mips y cubemap 1×1 negro por defecto.
         let (ibl_pool, ibl_set, ibl_params_buffer, ibl_params_allocation,
@@ -2458,6 +2610,12 @@ impl GlassRenderer {
             graph_depth_pipelines: std::collections::HashMap::new(),
             graph_shadow_sintetizado: std::collections::HashSet::new(),
             graph_depth_clip_pipelines: std::collections::HashMap::new(),
+            material_maps_layout,
+            pbr_depth_clip_pipeline,
+            material_maps_neutral_set,
+            material_maps_neutral_pool,
+            material_maps_neutral_sampler,
+            material_maps_neutral_textures: Some(material_maps_neutral_textures),
             graph_outline_pipelines: std::collections::HashMap::new(),
             graph_outline_pipelines_legacy: std::collections::HashMap::new(),
             frame_pipeline_binds: std::cell::Cell::new(0),
@@ -2569,7 +2727,7 @@ impl GlassRenderer {
             vk::PipelineBindPoint::GRAPHICS,
             pipe.pipeline,
         );
-        for (mesh, push_consts, tex_set, joints_set, range, light_slot) in items {
+        for (mesh, push_consts, tex_set, joints_set, range, light_slot, maps_set) in items {
             let sets = [*tex_set, *joints_set];
             self.device.cmd_bind_descriptor_sets(
                 cmd,
@@ -2594,6 +2752,7 @@ impl GlassRenderer {
             // Sets 4 y 5: el lightmap (mismo fragmento PBR).
             self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
+            self.bind_material_maps_set(cmd, pipe, *maps_set);
             let push_bytes = bytemuck::bytes_of(push_consts);
             self.device.cmd_push_constants(
                 cmd,
@@ -2626,7 +2785,7 @@ impl GlassRenderer {
             vk::PipelineBindPoint::GRAPHICS,
             pipe.pipeline,
         );
-        for (mesh, push_consts, tex_set, joints_set, range, _light_slot) in items {
+        for (mesh, push_consts, tex_set, joints_set, range, _light_slot, _maps_set) in items {
             let sets = [*tex_set, *joints_set];
             self.device.cmd_bind_descriptor_sets(
                 cmd,
@@ -3055,6 +3214,29 @@ impl GlassRenderer {
                     &[],
                 );
             }
+        }
+    }
+
+    /// Enlaza el set 7 (mapas de superficie) si el pipeline lo
+    /// declara: el set del lote, o el neutro del renderer si el lote
+    /// no trae ninguno (dibujos internos). La familia la decide el
+    /// campo del pipeline, nunca el nombre del material.
+    unsafe fn bind_material_maps_set(&self, cmd: vk::CommandBuffer, pipe: &GraphicsPipeline, set: vk::DescriptorSet) {
+        if pipe.material_maps_set_layout.is_some() {
+            let s = if set == vk::DescriptorSet::null() {
+                self.material_maps_neutral_set
+            } else {
+                set
+            };
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipe.layout,
+                7,
+                &[s],
+                &[],
+            );
+
         }
     }
 
@@ -3595,6 +3777,115 @@ impl GlassRenderer {
     /// 16 B (el mínimo de un UBO con sentido) y solo se copian los
     /// bytes de `data`. Devuelve `None` y loguea si falla la creación
     /// del buffer, la asignación de memoria o el mapeo.
+    /// Registra de forma perezosa una variante de la familia PBR por
+    /// cull y modo de mezcla. Gramática del nombre: base
+    /// `material` | `material_transparent` | `material_premultiplied`
+    /// | `material_additive` | `material_multiply`, con sufijo opcional
+    /// `_cull_back` / `_cull_front`. Hereda los layouts del PBR base
+    /// más el set 7; devuelve `false` si el nombre no encaja o la
+    /// creación falla.
+    pub fn ensure_material_pipeline(&mut self, name: &str) -> bool {
+        if self.custom_pipelines.contains_key(name) {
+            return true;
+        }
+        // La base debe encajar en la gramática; si no, no es una
+        // variante de material (puede ser un grafo) y no se crea nada.
+        let base_sin_cull = name
+            .strip_suffix("_cull_back")
+            .or_else(|| name.strip_suffix("_cull_front"))
+            .unwrap_or(name);
+        if !matches!(
+            base_sin_cull,
+            "material" | "material_transparent" | "material_premultiplied" | "material_additive" | "material_multiply"
+        ) {
+            return false;
+        }
+        // Sufijo de cull (opcional).
+        let (base, cull) = if let Some(b) = name.strip_suffix("_cull_back") {
+            (b, vk::CullModeFlags::BACK)
+        } else if let Some(b) = name.strip_suffix("_cull_front") {
+            (b, vk::CullModeFlags::FRONT)
+        } else {
+            (name, vk::CullModeFlags::NONE)
+        };
+        let layouts = MeshPipelineLayouts {
+            shadow: self.pbr_pipeline.shadow_set_layout,
+            point_lights: self.pbr_pipeline.point_lights_set_layout,
+            lm: self.pbr_pipeline.lm_set_layouts,
+            ibl: self.pbr_pipeline.ibl_set_layout,
+            scene: None,
+            material_maps: Some(self.material_maps_layout),
+        };
+        // Un constructor por (base, render pass); el transparente
+        // siempre pinta con mezcla y el cull NONE tiene su atajo.
+        let build = |device: Arc<ash::Device>, render_pass: vk::RenderPass, vert: &[u8], frag: &[u8]| -> Result<GraphicsPipeline, PipelineError> {
+            match base {
+                "material" => {
+                    if cull == vk::CullModeFlags::NONE {
+                        GraphicsPipeline::new_mesh_pipeline(device, render_pass, vert, frag, layouts)
+                    } else {
+                        GraphicsPipeline::new_mesh_pipeline_cull(device, render_pass, vert, frag, layouts, cull)
+                    }
+                }
+                "material_transparent" => {
+                    if cull == vk::CullModeFlags::NONE {
+                        GraphicsPipeline::new_mesh_pipeline_transparent(device, render_pass, vert, frag, layouts)
+                    } else {
+                        GraphicsPipeline::new_mesh_pipeline_transparent_cull(device, render_pass, vert, frag, layouts, cull)
+                    }
+                }
+                "material_premultiplied" => {
+                    GraphicsPipeline::new_mesh_pipeline_premultiplied(device, render_pass, vert, frag, layouts, cull)
+                }
+                "material_additive" => GraphicsPipeline::new_mesh_pipeline_mezcla(
+                    device,
+                    render_pass,
+                    vert,
+                    frag,
+                    layouts,
+                    cull,
+                    vk::BlendFactor::SRC_ALPHA,
+                    vk::BlendFactor::ONE,
+                ),
+                "material_multiply" => GraphicsPipeline::new_mesh_pipeline_mezcla(
+                    device,
+                    render_pass,
+                    vert,
+                    frag,
+                    layouts,
+                    cull,
+                    vk::BlendFactor::DST_COLOR,
+                    vk::BlendFactor::ZERO,
+                ),
+                _ => unreachable!("base ya validada al entrar en ensure_material_pipeline"),
+            }
+        };
+        let device = self.pbr_pipeline.device.clone();
+        let tonemapped = build(
+            device.clone(),
+            self.offscreen.render_pass,
+            PBR_VERT_SPV,
+            PBR_FRAG_SPV,
+        );
+        let legacy = build(
+            device,
+            self.final_offscreen.render_pass,
+            PBR_VERT_SPV,
+            PBR_LEGACY_FRAG_SPV,
+        );
+        match (tonemapped, legacy) {
+            (Ok(p), Ok(pl)) => {
+                self.custom_pipelines.insert(name.to_string(), p);
+                self.custom_pipelines_legacy.insert(name.to_string(), pl);
+                true
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("no se pudo crear el pipeline de material «{}»: {}", name, e);
+                false
+            }
+        }
+    }
+
     pub fn create_graph_props_set(&mut self, data: &[u8]) -> Option<vk::DescriptorSet> {
         let size = (data.len() as u64).max(16);
         unsafe {
@@ -3925,7 +4216,8 @@ impl GlassRenderer {
         if active
             && (!casters.statics.is_empty()
                 || !casters.skinned.is_empty()
-                || !casters.graph_statics.is_empty())
+                || !casters.graph_statics.is_empty()
+                || !casters.clipped_statics.is_empty())
         {
             for layer in 0..crate::shadow::SHADOW_CASCADES {
                 let light_vp = self.shadow_cascades[layer].vp;
@@ -3945,6 +4237,52 @@ impl GlassRenderer {
                         self.device.cmd_push_constants(
                             cmd,
                             self.shadow.depth_layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            bytemuck::bytes_of(&pc),
+                        );
+                        self.device
+                            .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
+                        self.device
+                            .cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
+                        match rangos {
+                            Some(rs) => {
+                                for (first, count) in rs {
+                                    self.device.cmd_draw_indexed(cmd, *count, 1, *first, 0, 0);
+                                }
+                            }
+                            None => {
+                                self.device.cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
+                            }
+                        }
+                    }
+                }
+                // Proyectores PBR con recorte alfa: pipeline de
+                // profundidad PBR + depth_clip.frag, enlazado una vez.
+                if !casters.clipped_statics.is_empty() {
+                    self.device.cmd_bind_pipeline(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pbr_depth_clip_pipeline.0,
+                    );
+                    for (mesh, model, tex_set, cutoff, rangos) in casters.clipped_statics {
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pbr_depth_clip_pipeline.1,
+                            0,
+                            &[*tex_set],
+                            &[],
+                        );
+                        let pc = MeshPushConstants {
+                            mvp: glass_core::mat4_mul(light_vp, *model),
+                            model: *model,
+                            material_params: [*cutoff, 0.0, 0.0, 0.0],
+                            ..Default::default()
+                        };
+                        self.device.cmd_push_constants(
+                            cmd,
+                            self.pbr_depth_clip_pipeline.1,
                             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
                             bytemuck::bytes_of(&pc),
@@ -4662,7 +5000,7 @@ impl GlassRenderer {
                 // El pipeline se enlaza por lote: PBR por defecto o el
                 // material de grafo que pida la entidad.
                 let mut bound: *const GraphicsPipeline = std::ptr::null();
-                for (idx, (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot)) in
+                for (idx, (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, _cola)) in
                     meshes.iter().enumerate()
                 {
                     // Ítem agrupado: lo dibuja el bloque instanciado
@@ -4694,6 +5032,7 @@ impl GlassRenderer {
                             cut_done = true;
                         }
                     }
+
 
                     let pipe = self.pipeline_for(shader_name, legacy);
                     if !std::ptr::eq(bound, pipe) {
@@ -4730,6 +5069,8 @@ impl GlassRenderer {
                     self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
                     self.bind_scene_set(cmd, pipe, es_escena);
+                    self.bind_material_maps_set(cmd, pipe, *maps_set);
+
                     {
                         let mut desc = 0u32;
                         if *tex_set != vk::DescriptorSet::null() && pipe.descriptor_set_layout.is_some() {
@@ -4749,6 +5090,9 @@ impl GlassRenderer {
                         }
                         if pipe.lm_set_layouts.is_some() {
                             desc += 2;
+                        }
+                        if pipe.material_maps_set_layout.is_some() {
+                            desc += 1;
                         }
                         self.frame_descriptor_binds
                             .set(self.frame_descriptor_binds.get() + desc);
@@ -4798,7 +5142,7 @@ impl GlassRenderer {
                         self.frame_pipeline_binds
                             .set(self.frame_pipeline_binds.get() + 1);
                         for group in &plan.groups {
-                            let (mesh, push_consts, tex_set, _shader, _range, props_set, light_slot) =
+                            let (mesh, push_consts, tex_set, _shader, _range, props_set, light_slot, maps_set, _cola) =
                                 &meshes[group.representative];
                             if *tex_set != vk::DescriptorSet::null()
                                 && pipe.descriptor_set_layout.is_some()
@@ -4818,6 +5162,7 @@ impl GlassRenderer {
                             self.bind_lightmap_sets(cmd, pipe);
                             self.bind_ibl_set(cmd, pipe);
                             self.bind_scene_set(cmd, pipe, es_escena);
+                            self.bind_material_maps_set(cmd, pipe, *maps_set);
                             {
                                 let mut desc = 0u32;
                                 if *tex_set != vk::DescriptorSet::null()
@@ -4835,6 +5180,9 @@ impl GlassRenderer {
                                     desc += 1;
                                 }
                                 if pipe.scene_set_layout.is_some() {
+                                    desc += 1;
+                                }
+                                if pipe.material_maps_set_layout.is_some() {
                                     desc += 1;
                                 }
                                 if pipe.lm_set_layouts.is_some() {
@@ -5459,7 +5807,7 @@ impl GlassRenderer {
     ) -> Result<(), RendererError> {
         let pc_list: Vec<MeshDrawItem> = meshes
             .iter()
-            .map(|(m, mvp)| (*m, MeshPushConstants::new(*mvp), self.fallback_set, None, (0, m.index_count), None, 0))
+            .map(|(m, mvp)| (*m, MeshPushConstants::new(*mvp), self.fallback_set, None, (0, m.index_count), None, 0, vk::DescriptorSet::null(), 2000))
             .collect();
         self.render_views(queue, FrameDraws {
             scene_meshes: &pc_list,
@@ -6168,6 +6516,23 @@ impl Drop for GlassRenderer {
             }
             self.device
                 .destroy_descriptor_pool(self.graph_props_pool, None);
+            // Set 7 (M2): pool neutro (libera el set), sampler,
+            // texturas 1×1, el layout compartido y el pipeline de
+            // profundidad con recorte de la familia PBR.
+            self.device
+                .destroy_descriptor_pool(self.material_maps_neutral_pool, None);
+            self.device
+                .destroy_sampler(self.material_maps_neutral_sampler, None);
+            if let Some((mut plana, mut blanca)) = self.material_maps_neutral_textures.take() {
+                let mut alloc = self.allocator.lock().unwrap();
+                plana.destroy(&self.device, &mut alloc);
+                blanca.destroy(&self.device, &mut alloc);
+            }
+            self.device
+                .destroy_descriptor_set_layout(self.material_maps_layout, None);
+            self.device.destroy_pipeline(self.pbr_depth_clip_pipeline.0, None);
+            self.device
+                .destroy_pipeline_layout(self.pbr_depth_clip_pipeline.1, None);
             self.device
                 .destroy_descriptor_set_layout(self.graph_globals_layout, None);
             // Set 6 (IBL): pool y UBO de parámetros creados en el init;
@@ -6421,6 +6786,8 @@ mod instancing_tests {
             (0, 36),
             None,
             0,
+            vk::DescriptorSet::null(),
+            2000,
         )
     }
 

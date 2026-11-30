@@ -84,6 +84,12 @@ pub struct MaterialIr {
     pub color_base: [f32; 4],
     /// Índice en `EscenaIr::texturas`.
     pub textura_base: Option<usize>,
+    /// Índice en `EscenaIr::texturas` del mapa normal (Materiales v2).
+    pub textura_normal: Option<usize>,
+    /// Índice en `EscenaIr::texturas` del mapa de oclusión (solo PBR).
+    pub textura_oclusion: Option<usize>,
+    /// Índice en `EscenaIr::texturas` del mapa emisivo.
+    pub textura_emision: Option<usize>,
     pub metalico: f32,
     pub rugosidad: f32,
     /// Color de emisión ya multiplicado por su factor.

@@ -2311,6 +2311,9 @@ struct GlassEngineApp {
     pub materiales_failed: std::collections::HashSet<String>,
     /// Texturas de material ya subidas a la caché de texturas.
     pub material_textures: std::collections::HashSet<String>,
+    /// Rutas de texturas de DATOS de materiales ya subidas en UNORM
+    /// (mapas normal/MR/oclusión de los activos, M2).
+    pub material_data_textures: std::collections::HashSet<String>,
     pub ui_font_failed: std::collections::HashSet<String>,
     /// Gestor de escenas: dueño de las rutas reales y de la carga diferida.
     pub scene_manager: Arc<Mutex<SceneManager>>,
@@ -2589,9 +2592,231 @@ type DescriptorCuerpo = (
     (f32, f32, bool, bool, bool, f32, u32, f32, u32, u32, u32, bool, bool),
 );
 
+/// Sube la textura `ruta` de un material (M2): las de color van
+/// (función libre: el frame ya tiene tomado `&mut self.renderer`,
+/// así que recibe los campos sueltos de la app).
+/// por `insert_texture` (SRGB, clave (ruta, 0), registro en
+/// `material_textures`) y las de datos por `insert_data_texture`
+/// (UNORM, registro en `material_data_textures`). Sin operación si
+/// la ruta está vacía o ya se subió. Los fallos se registran y se
+/// sigue: el material se dibuja con los respaldos neutros del set 7.
+#[allow(clippy::too_many_arguments)]
+fn subir_textura_de_material(
+    asset_cache: &std::sync::Arc<
+        std::sync::RwLock<glass_renderer::asset_cache::AssetCache>,
+    >,
+    material_textures: &mut std::collections::HashSet<String>,
+    material_data_textures: &mut std::collections::HashSet<String>,
+    renderer: &glass_renderer::GlassRenderer,
+    vk_ctx: &VulkanContext,
+    raices: &[std::path::PathBuf],
+    ruta: &str,
+    es_dato: bool,
+) {
+    if ruta.is_empty() {
+        return;
+    }
+    let ya = if es_dato {
+        material_data_textures.contains(ruta)
+    } else {
+        material_textures.contains(ruta)
+    };
+    if ya {
+        return;
+    }
+    let candidatos: Vec<std::path::PathBuf> =
+        raices.iter().map(|r| r.join(ruta)).collect();
+    let tex_path = candidatos
+        .iter()
+        .find(|p| p.exists())
+        .cloned()
+        .unwrap_or_else(|| candidatos[0].clone());
+    match image::open(&tex_path) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let data = glass_renderer::mesh::GltfImageData {
+                width: w,
+                height: h,
+                rgba: rgba.into_raw(),
+            };
+            let mut alloc = renderer.allocator.lock().unwrap();
+            let mut cache = asset_cache.write().unwrap();
+            if es_dato {
+                cache.insert_data_texture(
+                    &renderer.device,
+                    &mut alloc,
+                    glass_renderer::asset_cache::DataUpload {
+                        queue: vk_ctx.graphics_queue,
+                        command_pool: renderer.command_pool,
+                    },
+                    ruta.to_string(),
+                    0,
+                    &data,
+                );
+                material_data_textures.insert(ruta.to_string());
+            } else if let Some(layout) =
+                renderer.pbr_pipeline.descriptor_set_layout
+            {
+                cache.insert_texture(
+                    &renderer.device,
+                    &mut alloc,
+                    glass_renderer::asset_cache::TextureUpload {
+                        queue: vk_ctx.graphics_queue,
+                        command_pool: renderer.command_pool,
+                        set_layout: layout,
+                    },
+                    ruta.to_string(),
+                    0,
+                    &glass_renderer::mesh::ImagenModelo::Rgba(data),
+                );
+                material_textures.insert(ruta.to_string());
+            }
+        }
+        Err(e) => {
+            log::warn!("Textura '{}' de material no cargada: {}", ruta, e);
+        }
+    }
+}
+
 /// Elemento de dibujo de un lote del Canvas: (rect destino, rect
 /// UV, set de textura, rango de índices, color, tinte).
-type UiDrawItem = ([f32; 4], [f32; 4], vk::DescriptorSet, (u32, u32), [f32; 4], [f32; 4]);
+/// Extra de material v2 (M2) que viaja con cada lote de dibujo hasta
+/// el push: set 7 de mapas, banderas (light_color.w), escalas
+/// (normal_scale, occlusion_strength), corte alfa (camera_pos.w),
+/// nombre de pipeline de la familia de materiales y cola de render.
+/// En los lotes de grafo y en los caminos sin material v2 viaja el
+/// valor por defecto (sin mapas, banderas 7, escalas 1, corte 0.5,
+/// sin nombre, cola 2000).
+type ExtraMaterialV2 = (vk::DescriptorSet, f32, [f32; 2], f32, Option<String>, i32);
+
+/// El extra por defecto: paridad exacta con el motor previo a M2.
+fn extra_defecto() -> ExtraMaterialV2 {
+    (vk::DescriptorSet::null(), 7.0, [1.0, 1.0], 0.5, None, 2000)
+}
+
+/// Nombre de pipeline de la familia de materiales para un material
+/// PBR: base según mezcla (solo si es transparente) y sufijo según
+/// cull. El opaco sin cull es el pipeline por defecto (None).
+fn nombre_pipeline_material(transparente: bool, blend_mode: &str, cull: &str) -> Option<String> {
+    let sufijo = match cull {
+        "back" => "_cull_back",
+        "front" => "_cull_front",
+        _ => "",
+    };
+    if transparente {
+        let base = match blend_mode {
+            "premultiply" => "material_premultiplied",
+            "additive" => "material_additive",
+            "multiply" => "material_multiply",
+            _ => "material_transparent",
+        };
+        Some(format!("{}{}", base, sufijo))
+    } else if sufijo.is_empty() {
+        None
+    } else {
+        Some(format!("material{}", sufijo))
+    }
+}
+
+/// Extra v2 de un material ACTIVO (.material.json): compone el set 7
+/// desde la caché (claves (ruta, 0) por mapa) y traduce las opciones
+/// de superficie a banderas, escalas, corte, nombre y cola.
+fn extra_de_activo(
+    cache: &glass_renderer::asset_cache::AssetCache,
+    renderer: &glass_renderer::GlassRenderer,
+    mat: &glass_core::MaterialData,
+) -> ExtraMaterialV2 {
+    let clave = |ruta: &str| -> Option<(String, usize)> {
+        if ruta.is_empty() {
+            None
+        } else {
+            Some((ruta.to_string(), 0))
+        }
+    };
+    let set = cache
+        .material_maps_set(
+            &renderer.device,
+            renderer.material_maps_layout,
+            [
+                clave(&mat.normal_texture),
+                clave(&mat.metallic_roughness_texture),
+                clave(&mat.occlusion_texture),
+                clave(&mat.emissive_texture),
+            ],
+        )
+        .unwrap_or(vk::DescriptorSet::null());
+    let mut banderas = 0.0f32;
+    if mat.receive_shadows {
+        banderas += 1.0;
+    }
+    if mat.specular_highlights {
+        banderas += 2.0;
+    }
+    if mat.env_reflections {
+        banderas += 4.0;
+    }
+    if mat.transparent && mat.preserve_specular {
+        banderas += 8.0;
+    }
+    if mat.alpha_clip {
+        banderas += 16.0;
+    }
+    (
+        set,
+        banderas,
+        [mat.normal_scale, mat.occlusion_strength],
+        mat.alpha_cutoff,
+        nombre_pipeline_material(mat.transparent, &mat.blend_mode, &mat.cull),
+        mat.render_queue,
+    )
+}
+
+/// Extra v2 de un material glTF importado: los mapas cuelgan de las
+/// imágenes del modelo (clave (modelo, índice)); el modo alfa manda
+/// (mask = recorte, blend = transparente) y double_sided decide el
+/// cull (false = back, la convención glTF).
+fn extra_de_gltf(
+    cache: &glass_renderer::asset_cache::AssetCache,
+    renderer: &glass_renderer::GlassRenderer,
+    modelo: &str,
+    m: &glass_renderer::mesh::GltfMaterial,
+) -> ExtraMaterialV2 {
+    let clave = |img: Option<usize>| -> Option<(String, usize)> {
+        img.map(|i| (modelo.to_string(), i))
+    };
+    let set = cache
+        .material_maps_set(
+            &renderer.device,
+            renderer.material_maps_layout,
+            [
+                clave(m.normal_image),
+                clave(m.metallic_roughness_image),
+                clave(m.occlusion_image),
+                clave(m.emissive_image),
+            ],
+        )
+        .unwrap_or(vk::DescriptorSet::null());
+    let recorte = m.alpha_mode == "mask";
+    let mut banderas = 7.0f32;
+    if recorte {
+        banderas += 16.0;
+    }
+    (
+        set,
+        banderas,
+        [m.normal_scale, m.occlusion_strength],
+        m.alpha_cutoff,
+        nombre_pipeline_material(
+            m.alpha_mode == "blend",
+            "alpha",
+            if m.double_sided { "both" } else { "back" },
+        ),
+        2000,
+    )
+}
+
+type UiDrawItem = ([f32; 4], [f32; 4], vk::DescriptorSet, (u32, u32), [f32; 4], [f32; 4], ExtraMaterialV2);
 
 /// Listas de dibujo de los portales de un frame: (mallas de
 /// escena, pieles de escena, mallas de juego, pieles de juego).
@@ -3749,6 +3974,7 @@ impl GlassEngineApp {
             materiales: std::collections::HashMap::new(),
             materiales_failed: std::collections::HashSet::new(),
             material_textures: std::collections::HashSet::new(),
+            material_data_textures: std::collections::HashSet::new(),
             ui_font_failed: std::collections::HashSet::new(),
             physmat_lib,
             scene_manager,
@@ -5272,7 +5498,10 @@ fn lanzar_hub_al_salir() {
                                 if let Some(layout) = renderer.pbr_pipeline.descriptor_set_layout {
                                     let mut uploaded: Vec<usize> = Vec::new();
                                     for mat in &model.materials {
-                                        if let Some(idx) = mat.base_color_image {
+                                        for idx in [mat.base_color_image, mat.emissive_image]
+                                            .into_iter()
+                                            .flatten()
+                                        {
                                             if !uploaded.contains(&idx) {
                                                 uploaded.push(idx);
                                                 if let Some(img) = model.images.get(idx) {
@@ -5280,6 +5509,36 @@ fn lanzar_hub_al_salir() {
                                                         &renderer.device,
                                                         &mut alloc,
                                                         TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
+                                                        stem.clone(),
+                                                        idx,
+                                                        img,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Mapas de datos del modelo (M2): la
+                                // normal, el MR y la oclusión se suben
+                                // además en UNORM para el set 7.
+                                {
+                                    let mut datos: Vec<usize> = Vec::new();
+                                    for mat in &model.materials {
+                                        for idx in [
+                                            mat.normal_image,
+                                            mat.metallic_roughness_image,
+                                            mat.occlusion_image,
+                                        ]
+                                        .into_iter()
+                                        .flatten()
+                                        {
+                                            if !datos.contains(&idx) {
+                                                datos.push(idx);
+                                                if let Some(glass_renderer::mesh::ImagenModelo::Rgba(img)) = model.images.get(idx) {
+                                                    cache.insert_data_texture(
+                                                        &renderer.device,
+                                                        &mut alloc,
+                                                        glass_renderer::asset_cache::DataUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool },
                                                         stem.clone(),
                                                         idx,
                                                         img,
@@ -5710,7 +5969,10 @@ for stem in &referenciados {
                         if let Some(layout) = renderer.pbr_pipeline.descriptor_set_layout {
                             let mut uploaded: Vec<usize> = Vec::new();
                             for mat in &model.materials {
-                                if let Some(idx) = mat.base_color_image {
+                                for idx in [mat.base_color_image, mat.emissive_image]
+                                    .into_iter()
+                                    .flatten()
+                                {
                                     if !uploaded.contains(&idx) {
                                         uploaded.push(idx);
                                         if let Some(img) = model.images.get(idx) {
@@ -5718,6 +5980,35 @@ for stem in &referenciados {
                                                 &renderer.device,
                                                 &mut alloc,
                                                 TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
+                                                stem,
+                                                idx,
+                                                img,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Mapas de datos del modelo (M2), igual que
+                        // en la carga inicial.
+                        {
+                            let mut datos: Vec<usize> = Vec::new();
+                            for mat in &model.materials {
+                                for idx in [
+                                    mat.normal_image,
+                                    mat.metallic_roughness_image,
+                                    mat.occlusion_image,
+                                ]
+                                .into_iter()
+                                .flatten()
+                                {
+                                    if !datos.contains(&idx) {
+                                        datos.push(idx);
+                                        if let Some(glass_renderer::mesh::ImagenModelo::Rgba(img)) = model.images.get(idx) {
+                                            cache.insert_data_texture(
+                                                &renderer.device,
+                                                &mut alloc,
+                                                glass_renderer::asset_cache::DataUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool },
                                                 stem,
                                                 idx,
                                                 img,
@@ -5762,6 +6053,119 @@ for stem in &referenciados {
             log::info!(
                 "PhysicsMaterial: {actualizados} colliders actualizados en caliente para '{referencia}'."
             );
+        }
+    }
+
+    fn cargar_crudo_desde_raices(
+            raices: &[std::path::PathBuf],
+            nombre: &str,
+        ) -> Option<glass_core::MaterialData> {
+            let path = raices
+                .iter()
+                .map(|r| r.join(format!("materials/{}.material.json", nombre)))
+                .find(|p| p.exists())?;
+            let texto = std::fs::read_to_string(path).ok()?;
+            serde_json::from_str::<glass_core::MaterialData>(&texto).ok()
+        }
+
+        fn resolver_material_desde_raices(
+            raices: &[std::path::PathBuf],
+            nombre: &str,
+            crudo: glass_core::MaterialData,
+        ) -> Result<glass_core::MaterialData, String> {
+            if crudo.variant_of.is_none() {
+                return Ok(crudo);
+            }
+            let crudo_inicial = crudo.clone();
+            glass_core::material::resolver_variante_material(
+                nombre,
+                |n| {
+                    if n == nombre {
+                        Some(crudo_inicial.clone())
+                    } else {
+                        Self::cargar_crudo_desde_raices(raices, n)
+                    }
+                },
+                &mut Vec::new(),
+            )
+        }
+
+
+    /// Aplica el refresco en caliente de un material editado en el
+    /// Inspector (M3): sustituye el asset en la caché y retira sus
+    /// texturas de los conjuntos de seguimiento para que se recarguen
+    /// (insert_texture sustituye y destruye la textura vieja). También
+    /// consume el renombrado seguro de materiales del panel Proyecto:
+    /// reescribe las referencias de la escena abierta y de la caché.
+    #[cfg(feature = "editor")]
+    fn apply_pending_material_refresh(&mut self) {
+        if let Some((nombre, valor)) = self
+            .editor_layout
+            .inspector
+            .pending_material_refresh
+            .take()
+        {
+            let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
+            let raices = raices_assets_busqueda(
+                raiz_proyecto,
+                &self.scene_manager,
+                &self.raiz_motor,
+            );
+            match Self::resolver_material_desde_raices(&raices, &nombre, valor) {
+                Ok(resuelto) => {
+                    for ruta in [&resuelto.texture, &resuelto.emissive_texture] {
+                        if !ruta.is_empty() {
+                            self.material_textures.remove(ruta);
+                        }
+                    }
+                    for ruta in [
+                        &resuelto.normal_texture,
+                        &resuelto.metallic_roughness_texture,
+                        &resuelto.occlusion_texture,
+                    ] {
+                        if !ruta.is_empty() {
+                            self.material_data_textures.remove(ruta);
+                        }
+                    }
+                    self.materiales.insert(nombre.clone(), resuelto);
+                    self.materiales_failed.remove(&nombre);
+                    log::info!("Material '{nombre}' actualizado en caliente desde el Inspector.");
+                }
+                Err(e) => {
+                    log::warn!("Material '{nombre}' no actualizado en caliente: {e}");
+                    self.materiales_failed.insert(nombre);
+                }
+            }
+        }
+
+        if let Some((viejo, nuevo)) = self
+            .editor_layout
+            .project
+            .pending_material_renombrado
+            .take()
+        {
+            if let Ok(mut scene) = self.scene_state.lock() {
+                for entidad in &mut scene.entities {
+                    let Some(mesh) = entidad.mesh.as_mut() else {
+                        continue;
+                    };
+                    if mesh.material == viejo {
+                        mesh.material = nuevo.clone();
+                    }
+                    if let Some(materials) = mesh.materials.as_mut() {
+                        for m in materials.iter_mut() {
+                            if *m == viejo {
+                                *m = nuevo.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(v) = self.materiales.remove(&viejo) {
+                self.materiales.insert(nuevo.clone(), v);
+            }
+            self.materiales_failed.remove(&viejo);
+            log::info!("Material renombrado en la escena: '{viejo}' → '{nuevo}'.");
         }
     }
 
@@ -8432,65 +8836,25 @@ for name in wanted {
                             .find(|p| p.exists())
                             .cloned()
                             .unwrap_or_else(|| candidatos[0].clone());
-                        let leido = std::fs::read_to_string(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|text| {
-                                serde_json::from_str::<glass_core::MaterialData>(&text)
-                                    .map_err(|e| e.to_string())
-                            });
-                        match leido {
+                        let Some(crudo) = Self::cargar_crudo_desde_raices(&raices, &name) else {
+                            log::warn!(
+                                "Material '{}' no cargado ({}): no encontrado o JSON inválido",
+                                name,
+                                path.display()
+                            );
+                            self.materiales_failed.insert(name);
+                            continue;
+                        };
+                        match Self::resolver_material_desde_raices(&raices, &name, crudo) {
                             Ok(mat) => {
-                                if !mat.texture.is_empty()
-                                    && !self.material_textures.contains(&mat.texture)
-                                {
-                                    let candidatos_tex: Vec<std::path::PathBuf> = raices
-                                        .iter()
-                                        .map(|r| r.join(&mat.texture))
-                                        .collect();
-                                    let tex_path = candidatos_tex
-                                        .iter()
-                                        .find(|p| p.exists())
-                                        .cloned()
-                                        .unwrap_or_else(|| candidatos_tex[0].clone());
-                                    match image::open(&tex_path) {
-                                        Ok(img) => {
-                                            let rgba = img.to_rgba8();
-                                            let (w, h) = rgba.dimensions();
-                                            let data = glass_renderer::mesh::ImagenModelo::Rgba(
-                                                glass_renderer::mesh::GltfImageData {
-                                                    width: w,
-                                                    height: h,
-                                                    rgba: rgba.into_raw(),
-                                                },
-                                            );
-                                            if let Some(layout) =
-                                                renderer.pbr_pipeline.descriptor_set_layout
-                                            {
-                                                let mut alloc =
-                                                    renderer.allocator.lock().unwrap();
-                                                let mut cache =
-                                                    self.asset_cache.write().unwrap();
-                                                cache.insert_texture(
-                                                    &renderer.device,
-                                                    &mut alloc,
-                                                    glass_renderer::asset_cache::TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
-                                                    mat.texture.clone(),
-                                                    0,
-                                                    &data,
-                                                );
-                                            }
-                                            self.material_textures.insert(mat.texture.clone());
-                                        }
-                                        Err(e) => {
-                                            log::warn!(
-                                                "Textura '{}' del material '{}' no cargada: {}",
-                                                mat.texture,
-                                                name,
-                                                e
-                                            );
-                                        }
-                                    }
-                                }
+                                // Texturas del material: base y
+                                // emisiva en SRGB; normal, MR y
+                                // oclusión en UNORM para el set 7 (M2).
+                                subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.texture, false);
+                                subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.emissive_texture, false);
+                                subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.normal_texture, true);
+                                subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.metallic_roughness_texture, true);
+                                subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.occlusion_texture, true);
                                 self.materiales.insert(name, mat);
                             }
                             Err(e) => {
@@ -8599,6 +8963,9 @@ for name in wanted {
             let mut shadow_statics: Vec<glass_renderer::StaticCaster<'_>> = Vec::new();
             let mut shadow_graph_statics: Vec<glass_renderer::GraphCaster<'_>> = Vec::new();
             let mut shadow_skinned: Vec<(&glass_renderer::GpuMesh, [f32; 16], vk::DescriptorSet)> = Vec::new();
+            // Proyectores PBR con recorte alfa (M2): su sombra se
+            // proyecta con el pipeline de profundidad con depth_clip.
+            let mut shadow_clipped: Vec<glass_renderer::ClippedCaster<'_>> = Vec::new();
             // Fase 2: frustums de las dos vistas y contadores del frame
             // para la tool glass_render_stats.
             let frustum_scene = glass_core::math::Frustum::from_view_proj(&vp_scene);
@@ -8971,6 +9338,14 @@ for name in wanted {
                                     .set_for_image(Some(mat.texture.as_str()), Some(0))
                                     .unwrap_or(vk::DescriptorSet::null())
                             };
+                            // Extra v2 del activo (M2): set de mapas,
+                            // banderas, escalas, corte, pipeline y cola.
+                            // La variante de pipeline se registra aquí
+                            // (perezosa) para que pipeline_for la encuentre.
+                            let extra_mat = extra_de_activo(&cache, renderer, mat);
+                            if let Some(n) = &extra_mat.4 {
+                                renderer.ensure_material_pipeline(n);
+                            }
                             // Con enlace a objeto, un lote por rango del
                             // objeto; sin enlace, el lote histórico de la
                             // malla entera.
@@ -9000,6 +9375,7 @@ for name in wanted {
                                         mat.emissive_intensity,
                                     ],
                                     [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
+                                    extra_mat.clone(),
                                 ));
                             } else {
                                 for r in rangos_mat {
@@ -9015,6 +9391,7 @@ for name in wanted {
                                             mat.emissive_intensity,
                                         ],
                                         [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
+                                        extra_mat.clone(),
                                     ));
                                 }
                             }
@@ -9028,6 +9405,7 @@ for name in wanted {
                                 (0, ent_mesh.index_count),
                                 [0.0, 0.0, 0.0, 0.0],
                                 [1.0, 1.0, 0.0, 0.0],
+                                extra_defecto(),
                             ));
                         }
                         let ranges = if using_model {
@@ -9095,7 +9473,24 @@ for name in wanted {
                                 let tex_set = cache
                                     .set_for_image(Some(key), mat.and_then(|m| m.base_color_image))
                                     .unwrap_or(vk::DescriptorSet::null());
-                                draw_items.push((c, mp, tex_set, (range.first_index, range.index_count), [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]));
+                                // Extra v2 del material del rango (M2):
+                                // el material se clona para componer el
+                                // set de mapas con la caché en escritura.
+                                let extra_r = match mat {
+                                    Some(m) => extra_de_gltf(&cache, renderer, key, m),
+                                    None => extra_defecto(),
+                                };
+                                if let Some(n) = &extra_r.4 {
+                                    renderer.ensure_material_pipeline(n);
+                                }
+                                // El emisivo glTF (factor x mapa del
+                                // set 7) llega al push; sin esto el
+                                // material brillaba siempre a cero.
+                                let em_r = match mat {
+                                    Some(m) => [m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2], 1.0],
+                                    None => [0.0, 0.0, 0.0, 0.0],
+                                };
+                                draw_items.push((c, mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
                             }
                         }
                         }
@@ -9119,6 +9514,27 @@ for name in wanted {
                             let tex_set = cache
                                 .set_for_image(if using_model { model_key } else { None }, primary_image)
                                 .unwrap_or(vk::DescriptorSet::null());
+                            // Extra v2 del material principal (M2), si
+                            // el modelo trae uno; si no, el de defecto.
+                            let extra_fb = if using_model {
+                                match model_key.and_then(|k| cache.primary_materials.get(k)) {
+                                    Some(pm) => extra_de_gltf(&cache, renderer, model_key.unwrap_or(""), pm),
+                                    None => extra_defecto(),
+                                }
+                            } else {
+                                extra_defecto()
+                            };
+                            let em_fb = if using_model {
+                                model_key
+                                    .and_then(|k| cache.primary_materials.get(k))
+                                    .map(|pm| [pm.emissive_factor[0], pm.emissive_factor[1], pm.emissive_factor[2], 1.0])
+                                    .unwrap_or([0.0, 0.0, 0.0, 0.0])
+                            } else {
+                                [0.0, 0.0, 0.0, 0.0]
+                            };
+                            if let Some(n) = &extra_fb.4 {
+                                renderer.ensure_material_pipeline(n);
+                            }
                             // Enlace entidad→objeto también aquí: sin él la
                             // entidad dibujaría el modelo entero.
                             let rangos_fb: Vec<(u32, u32)> = match (&rangos_objeto, model_key) {
@@ -9135,10 +9551,10 @@ for name in wanted {
                                 _ => Vec::new(),
                             };
                             if rangos_fb.is_empty() {
-                                draw_items.push((c, mp, tex_set, (0, ent_mesh.index_count), [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]));
+                                draw_items.push((c, mp, tex_set, (0, ent_mesh.index_count), em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb.clone()));
                             } else {
                                 for r in rangos_fb {
-                                    draw_items.push((c, mp, tex_set, r, [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]));
+                                    draw_items.push((c, mp, tex_set, r, em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb.clone()));
                                 }
                             }
                         }
@@ -9147,16 +9563,12 @@ for name in wanted {
                         let mut shader_name = ent.mesh.as_ref()
                             .and_then(|m| m.shader.strip_prefix("graph:"))
                             .map(|s| s.to_string());
-                        // Material transparente sin grafo propio: el
-                        // pipeline PBR transparente registrado al
-                        // arrancar.
-                        if shader_name.is_none() {
-                            if let Some(mat) = material_entidad {
-                                if mat.transparent {
-                                    shader_name = Some("material_transparent".to_string());
-                                }
-                            }
-                        }
+                        // (M2) El pipeline de un material transparente
+                        // ya no se asigna aquí a nivel de entidad: lo
+                        // trae cada lote en su extra v2 (nombre completo
+                        // con mezcla y cull, resuelto en la rama del
+                        // activo o del glTF). shader_name queda solo
+                        // para los grafos.
                         // Fallback de grafo (Fase 2S, S4): si el grafo
                         // pedido no tiene pipeline registrado (su .spv
                         // falta o falló al registrarse), la entidad se
@@ -9376,7 +9788,49 @@ for name in wanted {
                         } else {
                             0.0
                         };
-                        for (c, mp, tex_set, range, em_item, uv_item) in draw_items {
+                        for (c, mp, tex_set, range, em_item, uv_item, extra) in draw_items {
+                            // Valores del push ajustados por el extra v2
+                            // (M2): en los lotes PBR, light_color.w deja
+                            // de ser el tiempo (eso es solo para los
+                            // grafos) y pasa a ser las banderas del
+                            // material; lm_params.z/w llevan las escalas
+                            // de los mapas y camera_pos.w el corte alfa.
+                            // En los lotes de grafo todo queda como
+                            // siempre (su shader lee el tiempo de w).
+                            let es_grafo = shader_name.is_some();
+                            let light_color_item = if es_grafo {
+                                light_color
+                            } else {
+                                [light_color[0], light_color[1], light_color[2], extra.1]
+                            };
+                            let lm_params_item = if es_grafo {
+                                lm_params
+                            } else {
+                                [lm_params[0], lm_params[1], extra.2[0], extra.2[1]]
+                            };
+                            let ojo_scene_item = if es_grafo {
+                                eye_scene
+                            } else {
+                                [eye_scene[0], eye_scene[1], eye_scene[2], extra.3]
+                            };
+                            let ojo_game_item = {
+                                let e = eye_game_opt.unwrap_or(eye_scene);
+                                if es_grafo {
+                                    e
+                                } else {
+                                    [e[0], e[1], e[2], extra.3]
+                                }
+                            };
+                            // La ruta con piel siempre dibuja con el
+                            // fragmento PBR (nunca con un grafo): sus
+                            // valores se ajustan siempre.
+                            let light_color_piel = [light_color[0], light_color[1], light_color[2], extra.1];
+                            let lm_params_piel = [lm_params[0], lm_params[1], extra.2[0], extra.2[1]];
+                            let ojo_scene_piel = [eye_scene[0], eye_scene[1], eye_scene[2], extra.3];
+                            let ojo_game_piel = {
+                                let e = eye_game_opt.unwrap_or(eye_scene);
+                                [e[0], e[1], e[2], extra.3]
+                            };
                             if !shadow_recorded {
                                 shadow_recorded = true;
                                 if skin_pose.is_none() {
@@ -9459,7 +9913,26 @@ for name in wanted {
                                                 [ojo[0], ojo[1], ojo[2]],
                                             )
                                         });
-                                        if visible_shadow { shadow_statics.push((ent_mesh, model, rangos)); }
+                                        // Recorte alfa (M2): si el
+                                        // material efectivo recorta, el
+                                        // proyector va a la lista de
+                                        // recortados con su set de
+                                        // textura base y el corte ya
+                                        // ajustado por el alfa del
+                                        // factor (la misma prueba que el
+                                        // pase principal: tex.a × factor
+                                        // < corte). Sin textura enlazada
+                                        // aún cae a la lista normal, por
+                                        // seguridad.
+                                        let recorte = !es_grafo
+                                            && (extra.1 as i32) & 16 != 0
+                                            && tex_set != vk::DescriptorSet::null();
+                                        if recorte {
+                                            let corte_aj = extra.3 / c[3].max(1e-4);
+                                            if visible_shadow { shadow_clipped.push((ent_mesh, model, tex_set, corte_aj, rangos)); }
+                                        } else if visible_shadow {
+                                            shadow_statics.push((ent_mesh, model, rangos));
+                                        }
                                     }
                                 }
                             }
@@ -9482,14 +9955,14 @@ for name in wanted {
                                     mvp: mvp_scene,
                                     model,
                                     light_dir,
-                                    light_color,
+                                    light_color: light_color_piel,
                                     material_params: mp,
                                     object_color: c,
-                                    camera_pos: eye_scene,
-                                    lm_params,
+                                    camera_pos: ojo_scene_piel,
+                                    lm_params: lm_params_piel,
                                     emissive: em_item,
                                     uv_transform: uv_item,
-                                }, tex, joints_set, range, ranura_luz)); }
+                                }, tex, joints_set, range, ranura_luz, extra.0)); }
                                 // Contorno de selección con piel: el mismo
                                 // item con el grosor y el blanco del
                                 // contorno (solo editor).
@@ -9507,7 +9980,7 @@ for name in wanted {
                                             lm_params,
                                             emissive: em_item,
                                             uv_transform: uv_item,
-                                        }, tex, joints_set, range, ranura_luz));
+                                        }, tex, joints_set, range, ranura_luz, extra.0));
                                     }
                                 }
                                 if let Some(vp_game) = vp_game_opt.filter(|_| vis_game) {
@@ -9516,14 +9989,14 @@ for name in wanted {
                                         mvp: mvp_game,
                                         model,
                                         light_dir,
-                                        light_color,
+                                        light_color: light_color_piel,
                                         material_params: mp,
                                         object_color: c,
-                                        camera_pos: eye_game_opt.unwrap_or(eye_scene),
-                                        lm_params,
+                                        camera_pos: ojo_game_piel,
+                                        lm_params: lm_params_piel,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex, joints_set, range, ranura_luz));
+                                    }, tex, joints_set, range, ranura_luz, extra.0));
                                 }
                                 continue;
                             }
@@ -9626,14 +10099,14 @@ for name in wanted {
                                 mvp: mvp_scene,
                                 model,
                                 light_dir,
-                                light_color,
+                                light_color: light_color_item,
                                 material_params: mp,
                                 object_color: if color_error { [1.0, 0.0, 1.0, 1.0] } else { c },
-                                camera_pos: eye_scene,
-                                lm_params,
+                                camera_pos: ojo_scene_item,
+                                lm_params: lm_params_item,
                                 emissive: em_item,
                                 uv_transform: uv_item,
-                            }, tex_efectivo, shader_name.clone(), range, props_set, ranura_luz)); }
+                            }, tex_efectivo, shader_name.clone().or(extra.4.clone()), range, props_set, ranura_luz, extra.0, extra.5)); }
                                 if let Some((nombre_o, color_o, ancho_o)) = &contorno {
                                     scene_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
                                         mvp: mvp_scene,
@@ -9646,7 +10119,7 @@ for name in wanted {
                                         lm_params,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz));
+                                    }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz, vk::DescriptorSet::null(), 2000));
                                 }
                                 // Contorno de selección: casco invertido
                                 // blanco de la malla, sin escritura de
@@ -9663,7 +10136,7 @@ for name in wanted {
                                         lm_params,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex_efectivo, Some("__contorno_seleccion".to_string()), range, None, ranura_luz));
+                                    }, tex_efectivo, Some("__contorno_seleccion".to_string()), range, None, ranura_luz, vk::DescriptorSet::null(), 2000));
                                 }
 
                             if let Some(vp_game) = vp_game_opt.filter(|_| vis_game) {
@@ -9672,17 +10145,17 @@ for name in wanted {
                                     mvp: mvp_game,
                                     model,
                                     light_dir,
-                                    light_color,
+                                    light_color: light_color_item,
                                     material_params: mp,
                                     object_color: if color_error { [1.0, 0.0, 1.0, 1.0] } else { c },
                                     // Si la escena no tiene cámara activa no hay Game
                                     // View, así que este valor sólo se usa cuando
                                     // vp_game_opt es Some.
-                                    camera_pos: eye_game_opt.unwrap_or(eye_scene),
-                                    lm_params,
+                                    camera_pos: ojo_game_item,
+                                    lm_params: lm_params_item,
                                     emissive: em_item,
                                     uv_transform: uv_item,
-                                }, tex_efectivo, shader_name.clone(), range, props_set, ranura_luz));
+                                }, tex_efectivo, shader_name.clone().or(extra.4.clone()), range, props_set, ranura_luz, extra.0, extra.5));
                                     if let Some((nombre_o, color_o, ancho_o)) = &contorno {
                                         stats_outline += 1;
                                         game_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
@@ -9696,7 +10169,7 @@ for name in wanted {
                                             lm_params,
                                             emissive: em_item,
                                             uv_transform: uv_item,
-                                        }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz));
+                                        }, tex_efectivo, Some(nombre_o.clone()), range, props_set, ranura_luz, vk::DescriptorSet::null(), 2000));
                                     }
                             }
                         }
@@ -9718,14 +10191,30 @@ for name in wanted {
                 }
                 lotes.sort_by_cached_key(|item| {
                     let nombre = item.3.as_deref().unwrap_or("");
-                    let transp = nombre == "material_transparent"
-                        || self.transparent_graphs.contains(nombre);
+                    // Transparencia por la base del nombre (M2): las
+                    // variantes de mezcla de la familia de materiales
+                    // y los grafos transparentes (R4-C) van al final
+                    // de su cola de render.
+                    let base = nombre
+                        .strip_suffix("_cull_back")
+                        .or_else(|| nombre.strip_suffix("_cull_front"))
+                        .unwrap_or(nombre);
+                    let transp = matches!(
+                        base,
+                        "material_transparent"
+                            | "material_premultiplied"
+                            | "material_additive"
+                            | "material_multiply"
+                    ) || self.transparent_graphs.contains(nombre);
                     // R1b-B1: la prioridad del Master Stack desempata
                     // dentro del mismo grupo de transparencia. Con todas
                     // las prioridades a 0 el orden es idéntico al de
-                    // antes (el segundo componente empata siempre).
+                    // antes (ese componente empata siempre).
                     let prioridad = self.graph_sort_priority.get(nombre).copied().unwrap_or(0);
-                    (transp, prioridad, nombre.to_string(), orden_tex[&item.2])
+                    // Clave combinada: (cola de render del contrato de
+                    // materiales, transparente al final, prioridad del
+                    // Master, shader, textura).
+                    (item.8, transp, prioridad, nombre.to_string(), orden_tex[&item.2])
                 });
             }
 
@@ -9902,10 +10391,10 @@ for name in wanted {
                         // virtuales: la de salida quedaría pegada
                         // al plano cercano y taparía el centro de
                         // su propia vista con su cara trasera.
-                        items_a.retain(|(_, pc, _, _, _, _, _)| {
+                        items_a.retain(|(_, pc, _, _, _, _, _, _, _)| {
                             pc.model != world_a && pc.model != world_b
                         });
-                        items_b.retain(|(_, pc, _, _, _, _, _)| {
+                        items_b.retain(|(_, pc, _, _, _, _, _, _, _)| {
                             pc.model != world_a && pc.model != world_b
                         });
                         portal_render = Some((items_a, piel_a, items_b, piel_b));
@@ -9923,10 +10412,10 @@ for name in wanted {
 
                         // Fuera de los lotes normales (la
                         // superficie la dibuja el pase de portal).
-                        scene_batches.retain(|(_, pc, _, _, _, _, _)| {
+                        scene_batches.retain(|(_, pc, _, _, _, _, _, _, _)| {
                             pc.model != world_a && pc.model != world_b
                         });
-                        game_batches.retain(|(_, pc, _, _, _, _, _)| {
+                        game_batches.retain(|(_, pc, _, _, _, _, _, _, _)| {
                             pc.model != world_a && pc.model != world_b
                         });
                     }
@@ -10042,6 +10531,7 @@ for name in wanted {
                 statics: &shadow_statics,
                 skinned: &shadow_skinned,
                 graph_statics: &shadow_graph_statics,
+                clipped_statics: &shadow_clipped,
             };
 
             // Luces puntuales del frame: las 8 «Point» más cercanas al
@@ -10499,6 +10989,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             self.handle_play_transitions();
             #[cfg(feature = "editor")]
             self.apply_pending_physmat_refresh();
+            #[cfg(feature = "editor")]
+            self.apply_pending_material_refresh();
             self.apply_pending_scene_load();
 
             return Ok(());
@@ -11080,6 +11572,8 @@ self.salir_del_proceso = true;
         self.handle_play_transitions();
         #[cfg(feature = "editor")]
         self.apply_pending_physmat_refresh();
+        #[cfg(feature = "editor")]
+        self.apply_pending_material_refresh();
         self.apply_pending_scene_load();
 
         if request_build {
@@ -12440,11 +12934,13 @@ fn clonar_lotes_portal<'x>(
 ) -> Vec<glass_renderer::MeshDrawItem<'x>> {
     lotes
         .iter()
-        .map(|(m, pc, tex, sh, r, ps, ranura)| {
+        .map(|(m, pc, tex, sh, r, ps, ranura, mapas, cola)| {
             let mut pc2 = *pc;
             pc2.mvp = matmul(&vp, &pc.model);
-            pc2.camera_pos = ojo;
-            (*m, pc2, *tex, sh.clone(), *r, *ps, *ranura)
+            // El ojo se mueve pero la w conserva el corte alfa del
+            // material (M2): sobrescribirla con la del ojo lo rompía.
+            pc2.camera_pos = [ojo[0], ojo[1], ojo[2], pc.camera_pos[3]];
+            (*m, pc2, *tex, sh.clone(), *r, *ps, *ranura, *mapas, *cola)
         })
         .collect()
 }
@@ -12457,11 +12953,11 @@ fn clonar_piel_portal<'x>(
 ) -> Vec<glass_renderer::SkinnedDrawItem<'x>> {
     lotes
         .iter()
-        .map(|(m, pc, tex, joints, r, ranura)| {
+        .map(|(m, pc, tex, joints, r, ranura, mapas)| {
             let mut pc2 = *pc;
             pc2.mvp = matmul(&vp, &pc.model);
-            pc2.camera_pos = ojo;
-            (*m, pc2, *tex, *joints, *r, *ranura)
+            pc2.camera_pos = [ojo[0], ojo[1], ojo[2], pc.camera_pos[3]];
+            (*m, pc2, *tex, *joints, *r, *ranura, *mapas)
         })
         .collect()
 }
@@ -12475,8 +12971,8 @@ fn robar_superficie<'x>(
 ) -> Option<(&'x glass_renderer::GpuMesh, (u32, u32))> {
     lotes
         .iter()
-        .find(|(_, pc, _, _, _, _, _)| pc.model == w)
-        .map(|(m, _, _, _, r, _, _)| (*m, *r))
+        .find(|(_, pc, _, _, _, _, _, _, _)| pc.model == w)
+        .map(|(m, _, _, _, r, _, _, _, _)| (*m, *r))
 }
 
 /// Añade el dibujo de una superficie de portal a las listas

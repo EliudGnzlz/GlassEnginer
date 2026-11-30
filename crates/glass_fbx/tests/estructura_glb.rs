@@ -79,6 +79,9 @@ fn glb_estatico_con_material_y_textura() {
             nombre: "Material".to_string(),
             color_base: [0.25, 0.5, 0.75, 1.0],
             textura_base: Some(0),
+            textura_normal: None,
+            textura_oclusion: None,
+            textura_emision: None,
             metalico: 0.1,
             rugosidad: 0.4,
             emision: [0.0, 0.0, 0.0],
@@ -340,4 +343,51 @@ fn glb_sin_uvs_ni_material_no_rompe() {
 
     assert!(primitiva.get(&gltf::Semantic::TexCoords(0)).is_none());
     assert!(primitiva.material().index().is_none());
+}
+
+#[test]
+fn glb_emite_mapas_de_material_v2() {
+    // Materiales v2: el escritor emite normalTexture, occlusionTexture
+    // y emissiveTexture cuando el MaterialIr trae los índices.
+    let escena = EscenaIr {
+        nombre: "Mapas".to_string(),
+        nodos: Vec::new(),
+        mallas: Vec::new(),
+        materiales: vec![MaterialIr {
+            nombre: "MaterialMapas".to_string(),
+            color_base: [0.25, 0.5, 0.75, 1.0],
+            textura_base: None,
+            textura_normal: Some(0),
+            textura_oclusion: Some(0),
+            textura_emision: Some(0),
+            metalico: 0.1,
+            rugosidad: 0.4,
+            emision: [0.0, 0.0, 0.0],
+            doble_cara: false,
+        }],
+        texturas: vec![TexturaIr {
+            nombre: "Textura".to_string(),
+            bytes: PNG_1X1.to_vec(),
+            mime: "image/png",
+        }],
+        piel: None,
+        animaciones: vec![],
+        avisos: vec![],
+    };
+
+    let glb = escribir_glb(&escena);
+    assert_eq!(&glb[0..4], &b"glTF"[..]);
+    let longitud_json = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + longitud_json]).expect("JSON del GLB");
+    let material = &json["materials"][0];
+
+    assert_eq!(material["normalTexture"]["index"], serde_json::json!(0));
+    assert_eq!(material["normalTexture"]["scale"], serde_json::json!(1.0));
+    assert_eq!(material["occlusionTexture"]["index"], serde_json::json!(0));
+    assert_eq!(
+        material["occlusionTexture"]["strength"],
+        serde_json::json!(1.0)
+    );
+    assert_eq!(material["emissiveTexture"]["index"], serde_json::json!(0));
 }
