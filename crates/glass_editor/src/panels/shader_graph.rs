@@ -14,14 +14,21 @@
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use glass_core::shader_graph::{
-    ArtisticBlendMode, ComparisonOp, GlslType, GraphEdge, GraphKeyword, GraphNode,
-    GraphWarning, InteractionComponent, KeywordKind, NodeKind, PositionAxis,
+    ArtisticBlendMode, ComparisonOp, GlslType, GraphEdge, GraphGroup, GraphKeyword, GraphNode,
+    GraphNote, GraphWarning, InteractionComponent, KeywordKind, NodeKind, PositionAxis,
     PositionSpace, PropertyDef, PropertyKind, PropertyValue, ShaderGraph,
 };
 
 const NODE_W: f32 = 150.0;
 const CANVAS_W: f32 = 1500.0;
 const CANVAS_H: f32 = 950.0;
+/// Tamaño fijo de una nota en el lienzo (R5-D3).
+const NOTE_W: f32 = 200.0;
+const NOTE_H: f32 = 80.0;
+/// Ancho mínimo de un grupo al redimensionarlo (R5-D3).
+const GROUP_MIN_W: f32 = 80.0;
+/// Alto mínimo de un grupo al redimensionarlo (R5-D3).
+const GROUP_MIN_H: f32 = 60.0;
 
 /// Menú abierto al soltar un cable sobre el lienzo vacío: crear un nodo
 /// compatible con el tipo arrastrado y conectarlo.
@@ -131,6 +138,25 @@ fn validar_seleccion(seleccion: &mut Option<u32>, g: &ShaderGraph) {
     }
 }
 
+/// Valida la selección de grupo/nota tras un undo/redo (R5-D3): limpia
+/// los índices que ya no existen en el grafo restaurado.
+fn validar_seleccion_presentacion(
+    grupo: &mut Option<usize>,
+    nota: &mut Option<usize>,
+    g: &ShaderGraph,
+) {
+    if let Some(i) = *grupo {
+        if i >= g.groups.len() {
+            *grupo = None;
+        }
+    }
+    if let Some(i) = *nota {
+        if i >= g.notes.len() {
+            *nota = None;
+        }
+    }
+}
+
 pub struct ShaderGraphEditorPanel {
     graphs: Vec<ShaderGraph>,
     current: usize,
@@ -182,6 +208,16 @@ pub struct ShaderGraphEditorPanel {
     edicion_valor_prop_activa: bool,
     /// Igual que el anterior, para la edición de parámetros del Inspector.
     edicion_inspector_activa: bool,
+    /// Índice en `graph.groups` del grupo seleccionado (R5-D3).
+    selected_group: Option<usize>,
+    /// Índice en `graph.notes` de la nota seleccionada (R5-D3).
+    selected_note: Option<usize>,
+    /// Sesión de arrastre de grupo/nota/asa: un solo `hist_push()` por
+    /// sesión (R5-D3), mismo patrón que `arrastre_con_historial`.
+    arrastre_presentacion_con_historial: bool,
+    /// Sesión de edición de título/texto de grupo o nota: un solo
+    /// `hist_push()` por sesión (R5-D3).
+    edicion_presentacion_activa: bool,
 }
 
 impl Default for ShaderGraphEditorPanel {
@@ -482,6 +518,68 @@ pub(crate) fn kind_ports(kind: &NodeKind) -> (Vec<(&'static str, GlslType)>, Opt
 /// Altura en píxeles de la caja de un nodo, según su número de entradas.
 pub(crate) fn node_height(kind: &NodeKind) -> f32 {
     46.0_f32.max(30.0 + 16.0 * kind_ports(kind).0.len() as f32)
+}
+
+/// Color RGBA 0..1 del modelo -> Color32 con el alfa escalado por `alfa` (R5-D3).
+fn color_con_alfa(c: [f32; 4], alfa: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[3].clamp(0.0, 1.0) * alfa.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Rect del grupo en coords de lienzo, o `None` si el índice no existe (R5-D3).
+fn grupo_rect(g: &ShaderGraph, grupo: usize) -> Option<[f32; 4]> {
+    g.groups.get(grupo).map(|gr| gr.rect)
+}
+
+/// Mueve el rect del grupo y las `position` de sus miembros (clamp >= 0).
+/// El rect se mueve aunque el grupo no tenga miembros (R5-D3).
+fn mover_grupo_con_miembros(g: &mut ShaderGraph, grupo: usize, delta: [f32; 2]) {
+    let Some(gr) = g.groups.get(grupo) else {
+        return;
+    };
+    let rect = gr.rect;
+    let miembros: Vec<u32> = gr.nodes.clone();
+
+    let gr = &mut g.groups[grupo];
+    gr.rect[0] = (rect[0] + delta[0]).max(0.0);
+    gr.rect[1] = (rect[1] + delta[1]).max(0.0);
+
+    for id in miembros {
+        if let Some(n) = g.nodes.iter_mut().find(|n| n.id == id) {
+            n.position[0] = (n.position[0] + delta[0]).max(0.0);
+            n.position[1] = (n.position[1] + delta[1]).max(0.0);
+        }
+    }
+}
+
+/// Redimensiona el grupo con mínimo 80x60. Sin efecto si el índice no existe (R5-D3).
+fn redimensionar_grupo(g: &mut ShaderGraph, grupo: usize, delta: [f32; 2]) {
+    let Some(gr) = g.groups.get_mut(grupo) else {
+        return;
+    };
+    gr.rect[2] = (gr.rect[2] + delta[0]).max(GROUP_MIN_W);
+    gr.rect[3] = (gr.rect[3] + delta[1]).max(GROUP_MIN_H);
+}
+
+/// Acciones recogidas en el canvas durante un frame (se aplican tras
+/// soltar el préstamo de `self.graphs`) (R5-D3).
+#[derive(Default)]
+struct AccionesPresentacion {
+    seleccion_grupo: Option<usize>,
+    seleccion_nota: Option<usize>,
+    mover_grupo: Option<(usize, Vec2)>,
+    redimensionar_grupo: Option<(usize, Vec2)>,
+    mover_nota: Option<(usize, Vec2)>,
+    /// Hay un arrastre de presentación ACTIVO (barra, asa o nota), aunque
+    /// este frame no haya delta (el puntero se detuvo a mitad del arrastre).
+    /// El historial se consolida por sesión de arrastre, no por delta: si
+    /// se calculara con los deltas, un arrastre con pausas se partiría en
+    /// varios pasos y un solo Deshacer no lo desharía entero (R5-D3).
+    arrastrando: bool,
 }
 
 /// Nombre válido de propiedad de grafo: identificador Rust/GLSL
@@ -866,6 +964,10 @@ impl ShaderGraphEditorPanel {
             arrastre_con_historial: false,
             edicion_valor_prop_activa: false,
             edicion_inspector_activa: false,
+            selected_group: None,
+            selected_note: None,
+            arrastre_presentacion_con_historial: false,
+            edicion_presentacion_activa: false,
         }
     }
 
@@ -966,6 +1068,11 @@ impl ShaderGraphEditorPanel {
         };
         self.graphs[self.current] = g;
         validar_seleccion(&mut self.selected, &self.graphs[self.current]);
+        validar_seleccion_presentacion(
+            &mut self.selected_group,
+            &mut self.selected_note,
+            &self.graphs[self.current],
+        );
         self.arrastre_con_historial = false;
         true
     }
@@ -981,6 +1088,11 @@ impl ShaderGraphEditorPanel {
         };
         self.graphs[self.current] = g;
         validar_seleccion(&mut self.selected, &self.graphs[self.current]);
+        validar_seleccion_presentacion(
+            &mut self.selected_group,
+            &mut self.selected_note,
+            &self.graphs[self.current],
+        );
         self.arrastre_con_historial = false;
         true
     }
@@ -989,6 +1101,8 @@ impl ShaderGraphEditorPanel {
     fn reset_hist(&mut self) {
         self.historial.reset();
         self.arrastre_con_historial = false;
+        self.arrastre_presentacion_con_historial = false;
+        self.edicion_presentacion_activa = false;
     }
 
     fn can_undo(&self) -> bool {
@@ -1038,6 +1152,8 @@ impl ShaderGraphEditorPanel {
                     for (i, name) in names.iter().enumerate() {
                         if ui.selectable_value(&mut self.current, i, name).clicked() {
                             self.selected = None;
+                            self.selected_group = None;
+                            self.selected_note = None;
                             self.glsl_preview.clear();
                             self.reset_hist();
                         }
@@ -1046,6 +1162,8 @@ impl ShaderGraphEditorPanel {
             if ui.button("↻ Recargar").clicked() {
                 self.loaded = false;
                 self.selected = None;
+                self.selected_group = None;
+                self.selected_note = None;
                 self.ensure_loaded();
                 self.reset_hist();
             }
@@ -1116,6 +1234,36 @@ impl ShaderGraphEditorPanel {
                     }
                 });
             });
+            // R5-D3: crear grupo (con el nodo seleccionado como miembro, si
+            // lo hay) y nota en el lienzo.
+            if ui.button("＋ Grupo").clicked() {
+                self.hist_push();
+                let cur = self.current;
+                let i = self.graphs[cur].groups.len();
+                let miembros: Vec<u32> = self.selected.into_iter().collect();
+                self.graphs[cur].groups.push(GraphGroup {
+                    title: format!("Grupo {}", i + 1),
+                    rect: [60.0, 60.0, 320.0, 220.0],
+                    color: [0.2, 0.45, 0.9, 1.0],
+                    nodes: miembros,
+                });
+                self.selected_group = Some(i);
+                self.selected = None;
+                self.selected_note = None;
+            }
+            if ui.button("＋ Nota").clicked() {
+                self.hist_push();
+                let cur = self.current;
+                let i = self.graphs[cur].notes.len();
+                self.graphs[cur].notes.push(GraphNote {
+                    text: "Nota".into(),
+                    position: [60.0, 60.0],
+                    color: [0.95, 0.85, 0.3, 1.0],
+                });
+                self.selected_note = Some(i);
+                self.selected = None;
+                self.selected_group = None;
+            }
         });
         if let Some(status) = &self.status {
             ui.label(RichText::new(status.clone()).size(12.0).color(Color32::from_rgb(140, 220, 160)));
@@ -1150,12 +1298,187 @@ impl ShaderGraphEditorPanel {
         }
     }
 
+    /// Pinta grupos y notas (por debajo de aristas y nodos) y registra sus
+    /// `interact` ANTES que los de los nodos, para que un nodo solapado se
+    /// quede el clic (R5-D3).
+    fn presentacion_canvas(
+        &mut self,
+        ui: &mut Ui,
+        painter: &egui::Painter,
+        origin: Pos2,
+    ) -> AccionesPresentacion {
+        let mut acc = AccionesPresentacion::default();
+        let current = self.current;
+        let Some(g) = self.graphs.get(current) else {
+            return acc;
+        };
+
+        // ----- Grupos -----
+        for (i, grupo) in g.groups.iter().enumerate() {
+            let p = origin + Vec2::new(grupo.rect[0], grupo.rect[1]);
+            let w = grupo.rect[2].max(1.0);
+            let h = grupo.rect[3].max(1.0);
+            let rect_g = egui::Rect::from_min_size(p, Vec2::new(w, h));
+
+            painter.rect_filled(rect_g, 6.0, color_con_alfa(grupo.color, 0.15));
+            painter.rect_stroke(
+                rect_g,
+                6.0,
+                Stroke::new(1.5, color_con_alfa(grupo.color, 1.0)),
+                egui::StrokeKind::Inside,
+            );
+
+            let barra = egui::Rect::from_min_size(p, Vec2::new(w, 22.0_f32.min(h)));
+            painter.rect_filled(barra, 6.0, color_con_alfa(grupo.color, 0.35));
+            painter.text(
+                barra.min + Vec2::new(8.0, barra.height() * 0.5),
+                egui::Align2::LEFT_CENTER,
+                &grupo.title,
+                egui::FontId::proportional(12.5),
+                Color32::WHITE,
+            );
+
+            let asa = egui::Rect::from_min_size(rect_g.max - Vec2::splat(16.0), Vec2::splat(16.0));
+            painter.rect_filled(asa, 2.0, color_con_alfa(grupo.color, 0.55));
+
+            let resp_barra = ui.interact(
+                barra,
+                egui::Id::new(("sg_group", current, i)),
+                Sense::click_and_drag(),
+            );
+            let resp_asa = ui.interact(
+                asa,
+                egui::Id::new(("sg_group_asa", current, i)),
+                Sense::drag(),
+            );
+
+            if resp_barra.clicked() {
+                acc.seleccion_grupo = Some(i);
+            }
+            let d_barra = resp_barra.drag_delta();
+            if d_barra != Vec2::ZERO {
+                acc.mover_grupo = Some((i, d_barra));
+            }
+            let d_asa = resp_asa.drag_delta();
+            if d_asa != Vec2::ZERO {
+                acc.redimensionar_grupo = Some((i, d_asa));
+            }
+            // Estado de arrastre (no delta): con pausas a mitad del
+            // arrastre el delta es cero pero el arrastre sigue activo.
+            if resp_barra.dragged() || resp_asa.dragged() {
+                acc.arrastrando = true;
+            }
+        }
+
+        // ----- Notas -----
+        for (i, nota) in g.notes.iter().enumerate() {
+            let p = origin + Vec2::new(nota.position[0], nota.position[1]);
+            let rect_n = egui::Rect::from_min_size(p, Vec2::new(NOTE_W, NOTE_H));
+
+            painter.rect_filled(rect_n, 6.0, color_con_alfa(nota.color, 0.18));
+            painter.rect_stroke(
+                rect_n,
+                6.0,
+                Stroke::new(1.0, color_con_alfa(nota.color, 0.6)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect_n.shrink(8.0).min,
+                egui::Align2::LEFT_TOP,
+                &nota.text,
+                egui::FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+
+            let resp = ui.interact(
+                rect_n,
+                egui::Id::new(("sg_note", current, i)),
+                Sense::click_and_drag(),
+            );
+            if resp.clicked() {
+                acc.seleccion_nota = Some(i);
+            }
+            let d = resp.drag_delta();
+            if d != Vec2::ZERO {
+                acc.mover_nota = Some((i, d));
+            }
+            // Igual que la barra: el arrastre sigue activo con delta cero.
+            if resp.dragged() {
+                acc.arrastrando = true;
+            }
+        }
+
+        acc
+    }
+
     fn render_canvas(&mut self, ui: &mut Ui) {
         egui::ScrollArea::both().max_width(ui.available_width() - 270.0).show(ui, |ui| {
             let (_canvas_id, rect) = ui.allocate_space(Vec2::new(CANVAS_W, CANVAS_H));
             let origin = rect.min;
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 4.0, Color32::from_rgb(24, 25, 30));
+
+            // Clic en el lienzo vacío: deselecciona nodo, grupo y nota.
+            // Se registra ANTES que los interact de grupos/notas/nodos para
+            // que estos se queden el clic donde se solapan (en egui el
+            // último creado manda): sin esto, con un grupo o una nota
+            // seleccionado el inspector del nodo quedaba inalcanzable al
+            // clicar un nodo (el inspector seguía mostrando el grupo/nota).
+            // El clic en un nodo NO limpia la selección de presentación:
+            // el flujo de pertenencia necesita el inspector del grupo
+            // abierto mientras se clican nodos (R5-D3).
+            let resp_fondo = ui.interact(
+                rect,
+                egui::Id::new(("sg_fondo", self.current)),
+                Sense::click(),
+            );
+            if resp_fondo.clicked() {
+                self.selected = None;
+                self.selected_group = None;
+                self.selected_note = None;
+            }
+
+            // ----- R5-D3: grupos y notas (por debajo de aristas y nodos) -----
+            let acc = self.presentacion_canvas(ui, &painter, origin);
+
+            // Selección: la nota se aplica después para que gane si está sobre un grupo.
+            if let Some(i) = acc.seleccion_grupo {
+                self.selected_group = Some(i);
+                self.selected = None;
+                self.selected_note = None;
+            }
+            if let Some(i) = acc.seleccion_nota {
+                self.selected_note = Some(i);
+                self.selected = None;
+                self.selected_group = None;
+            }
+
+            // Un solo paso de historial por sesión de arrastre de presentación.
+            // Se usa el estado de arrastre (acc.arrastrando), no la presencia
+            // de delta: con pausas el delta es cero pero la sesión sigue.
+            let arrastrando = acc.arrastrando;
+            if arrastrando {
+                if !self.arrastre_presentacion_con_historial {
+                    self.hist_push();
+                    self.arrastre_presentacion_con_historial = true;
+                }
+            } else {
+                self.arrastre_presentacion_con_historial = false;
+            }
+
+            let cur = self.current;
+            if let Some((i, d)) = acc.mover_grupo {
+                mover_grupo_con_miembros(&mut self.graphs[cur], i, [d.x, d.y]);
+            }
+            if let Some((i, d)) = acc.redimensionar_grupo {
+                redimensionar_grupo(&mut self.graphs[cur], i, [d.x, d.y]);
+            }
+            if let Some((i, d)) = acc.mover_nota {
+                if let Some(n) = self.graphs[cur].notes.get_mut(i) {
+                    n.position[0] = (n.position[0] + d.x).max(0.0);
+                    n.position[1] = (n.position[1] + d.y).max(0.0);
+                }
+            }
 
             let graph = match self.graphs.get(self.current) {
                 Some(g) => g.clone(),
@@ -2020,7 +2343,140 @@ impl ShaderGraphEditorPanel {
         }
     }
 
+    /// Inspector del grupo seleccionado (R5-D3): título, pertenencia y borrado.
+    fn render_inspector_grupo(&mut self, ui: &mut Ui) {
+        let Some(gi) = self.selected_group else {
+            return;
+        };
+        let cur = self.current;
+        if self.graphs.get(cur).map_or(true, |g| gi >= g.groups.len()) {
+            self.selected_group = None;
+            ui.label("El grupo seleccionado ya no existe.");
+            return;
+        }
+        ui.label(
+            RichText::new("Grupo")
+                .size(15.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(6.0);
+
+        let mut titulo = self.graphs[cur].groups[gi].title.clone();
+        let resp = ui.add(egui::TextEdit::singleline(&mut titulo));
+        if resp.changed() {
+            if !self.edicion_presentacion_activa {
+                self.hist_push();
+                self.edicion_presentacion_activa = true;
+            }
+            self.graphs[cur].groups[gi].title = titulo;
+        } else if self.edicion_presentacion_activa {
+            self.edicion_presentacion_activa = false;
+        }
+
+        // Geometría del grupo (solo lectura; el tamaño se cambia con el asa
+        // del lienzo y la posición arrastrando la barra de título).
+        if let Some(rect) = grupo_rect(&self.graphs[cur], gi) {
+            ui.label(
+                RichText::new(format!(
+                    "Posición {:.0}, {:.0} — tamaño {:.0} × {:.0}",
+                    rect[0], rect[1], rect[2], rect[3]
+                ))
+                .size(12.0)
+                .color(Color32::from_rgb(170, 175, 185)),
+            );
+        }
+
+        let sel = self.selected;
+        let pertenece = sel
+            .map(|id| self.graphs[cur].groups[gi].nodes.contains(&id))
+            .unwrap_or(false);
+
+        if ui
+            .add_enabled(
+                sel.is_some() && !pertenece,
+                egui::Button::new("＋ nodo seleccionado al grupo"),
+            )
+            .clicked()
+        {
+            if let Some(id) = sel {
+                self.hist_push();
+                self.graphs[cur].groups[gi].nodes.push(id);
+            }
+        }
+        if ui
+            .add_enabled(
+                sel.is_some() && pertenece,
+                egui::Button::new("－ quitar nodo seleccionado"),
+            )
+            .clicked()
+        {
+            if let Some(id) = sel {
+                self.hist_push();
+                self.graphs[cur].groups[gi].nodes.retain(|n| *n != id);
+            }
+        }
+
+        ui.add_space(12.0);
+        if ui.button("🗑 Eliminar grupo").clicked() {
+            self.hist_push();
+            self.graphs[cur].groups.remove(gi);
+            self.selected_group = None;
+        }
+    }
+
+    /// Inspector de la nota seleccionada (R5-D3): texto y borrado.
+    fn render_inspector_nota(&mut self, ui: &mut Ui) {
+        let Some(ni) = self.selected_note else {
+            return;
+        };
+        let cur = self.current;
+        if self.graphs.get(cur).map_or(true, |g| ni >= g.notes.len()) {
+            self.selected_note = None;
+            ui.label("La nota seleccionada ya no existe.");
+            return;
+        }
+        ui.label(
+            RichText::new("Nota")
+                .size(15.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(6.0);
+
+        let mut texto = self.graphs[cur].notes[ni].text.clone();
+        let resp = ui.add(egui::TextEdit::multiline(&mut texto).desired_rows(3));
+        if resp.changed() {
+            if !self.edicion_presentacion_activa {
+                self.hist_push();
+                self.edicion_presentacion_activa = true;
+            }
+            self.graphs[cur].notes[ni].text = texto;
+        } else if self.edicion_presentacion_activa {
+            self.edicion_presentacion_activa = false;
+        }
+
+        ui.add_space(12.0);
+        if ui.button("🗑 Eliminar nota").clicked() {
+            self.hist_push();
+            self.graphs[cur].notes.remove(ni);
+            self.selected_note = None;
+        }
+    }
+
     fn render_inspector(&mut self, ui: &mut Ui) {
+        // R5-D3: grupo/nota seleccionados tienen su propia sección; el
+        // inspector de nodo solo corre cuando hay un nodo seleccionado
+        // (seleccionar un grupo o una nota limpia `selected`, así que sin
+        // este desvío sus secciones nunca se verían).
+        if self.selected_group.is_some() {
+            self.render_inspector_grupo(ui);
+            return;
+        }
+        if self.selected_note.is_some() {
+            self.render_inspector_nota(ui);
+            return;
+        }
         ui.label(RichText::new("Nodo").size(15.0).strong().color(Color32::WHITE));
         ui.add_space(6.0);
         let Some(sel_id) = self.selected else {
@@ -2891,4 +3347,138 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
         assert_eq!(seleccion, Some(7u32));
     }
 
+    fn d3_nodo(id: u32, x: f32, y: f32) -> GraphNode {
+        GraphNode {
+            id,
+            kind: NodeKind::Float { value: 1.0 },
+            position: [x, y],
+        }
+    }
+
+    fn d3_grupo() -> GraphGroup {
+        GraphGroup {
+            title: "Grupo 1".into(),
+            rect: [60.0, 60.0, 320.0, 220.0],
+            color: [0.2, 0.45, 0.9, 1.0],
+            nodes: vec![],
+        }
+    }
+
+    fn d3_nota() -> GraphNote {
+        GraphNote {
+            text: "Nota".into(),
+            position: [60.0, 60.0],
+            color: [0.95, 0.85, 0.3, 1.0],
+        }
+    }
+
+    #[test]
+    fn d3_mover_grupo_mueve_miembros_y_rect() {
+        let mut g = grafo_min();
+        g.nodes.push(d3_nodo(1, 100.0, 100.0));
+        g.nodes.push(d3_nodo(2, 200.0, 150.0));
+        g.nodes.push(d3_nodo(3, 900.0, 800.0));
+        let mut grupo = d3_grupo();
+        grupo.nodes = vec![1, 2];
+        g.groups.push(grupo);
+
+        mover_grupo_con_miembros(&mut g, 0, [40.0, -20.0]);
+
+        assert_eq!([g.groups[0].rect[0], g.groups[0].rect[1]], [100.0, 40.0]);
+        assert_eq!(
+            g.nodes.iter().find(|n| n.id == 1).unwrap().position,
+            [140.0, 80.0]
+        );
+        assert_eq!(
+            g.nodes.iter().find(|n| n.id == 2).unwrap().position,
+            [240.0, 130.0]
+        );
+        assert_eq!(
+            g.nodes.iter().find(|n| n.id == 3).unwrap().position,
+            [900.0, 800.0]
+        );
+    }
+
+    #[test]
+    fn d3_redimensionar_grupo_respeta_minimo() {
+        let mut g = grafo_min();
+        g.groups.push(d3_grupo());
+
+        redimensionar_grupo(&mut g, 0, [-1000.0, -1000.0]);
+
+        assert_eq!([g.groups[0].rect[2], g.groups[0].rect[3]], [80.0, 60.0]);
+        assert_eq!([g.groups[0].rect[0], g.groups[0].rect[1]], [60.0, 60.0]);
+    }
+
+    #[test]
+    fn d3_grupo_rect_none_con_indice_invalido() {
+        let g = grafo_min();
+        assert!(grupo_rect(&g, 0).is_none());
+
+        let mut g = grafo_min();
+        g.groups.push(d3_grupo());
+
+        assert_eq!(grupo_rect(&g, 0), Some([60.0, 60.0, 320.0, 220.0]));
+        assert!(grupo_rect(&g, 7).is_none());
+    }
+
+    #[test]
+    fn d3_undo_restaura_grupos_y_notas() {
+        let mut g = grafo_min();
+        g.groups.push(d3_grupo());
+        g.notes.push(d3_nota());
+
+        let mut h = GraphUndoHistory::default();
+        let json_previo = g.to_json();
+        h.push(json_previo.clone());
+
+        g.groups.clear();
+        g.notes[0].text = "cambiada".into();
+
+        let restaurado = h.undo(g.to_json()).expect("undo disponible");
+        assert_eq!(restaurado.to_json(), json_previo);
+        assert_eq!(restaurado.groups.len(), 1);
+        assert_eq!(restaurado.groups[0].title, "Grupo 1");
+        assert_eq!(restaurado.groups[0].rect, [60.0, 60.0, 320.0, 220.0]);
+        assert_eq!(restaurado.notes.len(), 1);
+        assert_eq!(restaurado.notes[0].text, "Nota");
+    }
+
+    #[test]
+    fn d3_pertenencia_es_explicita() {
+        let mut g = grafo_min();
+        // Nodo dentro del rect por coordenadas pero sin pertenencia.
+        g.nodes.push(d3_nodo(7, 80.0, 80.0));
+        g.groups.push(d3_grupo());
+
+        assert!(g.groups[0].nodes.is_empty());
+
+        let rect_antes = g.groups[0].rect;
+        mover_grupo_con_miembros(&mut g, 0, [10.0, 10.0]);
+        assert_eq!(g.groups[0].rect[0], rect_antes[0] + 10.0);
+        assert_eq!(g.nodes[0].position, [80.0, 80.0]);
+
+        g.groups[0].nodes.push(7);
+        mover_grupo_con_miembros(&mut g, 0, [10.0, 10.0]);
+        assert_eq!(g.nodes[0].position, [90.0, 90.0]);
+    }
+
+    #[test]
+    fn d3_validar_seleccion_presentacion_limpia_indices_invalidos() {
+        let mut g = grafo_min();
+        g.groups.push(d3_grupo());
+        g.notes.push(d3_nota());
+
+        let mut grupo = Some(0usize);
+        let mut nota = Some(0usize);
+        validar_seleccion_presentacion(&mut grupo, &mut nota, &g);
+        assert_eq!(grupo, Some(0usize));
+        assert_eq!(nota, Some(0usize));
+
+        let mut grupo_malo = Some(3usize);
+        let mut nota_mala = Some(2usize);
+        validar_seleccion_presentacion(&mut grupo_malo, &mut nota_mala, &g);
+        assert_eq!(grupo_malo, None);
+        assert_eq!(nota_mala, None);
+    }
 }
