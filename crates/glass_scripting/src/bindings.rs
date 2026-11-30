@@ -1,6 +1,10 @@
 use std::ffi::{c_char, CStr};
 
 pub use glass_core::TransformFfi;
+use glass_core::globals::{
+    GlobalRegistry, GraphGlobalsBlock, GLOBAL_STATUS_INVALID_NAME, GLOBAL_STATUS_OK,
+};
+use glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE;
 
 // Compile-time sanity check for memory alignment and size
 const _: () = {
@@ -1202,39 +1206,40 @@ pub unsafe extern "C" fn entity_physics_counts(out_bodies: *mut i32, out_collide
 // Punto de interacción de los grafos (Shader.SetInteractionPoint desde C#)
 // ---------------------------------------------------------------------------
 
-/// El canal global de interacción vigente: los dos vec4 del UBO
-/// `GraphGlobals`, seguidos — primero el punto (posición de mundo del
-/// intruso, radio en el `w`) y después la forma de su huella (semiejes
-/// X/Z de la caja, rotación Y en radianes y discriminador 0 = esfera /
-/// 1 = caja) —. Es el espejo en el lado Rust del UBO de los pipelines
-/// de grafo: C# lo escribe por el FFI de este módulo y la app lo lee
-/// cada frame para pasarlo al Renderer. Un solo intruso para todo el
-/// motor (v1), como el `ObjectPosition` global del tutorial de
-/// referencia. Sin publicador vale
-/// [`glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE`] y los
-/// grafos que leen el nodo no hacen nada.
-static GLOBAL_INTERACTION_POINT: Mutex<[f32; 8]> =
-    Mutex::new(glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE);
+/// Registro de globales del motor (R6-A). Escrito desde FFI, copiado una vez por frame.
+/// Sustituye a `GLOBAL_INTERACTION_POINT`: el punto de interacción es ahora
+/// el canal reservado del registro (dos primeros vec4 del bloque).
+static GRAPH_GLOBALS: Mutex<GlobalRegistry> = Mutex::new(GlobalRegistry::new());
+
+fn with_registry<R>(f: impl FnOnce(&mut GlobalRegistry) -> R) -> Option<R> {
+    GRAPH_GLOBALS.lock().ok().map(|mut g| f(&mut g))
+}
 
 /// Fija el canal desde Rust (la app lo usa al cambiar de escena, cuando
 /// el script que publicaba desaparece con la anterior).
 pub fn set_interaction_point_state(point: [f32; 8]) {
-    if let Ok(mut g) = GLOBAL_INTERACTION_POINT.lock() {
-        *g = point;
-    }
+    with_registry(|g| g.set_interaction(point));
 }
 
 /// El canal vigente, para que la app lo entregue al Renderer por frame.
 pub fn get_interaction_point_state() -> [f32; 8] {
-    GLOBAL_INTERACTION_POINT
-        .lock()
-        .map(|g| *g)
-        .unwrap_or(glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE)
+    with_registry(|g| g.interaction()).unwrap_or(INTERACTION_GLOBALS_INACTIVE)
 }
 
 /// Vuelve el canal a su valor inactivo (nadie interactúa).
 pub fn clear_interaction_point_state() {
-    set_interaction_point_state(glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE);
+    set_interaction_point_state(INTERACTION_GLOBALS_INACTIVE);
+}
+
+/// Tiempo del motor (segundos desde el arranque); la app lo publica cada frame.
+pub fn set_engine_time_state(seconds: f32) {
+    with_registry(|g| g.set_time(seconds));
+}
+
+/// Copia por frame del UBO completo para el Renderer.
+pub fn get_graph_globals_state() -> GraphGlobalsBlock {
+    with_registry(|g| g.snapshot())
+        .unwrap_or_else(glass_core::globals::initial_graph_globals_block)
 }
 
 /// Callback invocado por C# (`Shader.SetInteractionPoint`) para publicar
@@ -1301,6 +1306,58 @@ pub unsafe extern "C" fn graph_set_interaction_box(
 /// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn graph_clear_interaction_point() {
     clear_interaction_point_state();
+}
+
+/// Nombre UTF-8 terminado en NUL desde C#; None si es nulo o no es UTF-8.
+unsafe fn global_name<'a>(name: *const c_char) -> Option<&'a str> {
+    if name.is_null() {
+        return None;
+    }
+    CStr::from_ptr(name).to_str().ok()
+}
+
+fn status_of(r: Option<Result<(), glass_core::globals::GlobalError>>) -> i32 {
+    match r {
+        Some(Ok(())) => GLOBAL_STATUS_OK,
+        Some(Err(e)) => e.status_code(),
+        None => GLOBAL_STATUS_OK, // mutex envenenado: se ignora, como el patrón previo
+    }
+}
+
+/// Callback invocado por C# (`Shader.SetGlobalFloat`): publica un global
+/// float. Devuelve el código de estado del registro (0 = ok).
+/// # Safety
+/// `name` debe ser un C-string UTF-8 válido o nulo; lo invoca el host C#.
+pub unsafe extern "C" fn graph_set_global_float(name: *const c_char, value: f32) -> i32 {
+    let Some(n) = global_name(name) else { return GLOBAL_STATUS_INVALID_NAME };
+    status_of(with_registry(|g| g.set_float(n, value)))
+}
+
+/// Callback invocado por C# (`Shader.SetGlobalVector`): publica un global
+/// Vector3. Devuelve el código de estado del registro (0 = ok).
+/// # Safety
+/// `name` debe ser un C-string UTF-8 válido o nulo; lo invoca el host C#.
+pub unsafe extern "C" fn graph_set_global_vector(name: *const c_char, x: f32, y: f32, z: f32) -> i32 {
+    let Some(n) = global_name(name) else { return GLOBAL_STATUS_INVALID_NAME };
+    status_of(with_registry(|g| g.set_vec3(n, [x, y, z])))
+}
+
+/// Callback invocado por C# (`Shader.SetGlobalColor`): publica un global
+/// Color RGBA. Devuelve el código de estado del registro (0 = ok).
+/// # Safety
+/// `name` debe ser un C-string UTF-8 válido o nulo; lo invoca el host C#.
+pub unsafe extern "C" fn graph_set_global_color(name: *const c_char, r: f32, gr: f32, b: f32, a: f32) -> i32 {
+    let Some(n) = global_name(name) else { return GLOBAL_STATUS_INVALID_NAME };
+    status_of(with_registry(|g| g.set_color(n, [r, gr, b, a])))
+}
+
+/// Callback invocado por C# (`Shader.ClearGlobal`): el global vuelve a cero
+/// y libera su ranura. Devuelve el código de estado (0 = ok).
+/// # Safety
+/// `name` debe ser un C-string UTF-8 válido o nulo; lo invoca el host C#.
+pub unsafe extern "C" fn graph_clear_global(name: *const c_char) -> i32 {
+    let Some(n) = global_name(name) else { return GLOBAL_STATUS_INVALID_NAME };
+    status_of(with_registry(|g| g.clear(n)))
 }
 
 /// Escribe en `out` el nombre de la escena en la posición `index`.

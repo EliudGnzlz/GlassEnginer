@@ -237,6 +237,7 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::PointLightColor { .. } => "💡 Color puntual",
         NodeKind::Float { .. } => "🔢 Float",
         NodeKind::Time => "⏱ Tiempo",
+        NodeKind::Global { .. } => "🌐 Global",
         NodeKind::Uv => "🌐 UV",
         NodeKind::Normal => "📐 Normal",
         NodeKind::Add => "➕ Sumar",

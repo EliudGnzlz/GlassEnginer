@@ -17,7 +17,10 @@ layout(push_constant) uniform PushConstants {
 layout(set = 1, binding = 0) uniform GraphGlobals {
     vec4 interaction_point;
     vec4 interaction_shape;
+    vec4 engine_time;
+    vec4 user_globals[64];
 } u_globals;
+
 // Distancia con signo a la huella de caja en planta (XZ): el offset de
 // mundo se lleva al marco local de la caja deshaciendo su rotación Y y
 // se aplica la SDF clásica de caja 2D (negativa dentro, cero en el
@@ -106,7 +109,7 @@ void main() {
     vec4 n20 = vec4(0.160000, 0.420000, 0.800000, 1.0);
     float n9 = 30.0;
     vec2 n10 = (n3 * vec2(n9));
-    float n11 = u_push.light_color.w;
+    float n11 = u_globals.engine_time.x;
     float n12 = 1.100000;
     float n13 = (n11 * n12);
     vec2 n14 = (n10 + vec2(n13));

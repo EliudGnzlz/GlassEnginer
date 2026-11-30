@@ -100,6 +100,38 @@ public delegate void ClearInteractionPointDelegate();
 public delegate void SetInteractionBoxDelegate(float x, float y, float z, float halfX, float halfZ, float yaw);
 
 // ---------------------------------------------------------------------------
+// Globales con nombre (R6-A, Shader.SetGlobal*).
+// ---------------------------------------------------------------------------
+
+/// <summary>
+/// Publica un global float con nombre. El nombre llega como UTF-8.
+/// Devuelve el código de estado del registro Rust (0 = ok).
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetGlobalFloatDelegate(IntPtr nameUtf8, float value);
+
+/// <summary>
+/// Publica un global Vector3 con nombre. El nombre llega como UTF-8.
+/// Devuelve el código de estado del registro Rust (0 = ok).
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetGlobalVectorDelegate(IntPtr nameUtf8, float x, float y, float z);
+
+/// <summary>
+/// Publica un global Color RGBA con nombre. El nombre llega como UTF-8.
+/// Devuelve el código de estado del registro Rust (0 = ok).
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetGlobalColorDelegate(IntPtr nameUtf8, float r, float g, float b, float a);
+
+/// <summary>
+/// Devuelve el global con nombre a cero y libera su ranura.
+/// Devuelve el código de estado del registro Rust (0 = ok).
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ClearGlobalDelegate(IntPtr nameUtf8);
+
+// ---------------------------------------------------------------------------
 // Instanciación real de entidades (GameObject.Spawn / EntityPool).
 // ---------------------------------------------------------------------------
 

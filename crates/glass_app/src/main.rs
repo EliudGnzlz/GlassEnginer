@@ -8673,14 +8673,13 @@ let resueltos = if body.has_collider {
             ));
         }
 
-        // El canal w de light_color está reservado en el PBR (no lo lee) y
-        // los materiales de grafo lo leen como tiempo en segundos: se
-        // sobrescribe aquí con el tiempo desde el arranque de la app.
-        let light_color = {
-            let mut lc = light_color;
-            lc[3] = self.start_instant.elapsed().as_secs_f32();
-            lc
-        };
+        // El tiempo del motor (R6-A): ya no viaja en `light_color.w`
+        // (ese canal queda libre para el PBR); es el global reservado
+        // `Time` del UBO `GraphGlobals` y se publica aquí cada frame,
+        // antes de que el snapshot de globales llegue al Renderer.
+        glass_scripting::bindings::set_engine_time_state(
+            self.start_instant.elapsed().as_secs_f32(),
+        );
 
         // Expulsión de activos ociosos (P2): la caché no debe crecer sin
         // límite en sesiones procedurales que crean y descartan mundos. Se
@@ -9814,7 +9813,9 @@ for name in wanted {
                             // material; lm_params.z/w llevan las escalas
                             // de los mapas y camera_pos.w el corte alfa.
                             // En los lotes de grafo todo queda como
-                            // siempre (su shader lee el tiempo de w).
+                            // siempre, salvo que su shader ya no lee el
+                            // tiempo de w (R6-A: global reservado `Time`
+                            // del UBO `GraphGlobals`).
                             let es_grafo = shader_name.is_some();
                             let light_color_item = if es_grafo {
                                 light_color
@@ -10451,12 +10452,13 @@ for name in wanted {
                 None
             };
 
-            // Canal global de interacción de los grafos: lo que los
-            // scripts hayan publicado este frame (el punto y la forma
-            // de su huella; la barca de L2, p. ej.) llega al UBO global
-            // del Renderer; sin publicador vale el valor inactivo y los
-            // grafos ni se enteran.
-            renderer.set_graph_globals(glass_scripting::bindings::get_interaction_point_state());
+            // Canal global de los grafos (R6-A): lo que los scripts
+            // hayan publicado este frame (el punto y la forma de su
+            // huella; la barca de L2, p. ej.) más el tiempo del motor y
+            // los globales de usuario llega al UBO global del Renderer;
+            // sin publicador vale el valor inactivo y los grafos ni se
+            // enteran.
+            renderer.set_graph_globals(glass_scripting::bindings::get_graph_globals_state());
 
             // IBL (set 6): el cubemap del cielo se regenera solo si el
             // sol se movió o cambió de color (con freno de 2 s). Sin luz

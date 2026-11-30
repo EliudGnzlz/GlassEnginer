@@ -1543,6 +1543,117 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     // -----------------------------------------------------------------------
+    // Puente de los globales con nombre (R6-A, Shader.SetGlobal*)
+    // -----------------------------------------------------------------------
+    //
+    // Export NUEVO y separado, como el de animación: los Init anteriores
+    // ya fijaron sus punteros posicionales y no se tocan. Si el motor no
+    // encuentra InitGlobalValuesBridge (un binario anterior a este
+    // bloque), los delegados quedan nulos y todas las operaciones de este
+    // puente devuelven el error controlado de la casa (-4).
+
+    private static SetGlobalFloatDelegate? _setGlobalFloat;
+    private static SetGlobalVectorDelegate? _setGlobalVector;
+    private static SetGlobalColorDelegate? _setGlobalColor;
+    private static ClearGlobalDelegate? _clearGlobal;
+
+    /// <summary>True cuando Rust conectó el puente de globales.</summary>
+    public static bool GlobalValuesAvailable => _setGlobalFloat is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitGlobalValuesBridge")]
+    public static void InitGlobalValuesBridge(IntPtr setFloatFn, IntPtr setVectorFn, IntPtr setColorFn, IntPtr clearFn)
+    {
+        if (setFloatFn != IntPtr.Zero)
+            _setGlobalFloat = Marshal.GetDelegateForFunctionPointer<SetGlobalFloatDelegate>(setFloatFn);
+        if (setVectorFn != IntPtr.Zero)
+            _setGlobalVector = Marshal.GetDelegateForFunctionPointer<SetGlobalVectorDelegate>(setVectorFn);
+        if (setColorFn != IntPtr.Zero)
+            _setGlobalColor = Marshal.GetDelegateForFunctionPointer<SetGlobalColorDelegate>(setColorFn);
+        if (clearFn != IntPtr.Zero)
+            _clearGlobal = Marshal.GetDelegateForFunctionPointer<ClearGlobalDelegate>(clearFn);
+
+        Log(2, "GlassEngine.Core GlobalValuesBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Publica un global float con nombre. Códigos: 0 = ok, -2 = nombre
+    /// nulo, -4 = puente no conectado; 1..5 = error del registro Rust
+    /// (reservado, nombre inválido, no finito, colisión de ranura,
+    /// textura sin amarre).
+    /// </summary>
+    public static int SetGlobalFloat(string name, float value)
+    {
+        if (_setGlobalFloat is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _setGlobalFloat(utf8, value);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Publica un global Vector3 con nombre. Mismos códigos que
+    /// <see cref="SetGlobalFloat"/>.
+    /// </summary>
+    public static int SetGlobalVector(string name, float x, float y, float z)
+    {
+        if (_setGlobalVector is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _setGlobalVector(utf8, x, y, z);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Publica un global Color RGBA con nombre. Mismos códigos que
+    /// <see cref="SetGlobalFloat"/>.
+    /// </summary>
+    public static int SetGlobalColor(string name, float r, float g, float b, float a)
+    {
+        if (_setGlobalColor is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _setGlobalColor(utf8, r, g, b, a);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Devuelve el global con nombre a cero y libera su ranura. Mismos
+    /// códigos que <see cref="SetGlobalFloat"/>.
+    /// </summary>
+    public static int ClearGlobal(string name)
+    {
+        if (_clearGlobal is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _clearGlobal(utf8);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Puente de instanciación real (GameObject.Spawn / EntityPool)
     // -----------------------------------------------------------------------
     //

@@ -9,11 +9,13 @@
 //! coerción de tipos, los prefabricados y el uso como material en runtime.
 //! El shader generado comparte el bloque de push constants del pipeline de
 //! mallas del motor (208 bytes, el mismo del PBR): la cámara sale de
-//! `camera_pos` y el TIEMPO viaja en `light_color.w`, el canal que el PBR
-//! tiene reservado y no lee — así un material de grafo no necesita ni un
-//! pipeline layout distinto ni buffers uniformes propios. En el editor, una
-//! entidad usa un grafo poniendo su `MeshData.shader` a `graph:<nombre>` y
-//! el motor carga `assets/shaders/graph_<nombre>.frag.spv` al arrancar.
+//! `camera_pos`. El TIEMPO ya no viaja en push constants (R6-A): es el
+//! global reservado `Time`, `u_globals.engine_time.x` del UBO
+//! `GraphGlobals`; `light_color.w` queda libre para el PBR. Ver
+//! `crate::globals` para el layout completo del canal global. En el
+//! editor, una entidad usa un grafo poniendo su `MeshData.shader` a
+//! `graph:<nombre>` y el motor carga
+//! `assets/shaders/graph_<nombre>.frag.spv` al arrancar.
 //!
 //! Etapa de vértices (opcional): si el grafo declara un nodo
 //! `VertexOutput` con su entrada "offset" conectada, `compile_vertex`
@@ -24,10 +26,9 @@
 //! anteriores no cambian de comportamiento. Límite v1: las normales no se
 //! recalculan tras el desplazamiento (viajan las originales).
 //!
-//! Canal global (bloques «punto de interacción» y «huella con forma»):
-//! ambas plantillas declaran siempre un UBO en el set 1, `GraphGlobals`,
-//! que SOLO existe en los pipelines de grafo (el PBR y el de piel no lo
-//! tienen en su layout). Son DOS vec4 globales para todo el motor:
+//! Canal global: ambas plantillas declaran siempre el UBO `GraphGlobals`
+//! (set 1, binding 0), que SOLO existe en los pipelines de grafo (el PBR
+//! y el de piel no lo tienen en su layout). Sus dos primeros vec4 son
 //! `interaction_point` —posición de mundo del intruso que toca la
 //! superficie y su radio en el `w`— e `interaction_shape` —la FORMA de
 //! su huella en planta: semiejes X y Z de la caja, su rotación Y en
@@ -41,7 +42,12 @@
 //! `InteractionPoint` los lee en las dos etapas. El valor inactivo
 //! ([`INTERACTION_GLOBALS_INACTIVE`]) deja el punto tan lejos que
 //! cualquier máscara de distancia da cero: un grafo que usa el nodo no
-//! necesita que nadie lo alimente para verse bien.
+//! necesita que nadie lo alimente para verse bien. Detrás de los dos
+//! vec4 del motor van `engine_time` (el global reservado `Time`, en
+//! segundos) y 64 ranuras de usuario (`user_globals[64]`, una por global
+//! con nombre; ver `crate::globals`): solo los grafos que usan `Time` o
+//! nodos `Global` declaran el bloque extendido; el resto declara solo
+//! el prefijo de dos vec4, byte-idéntico a antes.
 //!
 //! Grafos transparentes (bloque «estela suave»): un grafo puede
 //! declararse `transparent` en su JSON. El alfa del fragmento ya salía
@@ -741,6 +747,142 @@ pub const INTERACTION_GLOBALS_INACTIVE: [f32; 8] = [
     0.0,
 ];
 
+/// Bloque extendido (R6-A): mismo prefijo y mismas funciones de máscara que
+/// `GRAPH_GLOBALS_GLSL`, más `engine_time` y las ranuras de usuario. Solo lo
+/// declaran los grafos que usan `Time` o nodos `Global` (paridad del resto:
+/// el sufijo de funciones, comentarios incluidos, es byte a byte el del
+/// bloque corto).
+pub const GRAPH_GLOBALS_GLSL_EXTENDED: &str = r#"layout(set = 1, binding = 0) uniform GraphGlobals {
+    vec4 interaction_point;
+    vec4 interaction_shape;
+    vec4 engine_time;
+    vec4 user_globals[64];
+} u_globals;
+
+// Distancia con signo a la huella de caja en planta (XZ): el offset de
+// mundo se lleva al marco local de la caja deshaciendo su rotación Y y
+// se aplica la SDF clásica de caja 2D (negativa dentro, cero en el
+// borde). Los semiejes van en el marco local: shape.x a lo largo del
+// eje X del objeto y shape.y a lo largo de su eje Z.
+float graph_sdf_box_xz(vec2 d) {
+    float c = cos(u_globals.interaction_shape.z);
+    float s = sin(u_globals.interaction_shape.z);
+    vec2 local = vec2(d.x * c - d.y * s, d.x * s + d.y * c);
+    vec2 q = abs(local) - u_globals.interaction_shape.xy;
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+}
+// Máscara cenital (solo XZ) contra la forma activa: el disco del radio
+// si la forma es esférica; la huella de caja orientada si es caja.
+float graph_interaction_distance_xz(vec3 world_pos) {
+    vec2 d = world_pos.xz - u_globals.interaction_point.xz;
+    if (u_globals.interaction_shape.w > 0.5) {
+        return graph_sdf_box_xz(d);
+    }
+    return length(d) - u_globals.interaction_point.w;
+}
+// Máscara 3D contra la forma activa: la esfera de verdad si la forma
+// es esférica; si es caja, la huella es un prisma (la caja del canal
+// no tiene altura), así que la distancia es la cenital.
+float graph_interaction_distance(vec3 world_pos) {
+    if (u_globals.interaction_shape.w > 0.5) {
+        return graph_interaction_distance_xz(world_pos);
+    }
+    return distance(world_pos, u_globals.interaction_point.xyz) - u_globals.interaction_point.w;
+}
+"#;
+
+/// Expresión GLSL del tiempo del motor (antes `u_push.light_color.w`).
+pub const TIME_GLSL_EXPR: &str = "u_globals.engine_time.x";
+
+/// ¿Necesita el grafo el bloque extendido? Solo `Time` y `Global` lo exigen.
+pub fn needs_extended_globals<'a>(kinds: impl IntoIterator<Item = &'a NodeKind>) -> bool {
+    kinds
+        .into_iter()
+        .any(|k| matches!(k, NodeKind::Time | NodeKind::Global { .. }))
+}
+
+/// Bloque de globales a insertar en las plantillas.
+pub fn graph_globals_block(extended: bool) -> &'static str {
+    if extended {
+        GRAPH_GLOBALS_GLSL_EXTENDED
+    } else {
+        GRAPH_GLOBALS_GLSL
+    }
+}
+
+/// Codegen del nodo `Time`.
+fn emit_time() -> Emitted {
+    Emitted { expr: TIME_GLSL_EXPR.into(), ty: GlslType::Float }
+}
+
+/// Codegen del nodo `Global`. Los reservados leen el canal del motor; el resto
+/// se resuelve contra las declaraciones del grafo.
+fn emit_global(
+    node_id: u32,
+    name: &str,
+    decls: &[crate::globals::GlobalDecl],
+) -> Result<Emitted, GraphError> {
+    use crate::globals::{global_slot, GlobalType};
+    match name {
+        "Time" => return Ok(emit_time()),
+        "InteractionPoint" => {
+            return Ok(Emitted { expr: "u_globals.interaction_point".into(), ty: GlslType::Vec4 })
+        }
+        "InteractionShape" => {
+            return Ok(Emitted { expr: "u_globals.interaction_shape".into(), ty: GlslType::Vec4 })
+        }
+        _ => {}
+    }
+    let decl = decls
+        .iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| GraphError::UnknownGlobal(node_id, name.to_string()))?;
+    let slot = global_slot(name);
+    match decl.ty {
+        GlobalType::Float => Ok(Emitted {
+            expr: format!("u_globals.user_globals[{slot}].x"),
+            ty: GlslType::Float,
+        }),
+        GlobalType::Vec3 => Ok(Emitted {
+            expr: format!("u_globals.user_globals[{slot}].xyz"),
+            ty: GlslType::Vec3,
+        }),
+        GlobalType::Vec4 | GlobalType::Color => Ok(Emitted {
+            expr: format!("u_globals.user_globals[{slot}]"),
+            ty: GlslType::Vec4,
+        }),
+        GlobalType::Texture => Err(GraphError::GlobalTypeMismatch(node_id, name.to_string())),
+    }
+}
+
+/// Valida las declaraciones de globales de un grafo: nombres válidos, no
+/// reservados (el grafo no puede sombrear canales del motor), sin duplicados
+/// y sin colisión de ranura entre sí.
+pub fn validate_global_decls(decls: &[crate::globals::GlobalDecl]) -> Result<(), GraphError> {
+    use crate::globals::{global_slot, is_reserved_global, is_valid_global_name};
+    for (i, d) in decls.iter().enumerate() {
+        if is_reserved_global(&d.name) {
+            return Err(GraphError::ReservedGlobalName(d.name.clone()));
+        }
+        if !is_valid_global_name(&d.name) {
+            return Err(GraphError::InvalidGlobalName(d.name.clone()));
+        }
+        for prev in &decls[..i] {
+            if prev.name == d.name {
+                return Err(GraphError::DuplicateGlobal(d.name.clone()));
+            }
+            if global_slot(&prev.name) == global_slot(&d.name) {
+                return Err(GraphError::GlobalSlotCollision(
+                    d.name.clone(),
+                    prev.name.clone(),
+                    global_slot(&d.name),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parada de un gradiente para `SampleGradient`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GradientStop {
@@ -877,6 +1019,13 @@ pub enum NodeKind {
     InteractionPoint {
         #[serde(default)]
         component: InteractionComponent,
+    },
+    /// Lee un global con nombre (R6-A). Tipo de salida = tipo declarado en
+    /// `ShaderGraph::globals`; `Time`/`InteractionPoint`/`InteractionShape`
+    /// leen el canal del motor. Vale en vértice y fragmento.
+    Global {
+        #[serde(default)]
+        name: String,
     },
     /// Ruido de valor clásico, determinista y sin texturas. `scale` es
     /// propiedad (como los bordes de Smoothstep/RadialUv): el nodo solo
@@ -1546,6 +1695,13 @@ pub struct ShaderGraph {
     /// guardar si está vacío.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<GraphNote>,
+
+    /// R6-A — globales que el grafo lee (nodo `Global`). Mismo patrón
+    /// serde que `groups`/`notes`: opcional al cargar, invisible al
+    /// guardar si está vacío. El compilador los valida (nombres, tipos,
+    /// colisiones de ranura) y el nodo `Global` los lee por nombre.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals: Vec<crate::globals::GlobalDecl>,
 }
 
 /// Valor por defecto de `ShaderGraph::format_version`: 1 (sin el campo
@@ -2059,6 +2215,18 @@ pub enum GraphError {
     /// Error en un nodo `CustomFunction` (cuerpo o puertos inválidos).
     #[error("el nodo {node_id} (CustomFunction): {msg}")]
     CustomFunctionError { node_id: u32, msg: String },
+    #[error("el nodo {0} lee el global '{1}', que no está declarado en el grafo ni es un canal del motor")]
+    UnknownGlobal(u32, String),
+    #[error("el nodo {0} lee el global '{1}', que es Texture y no se puede leer como valor")]
+    GlobalTypeMismatch(u32, String),
+    #[error("'{0}' es un global reservado del motor (Time, InteractionPoint, InteractionShape) y no se puede declarar")]
+    ReservedGlobalName(String),
+    #[error("nombre de global inválido: '{0}'")]
+    InvalidGlobalName(String),
+    #[error("el global '{0}' está declarado dos veces")]
+    DuplicateGlobal(String),
+    #[error("el global '{0}' colisiona con '{1}' en la ranura {2}; renombra uno de los dos")]
+    GlobalSlotCollision(String, String, usize),
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -2118,6 +2286,7 @@ impl GlslType {
 }
 
 /// Expresión ya emitida para un nodo: su código y su tipo.
+#[derive(Debug)]
 struct Emitted {
     expr: String,
     ty: GlslType,
@@ -2241,6 +2410,10 @@ struct Compiler<'a> {
     /// `ShaderGraph::keywords`. `KeywordSwitch` las consulta por nombre
     /// para saber si puede emitir su `#ifdef`.
     keywords: &'a [GraphKeyword],
+    /// Globales declarados por el grafo, en el orden de
+    /// `ShaderGraph::globals`. El nodo `Global` los consulta por nombre
+    /// para saber su tipo y su ranura (ver `emit_global`).
+    globals: &'a [crate::globals::GlobalDecl],
     /// Nodos que ya escribieron su propia declaración en `body`: los que
     /// no caben en la línea estándar de `emit` (hoy, `KeywordSwitch`).
     /// Con ellos `emit` se salta la materialización, pero los da de alta
@@ -2484,11 +2657,12 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(Emitted { expr: format!("ge_custom_{}({})", id, args.join(", ")), ty: *output_ty })
             }
-            // El tiempo viaja en light_color.w (canal reservado del PBR),
-            // y el rango de push constants del pipeline de mallas ya cubre
-            // las etapas de vértice y fragmento: el mismo acceso vale en
-            // las dos plantillas.
-            NodeKind::Time => Ok(Emitted { expr: "u_push.light_color.w".into(), ty: GlslType::Float }),
+            // El tiempo es el global reservado `Time` (R6-A); el nodo lee
+            // `u_globals.engine_time.x` y `light_color.w` queda libre. El
+            // mismo acceso vale en vértice y fragmento: el UBO global se
+            // declara en las dos plantillas.
+            NodeKind::Time => Ok(emit_time()),
+            NodeKind::Global { name } => emit_global(id, name, self.globals),
             NodeKind::Property { name } => {
                 // Auditoría 2S (M-7): la plantilla de vértices NO declara
                 // GraphProperties; sin esta guarda el nodo emitía u_props
@@ -3501,6 +3675,9 @@ impl ShaderGraph {
     /// Valida el grafo y construye los mapas que consume el compilador:
     /// nodos por id y entradas conectadas. Compartido por las dos etapas.
     fn validated_maps(&self) -> Result<MapasValidados<'_>, GraphError> {
+        // R6-A: los globales declarados se validan antes que nada (nombres
+        // válidos, no reservados, sin duplicados ni colisión de ranura).
+        validate_global_decls(&self.globals)?;
         // Auditoría 2S (M-10): el tope de 32 propiedades de valor del
         // UBO por instancia no se hacía cumplir en ninguna parte; un
         // grafo mayor desbordaba el pool del renderer en silencio.
@@ -4090,6 +4267,7 @@ impl ShaderGraph {
             stage: Stage::Fragment,
                 properties: &self.properties,
             keywords: &self.keywords,
+            globals: &self.globals,
             materializados: std::collections::HashSet::new(),
         };
 
@@ -4137,7 +4315,7 @@ impl ShaderGraph {
              \x20   out_color = {final_expr};\n\
              }}\n",
             name = self.name,
-            globals = GRAPH_GLOBALS_GLSL,
+            globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
@@ -4282,6 +4460,7 @@ impl ShaderGraph {
             stage: Stage::Fragment,
             properties: &self.properties,
             keywords: &self.keywords,
+            globals: &self.globals,
             materializados: std::collections::HashSet::new(),
         };
 
@@ -4496,7 +4675,7 @@ impl ShaderGraph {
                 name = self.name,
                 extra_samplers = extra_samplers,
                 scene_inputs = scene_inputs,
-                globals = GRAPH_GLOBALS_GLSL,
+                globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
                 props_ubo = props_ubo,
                 point_lights = point_lights,
                 set2_glsl = set2_glsl,
@@ -4610,7 +4789,7 @@ impl ShaderGraph {
             name = self.name,
             extra_samplers = extra_samplers,
             scene_inputs = scene_inputs,
-            globals = GRAPH_GLOBALS_GLSL,
+            globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
@@ -4761,6 +4940,7 @@ impl ShaderGraph {
             stage: Stage::Fragment,
             properties: &self.properties,
             keywords: &self.keywords,
+            globals: &self.globals,
             materializados: std::collections::HashSet::new(),
         };
         let custom_fns = self.custom_function_defs(&alcanzables)?;
@@ -4821,7 +5001,7 @@ impl ShaderGraph {
              \x20   if (alpha < {umbral}) discard;\n\
              }}\n",
             name = self.name,
-            globals = GRAPH_GLOBALS_GLSL,
+            globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
             noise = NOISE_GLSL,
             body = compiler.body,
             samplers = samplers,
@@ -4875,6 +5055,7 @@ impl ShaderGraph {
             stage: Stage::Vertex,
             properties: &self.properties,
             keywords: &self.keywords,
+            globals: &self.globals,
             materializados: std::collections::HashSet::new(),
         };
         let e = compiler.emit(src)?;
@@ -4915,7 +5096,7 @@ impl ShaderGraph {
              \x20   gl_Position = u_push.mvp * vec4(displaced, 1.0);\n\
              }}\n",
             name = self.name,
-            globals = GRAPH_GLOBALS_GLSL,
+            globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
             props_ubo = props_ubo,
             noise = NOISE_GLSL,
             body = compiler.body,
@@ -5012,6 +5193,7 @@ impl ShaderGraph {
             stage: Stage::Vertex,
             properties: &self.properties,
             keywords: &self.keywords,
+            globals: &self.globals,
             materializados: std::collections::HashSet::new(),
         };
 
@@ -5101,7 +5283,7 @@ impl ShaderGraph {
                  \x20   gl_Position = u_push.mvp * vec4({pos}, 1.0);\n\
                  }}\n",
                 name = self.name,
-                globals = GRAPH_GLOBALS_GLSL,
+                globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
                 props_ubo = props_ubo,
                 noise = NOISE_GLSL,
                 body = compiler.body,
@@ -5135,7 +5317,7 @@ impl ShaderGraph {
                  \x20   gl_Position = u_push.mvp * vec4(pos_contorno, 1.0);\n\
                  }}\n",
                 name = self.name,
-                globals = GRAPH_GLOBALS_GLSL,
+                globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
                 props_ubo = props_ubo,
                 noise = NOISE_GLSL,
                 body = compiler.body,
@@ -5773,6 +5955,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -6071,6 +6254,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let frag = g.compile_fragment().expect("fragmento compila");
         assert!(frag.contains("length(v_uv - vec2(0.5))"));
@@ -6115,6 +6299,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(g.compile_fragment(), Err(GraphError::Cycle(_))));
     }
@@ -6138,6 +6323,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert_eq!(sin_output.compile_fragment(), Err(GraphError::MissingOutput));
 
@@ -6161,6 +6347,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(mala.compile_fragment(), Err(GraphError::UnknownInput(2, _))));
     }
@@ -6246,6 +6433,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -6274,8 +6462,9 @@ mod tests {
         // enmascarar un eje mal emitido: Z debe aparecer como in_position.z.
         assert!(glsl.contains("in_position.x"), "{}", glsl);
         assert!(glsl.contains("in_position.z"), "{}", glsl);
-        // El tiempo llega por el mismo canal que en el fragmento.
-        assert!(glsl.contains("u_push.light_color.w"), "{}", glsl);
+        // El tiempo llega por el mismo canal que en el fragmento (R6-A:
+        // el global reservado `Time`, ya no `light_color.w`).
+        assert!(glsl.contains("u_globals.engine_time.x"), "{}", glsl);
         // El fragmento del mismo grafo sigue compilando igual que siempre.
         assert!(g.compile_fragment().is_ok());
     }
@@ -6302,6 +6491,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert_eq!(g.compile_fragment(), Err(GraphError::VertexOnlyNode(1)));
     }
@@ -6330,6 +6520,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert_eq!(g.compile_vertex(), Err(GraphError::StageUnsupported(1)));
     }
@@ -6380,6 +6571,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -6447,6 +6639,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let frag = g.compile_fragment().unwrap();
         assert!(frag.contains("vec4 n1 = u_globals.interaction_point;"), "{}", frag);
@@ -6474,6 +6667,209 @@ mod tests {
             INTERACTION_GLOBALS_INACTIVE,
             [0.0, -10000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
+    }
+
+    // ---- R6-A: globales ----
+    use crate::globals::*;
+
+    fn decl(name: &str, ty: GlobalType) -> GlobalDecl {
+        GlobalDecl { name: name.to_string(), ty }
+    }
+
+    /// Dos nombres distintos con la misma ranura (búsqueda determinista).
+    fn colliding_pair() -> (String, String) {
+        let mut seen: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+        for i in 0..10_000 {
+            let n = format!("g{i}");
+            if let Some(prev) = seen.get(&global_slot(&n)) {
+                return (prev.clone(), n);
+            }
+            seen.insert(global_slot(&n), n);
+        }
+        unreachable!("64 ranuras: el palomar garantiza colisión")
+    }
+
+    #[test]
+    fn registry_publishes_reads_and_clears_each_value_type() {
+        let mut r = GlobalRegistry::new();
+        r.set_float("Wind", 2.5).unwrap();
+        r.set_vec3("WindDir", [1.0, 0.0, -1.0]).unwrap();
+        r.set_vec4("Params", [1.0, 2.0, 3.0, 4.0]).unwrap();
+        r.set_color("Tint", [0.5, 0.25, 1.0, 0.75]).unwrap();
+        assert_eq!(r.value("Wind"), Some((GlobalType::Float, [2.5, 0.0, 0.0, 0.0])));
+        assert_eq!(r.value("WindDir"), Some((GlobalType::Vec3, [1.0, 0.0, -1.0, 0.0])));
+        assert_eq!(r.value("Params"), Some((GlobalType::Vec4, [1.0, 2.0, 3.0, 4.0])));
+        assert_eq!(r.value("Tint"), Some((GlobalType::Color, [0.5, 0.25, 1.0, 0.75])));
+        let snap = r.snapshot();
+        let base = (ENGINE_GLOBAL_VEC4S + global_slot("Wind")) * 4;
+        assert_eq!(snap[base], 2.5);
+        for n in ["Wind", "WindDir", "Params", "Tint"] {
+            r.clear(n).unwrap();
+            assert_eq!(r.value(n), None);
+            assert_eq!(r.gpu_value(n), [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn registry_rejects_reserved_names() {
+        let mut r = GlobalRegistry::new();
+        for n in RESERVED_GLOBAL_NAMES {
+            assert_eq!(r.set_float(n, 1.0), Err(GlobalError::Reserved(n.to_string())));
+            assert_eq!(r.set_color(n, [1.0; 4]), Err(GlobalError::Reserved(n.to_string())));
+            assert_eq!(r.clear(n), Err(GlobalError::Reserved(n.to_string())));
+            assert_eq!(GlobalError::Reserved(n.into()).status_code(), GLOBAL_STATUS_RESERVED);
+        }
+        assert_eq!(r.time(), 0.0);
+        assert_eq!(r.interaction(), INTERACTION_GLOBALS_INACTIVE);
+    }
+
+    #[test]
+    fn registry_unpublished_global_reads_zero() {
+        let r = GlobalRegistry::new();
+        assert_eq!(r.value("NeverPublished"), None);
+        assert_eq!(r.gpu_value("NeverPublished"), [0.0; 4]);
+        assert!(r.snapshot()[ENGINE_GLOBAL_VEC4S * 4..].iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn registry_rejects_invalid_non_finite_and_collisions() {
+        let mut r = GlobalRegistry::new();
+        assert!(matches!(r.set_float("", 1.0), Err(GlobalError::InvalidName(_))));
+        assert!(matches!(r.set_float("9bad", 1.0), Err(GlobalError::InvalidName(_))));
+        assert!(matches!(r.set_float("Wind", f32::NAN), Err(GlobalError::NonFinite(_))));
+        assert_eq!(r.value("Wind"), None);
+        let (a, b) = colliding_pair();
+        r.set_float(&a, 1.0).unwrap();
+        assert!(matches!(r.set_float(&b, 2.0), Err(GlobalError::SlotCollision { .. })));
+        assert_eq!(r.gpu_value(&a)[0], 1.0);
+        r.clear(&a).unwrap();
+        r.set_float(&b, 2.0).unwrap();
+    }
+
+    #[test]
+    fn registry_texture_global_is_not_bound_yet() {
+        let mut r = GlobalRegistry::new();
+        let e = r.set_texture("Noise").unwrap_err();
+        assert_eq!(e, GlobalError::TextureNotBound("Noise".into()));
+        assert_eq!(e.status_code(), GLOBAL_STATUS_TEXTURE_NOT_BOUND);
+    }
+
+    #[test]
+    fn interaction_globals_inactive_value_intact() {
+        assert_eq!(
+            INTERACTION_GLOBALS_INACTIVE,
+            [0.0, -10000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        let mut r = GlobalRegistry::new();
+        assert_eq!(r.interaction(), INTERACTION_GLOBALS_INACTIVE);
+        let box_ = [1.0, 2.0, 3.0, 0.0, 0.5, 0.25, 0.7, 1.0];
+        r.set_interaction(box_);
+        assert_eq!(r.interaction(), box_);
+        assert_eq!(&r.snapshot()[0..8], &box_);
+    }
+
+    #[test]
+    fn interaction_point_glsl_parity_with_pre_r6() {
+        // Sin Time/Global el bloque es exactamente el de antes.
+        let kinds = [NodeKind::InteractionPoint { component: InteractionComponent::default() }];
+        assert!(!needs_extended_globals(kinds.iter()));
+        assert_eq!(graph_globals_block(false), GRAPH_GLOBALS_GLSL);
+        assert!(GRAPH_GLOBALS_GLSL.contains("    vec4 interaction_point;\n    vec4 interaction_shape;\n} u_globals;"));
+        assert!(!GRAPH_GLOBALS_GLSL.contains("engine_time"));
+        // El extendido conserva el prefijo y las funciones de máscara byte a byte.
+        let funcs = &GRAPH_GLOBALS_GLSL[GRAPH_GLOBALS_GLSL.find("float graph_sdf_box_xz").unwrap()..];
+        assert!(GRAPH_GLOBALS_GLSL_EXTENDED.ends_with(funcs));
+        assert!(GRAPH_GLOBALS_GLSL_EXTENDED.starts_with(
+            "layout(set = 1, binding = 0) uniform GraphGlobals {\n    vec4 interaction_point;\n    vec4 interaction_shape;\n    vec4 engine_time;\n    vec4 user_globals[64];\n} u_globals;"
+        ));
+        assert_eq!(GRAPH_GLOBALS_UBO_SIZE, 1072);
+    }
+
+    #[test]
+    fn time_node_emits_engine_time_global() {
+        // R6-A §2.4: el tiempo pasó al global reservado `Time` (mismo valor f32);
+        // `u_push.light_color.w` queda libre para el PBR.
+        let e = emit_time();
+        assert_eq!(e.expr, "u_globals.engine_time.x");
+        assert!(!e.expr.contains("light_color"));
+        assert!(matches!(e.ty, GlslType::Float));
+        assert!(needs_extended_globals([NodeKind::Time].iter()));
+        assert_eq!(ENGINE_TIME_FLOAT_INDEX, 8);
+    }
+
+    #[test]
+    fn global_node_codegen_per_type() {
+        let decls = vec![
+            decl("Wind", GlobalType::Float),
+            decl("WindDir", GlobalType::Vec3),
+            decl("Params", GlobalType::Vec4),
+            decl("Tint", GlobalType::Color),
+        ];
+        let f = emit_global(1, "Wind", &decls).unwrap();
+        assert_eq!(f.expr, format!("u_globals.user_globals[{}].x", global_slot("Wind")));
+        assert!(matches!(f.ty, GlslType::Float));
+        let v3 = emit_global(2, "WindDir", &decls).unwrap();
+        assert_eq!(v3.expr, format!("u_globals.user_globals[{}].xyz", global_slot("WindDir")));
+        assert!(matches!(v3.ty, GlslType::Vec3));
+        let v4 = emit_global(3, "Params", &decls).unwrap();
+        assert_eq!(v4.expr, format!("u_globals.user_globals[{}]", global_slot("Params")));
+        assert!(matches!(v4.ty, GlslType::Vec4));
+        assert!(matches!(emit_global(4, "Tint", &decls).unwrap().ty, GlslType::Vec4));
+        assert!(needs_extended_globals([NodeKind::Global { name: "Wind".into() }].iter()));
+    }
+
+    #[test]
+    fn global_node_unknown_name_reports_node_id() {
+        let err = emit_global(42, "Missing", &[]).unwrap_err();
+        assert!(matches!(err, GraphError::UnknownGlobal(42, ref n) if n == "Missing"));
+        assert!(err.to_string().contains("42"));
+    }
+
+    #[test]
+    fn global_node_texture_type_mismatch() {
+        let decls = vec![decl("Noise", GlobalType::Texture)];
+        assert!(matches!(
+            emit_global(7, "Noise", &decls),
+            Err(GraphError::GlobalTypeMismatch(7, ref n)) if n == "Noise"
+        ));
+    }
+
+    #[test]
+    fn global_node_reads_reserved_engine_channels() {
+        let t = emit_global(1, "Time", &[]).unwrap();
+        assert_eq!(t.expr, TIME_GLSL_EXPR);
+        assert_eq!(emit_global(2, "InteractionPoint", &[]).unwrap().expr, "u_globals.interaction_point");
+        assert_eq!(emit_global(3, "InteractionShape", &[]).unwrap().expr, "u_globals.interaction_shape");
+    }
+
+    #[test]
+    fn graph_cannot_declare_reserved_or_colliding_globals() {
+        assert!(matches!(
+            validate_global_decls(&[decl("Time", GlobalType::Float)]),
+            Err(GraphError::ReservedGlobalName(_))
+        ));
+        assert!(matches!(
+            validate_global_decls(&[decl("Wind", GlobalType::Float), decl("Wind", GlobalType::Vec3)]),
+            Err(GraphError::DuplicateGlobal(_))
+        ));
+        let (a, b) = colliding_pair();
+        assert!(matches!(
+            validate_global_decls(&[decl(&a, GlobalType::Float), decl(&b, GlobalType::Float)]),
+            Err(GraphError::GlobalSlotCollision(..))
+        ));
+        assert!(validate_global_decls(&[decl("Wind", GlobalType::Float)]).is_ok());
+    }
+
+    #[test]
+    fn global_node_and_decl_json_round_trip() {
+        let node = NodeKind::Global { name: "Wind".into() };
+        let json = serde_json::to_string(&node).unwrap();
+        let back: NodeKind = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        assert!(matches!(back, NodeKind::Global { ref name } if name == "Wind"));
+        let d = decl("Tint", GlobalType::Color);
+        let dj = serde_json::to_string(&d).unwrap();
+        assert_eq!(serde_json::from_str::<GlobalDecl>(&dj).unwrap(), d);
     }
 
     #[test]
@@ -6516,6 +6912,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -6585,6 +6982,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert_eq!(glsl.matches("float graph_value_noise(").count(), 1, "{}", glsl);
@@ -6614,6 +7012,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let vert = g.compile_vertex().expect("compila").expect("hay vértice");
         assert!(vert.contains("graph_value_noise(in_uv, 8.0)"), "{}", vert);
@@ -6651,6 +7050,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
@@ -6695,6 +7095,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n3 = 0.0;"), "{glsl}");
@@ -6733,6 +7134,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec4 n4 = vec4(n1, n2, n3, 1.0);"), "{glsl}");
@@ -6784,6 +7186,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n4 = length(n3);"), "{glsl}");
@@ -6832,6 +7235,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n2 = clamp(n1, 0.0, 1.0);"), "{glsl}");
@@ -6879,6 +7283,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(n1 * n2)"), "{glsl}");
@@ -6908,6 +7313,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("0.299 + 0.701 * cos(0.0) + 0.168 * sin(0.0)"), "{glsl}");
@@ -6936,6 +7342,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(vec4(1.0) - n1)"), "{glsl}");
@@ -6963,6 +7370,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(n1 * vec4(1.0, 0.0, 1.0, 0.0))"), "{glsl}");
@@ -6990,6 +7398,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("gl_FragCoord"), "{glsl}");
@@ -7018,6 +7427,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.compile_vertex().expect_err("debe fallar");
         assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
@@ -7055,6 +7465,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("normalize(vec3((n1).xy * 2.0, (n1).z))"), "{glsl}");
@@ -7086,6 +7497,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7116,6 +7528,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.compile_vertex().expect_err("debe fallar");
         assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
@@ -7139,6 +7552,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7165,6 +7579,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7191,6 +7606,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("v_color"), "{glsl}");
@@ -7220,6 +7636,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("u_push.camera_pos.xyz"), "{glsl}");
@@ -7252,6 +7669,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7295,6 +7713,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = sin_escena.compile_fragment().expect("compila");
         assert!(!glsl.contains("scene_color_tex"), "{glsl}");
@@ -7317,6 +7736,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = solo_color.compile_fragment().expect("compila");
         assert!(glsl.contains("scene_color_tex"), "{glsl}");
@@ -7342,6 +7762,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = huerfano.compile_fragment().expect("compila");
         assert!(!glsl.contains("scene_color_tex"), "{glsl}");
@@ -7366,6 +7787,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let ninguno = mk(
             vec![nodo(1, NodeKind::Uv), nodo(2, NodeKind::Output)],
@@ -7419,6 +7841,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7452,6 +7875,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert_eq!(
             g.compile_fragment(),
@@ -7489,6 +7913,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(
@@ -7515,6 +7940,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(gl_FrontFacing ? 1.0 : 0.0)"), "{glsl}");
@@ -7546,6 +7972,7 @@ mod tests {
                 detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
             let err = g.compile_vertex().expect_err("debe fallar en vértice");
             assert!(matches!(err, GraphError::FragmentOnlyNode(1)), "{err:?}");
@@ -7599,6 +8026,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("n1) * vec2(2.0, 2.0) + vec2(0.500000, 0.500000))"), "{glsl}");
@@ -7627,6 +8055,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("mat2(cos(n2), sin(n2), -sin(n2), cos(n2))"), "{glsl}");
@@ -7654,6 +8083,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("atan("), "{glsl}");
@@ -7683,6 +8113,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2(1.0 / 4.0, 1.0 / 2.0)"), "{glsl}");
@@ -7709,6 +8140,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let result = g.compile_vertex();
         assert!(matches!(result, Err(GraphError::FragmentOnlyNode(1))), "{:?}", result);
@@ -7737,6 +8169,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains(".xy * ((n2) * 0.020000))"), "{glsl}");
@@ -7764,6 +8197,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains(").yx;"), "{glsl}");
@@ -7791,6 +8225,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let result = g.compile_fragment();
         assert!(matches!(result, Err(GraphError::InvalidSwizzleMask(2, _))), "{:?}", result);
@@ -7819,6 +8254,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2(n1, n2)"), "{glsl}");
@@ -7846,6 +8282,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("-1.0 + ((n1) - 0.0) / (1.0 - 0.0) * (1.0 - -1.0)"), "{glsl}");
@@ -7873,6 +8310,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let result = g.compile_fragment();
         assert!(matches!(result, Err(GraphError::InvalidRemapRange(2))), "{:?}", result);
@@ -7920,6 +8358,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("min(n1, n2)"), "{glsl}");
@@ -7960,6 +8399,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl2 = g2.compile_fragment().expect("compila");
         assert!(glsl2.contains("cross("), "{glsl2}");
@@ -8022,6 +8462,7 @@ mod tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
@@ -8054,6 +8495,7 @@ fn property_no_textura_compila_y_declara_ubo() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("GraphProperties"));
@@ -8087,6 +8529,7 @@ fn property_float_usa_sufijo_x() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("u_props.p0.x"));
@@ -8114,6 +8557,7 @@ fn property_no_declarada_es_error() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     assert_eq!(
         graph.compile_fragment(),
@@ -8145,6 +8589,7 @@ fn property_sobre_textura_es_error() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     assert_eq!(
         graph.compile_fragment(),
@@ -8175,6 +8620,7 @@ fn properties_ubo_size_cuenta_solo_no_textura() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     assert_eq!(graph.properties_ubo_size(), 32);
 }
@@ -8203,6 +8649,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
     let glsl = g.compile_fragment().expect("debe compilar");
     assert!(!glsl.contains("GraphProperties"));
@@ -8237,6 +8684,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("binding = 1"), "{glsl}");
@@ -8266,6 +8714,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("texture(base_color_tex"), "{glsl}");
@@ -8300,6 +8749,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("compila");
         assert!(!glsl.contains("tex_prop_1"), "sampler huérfano declarado:\n{glsl}");
@@ -8327,6 +8777,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(
             g.compile_fragment(),
@@ -8358,6 +8809,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(
             g.compile_vertex(),
@@ -8387,6 +8839,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_push.light_color.xyz"));
@@ -8415,6 +8868,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_point_lights.pos_range[2].xyz"));
@@ -8443,6 +8897,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(
             g.compile_fragment(),
@@ -8474,6 +8929,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };        assert!(matches!(
             g.compile_vertex(),
             Err(GraphError::FragmentOnlyNode(1))
@@ -8532,6 +8988,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let json = g.to_json();
         let g2 = ShaderGraph::from_json(&json).unwrap();
@@ -8572,6 +9029,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -8738,6 +9196,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MixedOutputModes("Output"));
@@ -8770,6 +9229,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MissingMasterBlock("MasterVertex"));
@@ -8797,6 +9257,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MissingMasterBlock("MasterFragment"));
@@ -8831,6 +9292,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(g.validate_output_mode().is_ok());
     }
@@ -8863,6 +9325,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let sidecar = g.pipeline_sidecar().expect("un Master tiene sidecar");
         assert_eq!(sidecar.surface, SurfaceMode::Transparent);
@@ -8895,6 +9358,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(g.pipeline_sidecar().is_none());
         assert!(g.sidecar_json().is_none());
@@ -8929,6 +9393,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(g.validate_output_mode().is_ok());
     }
@@ -9024,6 +9489,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let json = original.to_json();
         let roundtrip = ShaderGraph::from_json(&json).expect("debe recargar");
@@ -9081,6 +9547,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::DuplicateMasterBlock("MasterVertex", 2));
@@ -9120,6 +9587,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::DuplicateMasterBlock("MasterFragment", 2));
@@ -9214,6 +9682,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let guardado = g.to_json();
         let valor: serde_json::Value = serde_json::from_str(&guardado).expect("debe ser JSON");
@@ -9501,6 +9970,7 @@ mod pack_property_values_tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(g.compile_vertex(), Err(GraphError::FragmentOnlyNode(1))));
     }
@@ -9532,6 +10002,7 @@ mod pack_property_values_tests {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         assert!(matches!(
             g.compile_fragment(),
@@ -10881,6 +11352,7 @@ mod tests_r1b_b2_keywords {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -10905,6 +11377,7 @@ mod tests_r1b_b2_keywords {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -11171,6 +11644,7 @@ mod tests_r1b_b2_keywords {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let vert = g.compile_vertex().expect("compila").expect("hay etapa de vértices");
         assert!(vert.contains("#ifdef USE_RED"), "el vértice emite el #ifdef del switch");
@@ -11345,6 +11819,7 @@ mod tests_r1c_a_subgraph {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -11405,6 +11880,7 @@ mod tests_r1c_b_expansion {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -11858,6 +12334,7 @@ mod tests_r1c_revision {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -12058,6 +12535,7 @@ mod tests_r1c_revision {
             detached_from: None,
                     groups: Vec::new(),
             notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -12119,6 +12597,7 @@ mod tests_r1c_revision {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 };
         let legacy_glsl = legacy.compile_fragment().expect("compila");
         assert!(!legacy_glsl.contains("// ge-lighting-iface: 2"));
@@ -12210,6 +12689,7 @@ mod tests_r1c_revision {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 
@@ -12230,6 +12710,7 @@ mod tests_r1c_revision {
             detached_from: None,
     groups: Vec::new(),
     notes: Vec::new(),
+    globals: Vec::new(),
 }
     }
 

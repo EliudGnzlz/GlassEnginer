@@ -1308,17 +1308,26 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Publicación de valores globales para los shaders de grafo. En esta
-    /// versión el motor expone UN solo global: el punto de interacción
-    /// que leen los grafos con el nodo «Punto de interacción» — la
-    /// posición de un intruso (una barca, el jugador) y la FORMA de su
-    /// huella: un disco de radio dado con
+    /// Publicación de valores globales para los shaders de grafo. Los
+    /// grafos leen valores globales con nombre (nodo «Global») compartidos
+    /// por todos los materiales de grafo. Canales del motor (reservados,
+    /// no se pueden escribir con SetGlobal*): <c>Time</c> (segundos desde
+    /// el arranque, lo alimenta el motor cada frame),
+    /// <c>InteractionPoint</c>/<c>InteractionShape</c> (el punto de
+    /// interacción que leen los grafos con el nodo «Punto de interacción»
+    /// — la posición de un intruso (una barca, el jugador) y la FORMA de
+    /// su huella: un disco de radio dado con
     /// <see cref="SetInteractionPoint"/> o la caja de su collider en
     /// planta con <see cref="SetInteractionBox"/> — para que materiales
     /// como el agua reaccionen a su paso abrazando su forma real, no un
-    /// círculo genérico. Es el espíritu del Shader.SetGlobalVector del
-    /// tutorial de referencia, con un nombre propio y honesto: no hay
-    /// más globales que este.
+    /// círculo genérico). Globales de usuario: float, Vector3 y Color,
+    /// hasta 64 a la vez. Un global que nadie ha publicado lee cero. Los
+    /// valores persisten hasta que se sobrescriben o se llama a
+    /// <see cref="ClearGlobal"/>: basta publicarlos una vez si no
+    /// cambian, o cada frame si animan. Los errores (nombre reservado o
+    /// inválido, valor no finito, colisión de ranura) se reportan con
+    /// Debug.LogError y la escritura se descarta. Las texturas globales
+    /// llegan en una versión posterior.
     /// </summary>
     public static class Shader
     {
@@ -1361,6 +1370,47 @@ namespace UnityEngine
         public static void ClearInteractionPoint()
         {
             RuntimeBridge.ClearInteractionPoint();
+        }
+
+        /// <summary>Publica un global float (el grafo lo lee como Float).</summary>
+        public static void SetGlobalFloat(string name, float value)
+        {
+            Report("SetGlobalFloat", name, RuntimeBridge.SetGlobalFloat(name, value));
+        }
+
+        /// <summary>Publica un global Vector3 (el grafo lo lee como Vec3).</summary>
+        public static void SetGlobalVector(string name, Vector3 value)
+        {
+            Report("SetGlobalVector", name, RuntimeBridge.SetGlobalVector(name, value.x, value.y, value.z));
+        }
+
+        /// <summary>Publica un global Color RGBA sin conversión de espacio (el grafo lo lee como Vec4).</summary>
+        public static void SetGlobalColor(string name, Color value)
+        {
+            Report("SetGlobalColor", name, RuntimeBridge.SetGlobalColor(name, value.r, value.g, value.b, value.a));
+        }
+
+        /// <summary>Devuelve el global a cero y libera su ranura. Limpiar uno no publicado no hace nada.</summary>
+        public static void ClearGlobal(string name)
+        {
+            Report("ClearGlobal", name, RuntimeBridge.ClearGlobal(name));
+        }
+
+        // Traduce los códigos del registro Rust (la validación vive solo allí).
+        private static void Report(string method, string name, int status)
+        {
+            switch (status)
+            {
+                case 0: return;
+                case 1: Debug.LogError($"Shader.{method}: '{name}' es un global reservado del motor."); return;
+                case 2: Debug.LogError($"Shader.{method}: nombre de global inválido '{name}'."); return;
+                case 3: Debug.LogError($"Shader.{method}: valor no finito para '{name}'; descartado."); return;
+                case 4: Debug.LogError($"Shader.{method}: '{name}' colisiona con otro global en su ranura; renómbralo."); return;
+                case 5: Debug.LogError($"Shader.{method}: las texturas globales aún no están soportadas ('{name}')."); return;
+                case -2: Debug.LogError($"Shader.{method}: nombre nulo."); return;
+                case -4: Debug.LogError($"Shader.{method}: el puente de globales no está conectado (motor desactualizado)."); return;
+                default: Debug.LogError($"Shader.{method}: error {status} en '{name}'."); return;
+            }
         }
     }
 

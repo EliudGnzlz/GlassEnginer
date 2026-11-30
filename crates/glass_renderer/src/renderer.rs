@@ -1080,7 +1080,8 @@ pub struct GlassRenderer {
     /// rutas). Solo se usan con el post desactivado.
     pub custom_pipelines_legacy: std::collections::HashMap<String, GraphicsPipeline>,
     /// Canal global de los grafos (bloques «punto de interacción» y
-    /// «huella con forma»): layout del set 1 (`GraphGlobals`, dos vec4
+    /// «huella con forma», más el tiempo del motor y las ranuras de
+    /// usuario de R6-A): layout del set 1 (`GraphGlobals`, 67 vec4
     /// UNIFORM_BUFFER leídos en vértices y fragmento) que comparten
     /// TODOS los pipelines de grafo y solo ellos — el PBR, las mallas y
     /// la piel conservan sus layouts de siempre. El Renderer posee el
@@ -1161,12 +1162,14 @@ pub struct GlassRenderer {
     /// Entradas vivas del pool anterior, indexadas por el
     /// `vk::DescriptorSet` que `create_graph_props_set` devolvió.
     pub graph_props_sets: Vec<GraphPropsEntry>,
-    /// Valor actual del canal global, en el lado CPU: el punto de
-    /// interacción (posición de mundo + radio en el w) seguido de la
-    /// forma de su huella (semiejes X/Z de la caja, rotación Y en
-    /// radianes y discriminador 0 = esfera / 1 = caja). Inactivo =
-    /// `glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE`.
-    graph_globals: [f32; 8],
+    /// Valor actual del canal global, en el lado CPU: el bloque UBO
+    /// completo (`GraphGlobalsBlock`, 67 vec4): punto de interacción
+    /// (posición de mundo + radio en el w), forma de su huella (semiejes
+    /// X/Z de la caja, rotación Y en radianes y discriminador 0 = esfera
+    /// / 1 = caja), tiempo del motor en `engine_time.x` y las 64 ranuras
+    /// de usuario. Inactivo =
+    /// `glass_core::globals::initial_graph_globals_block()`.
+    graph_globals: glass_core::globals::GraphGlobalsBlock,
     /// Set 3 de los pipelines PBR y de piel: el UBO de luces puntuales
     /// del frame (hasta 8 Point/Spot; la Spot emite con su cono).
     /// Mismo patrón de buffer mapeado CpuToGpu y de volcado
@@ -1905,7 +1908,7 @@ impl GlassRenderer {
                     .max_sets(1);
                 let pool = device.create_descriptor_pool(&pool_info, None)?;
 
-                let size = std::mem::size_of::<[f32; 8]>() as u64;
+                let size = glass_core::globals::GRAPH_GLOBALS_UBO_SIZE as u64;
                 let buffer_info = vk::BufferCreateInfo::default()
                     .size(size)
                     .usage(vk::BufferUsageFlags::UNIFORM_BUFFER)
@@ -1995,13 +1998,14 @@ impl GlassRenderer {
                     .ok_or(RendererError::Descriptor(
                         "el buffer de globales de grafo no quedó mapeado".into(),
                     ))?;
-                // Valor inicial: el canal inactivo, para que un grafo que
-                // use el nodo antes de que nadie publique se vea normal.
-                let inactive = glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE;
+                // Valor inicial: el bloque completo (interacción inactiva,
+                // tiempo 0, ranuras a cero), para que un grafo que use el
+                // nodo antes de que nadie publique se vea normal.
+                let initial = glass_core::globals::initial_graph_globals_block();
                 std::ptr::copy_nonoverlapping(
-                    inactive.as_ptr() as *const u8,
+                    initial.as_ptr() as *const u8,
                     mapped,
-                    std::mem::size_of::<[f32; 8]>(),
+                    std::mem::size_of::<glass_core::globals::GraphGlobalsBlock>(),
                 );
                 (
                     layout,
@@ -2641,7 +2645,7 @@ impl GlassRenderer {
             graph_props_dummy_mapped,
             graph_props_pool,
             graph_props_sets,
-            graph_globals: glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE,
+            graph_globals: glass_core::globals::initial_graph_globals_block(),
             point_lights_layout,
             point_lights_pool,
             point_lights_set,
@@ -2831,17 +2835,19 @@ impl GlassRenderer {
     }
 
     /// Fija el canal global que leerán los grafos desde el frame
-    /// siguiente: los dos vec4 seguidos (punto de interacción + forma de
-    /// su huella). El valor se vuelca al UBO global al principio de
-    /// `render_views`, tras la espera del fence; llamarlo entre frames
-    /// es siempre seguro. Para desactivar el efecto, publicar
-    /// `glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE`.
-    pub fn set_graph_globals(&mut self, globals: [f32; 8]) {
+    /// siguiente: el bloque UBO completo (interacción + tiempo +
+    /// globales de usuario). El valor se vuelca al UBO global al
+    /// principio de `render_views`, tras la espera del fence; llamarlo
+    /// entre frames es siempre seguro. Para desactivar el efecto de
+    /// interacción, publicar
+    /// `glass_core::shader_graph::INTERACTION_GLOBALS_INACTIVE` en los
+    /// dos primeros vec4 del bloque.
+    pub fn set_graph_globals(&mut self, globals: glass_core::globals::GraphGlobalsBlock) {
         self.graph_globals = globals;
     }
 
     /// El canal global vigente en el lado CPU.
-    pub fn graph_globals(&self) -> [f32; 8] {
+    pub fn graph_globals(&self) -> glass_core::globals::GraphGlobalsBlock {
         self.graph_globals
     }
 
@@ -3967,7 +3973,7 @@ impl GlassRenderer {
             let globals_desc = [vk::DescriptorBufferInfo::default()
                 .buffer(self.graph_globals_buffer)
                 .offset(0)
-                .range(std::mem::size_of::<[f32; 8]>() as u64)];
+                .range(glass_core::globals::GRAPH_GLOBALS_UBO_SIZE as u64)];
             let props_desc = [vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
                 .offset(0)
@@ -4172,12 +4178,12 @@ impl GlassRenderer {
     fn upload_frame_ubos(&mut self) -> bool {
         unsafe {
         // Canal global de los grafos: con la GPU ya en reposo tras el
-        // fence, los dos vec4 del frame se vuelcan al UBO mapeado (el
-        // mismo patrón de sincronización que los JointBuffer).
+        // fence, el bloque UBO completo del frame se vuelca al buffer
+        // mapeado (el mismo patrón de sincronización que los JointBuffer).
         std::ptr::copy_nonoverlapping(
             self.graph_globals.as_ptr() as *const u8,
             self.graph_globals_mapped,
-            std::mem::size_of::<[f32; 8]>(),
+            std::mem::size_of::<glass_core::globals::GraphGlobalsBlock>(),
         );
 
         // UBO de luces puntuales del frame (mismo patrón y momento).

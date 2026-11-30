@@ -298,6 +298,17 @@ type InitInteractionBridgeFn = unsafe extern "system" fn(
 type InitInteractionBoxBridgeFn = unsafe extern "system" fn(
     *const c_void, // graph_set_interaction_box
 );
+/// Puente de los globales con nombre (R6-A, `Shader.SetGlobal*`):
+/// entrega a C# los callbacks para publicar y limpiar globales de
+/// usuario (float, Vector3, Color). Export NUEVO y separado, como los
+/// demás: tocar uno existente rompería los ensamblados que ya lo
+/// importan con sus punteros posicionales.
+type InitGlobalValuesBridgeFn = unsafe extern "system" fn(
+    *const c_void, // graph_set_global_float
+    *const c_void, // graph_set_global_vector
+    *const c_void, // graph_set_global_color
+    *const c_void, // graph_clear_global
+);
 /// Puente de instanciación real de entidades (bloque homónimo):
 /// entrega a C# los callbacks para crear, destruir, activar/desactivar
 /// entidades de la escena viva y consultar sus conteos
@@ -926,6 +937,34 @@ impl ScriptHost {
             log::warn!(
                 "Shader.SetInteractionBox no estara disponible: el ensamblado managed \
                  no exporta InitInteractionBoxBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de los globales con nombre (R6-A): opcional e
+        // independiente del anterior. Un ensamblado anterior a este bloque
+        // no exporta `InitGlobalValuesBridge`; el motor arranca igual y
+        // `Shader.SetGlobal*` de C# responderá error controlado hasta
+        // recompilar el managed (la publicación del punto de interacción,
+        // que viaja por los puentes anteriores, no se ve afectada).
+        if let Ok(init_global_values_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitGlobalValuesBridgeFn>(
+                bridge_type,
+                pdcstr!("InitGlobalValuesBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# GlobalValues FFI...");
+            unsafe {
+                init_global_values_fn(
+                    crate::bindings::graph_set_global_float as *const c_void,
+                    crate::bindings::graph_set_global_vector as *const c_void,
+                    crate::bindings::graph_set_global_color as *const c_void,
+                    crate::bindings::graph_clear_global as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Shader.SetGlobal* no estara disponible: el ensamblado managed \
+                 no exporta InitGlobalValuesBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

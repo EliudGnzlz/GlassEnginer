@@ -22,6 +22,7 @@ pub mod physics_material;
 pub mod transform_stats;
 pub mod transforms;
 pub mod shader_graph;
+pub mod globals;
 pub mod types;
 pub mod vfs;
 pub mod window;
