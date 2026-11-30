@@ -13030,6 +13030,7 @@ fn raiz_motor_actual() -> std::path::PathBuf {
 // ── R5-C: preview y regeneración del .spv del shader graph ─────────────
 
 /// Etapas SPIR-V que puede producir un grafo.
+#[cfg(any(feature = "editor", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EtapaSpv {
     Fragment,
@@ -13038,6 +13039,7 @@ enum EtapaSpv {
     VertexOutline,
 }
 
+#[cfg(any(feature = "editor", test))]
 impl EtapaSpv {
     /// Sufijo de la etapa (mismo que usa `load_graph_materials` en
     /// `assets/shaders`: `.frag`, `.vert`, `.shadow`, `.outline.vert`).
@@ -13052,15 +13054,18 @@ impl EtapaSpv {
 }
 
 /// GLSL temporal: `<nombre>.frag`, `<nombre>.vert`, ...
+#[cfg(any(feature = "editor", test))]
 fn nombre_glsl(nombre: &str, etapa: EtapaSpv) -> String {
     format!("{}{}", nombre, etapa.sufijo())
 }
 
 /// .spv final: `graph_<nombre>.frag.spv`, `graph_<nombre>.shadow.spv`, ...
+#[cfg(any(feature = "editor", test))]
 fn nombre_spv(nombre: &str, etapa: EtapaSpv) -> String {
     format!("graph_{}{}.spv", nombre, etapa.sufijo())
 }
 
+#[cfg(any(feature = "editor", test))]
 fn nombre_ejecutable_glslang() -> &'static str {
     if cfg!(windows) {
         "glslangValidator.exe"
@@ -13071,6 +13076,7 @@ fn nombre_ejecutable_glslang() -> &'static str {
 
 /// Busca `glslangValidator`: primero `<raíz del motor>/tools`, luego el
 /// `PATH` recibido (inyectable para testear sin tocar el entorno real).
+#[cfg(any(feature = "editor", test))]
 fn glslang_validator_path(
     raiz_motor: &std::path::Path,
     path_env: Option<&std::ffi::OsStr>,
@@ -13091,12 +13097,14 @@ fn glslang_validator_path(
 }
 
 /// Atajo con el `PATH` real del proceso.
+#[cfg(feature = "editor")]
 fn localizar_glslang(raiz_motor: &std::path::Path) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH");
     glslang_validator_path(raiz_motor, path.as_deref())
 }
 
 /// Resultado de un intento de regeneración del SPIR-V.
+#[cfg(feature = "editor")]
 enum RegenSpv {
     /// .spv publicados y pipelines recargados.
     Regenerado,
@@ -13109,6 +13117,7 @@ enum RegenSpv {
 /// GLSL de cada etapa declarada por el grafo. Las etapas opcionales
 /// (`compile_vertex`, `compile_fragment_shadow`, `compile_vertex_outline`)
 /// devuelven `Option`: se omiten cuando el grafo no las declara.
+#[cfg(feature = "editor")]
 fn glsl_por_etapa(
     graph: &glass_core::shader_graph::ShaderGraph,
 ) -> Result<Vec<(EtapaSpv, String)>, String> {
@@ -13131,6 +13140,7 @@ fn glsl_por_etapa(
 /// Compila a GLSL, pasa por `glslangValidator` y publica los `.spv` en
 /// `shaders_dir`. Si algo falla antes de mover nada, el último .spv bueno
 /// sigue intacto en disco.
+#[cfg(feature = "editor")]
 fn regenerate_graph_spv(
     renderer: &mut glass_renderer::GlassRenderer,
     graph: &glass_core::shader_graph::ShaderGraph,
@@ -13211,6 +13221,7 @@ fn regenerate_graph_spv(
 
 /// Vista 3/4 fija del preview (az −35°, el 22°), la de la miniatura
 /// software. Devuelve el MVP plano [f32; 16] y la posición del ojo.
+#[cfg(feature = "editor")]
 fn preview_camera_mvp() -> ([f32; 16], [f32; 3]) {
     let az = (-35.0_f32).to_radians();
     let el = 22.0_f32.to_radians();
