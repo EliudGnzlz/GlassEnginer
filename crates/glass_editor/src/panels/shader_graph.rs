@@ -1252,6 +1252,11 @@ impl ShaderGraphEditorPanel {
                     g.properties.remove(i);
                 }
             }
+            // Sin esto, una propiedad nueva en el mismo índice heredaría
+            // el nombre tecleado de la borrada.
+            ui.ctx().data_mut(|d| {
+                let _ = d.remove_temp::<String>(egui::Id::new(("bb_prop_name", i)));
+            });
             self.bb_sel_prop = match self.bb_sel_prop {
                 Some(s) if s == i => None,
                 Some(s) if s > i => Some(s - 1),
@@ -1368,6 +1373,10 @@ impl ShaderGraphEditorPanel {
                     g.keywords.remove(i);
                 }
             }
+            ui.ctx().data_mut(|d| {
+                let _ = d.remove_temp::<String>(egui::Id::new(("bb_kw_ref", i)));
+                let _ = d.remove_temp::<String>(egui::Id::new(("bb_kw_values", i)));
+            });
             self.bb_sel_kw = match self.bb_sel_kw {
                 Some(s) if s == i => None,
                 Some(s) if s > i => Some(s - 1),
@@ -1448,6 +1457,13 @@ impl ShaderGraphEditorPanel {
         let mut commit = false;
         ui.horizontal(|ui| {
             let resp = ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(150.0));
+            // El búfer vive en el temp de egui y se recrea en cada frame:
+            // sin guardarlo en cada cambio, lo tecleado se pierde en el
+            // frame siguiente (defecto cazado por el test físico de R5-B).
+            if resp.changed() {
+                let stash = name_buf.clone();
+                ui.ctx().data_mut(|d| d.insert_temp(buf_id, stash));
+            }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             commit = ui.button("Renombrar").clicked() || enter;
         });
@@ -1614,6 +1630,12 @@ impl ShaderGraphEditorPanel {
         let mut commit = false;
         ui.horizontal(|ui| {
             let resp = ui.add(egui::TextEdit::singleline(&mut ref_buf).desired_width(150.0));
+            // Como en el editor de propiedades: persistir en cada cambio,
+            // si no lo tecleado se borra en el frame siguiente.
+            if resp.changed() {
+                let stash = ref_buf.clone();
+                ui.ctx().data_mut(|d| d.insert_temp(ref_id, stash));
+            }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             commit = ui.button("Renombrar").clicked() || enter;
         });
@@ -1663,14 +1685,24 @@ impl ShaderGraphEditorPanel {
             }
             KeywordKind::Enum { values, default } => {
                 // Valores separados por comas; «Aplicar» valida y repara el default.
-                let mut values_buf = values.join(", ");
+                // El búfer vive en el temp de egui (si no, lo tecleado se
+                // borra en el frame siguiente, como el nombre).
+                let values_id = egui::Id::new(("bb_kw_values", idx));
+                let mut values_buf: String = ui
+                    .ctx()
+                    .data(|d| d.get_temp(values_id))
+                    .unwrap_or_else(|| values.join(", "));
                 let mut apply = false;
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let resp = ui.add(
                         egui::TextEdit::singleline(&mut values_buf)
                             .hint_text("valores, separados por comas")
                             .desired_width(160.0),
                     );
+                    if resp.changed() {
+                        let stash = values_buf.clone();
+                        ui.ctx().data_mut(|d| d.insert_temp(values_id, stash));
+                    }
                     apply = ui.button("Aplicar valores").clicked();
                 });
                 if apply {
@@ -1693,6 +1725,10 @@ impl ShaderGraphEditorPanel {
                                 k.kind = KeywordKind::Enum { values: cleaned, default: new_default };
                             }
                         }
+                        // Los valores ya están en el grafo: el búfer queda obsoleto.
+                        ui.ctx().data_mut(|d| {
+                            let _ = d.remove_temp::<String>(values_id);
+                        });
                     } else {
                         self.status = Some("❌ Una keyword enum necesita al menos 2 valores".into());
                     }
