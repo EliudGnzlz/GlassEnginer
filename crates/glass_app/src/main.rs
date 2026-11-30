@@ -10902,7 +10902,14 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                 && (forzar_preview || self.editor_layout.shader_graph.preview_dirty())
             {
                 if let Some(nombre) = self.editor_layout.shader_graph.current_graph_name() {
-                    let shader_name = format!("graph:{}", nombre);
+                    // Nombre PELADO, como la escena (main.rs:9581 quita el
+                    // prefijo "graph:" antes de armar el lote): los mapas
+                    // `custom_pipelines_legacy` se indexan por el nombre del
+                    // grafo, y `pipeline_for` NO quita el prefijo. Con
+                    // "graph:<nombre>" el lookup fallaba y el preview nunca
+                    // dibujaba (el físico de R5-C lo cazó: textura en negro
+                    // y estado Listo mintiendo).
+                    let shader_name = nombre.clone();
                     if renderer.has_graph_pipeline_legacy(&shader_name) {
                         let props_set = resolver_props_set(
                             renderer,
@@ -10951,13 +10958,16 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             // proyecto la tapó): se deja el target con el clear.
                             log::warn!("R5-C: malla 'sphere' no disponible para el preview de '{}'", nombre);
                         }
+                        self.editor_layout.shader_graph.mark_preview_clean();
                     } else {
                         // Sin pipeline registrado NUNCA se dibuja una esfera
                         // PBR por accidente: el panel muestra su placeholder.
+                        // NO se marca limpio: el estado SinSpv debe quedar
+                        // visible (antes `mark_preview_clean` lo pisaba a
+                        // Listo y el panel mentía).
                         log::debug!("R5-C: pipeline '{}' no registrado; preview sin dibujar", shader_name);
                         self.editor_layout.shader_graph.set_preview_no_spv();
                     }
-                    self.editor_layout.shader_graph.mark_preview_clean();
                 }
             }
             } // fin del bloque cfg(editor) del preview

@@ -5900,8 +5900,10 @@ impl GlassRenderer {
         let (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, _cola) =
             item;
 
-        // El llamante garantiza Some("graph:<nombre>"); si no, no dibujamos
-        // PBR por accidente.
+        // El llamante garantiza Some(<nombre pelado>); si no, no dibujamos
+        // PBR por accidente. El nombre va pelado como en la escena: los
+        // mapas de pipelines se indexan por el nombre del grafo y
+        // `pipeline_for` NO quita el prefijo "graph:".
         if shader_name.is_none() {
             return Ok(());
         }
