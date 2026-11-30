@@ -6630,6 +6630,135 @@ for stem in &referenciados {
         use glass_editor::PlayState as P;
         let texto = |t: String| serde_json::json!({ "content": [{ "type": "text", "text": t }] });
         match tool {
+            "glass_material_create" => {
+                // M7 (frente MCP Materiales): creación atómica del asset.
+                // CORRECCIÓN LU: la cola NO pasa por execute_tool, así que
+                // este brazo ES la puerta real y revalida TODO (nombre,
+                // shader, grafo) antes de escribir; si algo falla no se
+                // escribe nada ni se toca la caché del Inspector.
+                let nombre = args
+                    .get("nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let nombre_ok = !nombre.is_empty()
+                    && nombre
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !nombre_ok {
+                    return Some(Err(format!(
+                        "Invalid nombre: '{nombre}' (solo [A-Za-z0-9_-]+, sin extensión)"
+                    )));
+                }
+                let shader = args
+                    .get("shader")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pbr")
+                    .to_string();
+                let grafo = if shader == "pbr" {
+                    None
+                } else if let Some(g) = shader.strip_prefix("graph:") {
+                    if g.is_empty() {
+                        return Some(Err(
+                            "Invalid shader: 'graph:' (falta el nombre del grafo)".to_string(),
+                        ));
+                    }
+                    Some(g.to_string())
+                } else {
+                    return Some(Err(format!(
+                        "Invalid shader: '{shader}' (pbr o graph:<nombre>)"
+                    )));
+                };
+                let propiedades = match args.get("propiedades") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => match v.as_object() {
+                        Some(m) => Some(m.clone()),
+                        None => {
+                            return Some(Err(
+                                "Field 'propiedades' must be an object".to_string(),
+                            ))
+                        }
+                    },
+                };
+                // (a) raíz de assets: la primera de la búsqueda (proyecto
+                // abierto, si lo hay; si no, el motor).
+                let assets_root = match raices_assets_busqueda(
+                    self.raiz_proyecto_actual.as_deref(),
+                    &self.scene_manager,
+                    &self.raiz_motor,
+                )
+                .into_iter()
+                .next()
+                {
+                    Some(r) => r,
+                    None => {
+                        return Some(Err("No se pudo resolver la raíz de assets".to_string()))
+                    }
+                };
+                // (b) grafo: registro o disco bajo esa misma raíz.
+                if let Some(g) = grafo.as_ref() {
+                    let existe = glass_core::shader_graph::graph_schema(g).is_some()
+                        || assets_root
+                            .join("shader_graphs")
+                            .join(format!("{g}.graph.json"))
+                            .exists();
+                    if !existe {
+                        return Some(Err(format!("Graph not found: '{g}'")));
+                    }
+                }
+                // (c) ruta destino y comprobación de existencia.
+                let directorio = assets_root.join("materials");
+                let ruta = directorio.join(format!("{nombre}.material.json"));
+                if ruta.exists() {
+                    return Some(Err("ya existe un material con ese nombre".to_string()));
+                }
+                // (d) construir el asset: defaults + shader + overrides.
+                let mut material = glass_core::material::MaterialData {
+                    shader,
+                    ..Default::default()
+                };
+                if let Some(mapa) = propiedades.as_ref() {
+                    if let Err(e) =
+                        glass_core::material::aplicar_overrides_material(&mut material, mapa)
+                    {
+                        return Some(Err(e.to_string()));
+                    }
+                }
+                // (e) validar rangos con las defs PBR.
+                if let Err(e) = EngineMaterialBridge::validar_rangos_material(&material) {
+                    return Some(Err(e.to_string()));
+                }
+                // (f) escribir y publicar el refresco de caché.
+                if let Err(e) = std::fs::create_dir_all(&directorio) {
+                    return Some(Err(format!(
+                        "No se pudo crear el directorio de materiales: {e}"
+                    )));
+                }
+                let json = match serde_json::to_string_pretty(&material) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        return Some(Err(format!("No se pudo serializar el material: {e}")))
+                    }
+                };
+                if let Err(e) = std::fs::write(&ruta, json) {
+                    return Some(Err(format!("No se pudo escribir el material: {e}")));
+                }
+                self.editor_layout.inspector.pending_material_refresh =
+                    Some((nombre.clone(), material.clone()));
+                let shader_efectivo = material.shader.clone();
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "nombre": nombre,
+                    "shader": shader_efectivo,
+                    "material": material,
+                });
+                match serde_json::to_string_pretty(&payload) {
+                    Ok(t) => Some(Ok(texto(t))),
+                    Err(e) => {
+                        Some(Err(format!("No se pudo serializar la respuesta: {e}")))
+                    }
+                }
+            }
             "glass_play_control" => {
                 let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("");
                 let estado = self.editor_layout.viewport.play_state;
