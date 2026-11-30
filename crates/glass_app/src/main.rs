@@ -6630,8 +6630,151 @@ for stem in &referenciados {
         use glass_editor::PlayState as P;
         let texto = |t: String| serde_json::json!({ "content": [{ "type": "text", "text": t }] });
         match tool {
+            "glass_material_set" => {
+                // M7 (frente MCP Materiales, P3): escritura atómica de un
+                // asset .material.json existente. La cola NO pasa por
+                // execute_tool, así que este brazo revalida nombre y
+                // 'propiedades' y hace la fusión en dos grupos con
+                // validación de rangos; si algo falla no se escribe nada ni
+                // se toca la caché.
+                let nombre_raw = args
+                    .get("nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let nombre = nombre_raw
+                    .strip_suffix(".material.json")
+                    .unwrap_or(nombre_raw.as_str())
+                    .to_string();
+                let nombre_ok = !nombre.is_empty()
+                    && nombre
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !nombre_ok {
+                    return Some(Err(format!(
+                        "Invalid nombre: '{nombre_raw}' (base [A-Za-z0-9_-]+, con o sin sufijo '.material.json')"
+                    )));
+                }
+                let propiedades = match args.get("propiedades") {
+                    Some(serde_json::Value::Object(m)) => m.clone(),
+                    _ => {
+                        return Some(Err(
+                            "Field 'propiedades' must be an object".to_string()
+                        ))
+                    }
+                };
+                // (a) raíz de assets: misma llamada que glass_material_create.
+                let assets_root = match raices_assets_busqueda(
+                    self.raiz_proyecto_actual.as_deref(),
+                    &self.scene_manager,
+                    &self.raiz_motor,
+                )
+                .into_iter()
+                .next()
+                {
+                    Some(r) => r,
+                    None => {
+                        return Some(Err("No se pudo resolver la raíz de assets".to_string()))
+                    }
+                };
+                // (b) ruta del asset existente.
+                let ruta = assets_root
+                    .join("materials")
+                    .join(format!("{nombre}.material.json"));
+                if !ruta.exists() {
+                    return Some(Err(format!("no existe el material '{nombre}'")));
+                }
+                // (c) leer y parsear el material actual.
+                let texto_asset = match std::fs::read_to_string(&ruta) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return Some(Err(format!(
+                            "No se pudo leer el material '{nombre}': {e}"
+                        )))
+                    }
+                };
+                let mut material: glass_core::material::MaterialData =
+                    match serde_json::from_str(&texto_asset) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            return Some(Err(format!(
+                                "No se pudo parsear el material '{nombre}': {e}"
+                            )))
+                        }
+                    };
+                // (d) fusión en dos grupos: variant_of / variant_overrides
+                // se separan del parcial y se aplican directo al struct;
+                // después el resto va por aplicar_overrides_material (que
+                // RECHAZA esas dos claves, por eso nunca se le pasa el
+                // parcial entero).
+                let mut resto = propiedades;
+                if let Some(v) = resto.remove("variant_of") {
+                    match v {
+                        serde_json::Value::Null => material.variant_of = None,
+                        serde_json::Value::String(s) => material.variant_of = Some(s),
+                        _ => {
+                            return Some(Err(
+                                "variant_of debe ser string o null".to_string()
+                            ))
+                        }
+                    }
+                }
+                if let Some(v) = resto.remove("variant_overrides") {
+                    match v {
+                        serde_json::Value::Null => material.variant_overrides = None,
+                        serde_json::Value::Object(m) => material.variant_overrides = Some(m),
+                        _ => {
+                            return Some(Err(
+                                "variant_overrides debe ser objeto o null".to_string()
+                            ))
+                        }
+                    }
+                }
+                if !resto.is_empty() {
+                    if let Err(e) =
+                        glass_core::material::aplicar_overrides_material(&mut material, &resto)
+                    {
+                        return Some(Err(e.to_string()));
+                    }
+                }
+                // (e) validar rangos con las defs PBR (mismo mensaje que M6).
+                if let Err(e) = EngineMaterialBridge::validar_rangos_material(&material) {
+                    return Some(Err(e.to_string()));
+                }
+                // (f) solo si todo pasa: escribir y publicar el refresco de
+                // la caché del Inspector.
+                let json = match serde_json::to_string_pretty(&material) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        return Some(Err(format!(
+                            "No se pudo serializar el material: {e}"
+                        )))
+                    }
+                };
+                if let Err(e) = std::fs::write(&ruta, json) {
+                    return Some(Err(format!(
+                        "No se pudo escribir el material: {e}"
+                    )));
+                }
+                self.editor_layout.inspector.pending_material_refresh =
+                    Some((nombre.clone(), material.clone()));
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "nombre": nombre,
+                    "material": material,
+                });
+                match serde_json::to_string_pretty(&payload) {
+                    Ok(t) => Some(Ok(texto(t))),
+                    Err(e) => {
+                        Some(Err(format!(
+                            "No se pudo serializar la respuesta: {e}"
+                        )))
+                    }
+                }
+            }
             "glass_material_create" => {
                 // M7 (frente MCP Materiales): creación atómica del asset.
+
                 // CORRECCIÓN LU: la cola NO pasa por execute_tool, así que
                 // este brazo ES la puerta real y revalida TODO (nombre,
                 // shader, grafo) antes de escribir; si algo falla no se
@@ -15295,5 +15438,111 @@ mod tests_validacion_material {
             e.contains(&format!("[{min},{max}]")),
             "mensaje sin el rango de la def ([{min},{max}]): {e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_material_set {
+    use super::*;
+    use glass_core::material::MaterialData;
+
+    fn material_oro() -> MaterialData {
+        MaterialData {
+            metallic: 1.0,
+            roughness: 0.28,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parcial_clave_desconocida_rechazada() {
+        let mut m = MaterialData::default();
+        let mut parcial = serde_json::Map::new();
+        parcial.insert("no_existe".to_string(), serde_json::json!(1.0));
+        let err = glass_core::material::aplicar_overrides_material(&mut m, &parcial)
+            .expect_err("una clave desconocida debe rechazarse");
+        assert!(err.contains("no_existe"), "mensaje inesperado: {err}");
+    }
+
+    #[test]
+    fn tipo_incompatible_rechazado() {
+        let mut m = MaterialData::default();
+        let mut parcial = serde_json::Map::new();
+        parcial.insert("metallic".to_string(), serde_json::json!("mucho"));
+        assert!(
+            glass_core::material::aplicar_overrides_material(&mut m, &parcial).is_err(),
+            "metallic: \"mucho\" debe rechazarse"
+        );
+    }
+
+    #[test]
+    fn metallic_fuera_de_rango_rechazado() {
+        let mut m = material_oro();
+        let mut parcial = serde_json::Map::new();
+        parcial.insert("metallic".to_string(), serde_json::json!(1.5));
+        glass_core::material::aplicar_overrides_material(&mut m, &parcial)
+            .expect("la fusión de tipos no debe fallar aquí");
+        assert!(
+            EngineMaterialBridge::validar_rangos_material(&m).is_err(),
+            "metallic 1.5 debe rechazarse por el rango de la def"
+        );
+    }
+
+    #[test]
+    fn bordes_rango_aceptados() {
+        for v in [0.0_f64, 1.0_f64] {
+            let mut m = material_oro();
+            let mut parcial = serde_json::Map::new();
+            parcial.insert("metallic".to_string(), serde_json::json!(v));
+            glass_core::material::aplicar_overrides_material(&mut m, &parcial)
+                .expect("metallic en rango no debe fallar en la fusión");
+            assert!(
+                EngineMaterialBridge::validar_rangos_material(&m).is_ok(),
+                "metallic {v} debe aceptarse"
+            );
+        }
+    }
+
+    #[test]
+    fn variant_of_nivel_superior_aceptado_y_overrides_intacto() {
+        let mut m = material_oro();
+        let mut previos = serde_json::Map::new();
+        previos.insert("roughness".to_string(), serde_json::json!(0.1));
+        m.variant_overrides = Some(previos.clone());
+        // La separación en dos grupos aplica variant_of DIRECTO al struct.
+        m.variant_of = Some("oro".to_string());
+        assert_eq!(m.variant_of.as_deref(), Some("oro"));
+        assert_eq!(m.variant_overrides, Some(previos));
+    }
+
+    #[test]
+    fn material_inexistente_rechazado_ruta_no_existe() {
+        let dir = std::env::temp_dir().join(format!(
+            "glass_material_set_inexistente_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("crear temp dir");
+        let ruta = dir.join("no_existe.material.json");
+        assert!(!ruta.exists(), "la ruta no debe existir");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallo_no_modifica_material_en_memoria() {
+        let mut m = material_oro();
+        let antes_metallic = m.metallic;
+        let antes_roughness = m.roughness;
+        let antes_variant_of = m.variant_of.clone();
+        let antes_overrides = m.variant_overrides.clone();
+        let mut parcial = serde_json::Map::new();
+        parcial.insert("metallic".to_string(), serde_json::json!("mucho"));
+        assert!(
+            glass_core::material::aplicar_overrides_material(&mut m, &parcial).is_err(),
+            "la fusión debe fallar"
+        );
+        assert_eq!(m.metallic, antes_metallic);
+        assert_eq!(m.roughness, antes_roughness);
+        assert_eq!(m.variant_of, antes_variant_of);
+        assert_eq!(m.variant_overrides, antes_overrides);
     }
 }

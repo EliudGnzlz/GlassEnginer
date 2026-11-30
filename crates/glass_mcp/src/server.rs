@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 4] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_material_create"];
+pub const APP_EXEC_TOOLS: [&str; 5] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_material_create", "glass_material_set"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -146,6 +146,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_ui_style_set"
             | "glass_ui_create"
             | "glass_material_create"
+            | "glass_material_set"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -597,6 +598,18 @@ impl McpServer {
                         // ninguna tool de listado que cubra assets/materials/.
                         // Por indicación de P1 no se crea aquí: la decisión del
                         // listado queda anotada para el buzón.
+                        {
+                            "name": "glass_material_set",
+                            "description": "Escribe propiedades de un asset .material.json existente (frente MCP Materiales). Escritura atómica con validación en dos pasos antes de tocar disco ni caché: 'propiedades' es un objeto parcial por campo (claves snake_case del asset); variant_of y variant_overrides pueden escribirse como campos de nivel superior. Si el material no existe no se crea nada. Mutante: pasa por la Command Queue.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (base [A-Za-z0-9_-]+)" },
+                                    "propiedades": { "type": "object", "description": "Objeto parcial con claves snake_case del asset" }
+                                },
+                                "required": ["nombre", "propiedades"]
+                            }
+                        },
                         {
                             "name": "glass_material_create",
                             "description": "Creación atómica de un asset .material.json desde MCP (frente MCP Materiales). El nombre debe ser [A-Za-z0-9_-]+ sin extensión ni separadores de ruta (si trae '.material.json' se rechaza). 'shader' es \"pbr\" (defecto) o \"graph:<nombre>\" apuntando a un grafo registrado o presente en assets/shader_graphs/. 'propiedades' es un parcial de MaterialData (claves snake_case del asset) que se fusiona sobre MaterialData::default() con aplicar_overrides_material y se valida con los rangos de las defs PBR; clave desconocida, variant_of/variant_overrides dentro del parcial o tipo incompatible se rechazan antes de escribir. Si el archivo ya existe no se sobrescribe. Devuelve el asset serializado que quedó en assets/materials/<nombre>.material.json y refresca la caché del editor. Si algo falla no se escribe nada en disco ni se toca la caché. Mutante: pasa por la Command Queue.",
@@ -3614,8 +3627,53 @@ impl McpServer {
                 )
             }
 
+            "glass_material_set" => {
+                // M7 (frente MCP Materiales, P3): escritura de un asset
+                // .material.json existente. APP_EXEC: el trabajo real
+                // (lectura, fusión en dos pasos, validación, escritura
+                // atómica y refresco de caché) lo hace el ejecutor de la
+                // app; aquí solo se valida lo que no necesita estado de la
+                // app. Sin bucle vivo, -32008 (patrón glass_play_control /
+                // glass_scene_save / glass_scene_new).
+                let nombre_raw = match args.get("nombre").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => {
+                        return McpResponse::invalid_params(id, "Field 'nombre' is required")
+                    }
+                };
+                let nombre_base = nombre_raw
+                    .strip_suffix(".material.json")
+                    .unwrap_or(nombre_raw.as_str());
+                let nombre_ok = !nombre_base.is_empty()
+                    && nombre_base
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !nombre_ok {
+                    return McpResponse::invalid_params(
+                        id,
+                        &format!(
+                            "Invalid nombre: '{nombre_raw}' (base [A-Za-z0-9_-]+, con o sin sufijo '.material.json')"
+                        ),
+                    );
+                }
+                match args.get("propiedades") {
+                    Some(serde_json::Value::Object(_)) => {}
+                    _ => {
+                        return McpResponse::invalid_params(
+                            id,
+                            "Field 'propiedades' must be an object",
+                        )
+                    }
+                }
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_material_set requiere el editor en marcha (modo --mcp-live)",
+                )
+            }
             "glass_material_create" => {
                 // M7 (frente MCP Materiales): crea un asset .material.json.
+
                 // APP_EXEC: el trabajo real (disco + refresco de caché) lo
                 // hace el ejecutor de la app; aquí solo se valida lo que no
                 // necesita estado de la app. Sin bucle vivo, -32008 (patrón
