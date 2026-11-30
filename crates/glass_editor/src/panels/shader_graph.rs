@@ -43,6 +43,94 @@ enum PreviewStatus {
     SinCompilador,
 }
 
+/// Tope de pasos del historial del grafo. Mismo valor que
+/// `undo::MAX_PASOS` (64), declarado aparte a propósito: el historial de
+/// escenas no se importa ni se acopla.
+const MAX_PASOS_GRAFO: usize = 64;
+
+/// Historial de deshacer/rehacer del editor de grafos por instantáneas
+/// del JSON del grafo (`to_json` / `from_json`). El mecanismo es genérico
+/// (empuja y restaura un `String` opaco), así que D3 (grupos/notas) lo
+/// reutiliza tal cual, y se prueba sin egui y sin construir el panel.
+#[derive(Default)]
+struct GraphUndoHistory {
+    deshacer: Vec<String>,
+    rehacer: Vec<String>,
+}
+
+impl GraphUndoHistory {
+    /// Guarda el JSON del grafo ACTUAL. Se llama ANTES de cada mutación
+    /// discreta. Limpia la pila de rehacer: mutar invalida el futuro.
+    fn push(&mut self, json_actual: String) {
+        self.deshacer.push(json_actual);
+        if self.deshacer.len() > MAX_PASOS_GRAFO {
+            self.deshacer.remove(0); // descarta el paso más antiguo
+        }
+        self.rehacer.clear();
+    }
+
+    /// Deshace: devuelve el grafo anterior y guarda `json_actual` en rehacer.
+    /// Si la pila está vacía o el JSON guardado no decodifica, no cambia nada
+    /// y devuelve `None` (el paso vuelve a su sitio).
+    fn undo(&mut self, json_actual: String) -> Option<ShaderGraph> {
+        let json_previo = self.deshacer.pop()?;
+        match ShaderGraph::from_json(&json_previo) {
+            Ok(g) => {
+                self.rehacer.push(json_actual);
+                Some(g)
+            }
+            Err(_) => {
+                self.deshacer.push(json_previo);
+                None
+            }
+        }
+    }
+
+    /// Rehace: simétrico a `undo`.
+    fn redo(&mut self, json_actual: String) -> Option<ShaderGraph> {
+        let json_siguiente = self.rehacer.pop()?;
+        match ShaderGraph::from_json(&json_siguiente) {
+            Ok(g) => {
+                self.deshacer.push(json_actual);
+                Some(g)
+            }
+            Err(_) => {
+                self.rehacer.push(json_siguiente);
+                None
+            }
+        }
+    }
+
+    /// Vacía ambas pilas. El grafo actual queda como base limpia.
+    fn reset(&mut self) {
+        self.deshacer.clear();
+        self.rehacer.clear();
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.deshacer.is_empty()
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.rehacer.is_empty()
+    }
+
+    #[cfg(test)]
+    fn pasos(&self) -> usize {
+        self.deshacer.len()
+    }
+}
+
+/// Si el nodo seleccionado ya no existe tras un paso, la selección queda
+/// en `None`. `selected` guarda el ID del nodo (no su índice).
+fn validar_seleccion(seleccion: &mut Option<u32>, g: &ShaderGraph) {
+    if let Some(id) = *seleccion {
+        if !g.nodes.iter().any(|n| n.id == id) {
+            *seleccion = None;
+        }
+    }
+}
+
 pub struct ShaderGraphEditorPanel {
     graphs: Vec<ShaderGraph>,
     current: usize,
@@ -83,6 +171,17 @@ pub struct ShaderGraphEditorPanel {
     preview_last_hash: u64,
     /// Vista previa (R5-C): estado mostrado bajo la imagen.
     preview_status: PreviewStatus,
+    /// Historial propio del grafo (R5-D2). No depende de ningún campo del modelo.
+    historial: GraphUndoHistory,
+    /// `true` mientras hay un arrastre de nodo en curso con su paso ya
+    /// empujado. Evita un `push()` por frame (el arrastre muta `position` cada frame).
+    arrastre_con_historial: bool,
+    /// Sesión de edición continua en el editor de propiedades (un
+    /// DragValue o el selector de color emiten `changed()` cada frame
+    /// mientras se arrastra): un solo paso por sesión, no uno por frame.
+    edicion_valor_prop_activa: bool,
+    /// Igual que el anterior, para la edición de parámetros del Inspector.
+    edicion_inspector_activa: bool,
 }
 
 impl Default for ShaderGraphEditorPanel {
@@ -763,6 +862,10 @@ impl ShaderGraphEditorPanel {
             preview_last_edit: None,
             preview_last_hash: 0,
             preview_status: PreviewStatus::SinGrafo,
+            historial: GraphUndoHistory::default(),
+            arrastre_con_historial: false,
+            edicion_valor_prop_activa: false,
+            edicion_inspector_activa: false,
         }
     }
 
@@ -842,6 +945,83 @@ impl ShaderGraphEditorPanel {
         self.graphs.get_mut(self.current)
     }
 
+    /// Única vía de entrada al historial para cualquier mutación (R5-D2 y
+    /// R5-D3). Guarda el JSON del grafo actual ANTES de mutar.
+    fn hist_push(&mut self) {
+        if self.current >= self.graphs.len() {
+            return;
+        }
+        let json = self.graphs[self.current].to_json();
+        self.historial.push(json);
+    }
+
+    /// Deshace un paso del historial del grafo. Devuelve `true` si cambió algo.
+    fn undo_grafo(&mut self) -> bool {
+        if self.current >= self.graphs.len() {
+            return false;
+        }
+        let actual = self.graphs[self.current].to_json();
+        let Some(g) = self.historial.undo(actual) else {
+            return false;
+        };
+        self.graphs[self.current] = g;
+        validar_seleccion(&mut self.selected, &self.graphs[self.current]);
+        self.arrastre_con_historial = false;
+        true
+    }
+
+    /// Rehace un paso del historial del grafo. Devuelve `true` si cambió algo.
+    fn redo_grafo(&mut self) -> bool {
+        if self.current >= self.graphs.len() {
+            return false;
+        }
+        let actual = self.graphs[self.current].to_json();
+        let Some(g) = self.historial.redo(actual) else {
+            return false;
+        };
+        self.graphs[self.current] = g;
+        validar_seleccion(&mut self.selected, &self.graphs[self.current]);
+        self.arrastre_con_historial = false;
+        true
+    }
+
+    /// Vacía el historial: el grafo actual queda como base limpia.
+    fn reset_hist(&mut self) {
+        self.historial.reset();
+        self.arrastre_con_historial = false;
+    }
+
+    fn can_undo(&self) -> bool {
+        self.historial.can_undo()
+    }
+
+    fn can_redo(&self) -> bool {
+        self.historial.can_redo()
+    }
+
+    /// Consume Ctrl+Z / Ctrl+Y / Ctrl+Mayús+Z para el grafo. Devuelve
+    /// `true` si gastó alguno. El filtro de «campo de texto enfocado» NO
+    /// está aquí: lo aplica `docking.rs` con la misma comprobación que ya
+    /// usa para la escena. Se usa `command` (Ctrl en Linux) como el resto
+    /// de atajos del editor.
+    pub fn atajo_deshacer_rehacer(&mut self, ctx: &egui::Context) -> bool {
+        let (deshacer, rehacer) = ctx.input(|i| {
+            let deshacer =
+                i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z);
+            let rehacer = i.modifiers.command
+                && (i.key_pressed(egui::Key::Y)
+                    || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+            (deshacer, rehacer)
+        });
+        if deshacer {
+            self.undo_grafo();
+        }
+        if rehacer {
+            self.redo_grafo();
+        }
+        deshacer || rehacer
+    }
+
     pub fn render(&mut self, ui: &mut Ui, preview_texture_id: Option<egui::TextureId>) {
         self.ensure_loaded();
         if self.graphs.is_empty() {
@@ -859,6 +1039,7 @@ impl ShaderGraphEditorPanel {
                         if ui.selectable_value(&mut self.current, i, name).clicked() {
                             self.selected = None;
                             self.glsl_preview.clear();
+                            self.reset_hist();
                         }
                     }
                 });
@@ -866,12 +1047,31 @@ impl ShaderGraphEditorPanel {
                 self.loaded = false;
                 self.selected = None;
                 self.ensure_loaded();
+                self.reset_hist();
             }
             if ui.button("💾 Guardar").clicked() {
                 self.save_current();
             }
             if ui.button("▶ Compilar").clicked() {
                 self.compile_current();
+            }
+            // R5-D2: deshacer/rehacer del grafo (el atajo Ctrl+Z/Y lo
+            // enruta docking.rs cuando esta pestaña es la activa).
+            let puede_deshacer = self.can_undo();
+            let puede_rehacer = self.can_redo();
+            if ui
+                .add_enabled(puede_deshacer, egui::Button::new("↶ Deshacer"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.undo_grafo();
+            }
+            if ui
+                .add_enabled(puede_rehacer, egui::Button::new("↷ Rehacer"))
+                .on_hover_text("Ctrl+Y / Ctrl+Mayús+Z")
+                .clicked()
+            {
+                self.redo_grafo();
             }
             ui.menu_button("＋ Añadir nodo", |ui| {
                 let has_output = self
@@ -1088,6 +1288,7 @@ impl ShaderGraphEditorPanel {
                     }
                 }
                 if let Some((to_id, to_input)) = destino {
+                    self.hist_push();
                     if let Some(g) = self.graph_mut() {
                         g.edges.retain(|e| !(e.to_node == to_id && e.to_input == to_input));
                         g.edges.push(GraphEdge { from_node: from_id, from_output: String::new(), to_node: to_id, to_input });
@@ -1109,6 +1310,15 @@ impl ShaderGraphEditorPanel {
 
             if let Some(id) = clicked {
                 self.selected = Some(id);
+            }
+            // R5-D2: un solo paso por arrastre (no uno por frame): se
+            // empuja al empezar el arrastre y se consolida al soltar.
+            if !drags.is_empty() && !self.arrastre_con_historial {
+                self.hist_push();
+                self.arrastre_con_historial = true;
+            }
+            if drags.is_empty() {
+                self.arrastre_con_historial = false;
             }
             if !drags.is_empty() {
                 let wire_src = self.wire_drag.map(|(id, _)| id).or(wire_start.map(|(id, _)| id));
@@ -1276,6 +1486,7 @@ impl ShaderGraphEditorPanel {
 
         // Borrado primero: así el índice de la propiedad nueva no queda desfasado.
         if let Some(i) = prop_delete {
+            self.hist_push();
             if let Some(g) = self.graph_mut() {
                 if i < g.properties.len() {
                     g.properties.remove(i);
@@ -1302,6 +1513,7 @@ impl ShaderGraphEditorPanel {
                 .any(|p| p.name == name);
 
             if valid_property_name(&name) && !dup {
+                self.hist_push();
                 let mut new_index = None;
                 if let Some(g) = self.graph_mut() {
                     g.properties.push(PropertyDef {
@@ -1397,6 +1609,7 @@ impl ShaderGraphEditorPanel {
         }
 
         if let Some(i) = kw_delete {
+            self.hist_push();
             if let Some(g) = self.graph_mut() {
                 if i < g.keywords.len() {
                     g.keywords.remove(i);
@@ -1434,6 +1647,7 @@ impl ShaderGraphEditorPanel {
             let values_ok = self.bb_new_kw_bool || values.len() >= 2;
 
             if ref_ok && !dup && values_ok {
+                self.hist_push();
                 let kind = if self.bb_new_kw_bool {
                     KeywordKind::Boolean { default: false }
                 } else {
@@ -1507,6 +1721,7 @@ impl ShaderGraphEditorPanel {
             });
             if new_name == old_name || (valid_property_name(&new_name) && !duplicated) {
                 if new_name != old_name {
+                    self.hist_push();
                     if let Some(g) = self.graph_mut() {
                         rename_property(g, &old_name, &new_name);
                     }
@@ -1530,6 +1745,7 @@ impl ShaderGraphEditorPanel {
                 }
             });
         if kind != prop.kind {
+            self.hist_push();
             if let Some(g) = self.graph_mut() {
                 if let Some(p) = g.properties.get_mut(idx) {
                     p.kind = kind;
@@ -1627,12 +1843,21 @@ impl ShaderGraphEditorPanel {
             }
         }
 
+        // R5-D2: el valor por defecto cambia cada frame mientras se
+        // arrastra un DragValue o el selector de color: un solo paso por
+        // sesión de edición, no uno por frame.
         if let Some(d) = new_default {
+            if !self.edicion_valor_prop_activa {
+                self.hist_push();
+                self.edicion_valor_prop_activa = true;
+            }
             if let Some(g) = self.graph_mut() {
                 if let Some(p) = g.properties.get_mut(idx) {
                     p.default = d;
                 }
             }
+        } else {
+            self.edicion_valor_prop_activa = false;
         }
     }
 
@@ -1686,6 +1911,7 @@ impl ShaderGraphEditorPanel {
             });
             if new_ref == kw.reference || (valid_ref && !duplicated) {
                 if new_ref != kw.reference {
+                    self.hist_push();
                     if let Some(g) = self.graph_mut() {
                         if let Some(k) = g.keywords.get_mut(idx) {
                             k.reference = new_ref.clone();
@@ -1705,6 +1931,7 @@ impl ShaderGraphEditorPanel {
             KeywordKind::Boolean { default } => {
                 let mut active = *default;
                 if ui.checkbox(&mut active, "Activa por defecto").changed() {
+                    self.hist_push();
                     if let Some(g) = self.graph_mut() {
                         if let Some(k) = g.keywords.get_mut(idx) {
                             k.kind = KeywordKind::Boolean { default: active };
@@ -1749,6 +1976,7 @@ impl ShaderGraphEditorPanel {
                         } else {
                             cleaned[0].clone()
                         };
+                        self.hist_push();
                         if let Some(g) = self.graph_mut() {
                             if let Some(k) = g.keywords.get_mut(idx) {
                                 k.kind = KeywordKind::Enum { values: cleaned, default: new_default };
@@ -1778,6 +2006,7 @@ impl ShaderGraphEditorPanel {
                             }
                         });
                     if def != *default {
+                        self.hist_push();
                         if let Some(g) = self.graph_mut() {
                             if let Some(k) = g.keywords.get_mut(idx) {
                                 if let KeywordKind::Enum { default: d, .. } = &mut k.kind {
@@ -1954,12 +2183,21 @@ impl ShaderGraphEditorPanel {
                 ui.label(RichText::new("Sin propiedades editables.").size(12.0).color(Color32::from_rgb(170, 175, 185)));
             }
         }
+        // R5-D2: como el valor por defecto de propiedades, los parámetros
+        // con DragValue cambian cada frame mientras se arrastran: un solo
+        // paso por sesión de edición.
         if let Some(kind) = prop_edit {
+            if !self.edicion_inspector_activa {
+                self.hist_push();
+                self.edicion_inspector_activa = true;
+            }
             if let Some(g) = self.graph_mut() {
                 if let Some(n) = g.nodes.iter_mut().find(|n| n.id == sel_id) {
                     n.kind = kind;
                 }
             }
+        } else {
+            self.edicion_inspector_activa = false;
         }
 
         // ----- Cableado de entradas -----
@@ -2007,6 +2245,7 @@ impl ShaderGraphEditorPanel {
                 });
             }
             if !rewires.is_empty() {
+                self.hist_push();
                 if let Some(g) = self.graph_mut() {
                     for (input, src) in rewires {
                         g.edges.retain(|e| !(e.to_node == sel_id && e.to_input == input));
@@ -2021,6 +2260,7 @@ impl ShaderGraphEditorPanel {
         // ----- Eliminar -----
         ui.add_space(12.0);
         if !matches!(node_snapshot.kind, NodeKind::Output) && ui.button("🗑 Eliminar nodo").clicked() {
+            self.hist_push();
             if let Some(g) = self.graph_mut() {
                 g.nodes.retain(|n| n.id != sel_id);
                 g.edges.retain(|e| e.from_node != sel_id && e.to_node != sel_id);
@@ -2046,7 +2286,11 @@ impl ShaderGraphEditorPanel {
     }
 
     /// Crea un nodo en una posición del lienzo y lo selecciona.
+    /// R5-D2: el `push()` vive aquí (única vía de creación de nodos), así
+    /// todos los llamadores (menú de cable, «＋ Añadir nodo», blackboard)
+    /// quedan cubiertos con exactamente un paso por nodo creado.
     fn add_node_at(&mut self, kind: NodeKind, position: [f32; 2]) -> Option<u32> {
+        self.hist_push();
         let g = self.graph_mut()?;
         let next_id = g.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         g.nodes.push(GraphNode { id: next_id, kind, position });
@@ -2142,7 +2386,12 @@ impl ShaderGraphEditorPanel {
     }
 
     /// El grafo actual con su vínculo resuelto, como lo edita el panel
-    /// (R4-B: un vínculo se edita resuelto; el archivo conserva el vínculo).
+    /// (R4-B: un vínculo se edita resuelto; el archivo en disco conserva
+    /// el vínculo HASTA que se guarda: `resolve_link` deja `link = None`
+    /// y `save_current` escribe el resuelto, así que guardar un grafo
+    /// vinculado lo aplana a copia v2 — comportamiento preexistente, no
+    /// de este paquete. R5-D1: `groups`/`notes` viven en el resuelto y
+    /// persisten con `save_current` como cualquier otro campo.)
     fn resolved_current_graph(&self) -> Option<ShaderGraph> {
         let graph = self.graphs.get(self.current)?.clone();
         if graph.link.is_some() {
@@ -2152,12 +2401,27 @@ impl ShaderGraphEditorPanel {
         }
     }
 
+    /// R5-D1 — copia del grafo sin los campos que no afectan al shader.
+    /// Se vacían con `clear()` en vez de reconstruir: se conserva todo lo
+    /// demás tal cual (orden de nodos/vínculos incluido), así el hash solo
+    /// cambia si cambia algo compilable.
+    fn grafo_sin_presentacion(graph: &ShaderGraph) -> ShaderGraph {
+        let mut proyeccion = graph.clone();
+        proyeccion.groups.clear();
+        proyeccion.notes.clear();
+        proyeccion
+    }
+
     // Hash barato sobre el JSON serializado del grafo: detecta cambios en
     // nodos, cables, propiedades y keywords sin marcar cada mutación a mano.
+    // R5-D1: se hashea una PROYECCIÓN sin `groups`/`notes` (metadatos de
+    // presentación que no afectan al shader): si no, arrastrar un grupo o
+    // teclear una nota dispararía el debounce y regeneraría el `.spv`.
     fn preview_graph_hash(graph: &ShaderGraph) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        match serde_json::to_string(graph) {
+        let proyeccion = Self::grafo_sin_presentacion(graph);
+        match serde_json::to_string(&proyeccion) {
             Ok(json) => json.hash(&mut hasher),
             Err(_) => {
                 graph.name.hash(&mut hasher);
@@ -2165,6 +2429,8 @@ impl ShaderGraphEditorPanel {
                 graph.edges.len().hash(&mut hasher);
                 graph.properties.len().hash(&mut hasher);
                 graph.keywords.len().hash(&mut hasher);
+                graph.groups.len().hash(&mut hasher);
+                graph.notes.len().hash(&mut hasher);
             }
         }
         hasher.finish()
@@ -2523,6 +2789,106 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
         assert_eq!(g.properties[0].name, "a2");
         assert_eq!(g.properties[1].name, "b");
         assert_eq!(g.properties[1].default, PropertyValue::Float(1.0));
+    }
+
+    // ── R5-D2: historial de deshacer/rehacer del grafo ──────────────────
+
+    const JSON_MIN: &str = r#"{"name":"vacio","nodes":[],"edges":[]}"#;
+
+    fn grafo_min() -> ShaderGraph {
+        ShaderGraph::from_json(JSON_MIN).expect("JSON mínimo válido")
+    }
+
+    #[test]
+    fn d2_push_y_undo_restaura_el_json_anterior() {
+        let json_previo = grafo_min().to_json();
+        let json_actual = grafo_min().to_json();
+
+        let mut h = GraphUndoHistory::default();
+        h.push(json_previo.clone()); // se empuja ANTES de mutar
+
+        let restaurado = h.undo(json_actual).expect("hay paso que deshacer");
+        assert_eq!(restaurado.to_json(), json_previo);
+        assert!(!h.can_undo());
+        assert!(h.can_redo());
+    }
+
+    #[test]
+    fn d2_undo_y_redo_restaura_el_posterior() {
+        let json_previo = grafo_min().to_json();
+        let json_posterior = grafo_min().to_json();
+
+        let mut h = GraphUndoHistory::default();
+        h.push(json_previo.clone());
+
+        let tras_undo = h.undo(json_posterior.clone()).expect("undo disponible");
+        let json_tras_undo = tras_undo.to_json();
+        assert_eq!(json_tras_undo, json_previo);
+
+        let tras_redo = h.redo(json_tras_undo).expect("redo disponible");
+        assert_eq!(tras_redo.to_json(), json_posterior);
+        assert!(h.can_undo());
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn d2_el_tope_es_de_64_pasos() {
+        let mut h = GraphUndoHistory::default();
+        for i in 0..70 {
+            // JSON distinto por paso (solo importa la longitud de la pila).
+            h.push(format!("{}{}", JSON_MIN, " ".repeat(i)));
+        }
+        assert_eq!(h.pasos(), MAX_PASOS_GRAFO);
+        assert_eq!(h.pasos(), 64);
+    }
+
+    #[test]
+    fn d2_reset_vacia_ambas_pilas() {
+        let mut h = GraphUndoHistory::default();
+        h.push(grafo_min().to_json());
+        h.push(grafo_min().to_json());
+        let _ = h.undo(grafo_min().to_json());
+
+        h.reset();
+        assert!(!h.can_undo());
+        assert!(!h.can_redo());
+        assert_eq!(h.pasos(), 0);
+    }
+
+    #[test]
+    fn d2_undo_con_pila_vacia_no_hace_nada() {
+        let mut h = GraphUndoHistory::default();
+        assert!(h.undo(grafo_min().to_json()).is_none());
+        assert!(h.redo(grafo_min().to_json()).is_none());
+        assert!(!h.can_undo());
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn d2_tras_undo_la_seleccion_de_un_nodo_borrado_queda_en_none() {
+        // Grafo sin nodos: cualquier id seleccionado es ya inválido.
+        let vacio = grafo_min();
+        let mut seleccion = Some(3u32);
+        validar_seleccion(&mut seleccion, &vacio);
+        assert_eq!(seleccion, None);
+
+        // Y no toca una selección inexistente.
+        let mut sin_seleccion: Option<u32> = None;
+        validar_seleccion(&mut sin_seleccion, &vacio);
+        assert_eq!(sin_seleccion, None);
+    }
+
+    #[test]
+    fn d2_validar_seleccion_conserva_un_id_existente() {
+        let mut g = grafo_min();
+        g.nodes.push(GraphNode {
+            id: 7,
+            kind: NodeKind::Float { value: 1.0 },
+            position: [0.0, 0.0],
+        });
+        let mut seleccion = Some(7u32);
+        validar_seleccion(&mut seleccion, &g);
+        assert_eq!(seleccion, Some(7u32));
     }
 
 }

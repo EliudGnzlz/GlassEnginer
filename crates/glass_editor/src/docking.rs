@@ -916,7 +916,21 @@ impl EditorDockingLayout {
         // enfocado, las teclas son del campo (que tiene su propio
         // deshacer), no de la escena.
         let texto_enfocado = ui.ctx().memory(|m| m.focused().is_some());
-        if !texto_enfocado && !malla_manda {
+        // R5-D2: el grafo se queda Ctrl+Z/Y solo cuando su pestaña es la
+        // activa de la hoja con foco. Se lee del estado del dock
+        // (`find_active_focused`), nunca del render del panel: el panel
+        // no se dibuja cuando su pestaña está oculta. Si la malla manda
+        // o hay texto enfocado, el atajo no es de nadie aquí.
+        let grafo_manda = !texto_enfocado
+            && !malla_manda
+            && matches!(
+                self.dock_state.find_active_focused(),
+                Some((_, EditorTab::ShaderGraph))
+            );
+        if grafo_manda {
+            self.shader_graph.atajo_deshacer_rehacer(ui.ctx());
+        }
+        if !texto_enfocado && !malla_manda && !grafo_manda {
             let (deshacer, rehacer) = ui.input(|i| {
                 (
                     i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
