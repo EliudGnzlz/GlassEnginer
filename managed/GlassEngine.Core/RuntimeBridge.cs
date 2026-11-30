@@ -1126,6 +1126,171 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return _lightSetSpotAngles is null ? -4 : _lightSetSpotAngles(entityId, outerDeg, innerDeg);
     }
 
+    // -----------------------------------------------------------------------
+    // Puente de materiales (Material / MeshRenderer)
+    // -----------------------------------------------------------------------
+    //
+    // Export NUEVO y separado: si el motor no encuentra InitMaterialBridge,
+    // los delegados quedan nulos y los wrappers devuelven 0/null/-4.
+    // Los handles son uint: NUNCA se interpretan como int ni como error.
+
+    private static MaterialGetSharedDelegate? _materialGetShared;
+    private static MaterialGetInstanceDelegate? _materialGetInstance;
+    private static MaterialGetSharedNameDelegate? _materialGetSharedName;
+    private static MaterialGetJsonDelegate? _materialGetJson;
+    private static MaterialSetSharedDelegate? _materialSetShared;
+    private static MaterialSetJsonDelegate? _materialSetJson;
+    private static MaterialReleaseInstanceDelegate? _materialReleaseInstance;
+    private static MaterialRangeCountDelegate? _materialRangeCount;
+    private static MaterialLastErrorDelegate? _materialLastError;
+
+    /// <summary>True cuando Rust conecto el puente de materiales.</summary>
+    public static bool MaterialBridgeAvailable => _materialGetShared is not null;
+
+    // Rust pasa UN puntero a la struct MaterialBridgeCallbacks (patron UI):
+    // el trait FnPtr de netcorehost no implementa fns extern "system" de
+    // 9 argumentos, asi que los 9 callbacks viajan dentro de la struct.
+    // CORRECCION LU 2026-11-30: la primera version esperaba 9 IntPtr
+    // separados mientras Rust pasaba un puntero a struct; el desalineamiento
+    // dejaba los delegados con punteros basura y el coreclr_test moria con
+    // SIGSEGV al inicializar.
+    [UnmanagedCallersOnly(EntryPoint = "InitMaterialBridge")]
+    public static void InitMaterialBridge(IntPtr callbacksPtr)
+    {
+        if (callbacksPtr == IntPtr.Zero) return;
+        var cb = Marshal.PtrToStructure<MaterialBridgeCallbacks>(callbacksPtr);
+        if (cb.MaterialGetShared != IntPtr.Zero)
+            _materialGetShared = Marshal.GetDelegateForFunctionPointer<MaterialGetSharedDelegate>(cb.MaterialGetShared);
+        if (cb.MaterialGetInstance != IntPtr.Zero)
+            _materialGetInstance = Marshal.GetDelegateForFunctionPointer<MaterialGetInstanceDelegate>(cb.MaterialGetInstance);
+        if (cb.MaterialGetSharedName != IntPtr.Zero)
+            _materialGetSharedName = Marshal.GetDelegateForFunctionPointer<MaterialGetSharedNameDelegate>(cb.MaterialGetSharedName);
+        if (cb.MaterialGetJson != IntPtr.Zero)
+            _materialGetJson = Marshal.GetDelegateForFunctionPointer<MaterialGetJsonDelegate>(cb.MaterialGetJson);
+        if (cb.MaterialSetShared != IntPtr.Zero)
+            _materialSetShared = Marshal.GetDelegateForFunctionPointer<MaterialSetSharedDelegate>(cb.MaterialSetShared);
+        if (cb.MaterialSetJson != IntPtr.Zero)
+            _materialSetJson = Marshal.GetDelegateForFunctionPointer<MaterialSetJsonDelegate>(cb.MaterialSetJson);
+        if (cb.MaterialReleaseInstance != IntPtr.Zero)
+            _materialReleaseInstance = Marshal.GetDelegateForFunctionPointer<MaterialReleaseInstanceDelegate>(cb.MaterialReleaseInstance);
+        if (cb.MaterialRangeCount != IntPtr.Zero)
+            _materialRangeCount = Marshal.GetDelegateForFunctionPointer<MaterialRangeCountDelegate>(cb.MaterialRangeCount);
+        if (cb.MaterialLastError != IntPtr.Zero)
+            _materialLastError = Marshal.GetDelegateForFunctionPointer<MaterialLastErrorDelegate>(cb.MaterialLastError);
+
+        Log(2, "GlassEngine.Core MaterialBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>Handle del material compartido del rango, o 0 si no existe.</summary>
+    public static uint MaterialGetShared(ulong entityId, uint range)
+    {
+        if (_materialGetShared is null) return 0;
+        return unchecked((uint)_materialGetShared(entityId, range));
+    }
+
+    /// <summary>Handle de la instancia del rango (se crea si no existia), o 0.</summary>
+    public static uint MaterialGetInstance(ulong entityId, uint range)
+    {
+        if (_materialGetInstance is null) return 0;
+        return unchecked((uint)_materialGetInstance(entityId, range));
+    }
+
+    /// <summary>Nombre de activo del compartido, o null si no tiene o el handle es obsoleto.</summary>
+    public static string? MaterialGetSharedName(uint handle)
+    {
+        if (_materialGetSharedName is null) return null;
+        return ReadNativeString((buf, cap) => _materialGetSharedName(handle, buf, cap));
+    }
+
+    /// <summary>JSON completo del material, o null si el handle es obsoleto.</summary>
+    public static string? MaterialGetJson(uint handle)
+    {
+        if (_materialGetJson is null) return null;
+        return ReadNativeString((buf, cap) => _materialGetJson(handle, buf, cap));
+    }
+
+    /// <summary>
+    /// Asigna por nombre el compartido del rango. 0 ok, -1 no encontrado,
+    /// -2 nombre nulo, -4 puente no conectado.
+    /// </summary>
+    public static int MaterialSetShared(ulong entityId, uint range, string nombre)
+    {
+        if (_materialSetShared is null) return -4;
+        if (nombre is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(nombre);
+        try
+        {
+            return _materialSetShared(
+                entityId,
+                range,
+                (IntPtr)utf8,
+                (UIntPtr)System.Text.Encoding.UTF8.GetByteCount(nombre));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Fusiona un JSON parcial sobre el material. 0 ok, -1 rechazado u obsoleto,
+    /// -2 json nulo, -4 puente no conectado.
+    /// </summary>
+    public static int MaterialSetJson(uint handle, string json)
+    {
+        if (_materialSetJson is null) return -4;
+        if (json is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(json);
+        try
+        {
+            return _materialSetJson(
+                handle,
+                (IntPtr)utf8,
+                (UIntPtr)System.Text.Encoding.UTF8.GetByteCount(json));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>True solo si Rust libero la instancia (codigo 1).</summary>
+    public static bool MaterialReleaseInstance(uint handle)
+    {
+        if (_materialReleaseInstance is null) return false;
+        return _materialReleaseInstance(handle) == 1;
+    }
+
+    /// <summary>Numero de rangos de material de la entidad (0 si no hay o hay error).</summary>
+    public static int MaterialRangeCount(ulong entityId)
+    {
+        if (_materialRangeCount is null) return 0;
+        return Math.Max(0, _materialRangeCount(entityId));
+    }
+
+    /// <summary>Ultimo error del puente de materiales, o null.</summary>
+    public static string? MaterialLastError()
+    {
+        if (_materialLastError is null) return null;
+        return ReadNativeString((buf, cap) => _materialLastError(buf, cap));
+
+    }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MaterialBridgeCallbacks
+{
+    // Orden identico a la struct MaterialBridgeCallbacks de Rust (host.rs).
+    public IntPtr MaterialGetShared;
+    public IntPtr MaterialGetInstance;
+    public IntPtr MaterialGetSharedName;
+    public IntPtr MaterialGetJson;
+    public IntPtr MaterialSetShared;
+    public IntPtr MaterialSetJson;
+    public IntPtr MaterialReleaseInstance;
+    public IntPtr MaterialRangeCount;
+    public IntPtr MaterialLastError;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct UiBridgeCallbacks
 {

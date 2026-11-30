@@ -48,8 +48,10 @@ use glass_renderer::{
     VulkanContext,
 };
 use glass_scripting::{
-    register_scene_bridge, SceneBridge, SceneLoadRejection, ScriptHost, SpawnSpec, TransformFfi,
+    desempaquetar_handle, empaquetar_handle, register_material_bridge, register_scene_bridge,
+    MaterialBridge, SceneBridge, SceneLoadRejection, ScriptHost, SpawnSpec, TransformFfi,
     SPAWN_PHYSICS_KINEMATIC, SPAWN_PHYSICS_STATIC,
+
 };
 use glass_scripting::host::FalloDotnet;
 mod bake;
@@ -104,6 +106,346 @@ struct EngineSceneBridge {
     /// y de la app leen la misma caché.
     physmat_lib: Arc<Mutex<PhysicsMaterialLibrary>>,
 }
+/// Entrada de la tabla de handles del puente de materiales.
+#[derive(Debug, Clone)]
+enum EntradaHandle {
+    Instancia { entidad: u64, rango: u32, generacion: u32 },
+    Compartido { nombre: String, generacion: u32 },
+}
+
+/// Puente de materiales de runtime (M5). NUNCA escribe el SceneState:
+/// las instancias viven en `material_instances` y los compartidos
+/// asignados en `render_shared_overrides`. Orden de candados:
+/// escena -> cache de activos -> mapas de material.
+///
+/// Slots monotonicos: un slot liberado no se reutiliza nunca, asi que
+/// la generacion es siempre 1 y un handle liberado queda obsoleto para
+/// siempre.
+struct EngineMaterialBridge {
+    scene_state: Arc<Mutex<SceneState>>,
+    asset_cache: Arc<RwLock<AssetCache>>,
+    scene_manager: Arc<Mutex<SceneManager>>,
+    raiz_motor: std::path::PathBuf,
+    materiales: Arc<Mutex<std::collections::HashMap<String, glass_core::MaterialData>>>,
+    material_instances: Arc<Mutex<std::collections::HashMap<(u64, u32), glass_core::MaterialData>>>,
+    render_shared_overrides: Arc<Mutex<std::collections::HashMap<(u64, u32), String>>>,
+    handles: Mutex<std::collections::HashMap<u32, EntradaHandle>>,
+    next_slot: Mutex<u32>,
+    last_error: Mutex<String>,
+}
+
+/// Datos del mesh de una entidad clonados bajo el candado de escena.
+struct MeshCapturado {
+    modelo: String,
+    material: String,
+    materials: Vec<String>,
+}
+
+fn bloquear<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl EngineMaterialBridge {
+    fn guardar_error(&self, msg: String) {
+        *bloquear(&self.last_error) = msg;
+    }
+
+    fn capturar_mesh(&self, entidad: u64) -> Option<MeshCapturado> {
+        let scene = bloquear(&self.scene_state);
+        let e = scene.entities.iter().find(|e| e.id == entidad)?;
+        let m = e.mesh.as_ref()?;
+        Some(MeshCapturado {
+            modelo: m.model.clone(),
+            material: m.material.clone(),
+            materials: m.materials.clone().unwrap_or_default(),
+        })
+    }
+
+    fn resolver_handle(&self, handle: u32) -> Option<EntradaHandle> {
+        let obsoleto = |s: &Self| {
+            s.guardar_error("handle de material obsoleto".to_string());
+            None
+        };
+        if handle == 0 {
+            return obsoleto(self);
+        }
+        let (slot, generacion) = desempaquetar_handle(handle);
+        let entrada = bloquear(&self.handles).get(&slot).cloned();
+        let Some(entrada) = entrada else {
+            return obsoleto(self);
+        };
+        let vigente = match &entrada {
+            EntradaHandle::Instancia { entidad, rango, generacion: g } => {
+                *g == generacion
+                    && bloquear(&self.material_instances).contains_key(&(*entidad, *rango))
+            }
+            EntradaHandle::Compartido { nombre, generacion: g } => {
+                *g == generacion && bloquear(&self.materiales).contains_key(nombre)
+            }
+        };
+        if vigente { Some(entrada) } else { obsoleto(self) }
+    }
+
+    fn crear_handle(&self, entrada: EntradaHandle) -> u32 {
+        let slot = {
+            let mut n = bloquear(&self.next_slot);
+            if *n == 0 {
+                *n = 1;
+            }
+            let s = *n;
+            if s > 0x00FF_FFFF {
+                drop(n);
+                self.guardar_error("tabla de handles de material agotada".to_string());
+                return 0;
+            }
+            *n = s + 1;
+            s
+        };
+        let handle = empaquetar_handle(slot, 1);
+        bloquear(&self.handles).insert(slot, entrada);
+        handle
+    }
+
+    fn buscar_handle(&self, pred: impl Fn(&EntradaHandle) -> bool) -> Option<u32> {
+        bloquear(&self.handles)
+            .iter()
+            .find(|(_, e)| pred(e))
+            .map(|(&slot, e)| {
+                let g = match e {
+                    EntradaHandle::Instancia { generacion, .. } => *generacion,
+                    EntradaHandle::Compartido { generacion, .. } => *generacion,
+                };
+                empaquetar_handle(slot, g)
+            })
+    }
+
+    fn rango_existe(&self, entidad: u64, rango: u32) -> bool {
+        rango < self.material_range_count(entidad)
+    }
+
+    /// Nombre del activo con nombre al que resuelve el rango (override,
+    /// materials[i] o material, presentes en la cache). `None` si resuelve
+    /// a glTF o al defecto.
+    fn nombre_activo(&self, mesh: &MeshCapturado, entidad: u64, rango: u32) -> Option<String> {
+        let ovr = bloquear(&self.render_shared_overrides).get(&(entidad, rango)).cloned();
+        let mats = bloquear(&self.materiales);
+        [ovr, mesh.materials.get(rango as usize).cloned(), Some(mesh.material.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|n| !n.is_empty())
+            .find(|n| mats.contains_key(n))
+    }
+
+    fn material_efectivo(&self, entidad: u64, rango: u32) -> Option<glass_core::MaterialData> {
+        let mesh = self.capturar_mesh(entidad)?;
+        if !self.rango_existe(entidad, rango) {
+            return None;
+        }
+        let gltf: Option<glass_core::MaterialData> = if mesh.modelo.is_empty() {
+            None
+        } else {
+            let cache = self.asset_cache.read().unwrap_or_else(|e| e.into_inner());
+            cache
+                .materials
+                .get(&mesh.modelo)
+                .and_then(|v| v.get(rango as usize))
+                .map(|g| g.a_material_data())
+        };
+        let instancia = bloquear(&self.material_instances).get(&(entidad, rango)).cloned();
+        let ovr = bloquear(&self.render_shared_overrides).get(&(entidad, rango)).cloned();
+        let resuelto = {
+            let mats = bloquear(&self.materiales);
+            resolver_material_rango(
+                instancia.as_ref(),
+                ovr.as_deref(),
+                mesh.materials.get(rango as usize).map(|s| s.as_str()),
+                Some(mesh.material.as_str()),
+                &mats,
+            )
+        };
+        Some(resuelto.or(gltf).unwrap_or_default())
+    }
+
+    fn validar_rangos_material(m: &glass_core::MaterialData) -> Result<(), String> {
+        for (campo, v) in [
+            ("metallic", m.metallic),
+            ("roughness", m.roughness),
+            ("alpha_cutoff", m.alpha_cutoff),
+            ("occlusion_strength", m.occlusion_strength),
+        ] {
+            if !(0.0..=1.0).contains(&v) {
+                return Err(format!("valor fuera de rango en '{campo}': {v} (se espera [0,1])"));
+            }
+        }
+        if m.normal_scale < 0.0 || m.normal_scale.is_nan() {
+            return Err(format!(
+                "valor fuera de rango en 'normal_scale': {} (se espera >= 0)",
+                m.normal_scale
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl MaterialBridge for EngineMaterialBridge {
+    fn material_shared_handle(&self, entity_id: u64, range: u32) -> Option<u32> {
+        let mesh = self.capturar_mesh(entity_id)?;
+        if !self.rango_existe(entity_id, range) {
+            return None;
+        }
+        match self.nombre_activo(&mesh, entity_id, range) {
+            Some(nombre) => {
+                if let Some(h) = self.buscar_handle(|e| {
+                    matches!(e, EntradaHandle::Compartido { nombre: n, .. } if *n == nombre)
+                }) {
+                    return Some(h);
+                }
+                let h = self.crear_handle(EntradaHandle::Compartido { nombre, generacion: 1 });
+                (h != 0).then_some(h)
+            }
+            // El material glTF no tiene nombre de activo (y el defecto
+            // tampoco): se entrega una INSTANCIA creada desde el material
+            // efectivo; editarla afecta solo a esta entidad.
+            None => self.material_instance_handle(entity_id, range),
+        }
+    }
+
+    fn material_instance_handle(&self, entity_id: u64, range: u32) -> Option<u32> {
+        let existe = bloquear(&self.material_instances).contains_key(&(entity_id, range));
+        if existe {
+            if let Some(h) = self.buscar_handle(|e| {
+                matches!(e, EntradaHandle::Instancia { entidad, rango, .. }
+                    if *entidad == entity_id && *rango == range)
+            }) {
+                return Some(h);
+            }
+        } else {
+            let m = self.material_efectivo(entity_id, range)?;
+            bloquear(&self.material_instances).insert((entity_id, range), m);
+        }
+        let h = self.crear_handle(EntradaHandle::Instancia {
+            entidad: entity_id,
+            rango: range,
+            generacion: 1,
+        });
+        (h != 0).then_some(h)
+    }
+
+    fn material_shared_name(&self, handle: u32) -> Option<String> {
+        match self.resolver_handle(handle)? {
+            EntradaHandle::Compartido { nombre, .. } => Some(nombre),
+            EntradaHandle::Instancia { .. } => None,
+        }
+    }
+
+    fn material_get_json(&self, handle: u32) -> Option<String> {
+        let dato = match self.resolver_handle(handle)? {
+            EntradaHandle::Instancia { entidad, rango, .. } => {
+                bloquear(&self.material_instances).get(&(entidad, rango)).cloned()
+            }
+            EntradaHandle::Compartido { nombre, .. } => bloquear(&self.materiales).get(&nombre).cloned(),
+        }?;
+        serde_json::to_string(&dato).ok()
+    }
+
+    fn material_set_shared(&self, entity_id: u64, range: u32, nombre: &str) -> Result<(), String> {
+        let fallar = |s: &Self, motivo: String| -> Result<(), String> {
+            log::warn!("set_shared de material rechazado: {motivo}");
+            s.guardar_error(motivo.clone());
+            Err(motivo)
+        };
+        if !self.rango_existe(entity_id, range) {
+            return fallar(self, format!("la entidad {entity_id} no tiene el rango {range}"));
+        }
+        if nombre.is_empty() {
+            return fallar(self, "nombre de material vacio".to_string());
+        }
+        let en_cache = bloquear(&self.materiales).contains_key(nombre);
+        let valido = en_cache
+            || raices_assets_busqueda(None, &self.scene_manager, &self.raiz_motor)
+                .iter()
+                .any(|r| r.join(format!("materials/{nombre}.material.json")).exists());
+        if !valido {
+            return fallar(self, format!("material '{nombre}' no encontrado"));
+        }
+        // B1: liberar la instancia del rango ANTES de escribir el override.
+        bloquear(&self.material_instances).remove(&(entity_id, range));
+        bloquear(&self.handles).retain(|_, e| {
+            !matches!(e, EntradaHandle::Instancia { entidad, rango, .. }
+                if *entidad == entity_id && *rango == range)
+        });
+        bloquear(&self.render_shared_overrides).insert((entity_id, range), nombre.to_string());
+        Ok(())
+    }
+
+    fn material_set_json(&self, handle: u32, json: &str) -> Result<(), String> {
+        let Some(entrada) = self.resolver_handle(handle) else {
+            return Err("handle de material obsoleto".to_string());
+        };
+        let resultado = (|| -> Result<(), String> {
+            let valor: serde_json::Value =
+                serde_json::from_str(json).map_err(|e| format!("JSON invalido: {e}"))?;
+            let serde_json::Value::Object(mapa) = valor else {
+                return Err("el JSON debe ser un objeto".to_string());
+            };
+            let base = match &entrada {
+                EntradaHandle::Instancia { entidad, rango, .. } => {
+                    bloquear(&self.material_instances).get(&(*entidad, *rango)).cloned()
+                }
+                EntradaHandle::Compartido { nombre, .. } => bloquear(&self.materiales).get(nombre).cloned(),
+            };
+            let mut clon = base.ok_or_else(|| "handle de material obsoleto".to_string())?;
+            glass_core::material::aplicar_overrides_material(&mut clon, &mapa)?;
+            Self::validar_rangos_material(&clon)?;
+            match entrada {
+                EntradaHandle::Instancia { entidad, rango, .. } => {
+                    bloquear(&self.material_instances).insert((entidad, rango), clon);
+                }
+                // Solo la cache en memoria; nunca a disco.
+                EntradaHandle::Compartido { nombre, .. } => {
+                    bloquear(&self.materiales).insert(nombre, clon);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = &resultado {
+            self.guardar_error(e.clone());
+        }
+        resultado
+    }
+
+    fn material_release_instance(&self, handle: u32) -> bool {
+        match self.resolver_handle(handle) {
+            Some(EntradaHandle::Instancia { entidad, rango, .. }) => {
+                bloquear(&self.material_instances).remove(&(entidad, rango));
+                let (slot, _) = desempaquetar_handle(handle);
+                bloquear(&self.handles).remove(&slot);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn material_range_count(&self, entity_id: u64) -> u32 {
+        let Some(mesh) = self.capturar_mesh(entity_id) else {
+            return 0;
+        };
+        if mesh.modelo.is_empty() {
+            return 1;
+        }
+        let cache = self.asset_cache.read().unwrap_or_else(|e| e.into_inner());
+        cache
+            .primitive_ranges
+            .get(&mesh.modelo)
+            .map(|r| r.len() as u32)
+            .unwrap_or(0)
+    }
+
+    fn material_last_error(&self) -> String {
+        bloquear(&self.last_error).clone()
+    }
+}
+
 
 /// Todo lo que hace falta para crear el cuerpo Rapier de una entidad,
 /// capturado bajo el candado de escena y consumido bajo el de física.
@@ -2271,7 +2613,18 @@ struct GlassEngineApp {
     /// (para no reintentar ni repetir el aviso cada frame).
     pub ui_font_atlases: std::collections::HashMap<String, glass_renderer::SdfAtlas>,
     /// Activos de material cargados (Materiales v1), por nombre.
-    pub materiales: std::collections::HashMap<String, glass_core::MaterialData>,
+    pub materiales: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, glass_core::MaterialData>>>,
+    /// Instancias de material de runtime por (entidad, rango): mandan
+    /// sobre cualquier otro camino. Se limpian al cargar escena y al salir de Play.
+    /// Compartido con `EngineMaterialBridge`; un candado envenenado se trata
+    /// como mapa vacio.
+    pub material_instances: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u32), glass_core::MaterialData>>>,
+    /// Overrides de material compartido en runtime por (entidad, rango):
+    /// nombre del activo en la caché. No tocan el SceneState.
+    /// Compartido con `EngineMaterialBridge`.
+    pub render_shared_overrides: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u32), String>>>,
+
+
     /// Materiales que fallaron al cargar (avisar una sola vez).
     pub materiales_failed: std::collections::HashSet<String>,
     /// Texturas de material ya subidas a la caché de texturas.
@@ -2731,6 +3084,84 @@ fn extra_de_activo(
         nombre_pipeline_material(mat.transparent, &mat.blend_mode, &mat.cull),
         mat.render_queue,
     )
+}
+
+/// Material activo de un rango según la prioridad de M5: instancia de
+/// runtime, override de compartido, `materials[i]`, `material` único.
+/// Los nombres que no están en la caché se saltan. None = el llamador
+/// usa el material glTF del rango o el de defecto.
+fn resolver_material_rango(
+    instancia: Option<&glass_core::MaterialData>,
+    override_nombre: Option<&str>,
+    nombre_rango: Option<&str>,
+    material_unico: Option<&str>,
+    materiales: &std::collections::HashMap<String, glass_core::MaterialData>,
+) -> Option<glass_core::MaterialData> {
+    if let Some(m) = instancia {
+        return Some(m.clone());
+    }
+    [override_nombre, nombre_rango, material_unico]
+        .into_iter()
+        .flatten()
+        .filter(|n| !n.is_empty())
+        .find_map(|n| materiales.get(n).cloned())
+}
+
+#[cfg(test)]
+mod tests_resolucion_rango {
+    use super::*;
+
+    fn mat(r: f32) -> glass_core::MaterialData {
+        glass_core::MaterialData {
+            roughness: r,
+            ..Default::default()
+        }
+    }
+
+    fn cache() -> std::collections::HashMap<String, glass_core::MaterialData> {
+        let mut c = std::collections::HashMap::new();
+        c.insert("ov".to_string(), mat(0.1));
+        c.insert("rango".to_string(), mat(0.2));
+        c.insert("unico".to_string(), mat(0.3));
+        c
+    }
+
+    #[test]
+    fn instancia_manda() {
+        let i = mat(0.9);
+        let r = resolver_material_rango(Some(&i), Some("ov"), Some("rango"), Some("unico"), &cache());
+        assert_eq!(r.map(|m| m.roughness), Some(0.9));
+    }
+
+    #[test]
+    fn override_manda_sobre_rango() {
+        let r = resolver_material_rango(None, Some("ov"), Some("rango"), Some("unico"), &cache());
+        assert_eq!(r.map(|m| m.roughness), Some(0.1));
+    }
+
+    #[test]
+    fn rango_manda_sobre_unico() {
+        let r = resolver_material_rango(None, None, Some("rango"), Some("unico"), &cache());
+        assert_eq!(r.map(|m| m.roughness), Some(0.2));
+    }
+
+    #[test]
+    fn unico_resuelve() {
+        let r = resolver_material_rango(None, None, None, Some("unico"), &cache());
+        assert_eq!(r.map(|m| m.roughness), Some(0.3));
+    }
+
+    #[test]
+    fn inexistente_se_salta() {
+        let r = resolver_material_rango(None, Some("no"), Some("tampoco"), Some("unico"), &cache());
+        assert_eq!(r.map(|m| m.roughness), Some(0.3));
+    }
+
+    #[test]
+    fn ninguno_es_none() {
+        let r = resolver_material_rango(None, None, None, None, &cache());
+        assert!(r.is_none());
+    }
 }
 
 /// Extra v2 de un material glTF importado: los mapas cuelgan de las
@@ -3935,7 +4366,11 @@ impl GlassEngineApp {
             canvas_sin_rect: std::collections::HashMap::new(),
             canvas_sin_set: std::collections::HashSet::new(),
             ui_font_atlases: std::collections::HashMap::new(),
-            materiales: std::collections::HashMap::new(),
+            materiales: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            material_instances: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            render_shared_overrides: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+
+
             materiales_failed: std::collections::HashSet::new(),
             material_textures: std::collections::HashSet::new(),
             material_data_textures: std::collections::HashSet::new(),
@@ -5954,8 +6389,12 @@ for stem in &referenciados {
                             self.material_data_textures.remove(ruta);
                         }
                     }
-                    self.materiales.insert(nombre.clone(), resuelto);
+                    self.materiales
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(nombre.clone(), resuelto);
                     self.materiales_failed.remove(&nombre);
+
                     log::info!("Material '{nombre}' actualizado en caliente desde el Inspector.");
                 }
                 Err(e) => {
@@ -5988,10 +6427,14 @@ for stem in &referenciados {
                     }
                 }
             }
-            if let Some(v) = self.materiales.remove(&viejo) {
-                self.materiales.insert(nuevo.clone(), v);
+            {
+                let mut mapa = self.materiales.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(v) = mapa.remove(&viejo) {
+                    mapa.insert(nuevo.clone(), v);
+                }
             }
             self.materiales_failed.remove(&viejo);
+
             log::info!("Material renombrado en la escena: '{viejo}' → '{nuevo}'.");
         }
     }
@@ -6020,6 +6463,7 @@ for stem in &referenciados {
     ///    nueva: los cuerpos de Rapier apuntan a ids viejos y hay que rehacerlos.
     /// 4. Se instancian los scripts que declara la escena nueva.
     fn apply_pending_scene_load(&mut self) {
+
         // Fase C: apertura de prefab pedida desde el Inspector; se aplica
         // en esta misma ventana de fin de frame que las cargas de escena
         // (nadie está recorriendo las entidades). Si además hay una carga
@@ -6091,6 +6535,19 @@ for stem in &referenciados {
                 DROP_TARGET_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
 
                 // 1. Fuera las instancias de la escena anterior.
+                // Las instancias y overrides de material de runtime no
+                // sobreviven a un cambio de escena (M5: antes estaban al
+                // principio de apply_pending_scene_load, ANTES del
+                // has_pending(), y se borraban en CADA frame: la instancia
+                // de F1 no llegaba viva a F6A).
+                self.material_instances
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.render_shared_overrides
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
                 self.player_script_handle = None;
                 self.player_body_handle = None;
                 self.script_host.destroy_all_instances();
@@ -6417,11 +6874,23 @@ for stem in &referenciados {
                         }
                     }
                 }
+                // Las instancias y overrides de material de runtime
+                // mueren al salir de Play.
+                self.material_instances
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.render_shared_overrides
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+
                 if let Some(foto) = self.play_snapshot.take() {
                     self.restore_play_snapshot(foto);
                 }
             }
             PlayTransition::None => {}
+
         }
         self.prev_play_state = now;
     }
@@ -8265,25 +8734,52 @@ let resueltos = if body.has_collider {
                 // los activos que la escena referencia y subir las
                 // texturas que aún no estén en la caché.
                 {
+                    // Nombres de los overrides de runtime: se leen DESPUES de
+                    // soltar el candado de escena (orden escena -> mapas).
+                    let anadir_overrides = |mut v: Vec<String>| -> Vec<String> {
+                        let extra: Vec<String> = self
+                            .render_shared_overrides
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .values()
+                            .filter(|n| !n.is_empty())
+                            .cloned()
+                            .collect();
+                        v.extend(extra);
+                        v.sort();
+                        v.dedup();
+                        v
+                    };
                     let wanted: Vec<String> = match self.scene_state.lock() {
                         Ok(scene) => {
-                            let mut v: Vec<String> = scene
+                            let mut v: Vec<String> = Vec::new();
+                            for m in scene
                                 .entities
                                 .iter()
                                 .filter(|e| e.active)
                                 .filter_map(|e| e.mesh.as_ref())
-                                .map(|m| m.material.clone())
-                                .filter(|m| !m.is_empty())
-                                .collect();
-                            v.sort();
-                            v.dedup();
-                            v
+                            {
+                                if !m.material.is_empty() {
+                                    v.push(m.material.clone());
+                                }
+                                if let Some(lista) = m.materials.as_ref() {
+                                    v.extend(lista.iter().filter(|n| !n.is_empty()).cloned());
+                                }
+                            }
+                            drop(scene);
+                            anadir_overrides(v)
                         }
-                        Err(_) => Vec::new(),
+                        Err(_) => anadir_overrides(Vec::new()),
+
                     };
 for name in wanted {
-                        if self.materiales.contains_key(&name)
+                        if self
+                            .materiales
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .contains_key(&name)
                             || self.materiales_failed.contains(&name)
+
                         {
                             continue;
                         }
@@ -8320,8 +8816,12 @@ for name in wanted {
                                 subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.normal_texture, true);
                                 subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.metallic_roughness_texture, true);
                                 subir_textura_de_material(&self.asset_cache, &mut self.material_textures, &mut self.material_data_textures, renderer, vk_ctx, &raices, &mat.occlusion_texture, true);
-                                self.materiales.insert(name, mat);
+                                self.materiales
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(name, mat);
                             }
+
                             Err(e) => {
                                 log::warn!(
                                     "Material '{}' no cargado ({}): {}",
@@ -8569,28 +9069,6 @@ for name in wanted {
                         // El shader PBR siempre muestrea, así que cada lote
                         // lleva un set válido (el de su imagen o el blanco).
                         let mut draw_items: Vec<UiDrawItem> = Vec::new();
-                        // Materiales v1: el activo asignado a la
-                        // entidad manda sobre cualquier otro camino
-                        // (un solo lote con sus parámetros y su
-                        // textura). Y las primitivas integradas se
-                        // pintan con el color de la entidad: su
-                        // «material» de caché es sintético y blanco,
-                        // que era el defecto de las primitivas con
-                        // `model` explícito saliendo blancas.
-                        let nombre_material = ent
-                            .mesh
-                            .as_ref()
-                            .map(|m| m.material.as_str())
-                            .unwrap_or("");
-                        let material_entidad = if nombre_material.is_empty() {
-                            None
-                        } else {
-                            self.materiales.get(nombre_material)
-                        };
-                        let es_primitiva = matches!(
-                            model_key,
-                            Some("cube" | "plane" | "sphere" | "capsule" | "cylinder")
-                        );
                         // Enlace entidad→objeto: si el nombre de la entidad
                         // coincide con un objeto del modelo (la convención
                         // de las escenas importadas: una entidad por nodo
@@ -8600,11 +9078,7 @@ for name in wanted {
                         // (el modelo entero: escenas autoradas a mano, una
                         // entidad por archivo). Sin este enlace, cada
                         // entidad de una escena importada dibujaba el modelo
-                        // completo con SU material y las copias se pisaban:
-                        // en NeoFPS los marcadores dibujaban la instalación
-                        // entera con su material blanco emisor y el suelo
-                        // salía blanco aunque su material y su textura
-                        // (la paleta) eran correctos.
+                        // completo con SU material y las copias se pisaban.
                         let rangos_objeto: Option<Vec<usize>> = if using_model {
                             model_key.and_then(|k| {
                                 let objs = cache.objects.get(k)?;
@@ -8644,93 +9118,6 @@ for name in wanted {
                         } else {
                             None
                         };
-                        if let Some(mat) = material_entidad {
-                            let tex_set = if mat.texture.is_empty() {
-                                cache
-                                    .set_for_image(None, None)
-                                    .unwrap_or(vk::DescriptorSet::null())
-                            } else {
-                                cache
-                                    // La textura del material se registra
-                                    // en la caché con su ruta de asset como
-                                    // clave (la misma convención que usa el
-                                    // camino de grafos); buscarla con otro
-                                    // nombre la dejaba siempre en la textura
-                                    // blanca por defecto y el material
-                                    // salía sin su textura.
-                                    .set_for_image(Some(mat.texture.as_str()), Some(0))
-                                    .unwrap_or(vk::DescriptorSet::null())
-                            };
-                            // Extra v2 del activo (M2): set de mapas,
-                            // banderas, escalas, corte, pipeline y cola.
-                            // La variante de pipeline se registra aquí
-                            // (perezosa) para que pipeline_for la encuentre.
-                            let extra_mat = extra_de_activo(&cache, renderer, mat);
-                            if let Some(n) = &extra_mat.4 {
-                                renderer.ensure_material_pipeline(n);
-                            }
-                            // Con enlace a objeto, un lote por rango del
-                            // objeto; sin enlace, el lote histórico de la
-                            // malla entera.
-                            let rangos_mat: Vec<(u32, u32)> = match (&rangos_objeto, model_key) {
-                                (Some(idxs), Some(k)) => idxs
-                                    .iter()
-                                    .filter_map(|&ri| {
-                                        cache
-                                            .primitive_ranges
-                                            .get(k)
-                                            .and_then(|prs| prs.get(ri))
-                                            .map(|r| (r.first_index, r.index_count))
-                                    })
-                                    .collect(),
-                                _ => Vec::new(),
-                            };
-                            if rangos_mat.is_empty() {
-                                draw_items.push((
-                                    mat.albedo,
-                                    [mat.metallic, mat.roughness, 1.0, has_light],
-                                    tex_set,
-                                    (0, ent_mesh.index_count),
-                                    [
-                                        mat.emissive[0],
-                                        mat.emissive[1],
-                                        mat.emissive[2],
-                                        mat.emissive_intensity,
-                                    ],
-                                    [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
-                                    extra_mat.clone(),
-                                ));
-                            } else {
-                                for r in rangos_mat {
-                                    draw_items.push((
-                                        mat.albedo,
-                                        [mat.metallic, mat.roughness, 1.0, has_light],
-                                        tex_set,
-                                        r,
-                                        [
-                                            mat.emissive[0],
-                                            mat.emissive[1],
-                                            mat.emissive[2],
-                                            mat.emissive_intensity,
-                                        ],
-                                        [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
-                                        extra_mat.clone(),
-                                    ));
-                                }
-                            }
-                        } else if es_primitiva && using_model {
-                            draw_items.push((
-                                obj_col,
-                                [0.15, 0.45, 1.0, has_light],
-                                cache
-                                    .set_for_image(None, None)
-                                    .unwrap_or(vk::DescriptorSet::null()),
-                                (0, ent_mesh.index_count),
-                                [0.0, 0.0, 0.0, 0.0],
-                                [1.0, 1.0, 0.0, 0.0],
-                                extra_defecto(),
-                            ));
-                        }
                         let ranges = if using_model {
                             model_key
                                 .and_then(|k| cache.primitive_ranges.get(k))
@@ -8738,7 +9125,62 @@ for name in wanted {
                         } else {
                             None
                         };
-                        if draw_items.is_empty() {
+                        // Poda perezosa (M5): entradas de esta entidad con
+                        // rango fuera del modelo actual (o sin modelo).
+                        // Cada mapa se bloquea una sola vez por entidad; se
+                        // clona lo de esta entidad y se suelta el candado.
+                        let (instancias_ent, overrides_ent, materiales_ent) = {
+                            // Sin rangos (primitiva o modelo aun sin cargar)
+                            // la entidad dibuja UN lote (rango 0): con
+                            // n_rangos 0 la poda borraba la instancia y el
+                            // override del rango 0 en cada frame (M5: la
+                            // instancia de un cubo no sobrevivia a F6A).
+                            let n_rangos: u32 = ranges.map(|r| r.len() as u32).unwrap_or(1);
+                            let id_ent = ent.id;
+                            let instancias_ent: std::collections::HashMap<(u64, u32), glass_core::MaterialData> = {
+                                let mut g = self.material_instances.lock().unwrap_or_else(|e| e.into_inner());
+                                g.retain(|&(e, r), _| e != id_ent || r < n_rangos);
+                                g.iter()
+                                    .filter(|(&(e, _), _)| e == id_ent)
+                                    .map(|(k, m)| (*k, m.clone()))
+                                    .collect()
+                            };
+                            let overrides_ent: std::collections::HashMap<(u64, u32), String> = {
+                                let mut g = self.render_shared_overrides.lock().unwrap_or_else(|e| e.into_inner());
+                                g.retain(|&(e, r), _| e != id_ent || r < n_rangos);
+                                g.iter()
+                                    .filter(|(&(e, _), _)| e == id_ent)
+                                    .map(|(k, n)| (*k, n.clone()))
+                                    .collect()
+                            };
+                            // Solo los MaterialData que puede resolver algun rango.
+                            let mut nombres: Vec<String> = overrides_ent.values().cloned().collect();
+                            if let Some(m) = ent.mesh.as_ref() {
+                                nombres.push(m.material.clone());
+                                if let Some(lista) = m.materials.as_ref() {
+                                    nombres.extend(lista.iter().cloned());
+                                }
+                            }
+                            let materiales_ent: std::collections::HashMap<String, glass_core::MaterialData> = {
+                                let g = self.materiales.lock().unwrap_or_else(|e| e.into_inner());
+                                nombres
+                                    .into_iter()
+                                    .filter(|n| !n.is_empty())
+                                    .filter_map(|n| g.get(&n).cloned().map(|m| (n, m)))
+                                    .collect()
+                            };
+                            (instancias_ent, overrides_ent, materiales_ent)
+                        };
+                        let material_unico: Option<&str> = ent
+
+                            .mesh
+                            .as_ref()
+                            .map(|m| m.material.as_str())
+                            .filter(|s| !s.is_empty());
+                        let es_primitiva = matches!(
+                            model_key,
+                            Some("cube" | "plane" | "sphere" | "capsule" | "cylinder")
+                        );
                         if let (Some(key), Some(ranges)) = (model_key, ranges) {
                             let materials = cache.materials.get(key);
                             // Fase 6 (LOD): nivel activo por base según
@@ -8787,6 +9229,69 @@ for name in wanted {
                                         continue;
                                     }
                                 }
+                                let clave_ri = (ent.id, range_idx as u32);
+                                let nombre_rango: Option<&str> = ent
+                                    .mesh
+                                    .as_ref()
+                                    .and_then(|m| m.materials.as_ref())
+                                    .and_then(|v| v.get(range_idx))
+                                    .map(|s| s.as_str());
+                                let activo = resolver_material_rango(
+                                    instancias_ent.get(&clave_ri),
+                                    overrides_ent.get(&clave_ri).map(|s| s.as_str()),
+                                    nombre_rango,
+                                    material_unico,
+                                    &materiales_ent,
+                                );
+                                if activo.is_none() && es_primitiva && using_model {
+                                    // Las primitivas integradas se pintan con el color
+                                    // de la entidad: su material de caché es sintético
+                                    // y blanco (defecto histórico que la rama original evitaba).
+                                    draw_items.push((
+                                        obj_col,
+                                        [0.15, 0.45, 1.0, has_light],
+                                        cache
+                                            .set_for_image(None, None)
+                                            .unwrap_or(vk::DescriptorSet::null()),
+                                        (range.first_index, range.index_count),
+                                        [0.0, 0.0, 0.0, 0.0],
+                                        [1.0, 1.0, 0.0, 0.0],
+                                        extra_defecto(),
+                                    ));
+                                    continue;
+                                }
+                                if let Some(mat) = activo {
+                                    // La textura del material se registra
+                                    // en la caché con su ruta de asset.
+                                    let tex_set = if mat.texture.is_empty() {
+                                        cache
+                                            .set_for_image(None, None)
+                                            .unwrap_or(vk::DescriptorSet::null())
+                                    } else {
+                                        cache
+                                            .set_for_image(Some(mat.texture.as_str()), Some(0))
+                                            .unwrap_or(vk::DescriptorSet::null())
+                                    };
+                                    let extra_mat = extra_de_activo(&cache, renderer, &mat);
+                                    if let Some(n) = &extra_mat.4 {
+                                        renderer.ensure_material_pipeline(n);
+                                    }
+                                    draw_items.push((
+                                        mat.albedo,
+                                        [mat.metallic, mat.roughness, 1.0, has_light],
+                                        tex_set,
+                                        (range.first_index, range.index_count),
+                                        [
+                                            mat.emissive[0],
+                                            mat.emissive[1],
+                                            mat.emissive[2],
+                                            mat.emissive_intensity,
+                                        ],
+                                        [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
+                                        extra_mat,
+                                    ));
+                                    continue;
+                                }
                                 let mat = range.material.and_then(|i| materials.and_then(|ms| ms.get(i)));
                                 let (c, mp) = if let Some(m) = mat {
                                     (m.base_color_factor, [m.metallic, m.roughness, 1.0, has_light])
@@ -8796,9 +9301,7 @@ for name in wanted {
                                 let tex_set = cache
                                     .set_for_image(Some(key), mat.and_then(|m| m.base_color_image))
                                     .unwrap_or(vk::DescriptorSet::null());
-                                // Extra v2 del material del rango (M2):
-                                // el material se clona para componer el
-                                // set de mapas con la caché en escritura.
+                                // Extra v2 del material del rango (M2).
                                 let extra_r = match mat {
                                     Some(m) => extra_de_gltf(&cache, renderer, key, m),
                                     None => extra_defecto(),
@@ -8807,8 +9310,7 @@ for name in wanted {
                                     renderer.ensure_material_pipeline(n);
                                 }
                                 // El emisivo glTF (factor x mapa del
-                                // set 7) llega al push; sin esto el
-                                // material brillaba siempre a cero.
+                                // set 7) llega al push.
                                 let em_r = match mat {
                                     Some(m) => [m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2], 1.0],
                                     None => [0.0, 0.0, 0.0, 0.0],
@@ -8816,48 +9318,7 @@ for name in wanted {
                                 draw_items.push((c, mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
                             }
                         }
-                        }
                         if draw_items.is_empty() {
-                            let (c, mp) = if using_model {
-                                if let Some(mat) = model_key.and_then(|k| cache.primary_materials.get(k)) {
-                                    (mat.base_color_factor, [mat.metallic, mat.roughness, 1.0, has_light])
-                                } else {
-                                    (obj_col, [0.15, 0.45, 1.0, has_light])
-                                }
-                            } else {
-                                (obj_col, [0.15, 0.45, 1.0, has_light])
-                            };
-                            let primary_image = if using_model {
-                                model_key
-                                    .and_then(|k| cache.primary_materials.get(k))
-                                    .and_then(|m| m.base_color_image)
-                            } else {
-                                None
-                            };
-                            let tex_set = cache
-                                .set_for_image(if using_model { model_key } else { None }, primary_image)
-                                .unwrap_or(vk::DescriptorSet::null());
-                            // Extra v2 del material principal (M2), si
-                            // el modelo trae uno; si no, el de defecto.
-                            let extra_fb = if using_model {
-                                match model_key.and_then(|k| cache.primary_materials.get(k)) {
-                                    Some(pm) => extra_de_gltf(&cache, renderer, model_key.unwrap_or(""), pm),
-                                    None => extra_defecto(),
-                                }
-                            } else {
-                                extra_defecto()
-                            };
-                            let em_fb = if using_model {
-                                model_key
-                                    .and_then(|k| cache.primary_materials.get(k))
-                                    .map(|pm| [pm.emissive_factor[0], pm.emissive_factor[1], pm.emissive_factor[2], 1.0])
-                                    .unwrap_or([0.0, 0.0, 0.0, 0.0])
-                            } else {
-                                [0.0, 0.0, 0.0, 0.0]
-                            };
-                            if let Some(n) = &extra_fb.4 {
-                                renderer.ensure_material_pipeline(n);
-                            }
                             // Enlace entidad→objeto también aquí: sin él la
                             // entidad dibujaría el modelo entero.
                             let rangos_fb: Vec<(u32, u32)> = match (&rangos_objeto, model_key) {
@@ -8873,16 +9334,105 @@ for name in wanted {
                                     .collect(),
                                 _ => Vec::new(),
                             };
+                            let activo_fb = resolver_material_rango(
+                                instancias_ent.get(&(ent.id, 0)),
+                                overrides_ent.get(&(ent.id, 0)).map(|s| s.as_str()),
+                                None,
+                                material_unico,
+                                &materiales_ent,
+                            );
+                            let lote_fb: (_, _, _, _, _, _) = if let Some(mat) = activo_fb {
+                                let tex_set = if mat.texture.is_empty() {
+                                    cache
+                                        .set_for_image(None, None)
+                                        .unwrap_or(vk::DescriptorSet::null())
+                                } else {
+                                    cache
+                                        .set_for_image(Some(mat.texture.as_str()), Some(0))
+                                        .unwrap_or(vk::DescriptorSet::null())
+                                };
+                                let extra_mat = extra_de_activo(&cache, renderer, &mat);
+                                (
+                                    mat.albedo,
+                                    [mat.metallic, mat.roughness, 1.0, has_light],
+                                    tex_set,
+                                    [
+                                        mat.emissive[0],
+                                        mat.emissive[1],
+                                        mat.emissive[2],
+                                        mat.emissive_intensity,
+                                    ],
+                                    [mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1]],
+                                    extra_mat,
+                                )
+                            } else if es_primitiva && using_model {
+                                // Primitiva sin material ni rangos: color de la entidad.
+                                let tex_set = cache
+                                    .set_for_image(None, None)
+                                    .unwrap_or(vk::DescriptorSet::null());
+                                (
+                                    obj_col,
+                                    [0.15, 0.45, 1.0, has_light],
+                                    tex_set,
+                                    [0.0, 0.0, 0.0, 0.0],
+                                    [1.0, 1.0, 0.0, 0.0],
+                                    extra_defecto(),
+                                )
+                            } else {
+                                let (c, mp) = if using_model {
+                                    if let Some(mat) = model_key.and_then(|k| cache.primary_materials.get(k)) {
+                                        (mat.base_color_factor, [mat.metallic, mat.roughness, 1.0, has_light])
+                                    } else {
+                                        (obj_col, [0.15, 0.45, 1.0, has_light])
+                                    }
+                                } else {
+                                    (obj_col, [0.15, 0.45, 1.0, has_light])
+                                };
+                                let primary_image = if using_model {
+                                    model_key
+                                        .and_then(|k| cache.primary_materials.get(k))
+                                        .and_then(|m| m.base_color_image)
+                                } else {
+                                    None
+                                };
+                                let tex_set = cache
+                                    .set_for_image(if using_model { model_key } else { None }, primary_image)
+                                    .unwrap_or(vk::DescriptorSet::null());
+                                // Extra v2 del material principal (M2), si
+                                // el modelo trae uno; si no, el de defecto.
+                                let extra_fb = if using_model {
+                                    match model_key.and_then(|k| cache.primary_materials.get(k)) {
+                                        Some(pm) => extra_de_gltf(&cache, renderer, model_key.unwrap_or(""), pm),
+                                        None => extra_defecto(),
+                                    }
+                                } else {
+                                    extra_defecto()
+                                };
+                                let em_fb = if using_model {
+                                    model_key
+                                        .and_then(|k| cache.primary_materials.get(k))
+                                        .map(|pm| [pm.emissive_factor[0], pm.emissive_factor[1], pm.emissive_factor[2], 1.0])
+                                        .unwrap_or([0.0, 0.0, 0.0, 0.0])
+                                } else {
+                                    [0.0, 0.0, 0.0, 0.0]
+                                };
+                                (c, mp, tex_set, em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb)
+                            };
+                            let (c, mp, tex_set, em_fb, tiling_fb, extra_fb) = lote_fb;
+                            if let Some(n) = &extra_fb.4 {
+                                renderer.ensure_material_pipeline(n);
+                            }
                             if rangos_fb.is_empty() {
-                                draw_items.push((c, mp, tex_set, (0, ent_mesh.index_count), em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb.clone()));
+                                draw_items.push((c, mp, tex_set, (0, ent_mesh.index_count), em_fb, tiling_fb, extra_fb.clone()));
                             } else {
                                 for r in rangos_fb {
-                                    draw_items.push((c, mp, tex_set, r, em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb.clone()));
+                                    draw_items.push((c, mp, tex_set, r, em_fb, tiling_fb, extra_fb.clone()));
                                 }
                             }
                         }
 
                         // Material de grafo: MeshData.shader = "graph:<nombre>".
+
                         let mut shader_name = ent.mesh.as_ref()
                             .and_then(|m| m.shader.strip_prefix("graph:"))
                             .map(|s| s.to_string());
@@ -11030,6 +11580,19 @@ impl ApplicationHandler for GlassEngineApp {
             pending_script_spawns: self.pending_script_spawns.clone(),
             physmat_lib: self.physmat_lib.clone(),
         }));
+        register_material_bridge(Box::new(EngineMaterialBridge {
+            scene_state: self.scene_state.clone(),
+            asset_cache: self.asset_cache.clone(),
+            scene_manager: self.scene_manager.clone(),
+            raiz_motor: self.raiz_motor.clone(),
+            materiales: self.materiales.clone(),
+            material_instances: self.material_instances.clone(),
+            render_shared_overrides: self.render_shared_overrides.clone(),
+            handles: Mutex::new(std::collections::HashMap::new()),
+            next_slot: Mutex::new(1),
+            last_error: Mutex::new(String::new()),
+        }));
+
 
         let managed_dir = self
             .raiz_motor
@@ -14498,5 +15061,49 @@ mod expulsion_clock_tests {
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 0);
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 0);
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests_validacion_material {
+    use super::EngineMaterialBridge;
+
+    fn err_con(m: glass_core::MaterialData, campo: &str) {
+        let e = EngineMaterialBridge::validar_rangos_material(&m).unwrap_err();
+        assert!(e.contains(campo), "mensaje sin '{campo}': {e}");
+    }
+
+    #[test]
+    fn acepta_default() {
+        assert!(EngineMaterialBridge::validar_rangos_material(&glass_core::MaterialData::default()).is_ok());
+    }
+
+    #[test]
+    fn rechaza_fuera_de_rango() {
+        let m = glass_core::MaterialData {
+            roughness: 1.5,
+            ..Default::default()
+        };
+        err_con(m, "roughness");
+        let m = glass_core::MaterialData {
+            metallic: -0.1,
+            ..Default::default()
+        };
+        err_con(m, "metallic");
+        let m = glass_core::MaterialData {
+            alpha_cutoff: 2.0,
+            ..Default::default()
+        };
+        err_con(m, "alpha_cutoff");
+        let m = glass_core::MaterialData {
+            occlusion_strength: -1.0,
+            ..Default::default()
+        };
+        err_con(m, "occlusion_strength");
+        let m = glass_core::MaterialData {
+            normal_scale: -0.5,
+            ..Default::default()
+        };
+        err_con(m, "normal_scale");
     }
 }

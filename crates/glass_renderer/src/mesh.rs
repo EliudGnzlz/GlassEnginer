@@ -119,8 +119,94 @@ pub struct GltfMaterial {
     pub double_sided: bool,
 }
 
+impl GltfMaterial {
+    /// Convierte el material glTF en un `MaterialData` (solo para el
+    /// camino de instancias de runtime). Las imágenes glTF no son rutas
+    /// de asset, así que todas las texturas quedan vacías.
+    pub fn a_material_data(&self) -> glass_core::MaterialData {
+        let emite = self.emissive_factor.iter().any(|&c| c > 0.0);
+        let mask = self.alpha_mode.eq_ignore_ascii_case("MASK");
+        let blend = self.alpha_mode.eq_ignore_ascii_case("BLEND");
+        glass_core::MaterialData {
+            albedo: self.base_color_factor,
+            metallic: self.metallic,
+            roughness: self.roughness,
+            emissive: self.emissive_factor,
+            emissive_intensity: if emite { 1.0 } else { 0.0 },
+            alpha_clip: mask,
+            alpha_cutoff: self.alpha_cutoff,
+            transparent: blend,
+            cull: if self.double_sided {
+                "both".to_string()
+            } else {
+                "back".to_string()
+            },
+            normal_scale: self.normal_scale,
+            occlusion_strength: self.occlusion_strength,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_a_material_data {
+    use super::*;
+
+    fn base() -> GltfMaterial {
+        GltfMaterial {
+            name: "m".into(),
+            base_color_factor: [0.5, 0.25, 1.0, 1.0],
+            metallic: 0.3,
+            roughness: 0.7,
+            base_color_image: Some(0),
+            emissive_factor: [0.0, 0.0, 0.0],
+            emissive_image: None,
+            normal_image: Some(1),
+            normal_scale: 0.8,
+            metallic_roughness_image: None,
+            occlusion_image: None,
+            occlusion_strength: 0.6,
+            alpha_mode: "opaque".into(),
+            alpha_cutoff: 0.5,
+            double_sided: true,
+        }
+    }
+
+    #[test]
+    fn opaco_con_emisivo() {
+        let mut g = base();
+        g.emissive_factor = [1.0, 0.5, 0.0];
+        let m = g.a_material_data();
+        assert_eq!(m.albedo, [0.5, 0.25, 1.0, 1.0]);
+        assert_eq!(m.metallic, 0.3);
+        assert_eq!(m.roughness, 0.7);
+        assert_eq!(m.emissive, [1.0, 0.5, 0.0]);
+        assert_eq!(m.emissive_intensity, 1.0);
+        assert!(!m.alpha_clip);
+        assert!(!m.transparent);
+        assert_eq!(m.cull, "both");
+        assert_eq!(m.normal_scale, 0.8);
+        assert_eq!(m.occlusion_strength, 0.6);
+        assert!(m.texture.is_empty());
+        assert!(m.normal_texture.is_empty());
+    }
+
+    #[test]
+    fn mask_un_solo_lado() {
+        let mut g = base();
+        g.alpha_mode = "MASK".into();
+        g.alpha_cutoff = 0.33;
+        g.double_sided = false;
+        let m = g.a_material_data();
+        assert!(m.alpha_clip);
+        assert_eq!(m.alpha_cutoff, 0.33);
+        assert_eq!(m.cull, "back");
+        assert_eq!(m.emissive_intensity, 0.0);
+    }
+}
 
 /// Imagen decodificada de un glTF, normalizada a RGBA8.
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GltfImageData {
     pub width: u32,
