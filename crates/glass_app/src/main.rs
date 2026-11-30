@@ -5883,6 +5883,41 @@ for stem in &referenciados {
         }
     }
 
+    fn cargar_crudo_desde_raices(
+            raices: &[std::path::PathBuf],
+            nombre: &str,
+        ) -> Option<glass_core::MaterialData> {
+            let path = raices
+                .iter()
+                .map(|r| r.join(format!("materials/{}.material.json", nombre)))
+                .find(|p| p.exists())?;
+            let texto = std::fs::read_to_string(path).ok()?;
+            serde_json::from_str::<glass_core::MaterialData>(&texto).ok()
+        }
+
+        fn resolver_material_desde_raices(
+            raices: &[std::path::PathBuf],
+            nombre: &str,
+            crudo: glass_core::MaterialData,
+        ) -> Result<glass_core::MaterialData, String> {
+            if crudo.variant_of.is_none() {
+                return Ok(crudo);
+            }
+            let crudo_inicial = crudo.clone();
+            glass_core::material::resolver_variante_material(
+                nombre,
+                |n| {
+                    if n == nombre {
+                        Some(crudo_inicial.clone())
+                    } else {
+                        Self::cargar_crudo_desde_raices(raices, n)
+                    }
+                },
+                &mut Vec::new(),
+            )
+        }
+
+
     /// Aplica el refresco en caliente de un material editado en el
     /// Inspector (M3): sustituye el asset en la caché y retira sus
     /// texturas de los conjuntos de seguimiento para que se recarguen
@@ -5897,23 +5932,37 @@ for stem in &referenciados {
             .pending_material_refresh
             .take()
         {
-            for ruta in [&valor.texture, &valor.emissive_texture] {
-                if !ruta.is_empty() {
-                    self.material_textures.remove(ruta);
+            let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
+            let raices = raices_assets_busqueda(
+                raiz_proyecto,
+                &self.scene_manager,
+                &self.raiz_motor,
+            );
+            match Self::resolver_material_desde_raices(&raices, &nombre, valor) {
+                Ok(resuelto) => {
+                    for ruta in [&resuelto.texture, &resuelto.emissive_texture] {
+                        if !ruta.is_empty() {
+                            self.material_textures.remove(ruta);
+                        }
+                    }
+                    for ruta in [
+                        &resuelto.normal_texture,
+                        &resuelto.metallic_roughness_texture,
+                        &resuelto.occlusion_texture,
+                    ] {
+                        if !ruta.is_empty() {
+                            self.material_data_textures.remove(ruta);
+                        }
+                    }
+                    self.materiales.insert(nombre.clone(), resuelto);
+                    self.materiales_failed.remove(&nombre);
+                    log::info!("Material '{nombre}' actualizado en caliente desde el Inspector.");
+                }
+                Err(e) => {
+                    log::warn!("Material '{nombre}' no actualizado en caliente: {e}");
+                    self.materiales_failed.insert(nombre);
                 }
             }
-            for ruta in [
-                &valor.normal_texture,
-                &valor.metallic_roughness_texture,
-                &valor.occlusion_texture,
-            ] {
-                if !ruta.is_empty() {
-                    self.material_data_textures.remove(ruta);
-                }
-            }
-            self.materiales.insert(nombre.clone(), valor);
-            self.materiales_failed.remove(&nombre);
-            log::info!("Material '{nombre}' actualizado en caliente desde el Inspector.");
         }
 
         if let Some((viejo, nuevo)) = self
@@ -8252,13 +8301,16 @@ for name in wanted {
                             .find(|p| p.exists())
                             .cloned()
                             .unwrap_or_else(|| candidatos[0].clone());
-                        let leido = std::fs::read_to_string(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|text| {
-                                serde_json::from_str::<glass_core::MaterialData>(&text)
-                                    .map_err(|e| e.to_string())
-                            });
-                        match leido {
+                        let Some(crudo) = Self::cargar_crudo_desde_raices(&raices, &name) else {
+                            log::warn!(
+                                "Material '{}' no cargado ({}): no encontrado o JSON inválido",
+                                name,
+                                path.display()
+                            );
+                            self.materiales_failed.insert(name);
+                            continue;
+                        };
+                        match Self::resolver_material_desde_raices(&raices, &name, crudo) {
                             Ok(mat) => {
                                 // Texturas del material: base y
                                 // emisiva en SRGB; normal, MR y

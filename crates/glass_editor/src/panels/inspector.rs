@@ -1903,8 +1903,50 @@ impl InspectorPanel {
                 ui.ctx().request_repaint();
             }
         } else {
-            // Preview (antes del préstamo mutable de material_valor).
-            if let Some(albedo) = self.material_valor.as_ref().map(|v| v.albedo) {
+            // Preview (antes del préstamo mutable de material_valor):
+            // si es una variante, se usa el material resuelto.
+            let mut aviso_variante: Option<String> = None;
+            let albedo_preview = if let Some(valor) = self.material_valor.as_ref() {
+                let es_variante = valor
+                    .variant_of
+                    .as_deref()
+                    .is_some_and(|base| !base.is_empty());
+                if es_variante {
+                    let cargar = |n: &str| {
+                        if n == nombre.as_str() {
+                            // El asset que se edita: el valor en memoria
+                            // (puede llevar cambios sin guardar aún).
+                            return Some(valor.clone());
+                        }
+                        let path = assets_root.join(format!("materials/{n}.material.json"));
+                        std::fs::read_to_string(path)
+                            .ok()
+                            .and_then(|texto| {
+                                serde_json::from_str::<glass_core::MaterialData>(&texto).ok()
+                            })
+                    };
+                    match glass_core::material::resolver_variante_material(
+                        nombre.as_str(),
+                        cargar,
+                        &mut Vec::new(),
+                    ) {
+                        Ok(resuelto) => Some(resuelto.albedo),
+                        Err(e) => {
+                            log::warn!(
+                                "Variante del material '{}' sin resolver para la preview: {e}",
+                                nombre
+                            );
+                            aviso_variante = Some(e);
+                            Some(valor.albedo)
+                        }
+                    }
+                } else {
+                    Some(valor.albedo)
+                }
+            } else {
+                None
+            };
+            if let Some(albedo) = albedo_preview {
                 let albedo_bytes: [u8; 4] = [
                     (albedo[0].clamp(0.0, 1.0) * 255.0).round() as u8,
                     (albedo[1].clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -1933,6 +1975,12 @@ impl InspectorPanel {
             }
             if let Some(tex) = &self.material_preview_tex {
                 ui.image((tex.id(), egui::vec2(128.0, 128.0)));
+            }
+            if let Some(motivo) = &aviso_variante {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Variante sin resolver: {motivo}"),
+                );
             }
             ui.weak(
                 "Vista previa simple: esfera con el color base \
@@ -2174,20 +2222,131 @@ impl InspectorPanel {
                         if t.is_empty() { None } else { Some(t.to_string()) };
                 }
                 consolidar |= control_consolidado(&r);
-                ui.weak(
-                    "La resolución de variantes (base + diferencias) llega en M4; \
-                     aquí solo se edita la declaración.",
-                );
-                if let Some(overrides) = &valor.variant_overrides {
-                    ui.weak(format!(
-                        "Diferencias declaradas: {} clave(s).",
-                        overrides.len()
-                    ));
+                let tiene_variante = valor
+                    .variant_of
+                    .as_deref()
+                    .is_some_and(|base| !base.is_empty());
+                if !tiene_variante {
+                    ui.label(
+                        "Define un material base (variant_of) para añadir sobrescrituras.",
+                    );
+                } else {
+                    const CAMPOS_OVERRIDE: &[&str] = &[
+                        "albedo",
+                        "texture",
+                        "metallic",
+                        "roughness",
+                        "emissive",
+                        "emissive_intensity",
+                        "tiling",
+                        "offset",
+                        "transparent",
+                        "shader",
+                        "shader_properties",
+                        "normal_texture",
+                        "normal_scale",
+                        "metallic_roughness_texture",
+                        "occlusion_texture",
+                        "occlusion_strength",
+                        "emissive_texture",
+                        "alpha_clip",
+                        "alpha_cutoff",
+                        "cull",
+                        "blend_mode",
+                        "preserve_specular",
+                        "receive_shadows",
+                        "render_queue",
+                        "specular_highlights",
+                        "env_reflections",
+                    ];
+                    ui.label("Sobrescrituras de la variante:");
+                    let mut filas: Vec<(String, serde_json::Value)> = valor
+                        .variant_overrides
+                        .take()
+                        .map(|mapa| mapa.into_iter().collect())
+                        .unwrap_or_default();
+                    filas.sort_by(|a, b| a.0.cmp(&b.0));
+                    let mut borrar: Vec<usize> = Vec::new();
+                    let mut error_override: Option<String> = None;
+                    for (i, (clave, valor_json)) in filas.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let mut nueva_clave = clave.clone();
+                            egui::ComboBox::from_id_salt(format!(
+                                "material_override_campo_{i}"
+                            ))
+                            .selected_text(nueva_clave.clone())
+                            .show_ui(ui, |ui| {
+                                for campo in CAMPOS_OVERRIDE {
+                                    if ui
+                                        .selectable_label(
+                                            nueva_clave.as_str() == *campo,
+                                            *campo,
+                                        )
+                                        .clicked()
+                                    {
+                                        nueva_clave = (*campo).to_string();
+                                    }
+                                }
+                            });
+                            if nueva_clave.as_str() != clave.as_str() {
+                                *clave = nueva_clave;
+                                consolidar = true;
+                            }
+                            let mut texto = serde_json::to_string(&*valor_json)
+                                .unwrap_or_else(|_| "null".to_string());
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut texto)
+                                    .desired_width(160.0),
+                            );
+                            if r.changed() {
+                                match serde_json::from_str::<serde_json::Value>(&texto) {
+                                    Ok(v) => {
+                                        *valor_json = v;
+                                        consolidar = true;
+                                    }
+                                    Err(e) => {
+                                        error_override = Some(format!(
+                                            "JSON inválido en la sobrescritura '{}': {e}",
+                                            clave.as_str()
+                                        ));
+                                    }
+                                }
+                            }
+                            consolidar |= control_consolidado(&r);
+                            if ui.button("Borrar").clicked() {
+                                borrar.push(i);
+                                consolidar = true;
+                            }
+                        });
+                    }
+                    for i in borrar.into_iter().rev() {
+                        filas.remove(i);
+                    }
+                    if ui.button("Añadir sobrescritura").clicked() {
+                        filas.push((
+                            "albedo".to_string(),
+                            serde_json::json!(1.0),
+                        ));
+                        consolidar = true;
+                    }
+                    if let Some(error) = &error_override {
+                        ui.colored_label(ui.visuals().error_fg_color, error.clone());
+                    }
+                    let mut mapa = serde_json::Map::new();
+                    for (clave, valor_json) in filas {
+                        mapa.insert(clave, valor_json);
+                    }
+                    valor.variant_overrides = if mapa.is_empty() {
+                        None
+                    } else {
+                        Some(mapa)
+                    };
                 }
                 ui.weak(format!(
                     "Propiedades de grafo: {} (su edición llega con los metadatos, M6).",
                     valor.shader_properties.len()
                 ));
+
             }
             if consolidar {
                 self.guardar_material_si_cambio(ruta, nombre.as_str());

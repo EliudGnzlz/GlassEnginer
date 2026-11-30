@@ -232,6 +232,121 @@ pub fn resolver_shader<'a>(
     (efectivo, propiedades)
 }
 
+/// Aplica `variant_overrides` sobre un material ya resuelto.
+pub fn aplicar_overrides_material(
+    base: &mut MaterialData,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let valor = serde_json::to_value(&*base)
+        .map_err(|e| format!("no se pudo serializar el material base: {e}"))?;
+    let mut objeto = match valor {
+        serde_json::Value::Object(objeto) => objeto,
+        _ => return Err("el material base no se serializó como objeto".to_string()),
+    };
+
+    for (clave, nuevo) in overrides {
+        if clave == "variant_of" || clave == "variant_overrides" {
+            return Err(format!(
+                "campo no permitido en variant_overrides: '{clave}'"
+            ));
+        }
+        if !objeto.contains_key(clave) {
+            return Err(format!(
+                "clave desconocida en variant_overrides: '{clave}'"
+            ));
+        }
+
+        if clave == "shader_properties" {
+            let nuevo_obj = nuevo.as_object().ok_or_else(|| {
+                "valor incompatible para el campo 'shader_properties': se esperaba un objeto JSON"
+                    .to_string()
+            })?;
+            let actual = objeto
+                .get_mut("shader_properties")
+                .and_then(|v| v.as_object_mut())
+                .ok_or_else(|| {
+                    "shader_properties del material base no es un objeto JSON".to_string()
+                })?;
+            for (k, v) in nuevo_obj {
+                actual.insert(k.clone(), v.clone());
+            }
+            continue;
+        }
+
+        let anterior = objeto.insert(clave.clone(), nuevo.clone());
+        let prueba = serde_json::Value::Object(objeto.clone());
+        if let Err(e) = serde_json::from_value::<MaterialData>(prueba) {
+            match anterior {
+                Some(anterior) => {
+                    objeto.insert(clave.clone(), anterior);
+                }
+                None => {
+                    objeto.remove(clave);
+                }
+            }
+            return Err(format!(
+                "valor incompatible para el campo '{clave}': {e}"
+            ));
+        }
+    }
+
+    let material = serde_json::from_value::<MaterialData>(serde_json::Value::Object(objeto))
+        .map_err(|e| format!("no se pudo aplicar variant_overrides: {e}"))?;
+    *base = material;
+    Ok(())
+}
+
+/// Resuelve base + diff de una variante en memoria, sin tocar disco.
+/// La entrada pública es genérica sobre el cargador; la recursión pasa
+/// por `resolver_variante_rec` con un `&dyn Fn` de tipo fijo: recursar
+/// con `&cargar_crudo` directamente envolvería el tipo en otro `&` por
+/// nivel y el compilador agotaría el límite de recursión.
+pub fn resolver_variante_material<F>(
+    nombre: &str,
+    cargar_crudo: F,
+    cadena: &mut Vec<String>,
+) -> Result<MaterialData, String>
+where
+    F: Fn(&str) -> Option<MaterialData>,
+{
+    resolver_variante_rec(nombre, &cargar_crudo, cadena)
+}
+
+fn resolver_variante_rec(
+    nombre: &str,
+    cargar_crudo: &dyn Fn(&str) -> Option<MaterialData>,
+    cadena: &mut Vec<String>,
+) -> Result<MaterialData, String> {
+    if cadena.iter().any(|n| n == nombre) {
+        let mut ciclo = cadena.clone();
+        ciclo.push(nombre.to_string());
+        return Err(format!(
+            "ciclo de variantes detectado: {}",
+            ciclo.join(" -> ")
+        ));
+    }
+
+    let crudo =
+        cargar_crudo(nombre).ok_or_else(|| format!("asset no encontrado: {nombre}"))?;
+
+    let Some(base_nombre) = crudo.variant_of.clone() else {
+        return Ok(crudo);
+    };
+
+    cadena.push(nombre.to_string());
+    let mut resuelto = resolver_variante_rec(&base_nombre, cargar_crudo, cadena)?;
+    if let Some(overrides) = crudo.variant_overrides.as_ref() {
+        aplicar_overrides_material(&mut resuelto, overrides).map_err(|e| {
+            format!(
+                "overrides de la variante {nombre} sobre {base_nombre}: {e}"
+            )
+        })?;
+    }
+    resuelto.variant_of = crudo.variant_of.clone();
+    resuelto.variant_overrides = None;
+    Ok(resuelto)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +524,183 @@ mod tests {
         assert_eq!(
             con.materials,
             Some(vec!["a".to_string(), "b".to_string()])
+        );
+    }
+
+    fn overrides_material(
+        pares: &[(&str, serde_json::Value)],
+    ) -> serde_json::Map<String, serde_json::Value> {
+        pares
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn resolver_variante_cadena_de_tres_solo_pisa_presentes() {
+        let mut props_base = HashMap::new();
+        props_base.insert("a".to_string(), json!(1));
+        props_base.insert("b".to_string(), json!(2));
+        let base = MaterialData {
+            albedo: [0.2, 0.3, 0.4, 1.0],
+            metallic: 0.1,
+            roughness: 0.8,
+            texture: "base.png".to_string(),
+            shader_properties: props_base,
+            ..Default::default()
+        };
+        let medio = MaterialData {
+            variant_of: Some("base".to_string()),
+            variant_overrides: Some(overrides_material(&[
+                ("metallic", json!(0.5)),
+                ("texture", json!("medio.png")),
+                ("shader_properties", json!({"b": 20, "c": 3})),
+            ])),
+            ..Default::default()
+        };
+        let hoja = MaterialData {
+            variant_of: Some("medio".to_string()),
+            variant_overrides: Some(overrides_material(&[
+                ("roughness", json!(0.2)),
+                ("shader_properties", json!({"c": 30, "d": 4})),
+            ])),
+            ..Default::default()
+        };
+        let mut mapa: HashMap<&str, MaterialData> = HashMap::new();
+        mapa.insert("base", base);
+        mapa.insert("medio", medio);
+        mapa.insert("hoja", hoja);
+
+        let resuelto =
+            resolver_variante_material("hoja", |n| mapa.get(n).cloned(), &mut Vec::new())
+                .expect("cadena de tres resuelta");
+
+        assert_eq!(resuelto.albedo, [0.2, 0.3, 0.4, 1.0]);
+        assert_eq!(resuelto.metallic, 0.5);
+        assert_eq!(resuelto.roughness, 0.2);
+        assert_eq!(resuelto.texture, "medio.png");
+        assert_eq!(resuelto.shader_properties["a"], json!(1));
+        assert_eq!(resuelto.shader_properties["b"], json!(20));
+        assert_eq!(resuelto.shader_properties["c"], json!(30));
+        assert_eq!(resuelto.shader_properties["d"], json!(4));
+        assert_eq!(resuelto.variant_of, Some("medio".to_string()));
+        assert_eq!(resuelto.variant_overrides, None);
+    }
+
+    #[test]
+    fn resolver_variante_detecta_ciclo() {
+        let a = MaterialData {
+            variant_of: Some("b".to_string()),
+            ..Default::default()
+        };
+        let b = MaterialData {
+            variant_of: Some("a".to_string()),
+            ..Default::default()
+        };
+        let mut mapa: HashMap<&str, MaterialData> = HashMap::new();
+        mapa.insert("a", a);
+        mapa.insert("b", b);
+
+        let error =
+            resolver_variante_material("a", |n| mapa.get(n).cloned(), &mut Vec::new())
+                .expect_err("ciclo detectado");
+        assert_eq!(error, "ciclo de variantes detectado: a -> b -> a");
+    }
+
+    #[test]
+    fn resolver_variante_base_ausente() {
+        let a = MaterialData {
+            variant_of: Some("no_existe".to_string()),
+            ..Default::default()
+        };
+        let mut mapa: HashMap<&str, MaterialData> = HashMap::new();
+        mapa.insert("a", a);
+
+        let error =
+            resolver_variante_material("a", |n| mapa.get(n).cloned(), &mut Vec::new())
+                .expect_err("base ausente");
+        assert_eq!(error, "asset no encontrado: no_existe");
+    }
+
+    #[test]
+    fn aplicar_overrides_rechaza_clave_desconocida() {
+        let mut base = MaterialData::default();
+        let overrides = overrides_material(&[("no_existe", json!(1))]);
+        let error = aplicar_overrides_material(&mut base, &overrides)
+            .expect_err("clave desconocida");
+        assert!(error.contains("no_existe"));
+    }
+
+    #[test]
+    fn aplicar_overrides_rechaza_tipo_incompatible() {
+        let mut base = MaterialData::default();
+        let overrides = overrides_material(&[("metallic", json!("no-numero"))]);
+        let error = aplicar_overrides_material(&mut base, &overrides)
+            .expect_err("tipo incompatible");
+        assert!(error.contains("metallic"));
+    }
+
+    #[test]
+    fn aplicar_overrides_fusiona_shader_properties_por_clave() {
+        let mut props = HashMap::new();
+        props.insert("x".to_string(), json!(1));
+        props.insert("y".to_string(), json!(2));
+        let mut base = MaterialData {
+            shader_properties: props,
+            ..Default::default()
+        };
+        let overrides =
+            overrides_material(&[("shader_properties", json!({"y": 20, "z": 30}))]);
+        aplicar_overrides_material(&mut base, &overrides).expect("fusión válida");
+        assert_eq!(base.shader_properties["x"], json!(1));
+        assert_eq!(base.shader_properties["y"], json!(20));
+        assert_eq!(base.shader_properties["z"], json!(30));
+
+        let overrides =
+            overrides_material(&[("shader_properties", json!("no-objeto"))]);
+        let error = aplicar_overrides_material(&mut base, &overrides)
+            .expect_err("objeto esperado");
+        assert!(error.contains("shader_properties"));
+    }
+
+    #[test]
+    fn resolver_variante_conserva_variant_of_y_limpia_overrides() {
+        let base = MaterialData::default();
+        let variante = MaterialData {
+            variant_of: Some("base".to_string()),
+            variant_overrides: Some(overrides_material(&[("metallic", json!(0.7))])),
+            ..Default::default()
+        };
+        let mut mapa: HashMap<&str, MaterialData> = HashMap::new();
+        mapa.insert("base", base);
+        mapa.insert("variante", variante);
+
+        let resuelto =
+            resolver_variante_material("variante", |n| mapa.get(n).cloned(), &mut Vec::new())
+                .expect("variante resuelta");
+        assert_eq!(resuelto.variant_of, Some("base".to_string()));
+        assert_eq!(resuelto.variant_overrides, None);
+        assert_eq!(resuelto.metallic, 0.7);
+    }
+
+    #[test]
+    fn resolver_variante_sin_variant_of_devuelve_crudo_tal_cual() {
+        let mut overrides = serde_json::Map::new();
+        overrides.insert("metallic".to_string(), json!(0.9));
+        let crudo = MaterialData {
+            variant_overrides: Some(overrides),
+            metallic: 0.3,
+            ..Default::default()
+        };
+        let mut mapa: HashMap<&str, MaterialData> = HashMap::new();
+        mapa.insert("solo", crudo.clone());
+
+        let resuelto =
+            resolver_variante_material("solo", |n| mapa.get(n).cloned(), &mut Vec::new())
+                .expect("sin variante");
+        assert_eq!(
+            serde_json::to_value(&resuelto).unwrap(),
+            serde_json::to_value(&crudo).unwrap()
         );
     }
 }
