@@ -14,8 +14,9 @@
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use glass_core::shader_graph::{
-    ArtisticBlendMode, ComparisonOp, GlslType, GraphEdge, GraphNode, GraphWarning,
-    InteractionComponent, NodeKind, PositionAxis, PositionSpace, ShaderGraph,
+    ArtisticBlendMode, ComparisonOp, GlslType, GraphEdge, GraphKeyword, GraphNode,
+    GraphWarning, InteractionComponent, KeywordKind, NodeKind, PositionAxis,
+    PositionSpace, PropertyDef, PropertyKind, PropertyValue, ShaderGraph,
 };
 
 const NODE_W: f32 = 150.0;
@@ -44,6 +45,24 @@ pub struct ShaderGraphEditorPanel {
     /// Texto del buscador del menú de creación.
     node_search: String,
     wire_menu: Option<WireMenu>,
+    /// Blackboard (R5-B): índice de la propiedad seleccionada en
+    /// `graph.properties`, o `None` si no hay selección.
+    bb_sel_prop: Option<usize>,
+    /// Blackboard (R5-B): índice de la keyword seleccionada en
+    /// `graph.keywords`.
+    bb_sel_kw: Option<usize>,
+    /// Blackboard (R5-B): nombre tecleado para la propiedad nueva.
+    bb_new_prop_name: String,
+    /// Blackboard (R5-B): índice del tipo de la propiedad nueva en
+    /// `BB_PROP_KINDS` (Float, Color, Vec2, Vec3, Vec4, Texture2D).
+    bb_new_prop_kind: usize,
+    /// Blackboard (R5-B): referencia tecleada para la keyword nueva.
+    bb_new_kw_ref: String,
+    /// Blackboard (R5-B): `true` = keyword booleana; `false` = enum.
+    bb_new_kw_bool: bool,
+    /// Blackboard (R5-B): valores de la keyword enum nueva, separados
+    /// por comas.
+    bb_new_kw_values: String,
 }
 
 impl Default for ShaderGraphEditorPanel {
@@ -346,6 +365,96 @@ pub(crate) fn node_height(kind: &NodeKind) -> f32 {
     46.0_f32.max(30.0 + 16.0 * kind_ports(kind).0.len() as f32)
 }
 
+/// Nombre válido de propiedad de grafo: identificador Rust/GLSL
+/// (`[A-Za-z_][A-Za-z0-9_]*`, no vacío). Lo usa el blackboard (R5-B).
+pub(crate) fn valid_property_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Valor por defecto canónico de una propiedad según su tipo (R5-B).
+pub(crate) fn default_value_for(kind: PropertyKind) -> PropertyValue {
+    match kind {
+        PropertyKind::Float => PropertyValue::Float(0.0),
+        PropertyKind::Color => PropertyValue::Color([0.0, 0.0, 0.0, 1.0]),
+        PropertyKind::Vec2 => PropertyValue::Vec2([0.0, 0.0]),
+        PropertyKind::Vec3 => PropertyValue::Vec3([0.0, 0.0, 0.0]),
+        PropertyKind::Vec4 => PropertyValue::Vec4([0.0, 0.0, 0.0, 0.0]),
+        PropertyKind::Texture2D => PropertyValue::Texture(String::new()),
+    }
+}
+
+/// Renombra una propiedad y todos los nodos `NodeKind::Property` que la referenciaban.
+fn rename_property(graph: &mut ShaderGraph, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    for prop in graph.properties.iter_mut() {
+        if prop.name == old {
+            prop.name = new.to_string();
+        }
+    }
+    for node in graph.nodes.iter_mut() {
+        if let NodeKind::Property { name } = &mut node.kind {
+            if name.as_str() == old {
+                *name = new.to_string();
+            }
+        }
+    }
+}
+
+const BB_PROP_KINDS: [PropertyKind; 6] = [
+    PropertyKind::Float,
+    PropertyKind::Color,
+    PropertyKind::Vec2,
+    PropertyKind::Vec3,
+    PropertyKind::Vec4,
+    PropertyKind::Texture2D,
+];
+
+fn bb_kind_label(k: PropertyKind) -> &'static str {
+    match k {
+        PropertyKind::Float => "float",
+        PropertyKind::Color => "color",
+        PropertyKind::Vec2 => "vec2",
+        PropertyKind::Vec3 => "vec3",
+        PropertyKind::Vec4 => "vec4",
+        PropertyKind::Texture2D => "textura",
+    }
+}
+
+/// Tipo GLSL que emite un nodo `Property` con ese nombre, resuelto contra
+/// las propiedades declaradas del grafo (mismo mapa que el codegen del
+/// core: Float→Float, Vec2→Vec2, Vec3→Vec3, Color/Vec4→Vec4). `None` si la
+/// propiedad no existe o es `Texture2D` (no se lee como valor).
+pub(crate) fn property_output_type(graph: &ShaderGraph, name: &str) -> Option<GlslType> {
+    let def = graph.properties.iter().find(|p| p.name == name)?;
+    match def.kind {
+        PropertyKind::Float => Some(GlslType::Float),
+        PropertyKind::Vec2 => Some(GlslType::Vec2),
+        PropertyKind::Vec3 => Some(GlslType::Vec3),
+        PropertyKind::Color | PropertyKind::Vec4 => Some(GlslType::Vec4),
+        PropertyKind::Texture2D => None,
+    }
+}
+
+/// Puertos de un nodo resueltos contra un grafo: igual que `kind_ports`,
+/// pero un nodo `Property` emite el tipo de su propiedad declarada (o
+/// ningún puerto si no existe o es textura). Los demás nodos delegan.
+pub(crate) fn kind_ports_for(
+    graph: &ShaderGraph,
+    kind: &NodeKind,
+) -> (Vec<(&'static str, GlslType)>, Option<GlslType>) {
+    if let NodeKind::Property { name } = kind {
+        return (vec![], property_output_type(graph, name));
+    }
+    kind_ports(kind)
+}
+
 fn tipo_color(t: GlslType) -> Color32 {
     match t {
         GlslType::Float => Color32::from_rgb(240, 200, 80),
@@ -622,6 +731,13 @@ impl ShaderGraphEditorPanel {
             wire_drag: None,
             wire_menu: None,
             node_search: String::new(),
+            bb_sel_prop: None,
+            bb_sel_kw: None,
+            bb_new_prop_name: String::new(),
+            bb_new_prop_kind: 0,
+            bb_new_kw_ref: String::new(),
+            bb_new_kw_bool: true,
+            bb_new_kw_values: String::new(),
         }
     }
 
@@ -787,6 +903,8 @@ impl ShaderGraphEditorPanel {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(250.0);
+                self.render_blackboard(ui);
+                ui.separator();
                 self.render_inspector(ui);
             });
         });
@@ -827,13 +945,13 @@ impl ShaderGraphEditorPanel {
                 let a = origin + Vec2::new(src.position[0], src.position[1]);
                 let b = origin + Vec2::new(dst.position[0], dst.position[1]);
 
-                let start = if kind_ports(&src.kind).1.is_some() {
+                let start = if kind_ports_for(&graph, &src.kind).1.is_some() {
                     Pos2::new(a.x + NODE_W, a.y + 30.0)
                 } else {
                     Pos2::new(a.x + NODE_W, a.y + node_height(&src.kind) * 0.5)
                 };
 
-                let (dst_inputs, _) = kind_ports(&dst.kind);
+                let (dst_inputs, _) = kind_ports_for(&graph, &dst.kind);
                 let end = match dst_inputs.iter().position(|(n, _)| n.to_string() == e.to_input.to_string()) {
                     Some(i) => Pos2::new(b.x, b.y + 30.0 + 16.0 * i as f32),
                     None => Pos2::new(b.x, b.y + node_height(&dst.kind) * 0.5),
@@ -871,7 +989,7 @@ impl ShaderGraphEditorPanel {
                 painter.text(node_pos + Vec2::new(8.0, 17.0), egui::Align2::LEFT_TOP, format!("#{}", node.id), egui::FontId::proportional(9.0), Color32::from_rgb(150, 155, 165));
 
                 // Puertos de entrada.
-                let (inputs, output) = kind_ports(&node.kind);
+                let (inputs, output) = kind_ports_for(&graph, &node.kind);
                 for (i, (name, tipo)) in inputs.iter().enumerate() {
                     let port = Pos2::new(node_pos.x, node_pos.y + 30.0 + 16.0 * i as f32);
                     let connected = graph
@@ -932,7 +1050,7 @@ impl ShaderGraphEditorPanel {
                     if n.id == from_id {
                         continue;
                     }
-                    let (inputs, _) = kind_ports(&n.kind);
+                    let (inputs, _) = kind_ports_for(&graph, &n.kind);
                     for (i2, (name, _)) in inputs.iter().enumerate() {
                         let port = origin + Vec2::new(n.position[0], n.position[1] + 30.0 + 16.0 * i2 as f32);
                         if port.distance(p) <= 12.0 {
@@ -1044,6 +1162,567 @@ impl ShaderGraphEditorPanel {
         }
         if open {
             self.wire_menu = Some(menu);
+        }
+    }
+
+    fn render_blackboard(&mut self, ui: &mut Ui) {
+        ui.label(
+            RichText::new("Blackboard")
+                .size(15.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(6.0);
+
+        if self.graphs.get(self.current).is_none() {
+            return;
+        }
+
+        // ---------- Propiedades ----------
+        ui.label(
+            RichText::new("Propiedades")
+                .size(11.0)
+                .strong()
+                .color(Color32::from_rgb(150, 155, 165)),
+        );
+        ui.add_space(2.0);
+
+        // Snapshot para no arrastrar el préstamo del grafo durante la UI.
+        let props: Vec<(String, PropertyKind)> = self.graphs[self.current]
+            .properties
+            .iter()
+            .map(|p| (p.name.clone(), p.kind))
+            .collect();
+
+        let mut prop_delete: Option<usize> = None;
+        let mut prop_to_node: Option<String> = None;
+
+        for (i, (name, kind)) in props.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        self.bb_sel_prop == Some(i),
+                        format!("{} ({})", name, bb_kind_label(*kind)),
+                    )
+                    .clicked()
+                {
+                    self.bb_sel_prop = Some(i);
+                    self.bb_sel_kw = None;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("🗑").clicked() {
+                        prop_delete = Some(i);
+                    }
+                    let can_node = *kind != PropertyKind::Texture2D;
+                    if ui
+                        .add_enabled(can_node, egui::Button::new("＋ Nodo"))
+                        .clicked()
+                    {
+                        prop_to_node = Some(name.clone());
+                    }
+                });
+            });
+        }
+
+        let mut prop_add = false;
+        let kind_idx = self.bb_new_prop_kind.min(BB_PROP_KINDS.len() - 1);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bb_new_prop_name)
+                    .hint_text("Nombre…")
+                    .desired_width(90.0),
+            );
+            egui::ComboBox::from_id_salt("bb_prop_kind")
+                .selected_text(bb_kind_label(BB_PROP_KINDS[kind_idx]))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for (i, k) in BB_PROP_KINDS.iter().enumerate() {
+                        ui.selectable_value(&mut self.bb_new_prop_kind, i, bb_kind_label(*k));
+                    }
+                });
+            if ui.button("＋").clicked() {
+                prop_add = true;
+            }
+        });
+
+        // Borrado primero: así el índice de la propiedad nueva no queda desfasado.
+        if let Some(i) = prop_delete {
+            if let Some(g) = self.graph_mut() {
+                if i < g.properties.len() {
+                    g.properties.remove(i);
+                }
+            }
+            self.bb_sel_prop = match self.bb_sel_prop {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                other => other,
+            };
+        }
+
+        if prop_add {
+            let name = self.bb_new_prop_name.trim().to_string();
+            let kind = BB_PROP_KINDS[self.bb_new_prop_kind.min(BB_PROP_KINDS.len() - 1)];
+            let dup = self.graphs[self.current]
+                .properties
+                .iter()
+                .any(|p| p.name == name);
+
+            if valid_property_name(&name) && !dup {
+                let mut new_index = None;
+                if let Some(g) = self.graph_mut() {
+                    g.properties.push(PropertyDef {
+                        name: name.clone(),
+                        kind,
+                        default: default_value_for(kind),
+                    });
+                    new_index = Some(g.properties.len() - 1);
+                }
+                self.bb_new_prop_name.clear();
+                self.bb_sel_prop = new_index;
+                self.bb_sel_kw = None;
+            } else {
+                self.status = Some("❌ Nombre de propiedad no válido o duplicado".to_string());
+            }
+        }
+
+        if let Some(name) = prop_to_node.take() {
+            self.add_property_node(&name);
+        }
+
+        // ---------- Keywords ----------
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Keywords")
+                .size(11.0)
+                .strong()
+                .color(Color32::from_rgb(150, 155, 165)),
+        );
+        ui.add_space(2.0);
+
+        let kws: Vec<(String, bool)> = self.graphs[self.current]
+            .keywords
+            .iter()
+            .map(|k| {
+                (
+                    k.reference.clone(),
+                    matches!(k.kind, KeywordKind::Boolean { .. }),
+                )
+            })
+            .collect();
+
+        let mut kw_delete: Option<usize> = None;
+        for (i, (reference, is_bool)) in kws.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let suffix = if *is_bool { "booleana" } else { "enum" };
+                if ui
+                    .selectable_label(
+                        self.bb_sel_kw == Some(i),
+                        format!("{} ({})", reference, suffix),
+                    )
+                    .clicked()
+                {
+                    self.bb_sel_kw = Some(i);
+                    self.bb_sel_prop = None;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("🗑").clicked() {
+                        kw_delete = Some(i);
+                    }
+                });
+            });
+        }
+
+        let mut kw_add = false;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bb_new_kw_ref)
+                    .hint_text("NOMBRE…")
+                    .desired_width(90.0),
+            );
+            if ui
+                .selectable_label(self.bb_new_kw_bool, "Booleana")
+                .clicked()
+            {
+                self.bb_new_kw_bool = true;
+            }
+            if ui.selectable_label(!self.bb_new_kw_bool, "Enum").clicked() {
+                self.bb_new_kw_bool = false;
+            }
+            if ui.button("＋").clicked() {
+                kw_add = true;
+            }
+        });
+        if !self.bb_new_kw_bool {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bb_new_kw_values)
+                        .hint_text("valores, separados por comas")
+                        .desired_width(160.0),
+                );
+            });
+        }
+
+        if let Some(i) = kw_delete {
+            if let Some(g) = self.graph_mut() {
+                if i < g.keywords.len() {
+                    g.keywords.remove(i);
+                }
+            }
+            self.bb_sel_kw = match self.bb_sel_kw {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                other => other,
+            };
+        }
+
+        if kw_add {
+            let reference = self.bb_new_kw_ref.trim().to_string();
+            let chars: Vec<char> = reference.chars().collect();
+            let ref_ok = !chars.is_empty()
+                && (chars[0].is_ascii_uppercase() || chars[0] == '_')
+                && chars
+                    .iter()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_');
+            let dup = self.graphs[self.current]
+                .keywords
+                .iter()
+                .any(|k| k.reference == reference);
+            let values: Vec<String> = self
+                .bb_new_kw_values
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let values_ok = self.bb_new_kw_bool || values.len() >= 2;
+
+            if ref_ok && !dup && values_ok {
+                let kind = if self.bb_new_kw_bool {
+                    KeywordKind::Boolean { default: false }
+                } else {
+                    let first = values.first().cloned().unwrap_or_default();
+                    KeywordKind::Enum {
+                        default: first,
+                        values,
+                    }
+                };
+                let mut new_index = None;
+                if let Some(g) = self.graph_mut() {
+                    g.keywords.push(GraphKeyword { reference, kind });
+                    new_index = Some(g.keywords.len() - 1);
+                }
+                self.bb_new_kw_ref.clear();
+                self.bb_new_kw_values.clear();
+                self.bb_sel_kw = new_index;
+                self.bb_sel_prop = None;
+            } else {
+                self.status = Some("❌ Keyword no válida o duplicada".to_string());
+            }
+        }
+
+        if self.bb_sel_prop.is_some() {
+            self.render_property_editor(ui);
+        }
+        if self.bb_sel_kw.is_some() {
+            self.render_keyword_editor(ui);
+        }
+    }
+
+    /// Editor de la propiedad seleccionada en el blackboard.
+    fn render_property_editor(&mut self, ui: &mut Ui) {
+        let Some(idx) = self.bb_sel_prop else { return };
+        let Some(prop) = self
+            .graphs
+            .get(self.current)
+            .and_then(|g| g.properties.get(idx).cloned())
+        else {
+            self.bb_sel_prop = None;
+            return;
+        };
+
+        ui.label(egui::RichText::new("Propiedad").size(12.0).strong());
+
+        // ---- nombre ----
+        let buf_id = egui::Id::new(("bb_prop_name", idx));
+        let mut name_buf: String = ui.ctx().data(|d| d.get_temp(buf_id))
+            .unwrap_or_else(|| prop.name.clone());
+        let mut commit = false;
+        ui.horizontal(|ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(150.0));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            commit = ui.button("Renombrar").clicked() || enter;
+        });
+        if commit {
+            let new_name = name_buf.trim().to_string();
+            let old_name = prop.name.clone();
+            let duplicated = self.graphs.get(self.current).is_some_and(|g| {
+                g.properties
+                    .iter()
+                    .enumerate()
+                    .any(|(j, p)| j != idx && p.name == new_name)
+            });
+            if new_name == old_name || (valid_property_name(&new_name) && !duplicated) {
+                if new_name != old_name {
+                    if let Some(g) = self.graph_mut() {
+                        rename_property(g, &old_name, &new_name);
+                    }
+                }
+                name_buf = new_name;
+            } else {
+                self.status = Some("❌ Nombre no válido o duplicado".into());
+                name_buf = old_name;
+            }
+            let stash = name_buf.clone();
+            ui.ctx().data_mut(|d| d.insert_temp(buf_id, stash));
+        }
+
+        // ---- tipo ----
+        let mut kind = prop.kind;
+        egui::ComboBox::from_id_salt(("bb_prop_kind", idx))
+            .selected_text(bb_kind_label(kind))
+            .show_ui(ui, |ui| {
+                for k in BB_PROP_KINDS {
+                    ui.selectable_value(&mut kind, k, bb_kind_label(k));
+                }
+            });
+        if kind != prop.kind {
+            if let Some(g) = self.graph_mut() {
+                if let Some(p) = g.properties.get_mut(idx) {
+                    p.kind = kind;
+                    p.default = default_value_for(kind);
+                }
+            }
+            return; // el valor por defecto ya se reinició; el editor se redibuja el próximo frame
+        }
+
+        // ---- valor por defecto ----
+        let mut new_default: Option<PropertyValue> = None;
+        match prop.kind {
+            PropertyKind::Float => {
+                let mut v = match prop.default {
+                    PropertyValue::Float(v) => v,
+                    _ => 0.0,
+                };
+                if ui.add(egui::DragValue::new(&mut v).speed(0.01)).changed() {
+                    new_default = Some(PropertyValue::Float(v));
+                }
+            }
+            PropertyKind::Color => {
+                let c = match prop.default {
+                    PropertyValue::Color(c) => c,
+                    _ => [0.0, 0.0, 0.0, 1.0],
+                };
+                let mut col = egui::Color32::from_rgba_unmultiplied(
+                    (c[0] * 255.0) as u8,
+                    (c[1] * 255.0) as u8,
+                    (c[2] * 255.0) as u8,
+                    (c[3] * 255.0) as u8,
+                );
+                if ui.color_edit_button_srgba(&mut col).changed() {
+                    new_default = Some(PropertyValue::Color(col.to_normalized_gamma_f32()));
+                }
+            }
+            PropertyKind::Vec2 => {
+                let mut v = match prop.default {
+                    PropertyValue::Vec2(v) => v,
+                    _ => [0.0; 2],
+                };
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    for c in v.iter_mut() {
+                        changed |= ui.add(egui::DragValue::new(c).speed(0.01)).changed();
+                    }
+                });
+                if changed {
+                    new_default = Some(PropertyValue::Vec2(v));
+                }
+            }
+            PropertyKind::Vec3 => {
+                let mut v = match prop.default {
+                    PropertyValue::Vec3(v) => v,
+                    _ => [0.0; 3],
+                };
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    for c in v.iter_mut() {
+                        changed |= ui.add(egui::DragValue::new(c).speed(0.01)).changed();
+                    }
+                });
+                if changed {
+                    new_default = Some(PropertyValue::Vec3(v));
+                }
+            }
+            PropertyKind::Vec4 => {
+                let mut v = match prop.default {
+                    PropertyValue::Vec4(v) => v,
+                    _ => [0.0; 4],
+                };
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    for c in v.iter_mut() {
+                        changed |= ui.add(egui::DragValue::new(c).speed(0.01)).changed();
+                    }
+                });
+                if changed {
+                    new_default = Some(PropertyValue::Vec4(v));
+                }
+            }
+            PropertyKind::Texture2D => {
+                let mut path = match &prop.default {
+                    PropertyValue::Texture(s) => s.clone(),
+                    _ => String::new(),
+                };
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut path)
+                        .hint_text("ruta de textura…")
+                        .desired_width(f32::INFINITY),
+                );
+                if resp.changed() {
+                    new_default = Some(PropertyValue::Texture(path));
+                }
+            }
+        }
+
+        if let Some(d) = new_default {
+            if let Some(g) = self.graph_mut() {
+                if let Some(p) = g.properties.get_mut(idx) {
+                    p.default = d;
+                }
+            }
+        }
+    }
+
+    /// Editor de la keyword seleccionada en el blackboard.
+    fn render_keyword_editor(&mut self, ui: &mut Ui) {
+        let Some(idx) = self.bb_sel_kw else { return };
+        let Some(kw) = self
+            .graphs
+            .get(self.current)
+            .and_then(|g| g.keywords.get(idx).cloned())
+        else {
+            self.bb_sel_kw = None;
+            return;
+        };
+
+        ui.label(RichText::new("Keyword").size(12.0).strong());
+
+        // ---- referencia ----
+        let ref_id = egui::Id::new(("bb_kw_ref", idx));
+        let mut ref_buf: String = ui
+            .ctx()
+            .data(|d| d.get_temp(ref_id))
+            .unwrap_or_else(|| kw.reference.clone());
+        let mut commit = false;
+        ui.horizontal(|ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut ref_buf).desired_width(150.0));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            commit = ui.button("Renombrar").clicked() || enter;
+        });
+        if commit {
+            let new_ref = ref_buf.trim().to_string();
+            let valid_ref = !new_ref.is_empty()
+                && new_ref
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+                && new_ref
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            let duplicated = self.graphs.get(self.current).is_some_and(|g| {
+                g.keywords
+                    .iter()
+                    .enumerate()
+                    .any(|(j, k)| j != idx && k.reference == new_ref)
+            });
+            if new_ref == kw.reference || (valid_ref && !duplicated) {
+                if new_ref != kw.reference {
+                    if let Some(g) = self.graph_mut() {
+                        if let Some(k) = g.keywords.get_mut(idx) {
+                            k.reference = new_ref.clone();
+                        }
+                    }
+                }
+                ref_buf = new_ref;
+            } else {
+                self.status = Some("❌ Referencia no válida o duplicada".into());
+                ref_buf = kw.reference.clone();
+            }
+            let stash = ref_buf.clone();
+            ui.ctx().data_mut(|d| d.insert_temp(ref_id, stash));
+        }
+
+        match &kw.kind {
+            KeywordKind::Boolean { default } => {
+                let mut active = *default;
+                if ui.checkbox(&mut active, "Activa por defecto").changed() {
+                    if let Some(g) = self.graph_mut() {
+                        if let Some(k) = g.keywords.get_mut(idx) {
+                            k.kind = KeywordKind::Boolean { default: active };
+                        }
+                    }
+                }
+            }
+            KeywordKind::Enum { values, default } => {
+                // Valores separados por comas; «Aplicar» valida y repara el default.
+                let mut values_buf = values.join(", ");
+                let mut apply = false;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut values_buf)
+                            .hint_text("valores, separados por comas")
+                            .desired_width(160.0),
+                    );
+                    apply = ui.button("Aplicar valores").clicked();
+                });
+                if apply {
+                    let mut cleaned: Vec<String> = values_buf
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    // Sin duplicados, conservando el orden.
+                    let mut seen = std::collections::HashSet::new();
+                    cleaned.retain(|v| seen.insert(v.clone()));
+                    if cleaned.len() >= 2 {
+                        let new_default = if cleaned.contains(default) {
+                            default.clone()
+                        } else {
+                            cleaned[0].clone()
+                        };
+                        if let Some(g) = self.graph_mut() {
+                            if let Some(k) = g.keywords.get_mut(idx) {
+                                k.kind = KeywordKind::Enum { values: cleaned, default: new_default };
+                            }
+                        }
+                    } else {
+                        self.status = Some("❌ Una keyword enum necesita al menos 2 valores".into());
+                    }
+                }
+                // Valor por defecto (se lee de nuevo tras un posible «Aplicar»).
+                if let Some(KeywordKind::Enum { values, default }) = self
+                    .graphs
+                    .get(self.current)
+                    .and_then(|g| g.keywords.get(idx))
+                    .map(|k| &k.kind)
+                {
+                    let mut def = default.clone();
+                    egui::ComboBox::from_id_salt(("bb_kw_default", idx))
+                        .selected_text(def.clone())
+                        .show_ui(ui, |ui| {
+                            for v in values {
+                                ui.selectable_value(&mut def, v.clone(), v);
+                            }
+                        });
+                    if def != *default {
+                        if let Some(g) = self.graph_mut() {
+                            if let Some(k) = g.keywords.get_mut(idx) {
+                                if let KeywordKind::Enum { default: d, .. } = &mut k.kind {
+                                    *d = def;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1292,6 +1971,15 @@ impl ShaderGraphEditorPanel {
         }
     }
 
+    /// Crea un nodo `Property` que lee la propiedad declarada `name`, en
+    /// el centro del lienzo, y lo selecciona (R5-B, desde el blackboard).
+    fn add_property_node(&mut self, name: &str) {
+        self.add_node_at(
+            NodeKind::Property { name: name.to_string() },
+            [CANVAS_W / 2.0, CANVAS_H / 2.0],
+        );
+    }
+
     /// Crea un nodo en una posición del lienzo y lo selecciona.
     fn add_node_at(&mut self, kind: NodeKind, position: [f32; 2]) -> Option<u32> {
         let g = self.graph_mut()?;
@@ -1432,4 +2120,126 @@ mod tests_r5a1 {
         assert_eq!(node_height(&NodeKind::Combine), 94.0);
         assert!(node_height(&NodeKind::Combine) > node_height(&NodeKind::Float { value: 1.0 }));
     }
+
+    fn grafo_vacio() -> ShaderGraph {
+        ShaderGraph::from_json(r#"{"name":"vacio","nodes":[],"edges":[]}"#)
+            .expect("grafo vacío válido")
+    }
+
+    fn grafo_con_propiedades() -> ShaderGraph {
+        let mut g = grafo_vacio();
+        g.properties = vec![
+            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5) },
+            PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]) },
+            PropertyDef { name: "desplazamiento".into(), kind: PropertyKind::Vec3, default: PropertyValue::Vec3([0.0, 0.0, 0.0]) },
+            PropertyDef { name: "mapa".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
+        ];
+        g
+    }
+
+    #[test]
+    fn valid_property_name_acepta_identificadores() {
+        assert!(valid_property_name("brillo"));
+        assert!(valid_property_name("_privado"));
+        assert!(valid_property_name("color2"));
+        assert!(!valid_property_name(""));
+        assert!(!valid_property_name("2color"));
+        assert!(!valid_property_name("mi color"));
+        assert!(!valid_property_name("con-guion"));
+    }
+
+    #[test]
+    fn default_value_for_por_tipo() {
+        assert_eq!(default_value_for(PropertyKind::Float), PropertyValue::Float(0.0));
+        assert_eq!(default_value_for(PropertyKind::Color), PropertyValue::Color([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(default_value_for(PropertyKind::Vec2), PropertyValue::Vec2([0.0, 0.0]));
+        assert_eq!(default_value_for(PropertyKind::Vec4), PropertyValue::Vec4([0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(default_value_for(PropertyKind::Texture2D), PropertyValue::Texture(String::new()));
+    }
+
+    #[test]
+    fn property_output_type_resuelve_por_tipo() {
+        let g = grafo_con_propiedades();
+        assert_eq!(property_output_type(&g, "brillo"), Some(GlslType::Float));
+        assert_eq!(property_output_type(&g, "tinte"), Some(GlslType::Vec4));
+        assert_eq!(property_output_type(&g, "desplazamiento"), Some(GlslType::Vec3));
+        assert_eq!(property_output_type(&g, "mapa"), None);
+        assert_eq!(property_output_type(&g, "no_existe"), None);
+    }
+
+    #[test]
+    fn kind_ports_for_resuelve_property_y_delega_lo_demas() {
+        let g = grafo_con_propiedades();
+        let (inputs, out) = kind_ports_for(&g, &NodeKind::Property { name: "brillo".into() });
+        assert!(inputs.is_empty());
+        assert_eq!(out, Some(GlslType::Float));
+        let (_, out_tex) = kind_ports_for(&g, &NodeKind::Property { name: "mapa".into() });
+        assert_eq!(out_tex, None);
+        let (_, out_float) = kind_ports_for(&g, &NodeKind::Float { value: 1.0 });
+        assert_eq!(out_float, Some(GlslType::Float));
+    }
+
+#[test]
+fn bb_kind_label_cubre_los_seis_tipos() {
+    let labels: Vec<&'static str> = BB_PROP_KINDS.iter().map(|k| bb_kind_label(*k)).collect();
+    assert_eq!(labels.len(), 6);
+    for (i, l) in labels.iter().enumerate() {
+        assert!(!l.is_empty(), "etiqueta vacía en índice {}", i);
+    }
+    for i in 0..labels.len() {
+        for j in (i + 1)..labels.len() {
+            assert_ne!(labels[i], labels[j], "etiquetas repetidas: {} y {}", labels[i], labels[j]);
+        }
+    }
+}
+
+#[test]
+fn bb_prop_kinds_son_seis_y_en_orden() {
+    assert_eq!(BB_PROP_KINDS.len(), 6);
+    assert!(matches!(BB_PROP_KINDS[0], PropertyKind::Float));
+    assert!(matches!(BB_PROP_KINDS[5], PropertyKind::Texture2D));
+}
+
+
+    #[test]
+    fn renombrar_propiedad_actualiza_nodos_property() {
+        let mut g = grafo_vacio();
+        g.properties.push(PropertyDef {
+            name: "tinte".into(),
+            kind: PropertyKind::Color,
+            default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]),
+        });
+        g.nodes.push(GraphNode {
+            id: 1,
+            kind: NodeKind::Property { name: "tinte".into() },
+            position: [0.0, 0.0],
+        });
+        rename_property(&mut g, "tinte", "tinte2");
+        assert_eq!(g.properties[0].name, "tinte2");
+        assert!(matches!(&g.nodes[0].kind, NodeKind::Property { name } if name == "tinte2"));
+        // Renombrar un nombre inexistente no cambia nada.
+        rename_property(&mut g, "no_existe", "otro");
+        assert_eq!(g.properties[0].name, "tinte2");
+        assert_eq!(g.properties.len(), 1);
+    }
+
+    #[test]
+    fn rename_property_no_toca_otras_propiedades() {
+        let mut g = grafo_vacio();
+        g.properties.push(PropertyDef {
+            name: "a".into(),
+            kind: PropertyKind::Float,
+            default: PropertyValue::Float(0.0),
+        });
+        g.properties.push(PropertyDef {
+            name: "b".into(),
+            kind: PropertyKind::Float,
+            default: PropertyValue::Float(1.0),
+        });
+        rename_property(&mut g, "a", "a2");
+        assert_eq!(g.properties[0].name, "a2");
+        assert_eq!(g.properties[1].name, "b");
+        assert_eq!(g.properties[1].default, PropertyValue::Float(1.0));
+    }
+
 }
