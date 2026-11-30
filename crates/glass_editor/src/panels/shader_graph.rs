@@ -2107,9 +2107,14 @@ impl ShaderGraphEditorPanel {
     }
 
     fn maybe_request_preview_regen(&mut self) {
-        if !self.preview_dirty {
-            return;
-        }
+        // El debounce se completa por su propio temporizador, NO por el
+        // flag sucio: el enganche dibuja y marca limpio en cuanto ve
+        // `preview_dirty`, antes de que pasen los 500 ms. Con el retorno
+        // temprano por `!preview_dirty` el debounce quedaba atascado para
+        // siempre (last_edit en Some, last_hash sin actualizar): jamás se
+        // regeneraba el .spv y al cambiar de grafo no se redibujaba. El
+        // físico de R5-C lo cazó: esfera azul de 'agua' con tinte_demo
+        // seleccionado y ni una línea R5-C en el log.
         let Some(last_edit) = self.preview_last_edit else {
             return;
         };
