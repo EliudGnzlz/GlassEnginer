@@ -999,6 +999,81 @@ pub enum NodeKind {
         #[serde(default)]
         op: ComparisonOp,
     },
+    /// Mezcla artística de dos colores/vectores según `mode`.
+    Blend {
+        #[serde(default)]
+        mode: ArtisticBlendMode,
+    },
+    /// Ajuste de matiz/saturación/contraste sobre un color (rotación YIQ
+    /// estándar en el espacio YIQ).
+    HueSaturationContrast {
+        #[serde(default)]
+        hue: f32,
+        #[serde(default = "one_f32")]
+        saturation: f32,
+        #[serde(default = "one_f32")]
+        contrast: f32,
+    },
+    /// Inversión: 1 - x.
+    Invert,
+    /// Máscara de canales: apaga a 0.0 los canales desactivados.
+    ColorMask {
+        #[serde(default = "bool_true")]
+        r: bool,
+        #[serde(default = "bool_true")]
+        g: bool,
+        #[serde(default = "bool_true")]
+        b: bool,
+        #[serde(default = "bool_true")]
+        a: bool,
+    },
+    /// Dithering ordenado Bayer 4x4 para reducir banding. SOLO etapa de
+    /// fragmento (usa `gl_FragCoord`).
+    Dither {
+        #[serde(default = "dither_default_scale")]
+        scale: f32,
+    },
+    /// Ajusta la fuerza del eje XY de una normal, conservando Z.
+    NormalStrength {
+        #[serde(default = "one_f32")]
+        strength: f32,
+    },
+    /// Mezcla UDN de dos normales (no es RNM completo).
+    NormalBlend,
+    /// Deriva una normal en espacio de pantalla a partir de una altura
+    /// (dFdx/dFdy). No es una normal en espacio tangente: sirve para
+    /// relieve en pantalla, no para el puerto normal del Master sin
+    /// convertir. SOLO etapa de fragmento.
+    NormalFromHeight {
+        #[serde(default = "one_f32")]
+        strength: f32,
+    },
+}
+
+/// Modo de mezcla artística de `Blend`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtisticBlendMode {
+    Multiply,
+    Screen,
+    Overlay,
+    Add,
+    Subtract,
+    Darken,
+    Lighten,
+}
+
+impl Default for ArtisticBlendMode {
+    fn default() -> Self {
+        ArtisticBlendMode::Multiply
+    }
+}
+
+fn bool_true() -> bool {
+    true
+}
+
+fn dither_default_scale() -> f32 {
+    0.05
 }
 
 fn tiling_and_offset_default_tiling() -> [f32; 2] {
@@ -1971,6 +2046,14 @@ impl<'a> Compiler<'a> {
             NodeKind::Reflect => &["incident", "normal"],
             NodeKind::Branch => &["predicate", "on_true", "on_false"],
             NodeKind::Comparison { .. } => &["a", "b"],
+            NodeKind::Blend { .. } => &["a", "b"],
+            NodeKind::HueSaturationContrast { .. }
+            | NodeKind::Invert
+            | NodeKind::ColorMask { .. }
+            | NodeKind::Dither { .. } => &["x"],
+            NodeKind::NormalStrength { .. } => &["normal"],
+            NodeKind::NormalBlend => &["a", "b"],
+            NodeKind::NormalFromHeight { .. } => &["height"],
             _ => &[],
         }
     }
@@ -2819,6 +2902,140 @@ impl<'a> Compiler<'a> {
             // compilador de cada etapa arranca desde su entrada.
             NodeKind::MasterVertex { .. } => Err(GraphError::MasterBlockNotEmittable(id)),
             NodeKind::MasterFragment { .. } => Err(GraphError::MasterBlockNotEmittable(id)),
+            NodeKind::Blend { mode } => {
+                let a = self.input_or(id, "a", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let b = self.input_or(id, "b", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let b_expr = coerce(&b.expr, b.ty, a.ty);
+                let expr = match mode {
+                    ArtisticBlendMode::Multiply => format!("({} * {})", a.expr, b_expr),
+                    ArtisticBlendMode::Screen => {
+                        format!("(1.0 - (1.0 - {a}) * (1.0 - {b}))", a = a.expr, b = b_expr)
+                    }
+                    ArtisticBlendMode::Overlay => format!(
+                        "mix(2.0 * {a} * {b}, 1.0 - 2.0 * (1.0 - {a}) * (1.0 - {b}), step(0.5, {a}))",
+                        a = a.expr,
+                        b = b_expr
+                    ),
+                    ArtisticBlendMode::Add => format!("({} + {})", a.expr, b_expr),
+                    ArtisticBlendMode::Subtract => format!("({} - {})", a.expr, b_expr),
+                    ArtisticBlendMode::Darken => format!("min({}, {})", a.expr, b_expr),
+                    ArtisticBlendMode::Lighten => format!("max({}, {})", a.expr, b_expr),
+                };
+                Ok(Emitted { expr, ty: a.ty })
+            }
+            NodeKind::HueSaturationContrast { hue, saturation, contrast } => {
+                let x = self.input_or(id, "x", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let rgb = coerce(&x.expr, x.ty, GlslType::Vec3);
+                let contrasted = format!("(({}) - 0.5) * {} + 0.5", rgb, fmt_f32(*contrast));
+                let saturated = format!(
+                    "mix(vec3(dot({c}, vec3(0.299, 0.587, 0.114))), {c}, {s})",
+                    c = contrasted,
+                    s = fmt_f32(*saturation)
+                );
+                let cosv = format!("cos({})", fmt_f32(*hue));
+                let sinv = format!("sin({})", fmt_f32(*hue));
+                let matrix = format!(
+                    "mat3(0.299 + 0.701 * {c} + 0.168 * {s}, 0.587 - 0.587 * {c} + 0.330 * {s}, 0.114 - 0.114 * {c} - 0.497 * {s}, 0.299 - 0.299 * {c} - 0.328 * {s}, 0.587 + 0.413 * {c} + 0.035 * {s}, 0.114 - 0.114 * {c} + 0.292 * {s}, 0.299 - 0.299 * {c} + 1.250 * {s}, 0.587 - 0.587 * {c} - 1.050 * {s}, 0.114 + 0.886 * {c} - 0.203 * {s})",
+                    c = cosv,
+                    s = sinv
+                );
+                let rotated = format!("({} * {})", matrix, saturated);
+                let expr = match x.ty {
+                    GlslType::Vec4 => format!("vec4({}, {})", rotated, channel_expr(&x.expr, x.ty, 3)),
+                    _ => rotated,
+                };
+                Ok(Emitted { expr, ty: x.ty })
+            }
+            NodeKind::Invert => {
+                let x = self.input_or(id, "x", Emitted { expr: "0.0".into(), ty: GlslType::Float })?;
+                let one = match x.ty {
+                    GlslType::Float => "1.0".to_string(),
+                    GlslType::Vec2 => "vec2(1.0)".to_string(),
+                    GlslType::Vec3 => "vec3(1.0)".to_string(),
+                    GlslType::Vec4 => "vec4(1.0)".to_string(),
+                };
+                Ok(Emitted { expr: format!("({} - {})", one, x.expr), ty: x.ty })
+            }
+            NodeKind::ColorMask { r, g, b, a } => {
+                let x = self.input_or(id, "x", Emitted { expr: "0.0".into(), ty: GlslType::Float })?;
+                let mv = |flag: bool| if flag { "1.0" } else { "0.0" };
+                let expr = match x.ty {
+                    GlslType::Float => format!("({} * {})", x.expr, mv(*r)),
+                    GlslType::Vec2 => format!("({} * vec2({}, {}))", x.expr, mv(*r), mv(*g)),
+                    GlslType::Vec3 => {
+                        format!("({} * vec3({}, {}, {}))", x.expr, mv(*r), mv(*g), mv(*b))
+                    }
+                    GlslType::Vec4 => format!(
+                        "({} * vec4({}, {}, {}, {}))",
+                        x.expr,
+                        mv(*r),
+                        mv(*g),
+                        mv(*b),
+                        mv(*a)
+                    ),
+                };
+                Ok(Emitted { expr, ty: x.ty })
+            }
+            NodeKind::Dither { scale } => {
+                if self.stage == Stage::Vertex {
+                    return Err(GraphError::FragmentOnlyNode(id));
+                }
+                let x = self.input_or(id, "x", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let bayer = "float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0)";
+                let expr = format!(
+                    "({x} + ({bayer}[int(mod(gl_FragCoord.y, 4.0) * 4.0 + mod(gl_FragCoord.x, 4.0))] / 16.0 - 0.5) * {scale})",
+                    x = x.expr,
+                    bayer = bayer,
+                    scale = fmt_f32(*scale)
+                );
+                Ok(Emitted { expr, ty: x.ty })
+            }
+            NodeKind::NormalStrength { strength } => {
+                let n = self.input_or(
+                    id,
+                    "normal",
+                    Emitted { expr: "vec3(0.0, 0.0, 1.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let expr = format!(
+                    "normalize(vec3(({n}).xy * {s}, ({n}).z))",
+                    n = n.expr,
+                    s = fmt_f32(*strength)
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec3 })
+            }
+            NodeKind::NormalBlend => {
+                let a = self.input_or(
+                    id,
+                    "a",
+                    Emitted { expr: "vec3(0.0, 0.0, 1.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let b = self.input_or(
+                    id,
+                    "b",
+                    Emitted { expr: "vec3(0.0, 0.0, 1.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let a3 = coerce(&a.expr, a.ty, GlslType::Vec3);
+                let b3 = coerce(&b.expr, b.ty, GlslType::Vec3);
+                let expr = format!(
+                    "normalize(vec3(({a}).xy + ({b}).xy, ({a}).z * ({b}).z))",
+                    a = a3,
+                    b = b3
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec3 })
+            }
+            NodeKind::NormalFromHeight { strength } => {
+                if self.stage == Stage::Vertex {
+                    return Err(GraphError::FragmentOnlyNode(id));
+                }
+                let h = self.input_or(id, "height", Emitted { expr: "0.0".into(), ty: GlslType::Float })?;
+                let h_expr = coerce(&h.expr, h.ty, GlslType::Float);
+                let expr = format!(
+                    "normalize(vec3(-dFdx({h}) * {s}, -dFdy({h}) * {s}, 1.0))",
+                    h = h_expr,
+                    s = fmt_f32(*strength)
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec3 })
+            }
             NodeKind::Output | NodeKind::VertexOutput => Err(GraphError::UnknownInput(id, "output".into())),
         }
     }
@@ -6018,6 +6235,251 @@ mod tests {
         assert!(glsl.contains("float n3 = pow(n1, 2.0);"), "{glsl}");
         assert!(glsl.contains("float n4 = step(0.500000, n1);"), "{glsl}");
         assert!(glsl.contains("float n7 = mod(n5, n6);"), "{glsl}");
+    }
+
+    #[test]
+    fn blend_modes_emiten_formulas_exactas() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "blend".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::Color { rgba: [0.5, 0.5, 0.5, 1.0] }),
+                nodo(3, NodeKind::Blend { mode: ArtisticBlendMode::Multiply }),
+                nodo(4, NodeKind::Blend { mode: ArtisticBlendMode::Screen }),
+                nodo(5, NodeKind::Blend { mode: ArtisticBlendMode::Add }),
+                nodo(6, NodeKind::Add),
+                nodo(7, NodeKind::Add),
+                nodo(8, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 3, "a"),
+                arista(2, 3, "b"),
+                arista(1, 4, "a"),
+                arista(2, 4, "b"),
+                arista(1, 5, "a"),
+                arista(2, 5, "b"),
+                arista(3, 6, "a"),
+                arista(4, 6, "b"),
+                arista(6, 7, "a"),
+                arista(5, 7, "b"),
+                arista(7, 8, "color"),
+            ],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("(n1 * n2)"), "{glsl}");
+        assert!(glsl.contains("(1.0 - (1.0 - n1) * (1.0 - n2))"), "{glsl}");
+        assert!(glsl.contains("(n1 + n2)"), "{glsl}");
+    }
+
+    #[test]
+    fn hue_saturation_contrast_emite_formula_yiq() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "hsc".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::HueSaturationContrast { hue: 0.0, saturation: 1.0, contrast: 1.0 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("0.299 + 0.701 * cos(0.0) + 0.168 * sin(0.0)"), "{glsl}");
+        assert!(glsl.contains("(n1).rgb"), "{glsl}");
+    }
+
+    #[test]
+    fn invert_emite_uno_menos_x() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "invert".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::Invert),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("(vec4(1.0) - n1)"), "{glsl}");
+    }
+
+    #[test]
+    fn color_mask_apaga_canales() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "mask".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::ColorMask { r: true, g: false, b: true, a: false }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("(n1 * vec4(1.0, 0.0, 1.0, 0.0))"), "{glsl}");
+    }
+
+    #[test]
+    fn dither_compila_en_fragmento() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "dither".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::Dither { scale: 0.05 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("gl_FragCoord"), "{glsl}");
+        assert!(glsl.contains("0.050000"), "{glsl}");
+    }
+
+    #[test]
+    fn dither_es_solo_fragmento() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "dither_vertex".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Color { rgba: [0.2, 0.3, 0.4, 1.0] }),
+                nodo(2, NodeKind::Dither { scale: 0.05 }),
+                nodo(3, NodeKind::VertexOutput),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "offset")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let err = g.compile_vertex().expect_err("debe fallar");
+        assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
+    }
+
+    #[test]
+    fn normal_strength_y_blend_emiten_formulas() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "normals".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Normal),
+                nodo(2, NodeKind::NormalStrength { strength: 2.0 }),
+                nodo(3, NodeKind::Normal),
+                nodo(4, NodeKind::NormalBlend),
+                nodo(5, NodeKind::Add),
+                nodo(6, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 2, "normal"),
+                arista(2, 4, "a"),
+                arista(3, 4, "b"),
+                arista(2, 5, "a"),
+                arista(4, 5, "b"),
+                arista(5, 6, "color"),
+            ],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("normalize(vec3((n1).xy * 2.0, (n1).z))"), "{glsl}");
+        assert!(
+            glsl.contains("normalize(vec3((n2).xy + (n3).xy, (n2).z * (n3).z))"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn normal_from_height_emite_derivadas() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "nfh".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(2, NodeKind::NormalFromHeight { strength: 1.0 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "height"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains("normalize(vec3(-dFdx(n1) * 1.0, -dFdy(n1) * 1.0, 1.0))"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn normal_from_height_es_solo_fragmento() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "nfh_vertex".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(2, NodeKind::NormalFromHeight { strength: 1.0 }),
+                nodo(3, NodeKind::VertexOutput),
+            ],
+            edges: vec![arista(1, 2, "height"), arista(2, 3, "offset")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let err = g.compile_vertex().expect_err("debe fallar");
+        assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
     }
 
     #[test]

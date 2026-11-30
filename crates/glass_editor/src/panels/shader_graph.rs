@@ -103,6 +103,14 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Reflect => "🪞 Reflejar",
         NodeKind::Branch => "🔀 Rama (Branch)",
         NodeKind::Comparison { .. } => "⚖ Comparar",
+        NodeKind::Blend { .. } => "🎭 Mezclar (Blend)",
+        NodeKind::HueSaturationContrast { .. } => "🌈 Matiz/Saturación/Contraste",
+        NodeKind::Invert => "🔁 Invertir",
+        NodeKind::ColorMask { .. } => "🎚 Máscara de canales",
+        NodeKind::Dither { .. } => "🔳 Dither",
+        NodeKind::NormalStrength { .. } => "💪 Fuerza de normal",
+        NodeKind::NormalBlend => "🧭 Mezclar normales",
+        NodeKind::NormalFromHeight { .. } => "⛰ Normal desde altura",
     }
 }
 
@@ -133,6 +141,14 @@ fn kind_inputs(kind: &NodeKind) -> &'static [&'static str] {
         NodeKind::Reflect => &["incident", "normal"],
         NodeKind::Branch => &["predicate", "on_true", "on_false"],
         NodeKind::Comparison { .. } => &["a", "b"],
+        NodeKind::Blend { .. } => &["a", "b"],
+        NodeKind::HueSaturationContrast { .. }
+        | NodeKind::Invert
+        | NodeKind::ColorMask { .. }
+        | NodeKind::Dither { .. } => &["x"],
+        NodeKind::NormalStrength { .. } => &["normal"],
+        NodeKind::NormalBlend => &["a", "b"],
+        NodeKind::NormalFromHeight { .. } => &["height"],
         _ => &[],
     }
 }
