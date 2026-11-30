@@ -74,6 +74,55 @@ fn referencia_physmat(name: &str) -> Result<String, String> {
     Ok(reference)
 }
 
+fn material_get_nombre_base(nombre: &str) -> Result<String, (i32, String)> {
+    let nombre_base = nombre.strip_suffix(".material.json").unwrap_or(nombre);
+    if nombre_base.is_empty()
+        || !nombre_base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err((
+            -32602,
+            "Nombre de material inválido: debe cumplir [A-Za-z0-9_-]+ y no contener separadores de ruta"
+                .to_string(),
+        ));
+    }
+    Ok(nombre_base.to_string())
+}
+
+fn material_get_path(assets_root: &std::path::Path, nombre_base: &str) -> std::path::PathBuf {
+    assets_root
+        .join("materials")
+        .join(format!("{nombre_base}.material.json"))
+}
+
+fn material_get_desde_raiz_base(
+    assets_root: &std::path::Path,
+    nombre_base: &str,
+) -> Result<serde_json::Value, (i32, String)> {
+    let path = material_get_path(assets_root, nombre_base);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err((-32004, format!("No existe el material '{nombre_base}'")));
+        }
+        Err(e) => {
+            return Err((
+                -32000,
+                format!("No se pudo leer el material '{nombre_base}': {e}"),
+            ));
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(value) => Ok(value),
+        Err(e) => Err((
+            -32000,
+            format!("JSON inválido en el material '{nombre_base}': {e}"),
+        )),
+    }
+}
+
+
 fn is_mutating_tool(name: &str) -> bool {
     matches!(
         name,
@@ -745,6 +794,18 @@ impl McpServer {
                                 "required": ["name"]
                             }
                         },
+                        {
+                            "name": "glass_material_get",
+                            "description": "Solo lectura: devuelve el JSON crudo del asset de material tal cual está en disco (variant_of y variant_overrides visibles, sin resolver). Acepta el nombre con o sin el sufijo '.material.json'.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (solo [A-Za-z0-9_-]+)." }
+                                },
+                                "required": ["nombre"]
+                            }
+                        },
+
                         {
                             "name": "glass_physmat_set",
                             "description": "Crea o edita un material físico: escribe solo los campos dados sobre el asset actual (o sobre los valores de un asset nuevo). Campos: dynamic_friction, static_friction, bounciness, friction_combine, bounce_combine (Average|Minimum|Multiply|Maximum).",
@@ -5632,7 +5693,54 @@ impl McpServer {
                 )
             }
 
+            "glass_material_get" => {
+                let Some(nombre) = args.get("nombre").and_then(|v| v.as_str()) else {
+                    return McpResponse::error(
+                        id,
+                        -32602,
+                        "Falta el parámetro 'nombre' (string obligatorio)",
+                    );
+                };
+                let nombre_base = match material_get_nombre_base(nombre) {
+                    Ok(nombre_base) => nombre_base,
+                    Err((code, message)) => return McpResponse::error(id, code.into(), message),
+                };
+                let Some(lib_arc) = self.physmat_library() else {
+                    return McpResponse::error(
+                        id,
+                        -32008,
+                        "glass_material_get requiere el motor en marcha (modo --mcp-live): la librería de materiales se registra al arrancar el editor",
+                    );
+                };
+                let assets_root = {
+                    let lib = match lib_arc.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return McpResponse::error(
+                                id,
+                                -32000,
+                                "La librería de materiales está bloqueada (mutex envenenado)",
+                            )
+                        }
+                    };
+                    lib.assets_root().to_path_buf()
+                };
+                match material_get_desde_raiz_base(&assets_root, &nombre_base) {
+                    Ok(value) => {
+                        let texto = serde_json::to_string_pretty(&value).unwrap_or_default();
+                        McpResponse::success(
+                            id,
+                            json!({
+                                "content": [{ "type": "text", "text": texto }]
+                            }),
+                        )
+                    }
+                    Err((code, message)) => McpResponse::error(id, code.into(), message),
+                }
+            }
+
             "glass_physmat_set" => {
+
                 let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
                     return McpResponse::invalid_params(id, "Falta el parámetro 'name' (string)");
                 };
@@ -6168,6 +6276,65 @@ fn mesh_tool(
 
 #[cfg(test)]
 mod tests_catchup {
+    fn temp_dir_material_get(sufijo: &str) -> std::path::PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "glass_mcp_material_get_{}_{}",
+            std::process::id(),
+            sufijo
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn material_get_nombre_con_y_sin_sufijo_equivalen_al_mismo_archivo() {
+        let sin_sufijo = super::material_get_nombre_base("oro").unwrap();
+        let con_sufijo = super::material_get_nombre_base("oro.material.json").unwrap();
+        assert_eq!(sin_sufijo, "oro");
+        assert_eq!(con_sufijo, "oro");
+        let root = std::path::Path::new("assets");
+        assert_eq!(
+            super::material_get_path(root, &sin_sufijo),
+            super::material_get_path(root, &con_sufijo)
+        );
+    }
+
+    #[test]
+    fn material_get_rechaza_nombres_invalidos() {
+        for nombre in ["../x", "a/b", "con espacio", ""] {
+            let err = super::material_get_nombre_base(nombre).unwrap_err();
+            assert_eq!(err.0, -32602, "nombre inválido aceptado: {nombre:?}");
+        }
+    }
+
+    #[test]
+    fn material_get_devuelve_variante_cruda_sin_resolver() {
+        let root = temp_dir_material_get("variante");
+        let raw = r#"{
+            "variant_of": "oro",
+            "variant_overrides": { "roughness": 0.5 },
+            "metallic": 1.0
+        }"#;
+        std::fs::write(root.join("materials").join("oro.material.json"), raw).unwrap();
+        let value = super::material_get_desde_raiz_base(&root, "oro").unwrap();
+        assert_eq!(
+            value.get("variant_of").and_then(|v| v.as_str()),
+            Some("oro")
+        );
+        assert!(value.get("variant_overrides").is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn material_get_archivo_inexistente_da_32004() {
+        let root = temp_dir_material_get("inexistente");
+        let err = super::material_get_desde_raiz_base(&root, "no_existe").unwrap_err();
+        assert_eq!(err.0, -32004);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     // M7 (frente MCP Materiales) — cobertura de glass_material_create desde el
     // dispatch: patrón de nombre, shader/grafos y forma del parcial. La lógica
     // de escritura atómica se ejercita con MaterialData + fs en directorio
