@@ -911,6 +911,127 @@ pub enum NodeKind {
     /// Solo dentro de un subgrafo: exactamente uno por subgrafo. Sus
     /// entradas son los `outputs[].id`, y cada una debe estar conectada.
     SubGraphOutput,
+    /// Transforma la UV aplicando escala y desplazamiento: `uv * tiling +
+    /// offset`. Vale en las dos etapas (matemática pura sobre un vec2).
+    TilingAndOffset {
+        #[serde(default = "tiling_and_offset_default_tiling")]
+        tiling: [f32; 2],
+        #[serde(default)]
+        offset: [f32; 2],
+    },
+    /// Rota la UV alrededor de `center` por `angle` (radianes). Vale en las
+    /// dos etapas.
+    Rotate {
+        #[serde(default = "rotate_default_center")]
+        center: [f32; 2],
+    },
+    /// Convierte la UV a coordenadas polares alrededor de `center`: la
+    /// salida es `(ángulo normalizado * radial_scale, distancia *
+    /// length_scale)`. Vale en las dos etapas.
+    Polar {
+        #[serde(default = "rotate_default_center")]
+        center: [f32; 2],
+        #[serde(default = "one_f32")]
+        radial_scale: f32,
+        #[serde(default = "one_f32")]
+        length_scale: f32,
+    },
+    /// UV de una celda de un sprite sheet (flipbook) de `columns` x `rows`
+    /// celdas, según el índice `frame`. No invierte la V: la celda 0 es la
+    /// esquina inferior-izquierda en coordenadas UV estándar. Vale en las
+    /// dos etapas.
+    Flipbook {
+        #[serde(default)]
+        columns: u32,
+        #[serde(default)]
+        rows: u32,
+    },
+    /// Mapeo triplanar: muestrea la textura del `slot` en las tres
+    /// proyecciones de `position` (escaladas por `scale`) y mezcla con
+    /// pesos derivados de `normal`. SOLO etapa de fragmento.
+    Triplanar {
+        #[serde(default)]
+        slot: u32,
+        #[serde(default = "one_f32")]
+        scale: f32,
+    },
+    /// Parallax de un solo paso (no es Parallax Occlusion Mapping): desplaza
+    /// la UV según `view_dir` y `height`, escalado por `scale`. SOLO etapa
+    /// de fragmento.
+    Parallax {
+        #[serde(default = "parallax_default_scale")]
+        scale: f32,
+    },
+    /// Reordena/selecciona componentes de la entrada según `mask` (p. ej.
+    /// "yx", "rgba"). Vale en las dos etapas.
+    Swizzle {
+        #[serde(default)]
+        mask: String,
+    },
+    /// Concatena los componentes de `a` y `b` en un vector (hasta 4
+    /// componentes en total). Vale en las dos etapas.
+    Append,
+    /// Remapea `x` del rango `[in_min, in_max]` al rango `[out_min,
+    /// out_max]`. Vale en las dos etapas.
+    Remap {
+        #[serde(default)]
+        in_min: f32,
+        #[serde(default = "one_f32")]
+        in_max: f32,
+        #[serde(default)]
+        out_min: f32,
+        #[serde(default = "one_f32")]
+        out_max: f32,
+    },
+    /// min(a, b) componente a componente.
+    Min,
+    /// max(a, b) componente a componente.
+    Max,
+    /// cross(a, b), coaccionando ambas entradas a vec3.
+    Cross,
+    /// reflect(incident, normal), coaccionando ambas entradas a vec3.
+    Reflect,
+    /// Selección condicional: `predicate != 0.0 ? on_true : on_false`.
+    Branch,
+    /// Comparación entre `a` y `b` (coaccionadas a float): 1.0 si la
+    /// comparación es verdadera, 0.0 si no.
+    Comparison {
+        #[serde(default)]
+        op: ComparisonOp,
+    },
+}
+
+fn tiling_and_offset_default_tiling() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn rotate_default_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+
+fn one_f32() -> f32 {
+    1.0
+}
+
+fn parallax_default_scale() -> f32 {
+    0.02
+}
+
+/// Operador de comparación para el nodo `Comparison`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComparisonOp {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl Default for ComparisonOp {
+    fn default() -> Self {
+        ComparisonOp::Equal
+    }
 }
 /// Tipo de dato de una propiedad declarada en el grafo (ver `PropertyDef`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1634,6 +1755,14 @@ pub enum GraphError {
     SubGraphNotExpanded(u32),
     #[error("el subgrafo tiene varias salidas y la arista no dice cuál usa: pon from_output con el id de la salida")]
     SubGraphOutputAmbiguous,
+    #[error("el nodo {0} (Flipbook) necesita columns y rows mayores o iguales a 1")]
+    InvalidFlipbook(u32),
+    #[error("el nodo {0} (Swizzle) tiene una máscara inválida: '{1}'")]
+    InvalidSwizzleMask(u32, String),
+    #[error("el nodo {0} (Append) suma más de 4 componentes entre sus dos entradas")]
+    InvalidAppendArity(u32),
+    #[error("el nodo {0} (Remap) tiene in_min == in_max")]
+    InvalidRemapRange(u32),
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -1828,6 +1957,20 @@ impl<'a> Compiler<'a> {
             NodeKind::SubGraphOutput => &[],
             // SubGraphInput no tiene entradas: su valor viene del padre.
             NodeKind::SubGraphInput { .. } => &[],
+            NodeKind::TilingAndOffset { .. } => &["uv"],
+            NodeKind::Rotate { .. } => &["uv", "angle"],
+            NodeKind::Polar { .. } => &["uv"],
+            NodeKind::Flipbook { .. } => &["uv", "frame"],
+            NodeKind::Triplanar { .. } => &["position", "normal"],
+            NodeKind::Parallax { .. } => &["uv", "height", "view_dir"],
+            NodeKind::Swizzle { .. } => &["x"],
+            NodeKind::Append => &["a", "b"],
+            NodeKind::Remap { .. } => &["x"],
+            NodeKind::Min | NodeKind::Max => &["a", "b"],
+            NodeKind::Cross => &["a", "b"],
+            NodeKind::Reflect => &["incident", "normal"],
+            NodeKind::Branch => &["predicate", "on_true", "on_false"],
+            NodeKind::Comparison { .. } => &["a", "b"],
             _ => &[],
         }
     }
@@ -2224,6 +2367,291 @@ impl<'a> Compiler<'a> {
                 let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
                 Ok(Emitted {
                     expr: format!("graph_value_noise({}, {})", uv, fmt_f32(*scale)),
+                    ty: GlslType::Float,
+                })
+            }
+            NodeKind::TilingAndOffset { tiling, offset } => {
+                let default_uv = match self.stage {
+                    Stage::Fragment => "v_uv",
+                    Stage::Vertex => "in_uv",
+                };
+                let uv = self.input_or(id, "uv", Emitted { expr: default_uv.into(), ty: GlslType::Vec2 })?;
+                let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
+                Ok(Emitted {
+                    expr: format!(
+                        "(({}) * vec2({}, {}) + vec2({}, {}))",
+                        uv,
+                        fmt_f32(tiling[0]),
+                        fmt_f32(tiling[1]),
+                        fmt_f32(offset[0]),
+                        fmt_f32(offset[1])
+                    ),
+                    ty: GlslType::Vec2,
+                })
+            }
+            NodeKind::Rotate { center } => {
+                let default_uv = match self.stage {
+                    Stage::Fragment => "v_uv",
+                    Stage::Vertex => "in_uv",
+                };
+                let uv = self.input_or(id, "uv", Emitted { expr: default_uv.into(), ty: GlslType::Vec2 })?;
+                let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
+                let angle = self.input_or(id, "angle", scalar(0.0))?;
+                let angle = coerce(&angle.expr, angle.ty, GlslType::Float);
+                let cx = fmt_f32(center[0]);
+                let cy = fmt_f32(center[1]);
+                let expr = format!(
+                    "(mat2(cos({a}), sin({a}), -sin({a}), cos({a})) * (({uv}) - vec2({cx}, {cy})) + vec2({cx}, {cy}))",
+                    a = angle,
+                    uv = uv,
+                    cx = cx,
+                    cy = cy
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec2 })
+            }
+            NodeKind::Polar { center, radial_scale, length_scale } => {
+                let default_uv = match self.stage {
+                    Stage::Fragment => "v_uv",
+                    Stage::Vertex => "in_uv",
+                };
+                let uv = self.input_or(id, "uv", Emitted { expr: default_uv.into(), ty: GlslType::Vec2 })?;
+                let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
+                let cx = fmt_f32(center[0]);
+                let cy = fmt_f32(center[1]);
+                let d = format!("(({}) - vec2({}, {}))", uv, cx, cy);
+                let expr = format!(
+                    "vec2((atan(({d}).y, ({d}).x) / 6.283185307179586 + 0.5) * {rs}, length({d}) * {ls})",
+                    d = d,
+                    rs = fmt_f32(*radial_scale),
+                    ls = fmt_f32(*length_scale)
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec2 })
+            }
+            NodeKind::Flipbook { columns, rows } => {
+                if *columns == 0 || *rows == 0 {
+                    return Err(GraphError::InvalidFlipbook(id));
+                }
+                let default_uv = match self.stage {
+                    Stage::Fragment => "v_uv",
+                    Stage::Vertex => "in_uv",
+                };
+                let uv = self.input_or(id, "uv", Emitted { expr: default_uv.into(), ty: GlslType::Vec2 })?;
+                let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
+                let frame = self.input_or(id, "frame", scalar(0.0))?;
+                let frame = coerce(&frame.expr, frame.ty, GlslType::Float);
+                let cols = *columns as f32;
+                let rows_f = *rows as f32;
+                let total = cols * rows_f;
+                let expr = format!(
+                    "(({uv}) + vec2(mod(mod({frame}, {total}), {cols}), floor(mod({frame}, {total}) / {cols}))) * vec2(1.0 / {cols}, 1.0 / {rows})",
+                    uv = uv,
+                    frame = frame,
+                    total = fmt_f32(total),
+                    cols = fmt_f32(cols),
+                    rows = fmt_f32(rows_f)
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec2 })
+            }
+            NodeKind::Triplanar { slot, scale } => {
+                if self.stage == Stage::Vertex {
+                    return Err(GraphError::FragmentOnlyNode(id));
+                }
+                let sampler = if *slot == 0 {
+                    "base_color_tex".to_string()
+                } else if *slot <= 3 {
+                    let tex_count = self
+                        .properties
+                        .iter()
+                        .filter(|p| p.kind == PropertyKind::Texture2D)
+                        .count() as u32;
+                    if tex_count < *slot {
+                        return Err(GraphError::TextureSlotWithoutProperty(*slot));
+                    }
+                    format!("tex_prop_{}", slot - 1)
+                } else {
+                    return Err(GraphError::TextureSlotWithoutProperty(*slot));
+                };
+                let position = self.input_or(
+                    id,
+                    "position",
+                    Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let position = coerce(&position.expr, position.ty, GlslType::Vec3);
+                let normal = self.input_or(
+                    id,
+                    "normal",
+                    Emitted { expr: "vec3(0.0, 1.0, 0.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let normal = coerce(&normal.expr, normal.ty, GlslType::Vec3);
+                let s = fmt_f32(*scale);
+                let w = format!("pow(abs({}), vec3(4.0))", normal);
+                let wsum = format!("(({w}).x + ({w}).y + ({w}).z)", w = w);
+                let wx = format!("(({w}).x / {wsum})", w = w, wsum = wsum);
+                let wy = format!("(({w}).y / {wsum})", w = w, wsum = wsum);
+                let wz = format!("(({w}).z / {wsum})", w = w, wsum = wsum);
+                let expr = format!(
+                    "(texture({samp}, (({pos}).yz) * {s}) * {wx} + texture({samp}, (({pos}).xz) * {s}) * {wy} + texture({samp}, (({pos}).xy) * {s}) * {wz})",
+                    samp = sampler,
+                    pos = position,
+                    s = s,
+                    wx = wx,
+                    wy = wy,
+                    wz = wz
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec4 })
+            }
+            NodeKind::Parallax { scale } => {
+                if self.stage == Stage::Vertex {
+                    return Err(GraphError::FragmentOnlyNode(id));
+                }
+                let uv = self.input_or(id, "uv", Emitted { expr: "v_uv".into(), ty: GlslType::Vec2 })?;
+                let uv = coerce(&uv.expr, uv.ty, GlslType::Vec2);
+                let height = self.input_or(id, "height", scalar(0.0))?;
+                let height = coerce(&height.expr, height.ty, GlslType::Float);
+                let view_dir = self.input_or(
+                    id,
+                    "view_dir",
+                    Emitted { expr: "vec3(0.0, 0.0, 1.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let view_dir = coerce(&view_dir.expr, view_dir.ty, GlslType::Vec3);
+                let s = fmt_f32(*scale);
+                let expr = format!(
+                    "(({uv}) + ({vd}).xy * (({h}) * {s}))",
+                    uv = uv,
+                    vd = view_dir,
+                    h = height,
+                    s = s
+                );
+                Ok(Emitted { expr, ty: GlslType::Vec2 })
+            }
+            NodeKind::Swizzle { mask } => {
+                if mask.is_empty() || mask.len() > 4 {
+                    return Err(GraphError::InvalidSwizzleMask(id, mask.clone()));
+                }
+                let mut chars = String::new();
+                for c in mask.chars() {
+                    let mapped = match c {
+                        'x' | 'r' => 'x',
+                        'y' | 'g' => 'y',
+                        'z' | 'b' => 'z',
+                        'w' | 'a' => 'w',
+                        _ => return Err(GraphError::InvalidSwizzleMask(id, mask.clone())),
+                    };
+                    chars.push(mapped);
+                }
+                let x = self.input_or(id, "x", scalar(0.0))?;
+                let x = coerce(&x.expr, x.ty, GlslType::Vec4);
+                let ty = match chars.len() {
+                    1 => GlslType::Float,
+                    2 => GlslType::Vec2,
+                    3 => GlslType::Vec3,
+                    _ => GlslType::Vec4,
+                };
+                Ok(Emitted { expr: format!("({}).{}", x, chars), ty })
+            }
+            NodeKind::Append => {
+                let a = self.input_or(id, "a", scalar(0.0))?;
+                let b = self.input_or(id, "b", scalar(0.0))?;
+                let count_of = |t: GlslType| match t {
+                    GlslType::Float => 1,
+                    GlslType::Vec2 => 2,
+                    GlslType::Vec3 => 3,
+                    GlslType::Vec4 => 4,
+                };
+                let total = count_of(a.ty) + count_of(b.ty);
+                if total > 4 {
+                    return Err(GraphError::InvalidAppendArity(id));
+                }
+                let ty = match total {
+                    1 => GlslType::Float,
+                    2 => GlslType::Vec2,
+                    3 => GlslType::Vec3,
+                    _ => GlslType::Vec4,
+                };
+                let expr = match ty {
+                    GlslType::Float => a.expr.clone(),
+                    GlslType::Vec2 => format!("vec2({}, {})", a.expr, b.expr),
+                    GlslType::Vec3 => format!("vec3({}, {})", a.expr, b.expr),
+                    GlslType::Vec4 => format!("vec4({}, {})", a.expr, b.expr),
+                };
+                Ok(Emitted { expr, ty })
+            }
+            NodeKind::Remap { in_min, in_max, out_min, out_max } => {
+                if (*in_max - *in_min).abs() < f32::EPSILON {
+                    return Err(GraphError::InvalidRemapRange(id));
+                }
+                let x = self.input_or(id, "x", scalar(0.0))?;
+                let expr = format!(
+                    "({ov_min} + (({x}) - {iv_min}) / ({iv_max} - {iv_min}) * ({ov_max} - {ov_min}))",
+                    x = x.expr,
+                    iv_min = fmt_f32(*in_min),
+                    iv_max = fmt_f32(*in_max),
+                    ov_min = fmt_f32(*out_min),
+                    ov_max = fmt_f32(*out_max)
+                );
+                Ok(Emitted { expr, ty: x.ty })
+            }
+            NodeKind::Min => {
+                let a = self.input_or(id, "a", scalar(0.0))?;
+                let b = self.input_or(id, "b", scalar(0.0))?;
+                let ty = a.ty.max(b.ty);
+                let a = coerce(&a.expr, a.ty, ty);
+                let b = coerce(&b.expr, b.ty, ty);
+                Ok(Emitted { expr: format!("min({}, {})", a, b), ty })
+            }
+            NodeKind::Max => {
+                let a = self.input_or(id, "a", scalar(0.0))?;
+                let b = self.input_or(id, "b", scalar(0.0))?;
+                let ty = a.ty.max(b.ty);
+                let a = coerce(&a.expr, a.ty, ty);
+                let b = coerce(&b.expr, b.ty, ty);
+                Ok(Emitted { expr: format!("max({}, {})", a, b), ty })
+            }
+            NodeKind::Cross => {
+                let a = self.input_or(id, "a", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let b = self.input_or(id, "b", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let a = coerce(&a.expr, a.ty, GlslType::Vec3);
+                let b = coerce(&b.expr, b.ty, GlslType::Vec3);
+                Ok(Emitted { expr: format!("cross({}, {})", a, b), ty: GlslType::Vec3 })
+            }
+            NodeKind::Reflect => {
+                let incident =
+                    self.input_or(id, "incident", Emitted { expr: "vec3(0.0)".into(), ty: GlslType::Vec3 })?;
+                let normal = self.input_or(
+                    id,
+                    "normal",
+                    Emitted { expr: "vec3(0.0, 1.0, 0.0)".into(), ty: GlslType::Vec3 },
+                )?;
+                let incident = coerce(&incident.expr, incident.ty, GlslType::Vec3);
+                let normal = coerce(&normal.expr, normal.ty, GlslType::Vec3);
+                Ok(Emitted { expr: format!("reflect({}, {})", incident, normal), ty: GlslType::Vec3 })
+            }
+            NodeKind::Branch => {
+                let predicate = self.input_or(id, "predicate", scalar(0.0))?;
+                let predicate = coerce(&predicate.expr, predicate.ty, GlslType::Float);
+                let on_true = self.input_or(id, "on_true", scalar(0.0))?;
+                let on_false = self.input_or(id, "on_false", scalar(0.0))?;
+                let on_false = coerce(&on_false.expr, on_false.ty, on_true.ty);
+                Ok(Emitted {
+                    expr: format!("(({}) != 0.0 ? ({}) : ({}))", predicate, on_true.expr, on_false),
+                    ty: on_true.ty,
+                })
+            }
+            NodeKind::Comparison { op } => {
+                let a = self.input_or(id, "a", scalar(0.0))?;
+                let b = self.input_or(id, "b", scalar(0.0))?;
+                let a = coerce(&a.expr, a.ty, GlslType::Float);
+                let b = coerce(&b.expr, b.ty, GlslType::Float);
+                let glsl_op = match op {
+                    ComparisonOp::Equal => "==",
+                    ComparisonOp::NotEqual => "!=",
+                    ComparisonOp::Less => "<",
+                    ComparisonOp::LessEqual => "<=",
+                    ComparisonOp::Greater => ">",
+                    ComparisonOp::GreaterEqual => ">=",
+                };
+                Ok(Emitted {
+                    expr: format!("(({}) {} ({}) ? 1.0 : 0.0)", a, glsl_op, b),
                     ty: GlslType::Float,
                 })
             }
@@ -5590,6 +6018,369 @@ mod tests {
         assert!(glsl.contains("float n3 = pow(n1, 2.0);"), "{glsl}");
         assert!(glsl.contains("float n4 = step(0.500000, n1);"), "{glsl}");
         assert!(glsl.contains("float n7 = mod(n5, n6);"), "{glsl}");
+    }
+
+    #[test]
+    fn tiling_and_offset_aplica_tiling_y_offset() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "tiling".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::TilingAndOffset { tiling: [2.0, 2.0], offset: [0.5, 0.5] }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "uv"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("n1) * vec2(2.0, 2.0) + vec2(0.500000, 0.500000))"), "{glsl}");
+    }
+
+    #[test]
+    fn rotate_rota_la_uv() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "rotate".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Float { value: 1.0 }),
+                nodo(3, NodeKind::Rotate { center: [0.5, 0.5] }),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "uv"), arista(2, 3, "angle"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("mat2(cos(n2), sin(n2), -sin(n2), cos(n2))"), "{glsl}");
+    }
+
+    #[test]
+    fn polar_emite_atan_y_length() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "polar".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Polar { center: [0.5, 0.5], radial_scale: 1.0, length_scale: 1.0 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "uv"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("atan("), "{glsl}");
+        assert!(glsl.contains("length("), "{glsl}");
+    }
+
+    #[test]
+    fn flipbook_calcula_la_celda() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "flipbook".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Float { value: 3.0 }),
+                nodo(3, NodeKind::Flipbook { columns: 4, rows: 2 }),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "uv"), arista(2, 3, "frame"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("vec2(1.0 / 4.0, 1.0 / 2.0)"), "{glsl}");
+    }
+
+    #[test]
+    fn triplanar_en_vertice_falla() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "triplanar_vertex".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Triplanar { slot: 0, scale: 1.0 }),
+                nodo(2, NodeKind::VertexOutput),
+            ],
+            edges: vec![arista(1, 2, "offset")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let result = g.compile_vertex();
+        assert!(matches!(result, Err(GraphError::FragmentOnlyNode(1))), "{:?}", result);
+    }
+
+    #[test]
+    fn parallax_desplaza_la_uv() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "parallax".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Float { value: 0.5 }),
+                nodo(3, NodeKind::Parallax { scale: 0.02 }),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "uv"), arista(2, 3, "height"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains(".xy * ((n2) * 0.020000))"), "{glsl}");
+    }
+
+    #[test]
+    fn swizzle_reordena_componentes() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "swizzle".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Swizzle { mask: "yx".to_string() }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains(").yx;"), "{glsl}");
+    }
+
+    #[test]
+    fn swizzle_con_mascara_invalida_falla() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "swizzle_mal".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Uv),
+                nodo(2, NodeKind::Swizzle { mask: "qq".to_string() }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let result = g.compile_fragment();
+        assert!(matches!(result, Err(GraphError::InvalidSwizzleMask(2, _))), "{:?}", result);
+    }
+
+    #[test]
+    fn append_concatena_componentes() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "append".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Append),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("vec2(n1, n2)"), "{glsl}");
+    }
+
+    #[test]
+    fn remap_remapea_el_rango() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "remap".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(2, NodeKind::Remap { in_min: 0.0, in_max: 1.0, out_min: -1.0, out_max: 1.0 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("-1.0 + ((n1) - 0.0) / (1.0 - 0.0) * (1.0 - -1.0)"), "{glsl}");
+    }
+
+    #[test]
+    fn remap_con_rango_invalido_falla() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "remap_mal".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(2, NodeKind::Remap { in_min: 1.0, in_max: 1.0, out_min: 0.0, out_max: 1.0 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "x"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let result = g.compile_fragment();
+        assert!(matches!(result, Err(GraphError::InvalidRemapRange(2))), "{:?}", result);
+    }
+
+    #[test]
+    fn min_max_cross_reflect_branch_comparison_emiten_sus_funciones() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "math_extra".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Min),
+                nodo(4, NodeKind::Max),
+                nodo(7, NodeKind::Branch),
+                nodo(8, NodeKind::Comparison { op: ComparisonOp::Greater }),
+                nodo(9, NodeKind::Combine),
+                nodo(10, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 3, "a"),
+                arista(2, 3, "b"),
+                arista(1, 4, "a"),
+                arista(2, 4, "b"),
+                arista(1, 7, "predicate"),
+                arista(1, 7, "on_true"),
+                arista(2, 7, "on_false"),
+                arista(1, 8, "a"),
+                arista(2, 8, "b"),
+                arista(3, 9, "r"),
+                arista(4, 9, "g"),
+                arista(7, 9, "b"),
+                arista(8, 9, "a"),
+                arista(9, 10, "color"),
+            ],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("min(n1, n2)"), "{glsl}");
+        assert!(glsl.contains("max(n1, n2)"), "{glsl}");
+        assert!(glsl.contains("!= 0.0 ?"), "{glsl}");
+        assert!(glsl.contains(">"), "{glsl}");
+        // Cross y Reflect van en un segundo grafo: el compilador poda los
+        // nodos sin camino al Output, así que en el grafo anterior no se
+        // emitirían aunque existan.
+        let g2 = ShaderGraph {
+            transparent: false,
+            name: "math_vec".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 1.0 }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(5, NodeKind::Cross),
+                nodo(6, NodeKind::Reflect),
+                nodo(9, NodeKind::Combine),
+                nodo(10, NodeKind::Output),
+            ],
+            edges: vec![
+                arista(1, 5, "a"),
+                arista(2, 5, "b"),
+                arista(1, 6, "incident"),
+                arista(2, 6, "normal"),
+                arista(5, 9, "r"),
+                arista(6, 9, "g"),
+                arista(9, 10, "color"),
+            ],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl2 = g2.compile_fragment().expect("compila");
+        assert!(glsl2.contains("cross("), "{glsl2}");
+        assert!(glsl2.contains("reflect("), "{glsl2}");
+    }
+
+    #[test]
+    fn deserializa_grafo_v1_sin_campos_nuevos() {
+        let json = r#"{
+            "transparent": false,
+            "name": "legacy",
+            "nodes": [
+                {"id": 1, "kind": {"kind": "Uv"}},
+                {"id": 2, "kind": {"kind": "Output"}}
+            ],
+            "edges": [
+                {"from_node": 1, "to_node": 2, "to_input": "color"}
+            ],
+            "properties": [],
+            "passes": ["forward"],
+            "format_version": 1,
+            "output_kind": "legacy",
+            "graph_settings": {},
+            "keywords": [],
+            "kind": "graph"
+        }"#;
+        let g: Result<ShaderGraph, _> = serde_json::from_str(json);
+        let g = g.expect("deserializa");
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("v_uv"), "{glsl}");
     }
 
     #[test]
