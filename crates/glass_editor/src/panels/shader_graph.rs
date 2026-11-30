@@ -2,8 +2,9 @@
 //!
 //! Lienzo con los nodos del grafo como cajas que se arrastran, las aristas
 //! como líneas, y un inspector lateral para editar las propiedades del nodo
-//! seleccionado y cablear sus entradas con desplegables (el cableado por
-//! arrastre de puertos queda para una versión posterior). Guardar escribe
+//! seleccionado y cablear sus entradas con desplegables o arrastrando
+//! desde un puerto de salida a uno de entrada (o al vacío, que abre un
+//! menú de creación filtrado por tipo). Guardar escribe
 //! el JSON del grafo en `assets/shader_graphs/` y Compilar valida el grafo
 //! con el compilador de `glass_core::shader_graph` y muestra el GLSL.
 //!
@@ -13,15 +14,23 @@
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use glass_core::shader_graph::{
-    GraphEdge, GraphNode, GraphWarning, InteractionComponent, NodeKind, PositionAxis,
-    PositionSpace,
-    ShaderGraph,
+    ArtisticBlendMode, ComparisonOp, GlslType, GraphEdge, GraphNode, GraphWarning,
+    InteractionComponent, NodeKind, PositionAxis, PositionSpace, ShaderGraph,
 };
 
 const NODE_W: f32 = 150.0;
-const NODE_H: f32 = 46.0;
 const CANVAS_W: f32 = 1500.0;
 const CANVAS_H: f32 = 950.0;
+
+/// Menú abierto al soltar un cable sobre el lienzo vacío: crear un nodo
+/// compatible con el tipo arrastrado y conectarlo.
+struct WireMenu {
+    graph: usize,
+    from_node: u32,
+    tipo: GlslType,
+    screen_pos: Pos2,
+    spawn: [f32; 2],
+}
 
 pub struct ShaderGraphEditorPanel {
     graphs: Vec<ShaderGraph>,
@@ -30,6 +39,11 @@ pub struct ShaderGraphEditorPanel {
     status: Option<String>,
     glsl_preview: String,
     loaded: bool,
+    /// Cable en curso: (nodo origen, tipo de su salida).
+    wire_drag: Option<(u32, GlslType)>,
+    /// Texto del buscador del menú de creación.
+    node_search: String,
+    wire_menu: Option<WireMenu>,
 }
 
 impl Default for ShaderGraphEditorPanel {
@@ -169,6 +183,433 @@ fn kind_inputs(kind: &NodeKind) -> &'static [&'static str] {
     }
 }
 
+// ─── Puertos por tipo de nodo ───────────────────────────────────────────────
+
+/// Entradas (nombre, tipo) y tipo de salida (`None` = sumidero) de cada nodo.
+pub(crate) fn kind_ports(kind: &NodeKind) -> (Vec<(&'static str, GlslType)>, Option<GlslType>) {
+    use GlslType::{Float, Vec2, Vec3, Vec4};
+
+    match kind {
+        // ── Aritmética vectorial ────────────────────────────────────────────
+        NodeKind::Add
+        | NodeKind::Subtract
+        | NodeKind::Multiply
+        | NodeKind::Divide
+        | NodeKind::Min
+        | NodeKind::Max
+        | NodeKind::Blend { .. }
+        | NodeKind::Append => (vec![("a", Vec4), ("b", Vec4)], Some(Vec4)),
+        NodeKind::Mix => (
+            vec![("a", Vec4), ("b", Vec4), ("t", Float)],
+            Some(Vec4),
+        ),
+
+        // ── Escalares ───────────────────────────────────────────────────────
+        NodeKind::Sine
+        | NodeKind::Abs
+        | NodeKind::OneMinus
+        | NodeKind::Smoothstep { .. }
+        | NodeKind::Clamp { .. }
+        | NodeKind::Power { .. }
+        | NodeKind::Step { .. }
+        | NodeKind::Remap { .. }
+        | NodeKind::ToonBands { .. } => (vec![("x", Float)], Some(Float)),
+        NodeKind::Modulo => (vec![("x", Float), ("y", Float)], Some(Float)),
+        NodeKind::Comparison { .. } => (vec![("a", Float), ("b", Float)], Some(Float)),
+        NodeKind::SampleGradient { .. } => (vec![("t", Float)], Some(Vec4)),
+        NodeKind::NormalFromHeight { .. } => (vec![("height", Float)], Some(Vec3)),
+
+        // ── Canales / color ─────────────────────────────────────────────────
+        NodeKind::ChannelR
+        | NodeKind::ChannelG
+        | NodeKind::ChannelB
+        | NodeKind::ChannelA => (vec![("x", Vec4)], Some(Float)),
+        NodeKind::Combine => (
+            vec![("r", Float), ("g", Float), ("b", Float), ("a", Float)],
+            Some(Vec4),
+        ),
+        NodeKind::Swizzle { .. }
+        | NodeKind::ColorMask { .. }
+        | NodeKind::Dither { .. }
+        | NodeKind::Invert
+        | NodeKind::HueSaturationContrast { .. } => (vec![("x", Vec4)], Some(Vec4)),
+
+        // ── Vectores 3D ─────────────────────────────────────────────────────
+        NodeKind::Dot => (vec![("a", Vec3), ("b", Vec3)], Some(Float)),
+        NodeKind::Length => (vec![("x", Vec3)], Some(Float)),
+        NodeKind::Distance => (vec![("a", Vec3), ("b", Vec3)], Some(Float)),
+        NodeKind::Normalize => (vec![("x", Vec3)], Some(Vec3)),
+        NodeKind::Cross => (vec![("a", Vec3), ("b", Vec3)], Some(Vec3)),
+        NodeKind::Reflect => (vec![("incident", Vec3), ("normal", Vec3)], Some(Vec3)),
+        NodeKind::NormalStrength { .. } => (vec![("normal", Vec3)], Some(Vec3)),
+        NodeKind::NormalBlend => (vec![("a", Vec3), ("b", Vec3)], Some(Vec3)),
+
+        // ── UV / ruido ──────────────────────────────────────────────────────
+        NodeKind::Uv => (vec![], Some(Vec2)),
+        NodeKind::TilingAndOffset { .. } => (vec![("uv", Vec2)], Some(Vec2)),
+        NodeKind::Rotate { .. } => (vec![("uv", Vec2), ("angle", Float)], Some(Vec2)),
+        NodeKind::Polar { .. } => (vec![("uv", Vec2)], Some(Vec2)),
+        NodeKind::Flipbook { .. } => (vec![("uv", Vec2), ("frame", Float)], Some(Vec2)),
+        NodeKind::Triplanar { .. } => (
+            vec![("position", Vec3), ("normal", Vec3)],
+            Some(Vec4),
+        ),
+        NodeKind::Parallax { .. } => (
+            vec![("uv", Vec2), ("height", Float), ("view_dir", Vec3)],
+            Some(Vec2),
+        ),
+        NodeKind::ValueNoise { .. }
+        | NodeKind::GradientNoise { .. }
+        | NodeKind::FbmNoise { .. } => (vec![("uv", Vec2)], Some(Float)),
+        NodeKind::RadialUv { .. } => (vec![], Some(Float)),
+        NodeKind::Fresnel { .. } => (vec![], Some(Float)),
+
+        // ── Constantes / fuentes sin entradas ───────────────────────────────
+        NodeKind::Color { .. } => (vec![], Some(Vec4)),
+        NodeKind::Float { value: 1.0 } => (vec![], Some(Float)),
+        NodeKind::Time => (vec![], Some(Float)),
+        NodeKind::Normal => (vec![], Some(Vec3)),
+        NodeKind::VertexColor => (vec![], Some(Vec4)),
+        NodeKind::TextureSample { .. } => (vec![], Some(Vec4)),
+        NodeKind::SceneColor => (vec![], Some(Vec4)),
+        NodeKind::SceneDepth => (vec![], Some(Float)),
+        NodeKind::ViewDirection => (vec![], Some(Vec3)),
+        NodeKind::ScreenPosition => (vec![], Some(Vec4)),
+        NodeKind::Camera => (vec![], Some(Vec4)),
+        NodeKind::Object => (vec![], Some(Vec4)),
+        NodeKind::IsFrontFace => (vec![], Some(Float)),
+        NodeKind::MainLightDirection => (vec![], Some(Vec3)),
+        NodeKind::MainLightColor => (vec![], Some(Vec4)),
+        NodeKind::PointLightPosition { .. } => (vec![], Some(Vec3)),
+        NodeKind::PointLightColor { .. } => (vec![], Some(Vec4)),
+
+        // ── Control de flujo ────────────────────────────────────────────────
+        NodeKind::Branch => (
+            vec![("predicate", Float), ("on_true", Vec4), ("on_false", Vec4)],
+            Some(Vec4),
+        ),
+        NodeKind::KeywordSwitch { .. } => {
+            (vec![("on_true", Vec4), ("on_false", Vec4)], Some(Vec4))
+        }
+
+        // ── Nodos con salida dinámica ───────────────────────────────────────
+        NodeKind::Position { axis, .. } => {
+            let out = match axis {
+                PositionAxis::All => Vec3,
+                _ => Float,
+            };
+            (vec![], Some(out))
+        }
+        NodeKind::InteractionPoint { component, .. } => {
+            let out = match component {
+                InteractionComponent::All => Vec4,
+                _ => Float,
+            };
+            (vec![], Some(out))
+        }
+        NodeKind::Property { .. } => (vec![], Some(Vec4)),
+        NodeKind::CustomFunction { .. } => (vec![], Some(Float)),
+
+        // ── Subgrafos ───────────────────────────────────────────────────────
+        NodeKind::SubGraph { .. }
+        | NodeKind::SubGraphInput { .. }
+        | NodeKind::SubGraphOutput => (vec![], None),
+
+        // ── Sumideros ───────────────────────────────────────────────────────
+        NodeKind::Output => (vec![("color", Vec4)], None),
+        NodeKind::VertexOutput => (vec![("offset", Vec3)], None),
+        NodeKind::MasterVertex { .. } => (
+            vec![("position", Vec3), ("normal", Vec3), ("tangent", Vec3)],
+            None,
+        ),
+        NodeKind::MasterFragment { .. } => (
+            vec![
+                ("base_color", Vec3),
+                ("normal", Vec3),
+                ("metallic", Float),
+                ("smoothness", Float),
+                ("emission", Vec3),
+                ("ambient_occlusion", Float),
+                ("alpha", Float),
+                ("alpha_clip_threshold", Float),
+            ],
+            None,
+        ),
+
+        // ── Red de seguridad ────────────────────────────────────────────────
+        _ => (vec![], Some(Float)),
+    }
+}
+
+/// Altura en píxeles de la caja de un nodo, según su número de entradas.
+pub(crate) fn node_height(kind: &NodeKind) -> f32 {
+    46.0_f32.max(30.0 + 16.0 * kind_ports(kind).0.len() as f32)
+}
+
+fn tipo_color(t: GlslType) -> Color32 {
+    match t {
+        GlslType::Float => Color32::from_rgb(240, 200, 80),
+        GlslType::Vec2 => Color32::from_rgb(120, 210, 120),
+        GlslType::Vec3 => Color32::from_rgb(90, 160, 255),
+        GlslType::Vec4 => Color32::from_rgb(190, 130, 255),
+    }
+}
+
+fn tipo_nombre(t: GlslType) -> &'static str {
+    match t {
+        GlslType::Float => "float",
+        GlslType::Vec2 => "vec2",
+        GlslType::Vec3 => "vec3",
+        GlslType::Vec4 => "vec4",
+    }
+}
+
+/// Catálogo de nodos creables desde los menús (barra de herramientas y
+/// menú al soltar un cable).
+fn node_catalog_categories() -> Vec<(&'static str, Vec<(&'static str, NodeKind)>)> {
+    vec![
+        (
+            "Constantes",
+            vec![
+                ("Color", NodeKind::Color { rgba: [1.0, 1.0, 1.0, 1.0] }),
+                ("Float", NodeKind::Float { value: 1.0 }),
+            ],
+        ),
+        (
+            "Entradas",
+            vec![
+                ("Tiempo", NodeKind::Time),
+                ("UV", NodeKind::Uv),
+                ("Normal", NodeKind::Normal),
+                (
+                    "Posición",
+                    NodeKind::Position {
+                        axis: PositionAxis::All,
+                        space: PositionSpace::Object,
+                    },
+                ),
+                ("Color de vértice", NodeKind::VertexColor),
+                (
+                    "Punto de interacción",
+                    NodeKind::InteractionPoint {
+                        component: InteractionComponent::All,
+                    },
+                ),
+                ("Color de escena", NodeKind::SceneColor),
+                ("Profundidad de escena", NodeKind::SceneDepth),
+                ("Dirección de vista", NodeKind::ViewDirection),
+                ("Posición de pantalla", NodeKind::ScreenPosition),
+                ("Cámara", NodeKind::Camera),
+                ("Objeto", NodeKind::Object),
+                ("Cara frontal", NodeKind::IsFrontFace),
+            ],
+        ),
+        (
+            "Matemáticas",
+            vec![
+                ("Suma", NodeKind::Add),
+                ("Resta", NodeKind::Subtract),
+                ("Multiplicar", NodeKind::Multiply),
+                ("Dividir", NodeKind::Divide),
+                ("Mínimo", NodeKind::Min),
+                ("Máximo", NodeKind::Max),
+                ("Mezclar", NodeKind::Mix),
+                (
+                    "Mezcla artística",
+                    NodeKind::Blend {
+                        mode: ArtisticBlendMode::default(),
+                    },
+                ),
+                ("Concatenar", NodeKind::Append),
+                ("Seno", NodeKind::Sine),
+                ("Valor absoluto", NodeKind::Abs),
+                ("Uno menos", NodeKind::OneMinus),
+                (
+                    "Suavizado",
+                    NodeKind::Smoothstep {
+                        edge0: 0.0,
+                        edge1: 1.0,
+                    },
+                ),
+                ("Limitar", NodeKind::Clamp { min: 0.0, max: 1.0 }),
+                ("Potencia", NodeKind::Power { exponent: 2.0 }),
+                ("Escalón", NodeKind::Step { edge: 0.5 }),
+                ("Módulo", NodeKind::Modulo),
+                (
+                    "Remapear",
+                    NodeKind::Remap {
+                        in_min: 0.0,
+                        in_max: 1.0,
+                        out_min: 0.0,
+                        out_max: 1.0,
+                    },
+                ),
+                (
+                    "Comparación",
+                    NodeKind::Comparison {
+                        op: ComparisonOp::default(),
+                    },
+                ),
+                ("Bandas toon", NodeKind::ToonBands { bands: 4 }),
+            ],
+        ),
+        (
+            "Color y canales",
+            vec![
+                ("Canal R", NodeKind::ChannelR),
+                ("Canal G", NodeKind::ChannelG),
+                ("Canal B", NodeKind::ChannelB),
+                ("Canal A", NodeKind::ChannelA),
+                ("Combinar", NodeKind::Combine),
+                (
+                    "Reordenar",
+                    NodeKind::Swizzle {
+                        mask: "rgba".to_string(),
+                    },
+                ),
+                (
+                    "Máscara de color",
+                    NodeKind::ColorMask {
+                        r: true,
+                        g: true,
+                        b: true,
+                        a: true,
+                    },
+                ),
+                ("Dithering", NodeKind::Dither { scale: 1.0 }),
+                ("Invertir", NodeKind::Invert),
+                (
+                    "Matiz, saturación y contraste",
+                    NodeKind::HueSaturationContrast {
+                        hue: 0.0,
+                        saturation: 1.0,
+                        contrast: 1.0,
+                    },
+                ),
+                (
+                    "Muestrear gradiente",
+                    NodeKind::SampleGradient { stops: Vec::new() },
+                ),
+            ],
+        ),
+        (
+            "Vectores",
+            vec![
+                ("Producto punto", NodeKind::Dot),
+                ("Longitud", NodeKind::Length),
+                ("Distancia", NodeKind::Distance),
+                ("Normalizar", NodeKind::Normalize),
+                ("Producto cruz", NodeKind::Cross),
+                ("Reflejar", NodeKind::Reflect),
+                (
+                    "Normal desde altura",
+                    NodeKind::NormalFromHeight { strength: 1.0 },
+                ),
+                ("Fuerza de normal", NodeKind::NormalStrength { strength: 1.0 }),
+                ("Mezcla de normales", NodeKind::NormalBlend),
+                ("Fresnel", NodeKind::Fresnel { power: 2.0 }),
+            ],
+        ),
+        (
+            "UV y ruido",
+            vec![
+                (
+                    "Repetición y desplazamiento",
+                    NodeKind::TilingAndOffset {
+                        tiling: [1.0, 1.0],
+                        offset: [0.0, 0.0],
+                    },
+                ),
+                (
+                    "Rotar",
+                    NodeKind::Rotate {
+                        center: [0.5, 0.5],
+                    },
+                ),
+                (
+                    "Polares",
+                    NodeKind::Polar {
+                        center: [0.5, 0.5],
+                        radial_scale: 1.0,
+                        length_scale: 1.0,
+                    },
+                ),
+                (
+                    "Flipbook",
+                    NodeKind::Flipbook {
+                        columns: 1,
+                        rows: 1,
+                    },
+                ),
+                (
+                    "Triplanar",
+                    NodeKind::Triplanar {
+                        slot: 0,
+                        scale: 1.0,
+                    },
+                ),
+                ("Parallax", NodeKind::Parallax { scale: 0.1 }),
+                ("Ruido de valor", NodeKind::ValueNoise { scale: 8.0 }),
+                ("Ruido de gradiente", NodeKind::GradientNoise { scale: 5.0 }),
+                (
+                    "Ruido FBM",
+                    NodeKind::FbmNoise {
+                        scale: 4.0,
+                        octaves: 4,
+                        lacunarity: 2.0,
+                        gain: 0.5,
+                    },
+                ),
+                (
+                    "UV radial",
+                    NodeKind::RadialUv {
+                        edge0: 0.0,
+                        edge1: 1.0,
+                    },
+                ),
+                ("Textura", NodeKind::TextureSample { slot: 0 }),
+            ],
+        ),
+        (
+            "Iluminación",
+            vec![
+                ("Luz principal (dirección)", NodeKind::MainLightDirection),
+                ("Luz principal (color)", NodeKind::MainLightColor),
+                (
+                    "Luz puntual (posición)",
+                    NodeKind::PointLightPosition { index: 0 },
+                ),
+                ("Luz puntual (color)", NodeKind::PointLightColor { index: 0 }),
+            ],
+        ),
+        (
+            "Control",
+            vec![
+                ("Rama", NodeKind::Branch),
+                (
+                    "Selector de keyword",
+                    NodeKind::KeywordSwitch {
+                        reference: String::new(),
+                    },
+                ),
+            ],
+        ),
+        (
+            "Salidas",
+            vec![
+                ("Salida", NodeKind::Output),
+                ("Salida de vértices", NodeKind::VertexOutput),
+            ],
+        ),
+    ]
+}
+
+/// Catálogo plano (todas las categorías seguidas), para el menú al
+/// soltar un cable.
+fn node_catalog() -> Vec<(&'static str, NodeKind)> {
+    node_catalog_categories().into_iter().flat_map(|(_, items)| items).collect()
+}
+
 impl ShaderGraphEditorPanel {
     pub fn new() -> Self {
         Self {
@@ -178,6 +619,9 @@ impl ShaderGraphEditorPanel {
             status: None,
             glsl_preview: String::new(),
             loaded: false,
+            wire_drag: None,
+            wire_menu: None,
+            node_search: String::new(),
         }
     }
 
@@ -299,57 +743,37 @@ impl ShaderGraphEditorPanel {
                     .get(self.current)
                     .map(|g| g.nodes.iter().any(|n| matches!(n.kind, NodeKind::VertexOutput)))
                     .unwrap_or(false);
-                let items: Vec<(&str, NodeKind)> = vec![
-                    ("🎨 Color", NodeKind::Color { rgba: [1.0, 1.0, 1.0, 1.0] }),
-                    ("🔢 Float", NodeKind::Float { value: 1.0 }),
-                    ("⏱ Tiempo", NodeKind::Time),
-                    ("🌐 UV", NodeKind::Uv),
-                    ("📐 Normal", NodeKind::Normal),
-                    ("➕ Sumar", NodeKind::Add),
-                    ("✖ Multiplicar", NodeKind::Multiply),
-                    ("🎚 Mezclar", NodeKind::Mix),
-                    ("〰 Seno", NodeKind::Sine),
-                    ("Abs", NodeKind::Abs),
-                    ("1 − x", NodeKind::OneMinus),
-                    ("Smoothstep", NodeKind::Smoothstep { edge0: 0.0, edge1: 1.0 }),
-                    ("⭕ Radial UV", NodeKind::RadialUv { edge0: 0.7, edge1: 1.0 }),
-                    ("✨ Fresnel", NodeKind::Fresnel { power: 2.0 }),
-                    ("🖥 Salida", NodeKind::Output),
-                    ("📍 Posición (vértices)", NodeKind::Position { axis: PositionAxis::All, space: PositionSpace::Object }),
-                    ("🚀 Salida de vértices", NodeKind::VertexOutput),
-                    ("🎯 Punto de interacción", NodeKind::InteractionPoint { component: InteractionComponent::All }),
-                    ("🔊 Ruido de valor", NodeKind::ValueNoise { scale: 8.0 }),
-                    ("🌊 Ruido gradiente", NodeKind::GradientNoise { scale: 5.0 }),
-                    ("☁ Ruido FBM", NodeKind::FbmNoise { scale: 4.0, octaves: 4, lacunarity: 2.0, gain: 0.5 }),
-                    ("➖ Restar", NodeKind::Subtract),
-                    ("➗ Dividir", NodeKind::Divide),
-                    ("🔴 Canal R", NodeKind::ChannelR),
-                    ("🟢 Canal G", NodeKind::ChannelG),
-                    ("🔵 Canal B", NodeKind::ChannelB),
-                    ("⚪ Canal A", NodeKind::ChannelA),
-                    ("🧩 Combinar RGBA", NodeKind::Combine),
-                    ("· Producto escalar", NodeKind::Dot),
-                    ("📏 Longitud", NodeKind::Length),
-                    ("↔ Distancia", NodeKind::Distance),
-                    ("🧭 Normalizar", NodeKind::Normalize),
-                    ("✂ Limitar (Clamp)", NodeKind::Clamp { min: 0.0, max: 1.0 }),
-                    ("⬆ Potencia", NodeKind::Power { exponent: 2.0 }),
-                    ("🔲 Bandas toon", NodeKind::ToonBands { bands: 4 }),
-                    ("🪜 Escalón (Step)", NodeKind::Step { edge: 0.5 }),
-                    ("% Módulo", NodeKind::Modulo),
-                ];
-                for (label, kind) in items {
-                    if matches!(kind, NodeKind::Output) && has_output {
-                        continue;
+                let edit = egui::TextEdit::singleline(&mut self.node_search).hint_text("Buscar nodo…").desired_width(190.0);
+                let resp = ui.add(edit);
+                resp.request_focus();
+                let query = self.node_search.trim().to_lowercase();
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    for (categoria, items) in node_catalog_categories() {
+                        let visibles: Vec<(&str, NodeKind)> = items
+                            .into_iter()
+                            .filter(|(label, kind)| {
+                                if matches!(kind, NodeKind::Output) && has_output {
+                                    return false;
+                                }
+                                if matches!(kind, NodeKind::VertexOutput) && has_vertex_output {
+                                    return false;
+                                }
+                                query.is_empty() || label.to_lowercase().contains(&query)
+                            })
+                            .collect();
+                        if visibles.is_empty() {
+                            continue;
+                        }
+                        ui.label(RichText::new(categoria).size(11.0).strong().color(Color32::from_rgb(150, 155, 165)));
+                        for (label, kind) in visibles {
+                            if ui.button(label).clicked() {
+                                self.add_node(kind);
+                                self.node_search.clear();
+                                ui.close();
+                            }
+                        }
                     }
-                    if matches!(kind, NodeKind::VertexOutput) && has_vertex_output {
-                        continue;
-                    }
-                    if ui.button(label).clicked() {
-                        self.add_node(kind);
-                        ui.close();
-                    }
-                }
+                });
             });
         });
         if let Some(status) = &self.status {
@@ -366,6 +790,8 @@ impl ShaderGraphEditorPanel {
                 self.render_inspector(ui);
             });
         });
+
+        self.render_wire_menu(ui);
 
         // ---------- GLSL generado ----------
         if !self.glsl_preview.is_empty() {
@@ -388,25 +814,41 @@ impl ShaderGraphEditorPanel {
                 Some(g) => g.clone(),
                 None => return,
             };
-            let pos_of = |id: u32| -> Option<Pos2> {
-                graph.nodes.iter().find(|n| n.id == id).map(|n| origin + Vec2::new(n.position[0], n.position[1]))
-            };
-
-            // Aristas: del borde derecho del origen al izquierdo del destino.
+            let mut wire_start: Option<(u32, GlslType)> = None;
+            let mut wire_drop: Option<(u32, GlslType, Pos2)> = None;
+            // Aristas: del puerto de salida del origen al puerto de entrada del destino.
             for e in &graph.edges {
-                if let (Some(a), Some(b)) = (pos_of(e.from_node), pos_of(e.to_node)) {
-                    let start = a + Vec2::new(NODE_W, NODE_H * 0.5);
-                    let end = b + Vec2::new(0.0, NODE_H * 0.5);
-                    painter.line_segment([start, end], Stroke::new(2.0, Color32::from_rgb(0, 160, 255)));
-                }
+                let (Some(src), Some(dst)) = (
+                    graph.nodes.iter().find(|n| n.id == e.from_node),
+                    graph.nodes.iter().find(|n| n.id == e.to_node),
+                ) else {
+                    continue;
+                };
+                let a = origin + Vec2::new(src.position[0], src.position[1]);
+                let b = origin + Vec2::new(dst.position[0], dst.position[1]);
+
+                let start = if kind_ports(&src.kind).1.is_some() {
+                    Pos2::new(a.x + NODE_W, a.y + 30.0)
+                } else {
+                    Pos2::new(a.x + NODE_W, a.y + node_height(&src.kind) * 0.5)
+                };
+
+                let (dst_inputs, _) = kind_ports(&dst.kind);
+                let end = match dst_inputs.iter().position(|(n, _)| n.to_string() == e.to_input.to_string()) {
+                    Some(i) => Pos2::new(b.x, b.y + 30.0 + 16.0 * i as f32),
+                    None => Pos2::new(b.x, b.y + node_height(&dst.kind) * 0.5),
+                };
+
+                painter.line_segment([start, end], Stroke::new(2.0, Color32::from_rgb(0, 160, 255)));
             }
 
-            // Nodos: cajas arrastrables.
+            // Nodos: cajas arrastrables con puertos.
             let mut clicked: Option<u32> = None;
             let mut drags: Vec<(u32, Vec2)> = Vec::new();
             for node in &graph.nodes {
                 let node_pos = origin + Vec2::new(node.position[0], node.position[1]);
-                let node_rect = egui::Rect::from_min_size(node_pos, Vec2::new(NODE_W, NODE_H));
+                let height = node_height(&node.kind);
+                let node_rect = egui::Rect::from_min_size(node_pos, Vec2::new(NODE_W, height));
                 let resp = ui.interact(node_rect, egui::Id::new(("sg_node", self.current, node.id)), Sense::click_and_drag());
                 if resp.clicked() {
                     clicked = Some(node.id);
@@ -425,16 +867,109 @@ impl ShaderGraphEditorPanel {
                 };
                 painter.rect_filled(node_rect, 5.0, fill);
                 painter.rect_stroke(node_rect, 5.0, Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { Color32::from_rgb(0, 160, 255) } else { Color32::from_rgb(70, 75, 88) }), egui::StrokeKind::Inside);
-                painter.text(node_pos + Vec2::new(8.0, 6.0), egui::Align2::LEFT_TOP, kind_label(&node.kind), egui::FontId::proportional(13.0), Color32::WHITE);
-                painter.text(node_pos + Vec2::new(8.0, 26.0), egui::Align2::LEFT_TOP, format!("#{}", node.id), egui::FontId::proportional(10.0), Color32::from_rgb(150, 155, 165));
+                painter.text(node_pos + Vec2::new(8.0, 4.0), egui::Align2::LEFT_TOP, kind_label(&node.kind), egui::FontId::proportional(12.5), Color32::WHITE);
+                painter.text(node_pos + Vec2::new(8.0, 17.0), egui::Align2::LEFT_TOP, format!("#{}", node.id), egui::FontId::proportional(9.0), Color32::from_rgb(150, 155, 165));
+
+                // Puertos de entrada.
+                let (inputs, output) = kind_ports(&node.kind);
+                for (i, (name, tipo)) in inputs.iter().enumerate() {
+                    let port = Pos2::new(node_pos.x, node_pos.y + 30.0 + 16.0 * i as f32);
+                    let connected = graph
+                        .edges
+                        .iter()
+                        .any(|e| e.to_node == node.id && e.to_input.to_string() == name.to_string());
+                    let color = tipo_color(*tipo);
+                    painter.circle(port, 5.0, if connected { color } else { fill }, Stroke::new(1.5, color));
+                    painter.text(
+                        Pos2::new(node_pos.x + 10.0, port.y - 6.0),
+                        egui::Align2::LEFT_TOP,
+                        *name,
+                        egui::FontId::proportional(10.0),
+                        Color32::from_rgb(190, 195, 205),
+                    );
+                }
+
+                // Puerto de salida.
+                if let Some(tipo) = output {
+                    let port = Pos2::new(node_pos.x + NODE_W, node_pos.y + 30.0);
+                    let color = tipo_color(tipo);
+                    painter.circle(port, 5.0, color, Stroke::new(1.5, color));
+                    painter.text(
+                        Pos2::new(node_pos.x + NODE_W - 10.0, port.y - 6.0),
+                        egui::Align2::RIGHT_TOP,
+                        tipo_nombre(tipo),
+                        egui::FontId::proportional(10.0),
+                        color,
+                    );
+                    let port_rect = egui::Rect::from_center_size(port, Vec2::splat(18.0));
+                    let presp = ui.interact(port_rect, egui::Id::new(("sg_out", self.current, node.id)), Sense::click_and_drag());
+                    if presp.drag_started() {
+                        wire_start = Some((node.id, tipo));
+                    }
+                    if presp.drag_stopped() {
+                        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                            wire_drop = Some((node.id, tipo, p));
+                        }
+                    }
+                }
+            }
+
+            // Cable temporal mientras se arrastra desde un puerto de salida.
+            if let Some((src_id, tipo)) = wire_start.or(self.wire_drag) {
+                if let Some(sn) = graph.nodes.iter().find(|n| n.id == src_id) {
+                    let from = origin + Vec2::new(sn.position[0] + NODE_W, sn.position[1] + 30.0);
+                    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                        painter.line_segment([from, p], Stroke::new(2.0, tipo_color(tipo)));
+                    }
+                }
+            }
+
+            // Al soltar el cable: sobre un puerto de entrada conecta; sobre
+            // el lienzo vacío abre el menú de creación filtrado por tipo.
+            if let Some((from_id, tipo, p)) = wire_drop {
+                let mut destino: Option<(u32, String)> = None;
+                for n in &graph.nodes {
+                    if n.id == from_id {
+                        continue;
+                    }
+                    let (inputs, _) = kind_ports(&n.kind);
+                    for (i2, (name, _)) in inputs.iter().enumerate() {
+                        let port = origin + Vec2::new(n.position[0], n.position[1] + 30.0 + 16.0 * i2 as f32);
+                        if port.distance(p) <= 12.0 {
+                            destino = Some((n.id, name.to_string()));
+                        }
+                    }
+                }
+                if let Some((to_id, to_input)) = destino {
+                    if let Some(g) = self.graph_mut() {
+                        g.edges.retain(|e| !(e.to_node == to_id && e.to_input == to_input));
+                        g.edges.push(GraphEdge { from_node: from_id, from_output: String::new(), to_node: to_id, to_input });
+                    }
+                } else if rect.contains(p) {
+                    self.wire_menu = Some(WireMenu {
+                        graph: self.current,
+                        from_node: from_id,
+                        tipo,
+                        screen_pos: p,
+                        spawn: [p.x - origin.x, p.y - origin.y],
+                    });
+                }
+                self.wire_drag = None;
+            }
+            if let Some(w) = wire_start {
+                self.wire_drag = Some(w);
             }
 
             if let Some(id) = clicked {
                 self.selected = Some(id);
             }
             if !drags.is_empty() {
+                let wire_src = self.wire_drag.map(|(id, _)| id).or(wire_start.map(|(id, _)| id));
                 if let Some(g) = self.graph_mut() {
                     for (id, delta) in drags {
+                        if Some(id) == wire_src {
+                            continue;
+                        }
                         if let Some(n) = g.nodes.iter_mut().find(|n| n.id == id) {
                             n.position[0] = (n.position[0] + delta.x).max(0.0);
                             n.position[1] = (n.position[1] + delta.y).max(0.0);
@@ -443,6 +978,73 @@ impl ShaderGraphEditorPanel {
                 }
             }
         });
+    }
+
+
+    /// Menú flotante al soltar un cable en el vacío: nodos del catálogo con
+    /// una entrada del tipo arrastrado primero (grupo exacto) y el resto de
+    /// nodos con entradas después (el compilador convierte el tipo).
+    fn render_wire_menu(&mut self, ui: &mut Ui) {
+        let Some(menu) = self.wire_menu.take() else { return };
+        let mut open = true;
+        let mut chosen: Option<(NodeKind, String)> = None;
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        egui::Area::new(egui::Id::new("sg_wire_menu"))
+            .fixed_pos(menu.screen_pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_height(320.0);
+                    ui.label(RichText::new(format!("Conectar {} a…", tipo_nombre(menu.tipo))).strong());
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for exacto in [true, false] {
+                            let mut header = false;
+                            for (label, kind) in node_catalog() {
+                                let (inputs, _) = kind_ports(&kind);
+                                if inputs.is_empty() {
+                                    continue;
+                                }
+                                let matched = inputs.iter().find(|(_, t)| *t == menu.tipo);
+                                if matched.is_some() != exacto {
+                                    continue;
+                                }
+                                if !header {
+                                    ui.label(RichText::new(if exacto { "Tipo exacto" } else { "Se convierte" }).size(11.0).color(Color32::from_rgb(150, 155, 165)));
+                                    header = true;
+                                }
+                                if ui.button(label).clicked() {
+                                    let input = if exacto {
+                                        matched.map(|(n, _)| n.to_string())
+                                    } else {
+                                        inputs.first().map(|(n, _)| n.to_string())
+                                    };
+                                    if let Some(inp) = input {
+                                        chosen = Some((kind, inp));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    if ui.button("✕ Cancelar").clicked() {
+                        open = false;
+                    }
+                });
+            });
+        if let Some((kind, input)) = chosen {
+            if menu.graph == self.current {
+                if let Some(new_id) = self.add_node_at(kind, menu.spawn) {
+                    if let Some(g) = self.graph_mut() {
+                        g.edges.retain(|e| !(e.to_node == new_id && e.to_input == input));
+                        g.edges.push(GraphEdge { from_node: menu.from_node, from_output: String::new(), to_node: new_id, to_input: input });
+                    }
+                }
+            }
+            open = false;
+        }
+        if open {
+            self.wire_menu = Some(menu);
+        }
     }
 
     fn render_inspector(&mut self, ui: &mut Ui) {
@@ -684,12 +1286,19 @@ impl ShaderGraphEditorPanel {
     }
 
     fn add_node(&mut self, kind: NodeKind) {
-        if let Some(g) = self.graph_mut() {
-            let next_id = g.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        if let Some(g) = self.graphs.get(self.current) {
             let offset = (g.nodes.len() % 6) as f32 * 26.0;
-            g.nodes.push(GraphNode { id: next_id, kind, position: [60.0 + offset, 60.0 + offset] });
-            self.selected = Some(next_id);
+            self.add_node_at(kind, [60.0 + offset, 60.0 + offset]);
         }
+    }
+
+    /// Crea un nodo en una posición del lienzo y lo selecciona.
+    fn add_node_at(&mut self, kind: NodeKind, position: [f32; 2]) -> Option<u32> {
+        let g = self.graph_mut()?;
+        let next_id = g.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        g.nodes.push(GraphNode { id: next_id, kind, position });
+        self.selected = Some(next_id);
+        Some(next_id)
     }
 
     fn save_current(&mut self) {
@@ -760,3 +1369,67 @@ impl ShaderGraphEditorPanel {
         self.status = Some(format!("✓ El grafo compila. Para usarlo como material, su .spv debe existir en assets/shaders/ y la entidad debe llevar shader = \"graph:<nombre>\".{nota_vert}{nota_sombra}{nota_contorno}"));
         self.glsl_preview = glsl;
     }}
+
+#[cfg(test)]
+mod tests_r5a1 {
+    use super::*;
+
+    #[test]
+    fn output_es_sumidero_con_una_entrada_de_color() {
+        let (inputs, out) = kind_ports(&NodeKind::Output);
+        assert_eq!(out, None);
+        assert_eq!(inputs, vec![("color", GlslType::Vec4)]);
+    }
+
+    #[test]
+    fn add_tiene_dos_entradas_vec4_y_salida_vec4() {
+        let (inputs, out) = kind_ports(&NodeKind::Add);
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs, vec![("a", GlslType::Vec4), ("b", GlslType::Vec4)]);
+        assert_eq!(out, Some(GlslType::Vec4));
+    }
+
+    #[test]
+    fn position_depende_del_eje() {
+        let all = NodeKind::Position {
+            axis: PositionAxis::All,
+            space: PositionSpace::Object,
+        };
+        assert_eq!(kind_ports(&all).1, Some(GlslType::Vec3));
+        assert!(kind_ports(&all).0.is_empty());
+
+        let x = NodeKind::Position {
+            axis: PositionAxis::X,
+            space: PositionSpace::Object,
+        };
+        assert_eq!(kind_ports(&x).1, Some(GlslType::Float));
+        assert!(kind_ports(&x).0.is_empty());
+    }
+
+    #[test]
+    fn interaction_point_depende_de_la_componente() {
+        let all = NodeKind::InteractionPoint {
+            component: InteractionComponent::All,
+        };
+        assert_eq!(kind_ports(&all).1, Some(GlslType::Vec4));
+
+        let dist = NodeKind::InteractionPoint {
+            component: InteractionComponent::Distance,
+        };
+        assert_eq!(kind_ports(&dist).1, Some(GlslType::Float));
+        assert!(kind_ports(&dist).0.is_empty());
+    }
+
+    #[test]
+    fn altura_base_para_nodos_sin_puertos_o_con_pocos() {
+        assert_eq!(node_height(&NodeKind::Float { value: 1.0 }), 46.0);
+        assert_eq!(node_height(&NodeKind::Output), 46.0);
+    }
+
+    #[test]
+    fn altura_crece_con_las_entradas() {
+        // Combine: 4 entradas → 30 + 16 * 4 = 94
+        assert_eq!(node_height(&NodeKind::Combine), 94.0);
+        assert!(node_height(&NodeKind::Combine) > node_height(&NodeKind::Float { value: 1.0 }));
+    }
+}
