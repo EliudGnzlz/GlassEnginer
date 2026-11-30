@@ -120,6 +120,7 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::SceneDepth => "🌑 Profundidad de escena",
         NodeKind::SampleGradient { .. } => "🌈 Muestrear gradiente",
         NodeKind::IsFrontFace => "🔺 Es cara frontal",
+        NodeKind::CustomFunction { .. } => "🧩 Función personalizada",
     }
 }
 
@@ -159,6 +160,10 @@ fn kind_inputs(kind: &NodeKind) -> &'static [&'static str] {
         NodeKind::NormalBlend => &["a", "b"],
         NodeKind::NormalFromHeight { .. } => &["height"],
         NodeKind::SampleGradient { .. } => &["t"],
+        // CustomFunction: sus puertos los declara el autor en el propio nodo
+        // (dependen del documento del grafo), así que no se pueden listar de
+        // forma estática; el panel los edita a partir del campo `inputs`.
+        NodeKind::CustomFunction { .. } => &[],
         _ => &[],
     }
 }

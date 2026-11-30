@@ -1095,6 +1095,23 @@ pub enum NodeKind {
     /// 1.0 si el fragmento pertenece a una cara frontal, 0.0 si no
     /// (`gl_FrontFacing`). SOLO etapa de fragmento.
     IsFrontFace,
+    /// Función GLSL escrita por el autor (R0). Los puertos de entrada son
+    /// `inputs` (nombre y tipo, en orden) y el cuerpo `body` se inserta tal
+    /// cual dentro de `<output_ty> ge_custom_<id>(<tipo> <nombre>, ...)`.
+    /// Debe contener `return`; no admite directivas de preprocesador ni
+    /// puertos duplicados. La sintaxis GLSL no se valida en Rust: la caza
+    /// `glslangValidator` al compilar el `.spv`. La función solo se emite
+    /// si el nodo es alcanzable, en el prelude de cada etapa que lo use; el
+    /// cuerpo solo puede usar lo disponible en esa etapa (p. ej. usar
+    /// `v_world_pos` en vértices falla al compilar el GLSL, no en Rust).
+    CustomFunction {
+        #[serde(default)]
+        inputs: Vec<CustomPort>,
+        #[serde(default)]
+        output_ty: GlslType,
+        #[serde(default)]
+        body: String,
+    },
 }
 
 /// Modo de mezcla artística de `Blend`.
@@ -1154,6 +1171,15 @@ impl Default for ComparisonOp {
     fn default() -> Self {
         ComparisonOp::Equal
     }
+}
+
+/// Puerto de entrada declarado por el autor de un nodo `CustomFunction`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomPort {
+    /// Nombre del puerto: es el parámetro GLSL y el `to_input` de las aristas.
+    pub name: String,
+    /// Tipo GLSL del parámetro.
+    pub ty: GlslType,
 }
 /// Tipo de dato de una propiedad declarada en el grafo (ver `PropertyDef`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1887,6 +1913,9 @@ pub enum GraphError {
     InvalidRemapRange(u32),
     #[error("el nodo {node_id} (SampleGradient) no tiene paradas")]
     InvalidGradient { node_id: u32 },
+    /// Error en un nodo `CustomFunction` (cuerpo o puertos inválidos).
+    #[error("el nodo {node_id} (CustomFunction): {msg}")]
+    CustomFunctionError { node_id: u32, msg: String },
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -1914,8 +1943,9 @@ pub enum GraphWarning {
 }
 
 /// Tipo GLSL de la salida de un nodo, para coercionar al conectar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum GlslType {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub enum GlslType {
+    #[default]
     Float,
     Vec2,
     Vec3,
@@ -2010,6 +2040,28 @@ fn fmt_f32(v: f32) -> String {
     }
 }
 
+/// Valida un nodo `CustomFunction` (R0): cuerpo no vacío, sin directivas
+/// de preprocesador, con `return` y sin puertos duplicados. No valida la
+/// sintaxis GLSL (eso lo hace `glslangValidator`).
+fn validate_custom_function(node_id: u32, inputs: &[CustomPort], body: &str) -> Result<(), GraphError> {
+    let err = |msg: &str| GraphError::CustomFunctionError { node_id, msg: msg.to_string() };
+    if body.trim().is_empty() {
+        return Err(err("el cuerpo está vacío"));
+    }
+    if body.lines().any(|l| l.trim().starts_with('#')) {
+        return Err(err("las directivas de preprocesador no están permitidas"));
+    }
+    if !body.contains("return") {
+        return Err(err("el cuerpo debe contener un return"));
+    }
+    for (i, p) in inputs.iter().enumerate() {
+        if inputs[..i].iter().any(|q| q.name == p.name) {
+            return Err(err(&format!("el puerto '{}' está duplicado", p.name)));
+        }
+    }
+    Ok(())
+}
+
 /// Etapa de compilación: el mismo grafo produce el fragmento y, si
 /// declara `VertexOutput`, también el vértice. La emisión de los nodos
 /// fuente (Time/Uv/Normal/Position/Fresnel) depende de la etapa.
@@ -2043,6 +2095,10 @@ struct Compiler<'a> {
 }
 impl<'a> Compiler<'a> {
     /// Entradas válidas de cada tipo de nodo (además de las propiedades).
+    ///
+    /// `CustomFunction` devuelve `&[]`: como SubGraph, sus puertos dependen
+    /// del documento del grafo (los declara el autor en `inputs`) y no se
+    /// pueden listar de forma estática; los da `inputs_for`.
     fn valid_inputs(kind: &NodeKind) -> &'static [&'static str] {
         match kind {
             NodeKind::Add | NodeKind::Multiply => &["a", "b"],
@@ -2104,7 +2160,17 @@ impl<'a> Compiler<'a> {
             NodeKind::NormalBlend => &["a", "b"],
             NodeKind::NormalFromHeight { .. } => &["height"],
             NodeKind::SampleGradient { .. } => &["t"],
+            NodeKind::CustomFunction { .. } => &[],
             _ => &[],
+        }
+    }
+
+    /// Puertos de entrada de un nodo concreto: los de `valid_inputs`, salvo
+    /// en `CustomFunction`, cuyos puertos son los declarados en `inputs`.
+    fn inputs_for<'b>(kind: &'b NodeKind) -> Vec<&'b str> {
+        match kind {
+            NodeKind::CustomFunction { inputs, .. } => inputs.iter().map(|p| p.name.as_str()).collect(),
+            _ => Self::valid_inputs(kind).to_vec(),
         }
     }
 
@@ -2255,6 +2321,15 @@ impl<'a> Compiler<'a> {
                 ty: GlslType::Vec4,
             }),
             NodeKind::Float { value } => Ok(scalar(*value)),
+            NodeKind::CustomFunction { inputs, output_ty, body } => {
+                validate_custom_function(id, inputs, body)?;
+                let mut args = Vec::with_capacity(inputs.len());
+                for p in inputs {
+                    let e = self.input_or(id, &p.name, scalar(0.0))?;
+                    args.push(coerce(&e.expr, e.ty, p.ty));
+                }
+                Ok(Emitted { expr: format!("ge_custom_{}({})", id, args.join(", ")), ty: *output_ty })
+            }
             // El tiempo viaja en light_color.w (canal reservado del PBR),
             // y el rango de push constants del pipeline de mallas ya cubre
             // las etapas de vértice y fragmento: el mismo acceso vale en
@@ -3321,7 +3396,7 @@ impl ShaderGraph {
             if !nodes.contains_key(&e.from_node) {
                 return Err(GraphError::UnknownNode(e.from_node));
             }
-            if !Compiler::valid_inputs(&dst.kind).contains(&e.to_input.as_str()) {
+            if !Compiler::inputs_for(&dst.kind).contains(&e.to_input.as_str()) {
                 return Err(GraphError::UnknownInput(e.to_node, e.to_input.clone()));
             }
             inputs.insert((e.to_node, e.to_input.as_str()), e.from_node);
@@ -3605,6 +3680,33 @@ impl ShaderGraph {
         }
     }
 
+    /// Definiciones `ge_custom_<id>` de los `CustomFunction` presentes en
+    /// `alcanzables`, una por nodo y en orden creciente de id. El cuerpo se
+    /// inserta tal cual entre las llaves de la firma generada.
+    fn custom_function_defs(&self, alcanzables: &std::collections::HashSet<u32>) -> Result<String, GraphError> {
+        let mut nodos: Vec<&GraphNode> = self
+            .nodes
+            .iter()
+            .filter(|n| alcanzables.contains(&n.id) && matches!(n.kind, NodeKind::CustomFunction { .. }))
+            .collect();
+        nodos.sort_by_key(|n| n.id);
+        let mut out = String::new();
+        for n in nodos {
+            if let NodeKind::CustomFunction { inputs, output_ty, body } = &n.kind {
+                validate_custom_function(n.id, inputs, body)?;
+                let params: Vec<String> = inputs.iter().map(|p| format!("{} {}", p.ty.name(), p.name)).collect();
+                out.push_str(&format!(
+                    "{} ge_custom_{}({}) {{\n{}\n}}\n",
+                    output_ty.name(),
+                    n.id,
+                    params.join(", "),
+                    body
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// Ids de los nodos alcanzables desde las salidas (`Output`,
     /// `VertexOutput`, `MasterVertex`, `MasterFragment`) siguiendo las
     /// aristas hacia atrás (de `to_node` a `from_node`). Un grafo sin
@@ -3850,6 +3952,7 @@ impl ShaderGraph {
         let extra_samplers = self.texture_extra_samplers(&alcanzables);
         let scene_inputs = self.scene_inputs_glsl(&alcanzables);
         let point_lights = self.point_lights_ubo_glsl(&alcanzables);
+        let custom_fns = self.custom_function_defs(&alcanzables)?;
 
         let defines = self.keyword_defines(state)?;
         Ok(format!(
@@ -3875,6 +3978,7 @@ impl ShaderGraph {
              {props_ubo}\
              {point_lights}\
              {noise}\
+             {custom_fns}\
              void main() {{\n{body}\
              \x20   out_color = {final_expr};\n\
              }}\n",
@@ -4150,6 +4254,7 @@ impl ShaderGraph {
             let props_ubo = graph_properties_ubo_glsl(&self.properties);
             let extra_samplers = self.texture_extra_samplers(&alcanzables);
             let scene_inputs = self.scene_inputs_glsl(&alcanzables);
+            let custom_fns = self.custom_function_defs(&alcanzables)?;
             // El UBO de puntuales de Lit es el COMPLETO (`dir_cos`/`cone`)
             // y se declara siempre: `ge_lit` lo lee sin condición.
             let point_lights = self.point_lights_ubo_glsl_master();
@@ -4220,6 +4325,7 @@ impl ShaderGraph {
                  {set2_glsl}\
                  {spec_glsl}\
                  {noise}\
+                 {custom_fns}\
                  {ge_lit_txt}\
                  void main() {{\n{body}{decl_alpha}{linea_clip}\
                  \x20   vec3 base_color = {base_color};\n\
@@ -4311,6 +4417,7 @@ impl ShaderGraph {
         let extra_samplers = self.texture_extra_samplers(&alcanzables);
         let scene_inputs = self.scene_inputs_glsl(&alcanzables);
         let point_lights = self.point_lights_ubo_glsl(&alcanzables);
+        let custom_fns = self.custom_function_defs(&alcanzables)?;
 
         // Plantilla espejo de la legacy: mismos bindings de set 0, mismo
         // bloque de push constants (idéntico byte a byte al del vértice) y
@@ -4340,6 +4447,7 @@ impl ShaderGraph {
              {props_ubo}\
              {point_lights}\
              {noise}\
+             {custom_fns}\
              void main() {{\n{body}{decl_alpha}{linea_clip}\
              \x20   out_color = vec4({base_color}, {alpha_salida});\n\
              }}\n",
@@ -4499,6 +4607,7 @@ impl ShaderGraph {
             keywords: &self.keywords,
             materializados: std::collections::HashSet::new(),
         };
+        let custom_fns = self.custom_function_defs(&alcanzables)?;
 
         // Alpha: el puerto coercionado a float o el literal 1.0 si no está
         // conectado (mismo criterio que el Master).
@@ -4550,6 +4659,7 @@ impl ShaderGraph {
              {props_ubo}\
              {point_ubo}\
              {noise}\
+             {custom_fns}\
              void main() {{\n{body}\
              \x20   float alpha = {alpha};\n\
              \x20   if (alpha < {umbral}) discard;\n\
@@ -4613,6 +4723,8 @@ impl ShaderGraph {
         };
         let e = compiler.emit(src)?;
         let offset_expr = coerce(&e.expr.clone(), e.ty, GlslType::Vec3);
+        let usados: std::collections::HashSet<u32> = compiler.emitted.keys().copied().collect();
+        let custom_fns = self.custom_function_defs(&usados)?;
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
@@ -4638,6 +4750,7 @@ impl ShaderGraph {
              {globals}\
              {props_ubo}\
              {noise}\
+             {custom_fns}\
              void main() {{\n{body}\
              \x20   vec3 displaced = in_position + {offset};\n\
              \x20   v_world_pos = (u_push.model * vec4(displaced, 1.0)).xyz;\n\
@@ -4788,6 +4901,8 @@ impl ShaderGraph {
             // la transformación que ya aplicó el bloque Position.
             pos_obj = format!("(inverse(u_push.model) * vec4({}, 1.0)).xyz", pos_obj);
         }
+        let usados: std::collections::HashSet<u32> = compiler.emitted.keys().copied().collect();
+        let custom_fns = self.custom_function_defs(&usados)?;
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
@@ -4818,6 +4933,7 @@ impl ShaderGraph {
                  {globals}\
                  {props_ubo}\
                  {noise}\
+                 {custom_fns}\
                  void main() {{\n{body}\
                  \x20   // R0 §1.2: normal y tangente pasan a mundo con mat3(u_push.model).\n\
                  \x20   vec3 normal_ws = mat3(u_push.model) * {normal};\n\
@@ -4856,6 +4972,7 @@ impl ShaderGraph {
                  {globals}\
                  {props_ubo}\
                  {noise}\
+                 {custom_fns}\
                  void main() {{\n{body}\
                  \x20   vec3 pos_contorno = {pos} + {normal} * u_push.material_params.x;\n\
                  \x20   v_color = u_push.object_color;\n\
@@ -5675,6 +5792,147 @@ fn pack_default(default: &PropertyValue) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn cf_grafo(nodes: Vec<(u32, NodeKind)>, edges: Vec<(u32, u32, &str)>) -> ShaderGraph {
+        ShaderGraph {
+            transparent: false,
+            name: "custom".into(),
+            nodes: nodes
+                .into_iter()
+                .map(|(id, kind)| GraphNode { id, kind, position: [0.0, 0.0] })
+                .collect(),
+            edges: edges
+                .into_iter()
+                .map(|(from_node, to_node, to_input)| GraphEdge {
+                    from_node,
+                    to_node,
+                    to_input: to_input.into(),
+                    from_output: String::new(),
+                })
+                .collect(),
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        }
+    }
+
+    fn cf_cel(body: &str) -> NodeKind {
+        NodeKind::CustomFunction {
+            inputs: vec![CustomPort { name: "x".into(), ty: GlslType::Float }],
+            output_ty: GlslType::Float,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn custom_function_cel_shading_compila() {
+        let g = cf_grafo(
+            vec![
+                (1, NodeKind::Float { value: 0.5 }),
+                (2, cf_cel("return floor(x * 3.0) / 3.0;")),
+                (3, NodeKind::Output),
+            ],
+            vec![(1, 2, "x"), (2, 3, "color")],
+        );
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("float ge_custom_2(float x) {"), "{glsl}");
+        assert!(glsl.contains("return floor(x * 3.0) / 3.0;"), "{glsl}");
+        let main = glsl.split("void main()").nth(1).unwrap_or_default();
+        assert!(main.contains("ge_custom_2(n1)"), "{glsl}");
+    }
+
+    #[test]
+    fn custom_function_sin_return_falla() {
+        let g = cf_grafo(
+            vec![(1, NodeKind::Float { value: 0.5 }), (2, cf_cel("float y = x;")), (3, NodeKind::Output)],
+            vec![(1, 2, "x"), (2, 3, "color")],
+        );
+        assert!(matches!(g.compile_fragment(), Err(GraphError::CustomFunctionError { .. })));
+    }
+
+    #[test]
+    fn custom_function_con_include_falla() {
+        let g = cf_grafo(
+            vec![(1, NodeKind::Float { value: 0.5 }), (2, cf_cel("#include \"x.glsl\"\nreturn x;")), (3, NodeKind::Output)],
+            vec![(1, 2, "x"), (2, 3, "color")],
+        );
+        assert!(matches!(g.compile_fragment(), Err(GraphError::CustomFunctionError { .. })));
+    }
+
+    #[test]
+    fn custom_function_no_alcanzable_se_poda() {
+        let g = cf_grafo(
+            vec![
+                (1, NodeKind::Float { value: 0.5 }),
+                (2, cf_cel("return x;")),
+                (3, NodeKind::Output),
+                (4, NodeKind::Color { rgba: [1.0, 0.0, 0.0, 1.0] }),
+            ],
+            vec![(1, 2, "x"), (4, 3, "color")],
+        );
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(!glsl.contains("ge_custom_"), "{glsl}");
+    }
+
+    #[test]
+    fn dos_custom_function_tienen_nombres_distintos() {
+        let g = cf_grafo(
+            vec![
+                (1, NodeKind::Float { value: 0.5 }),
+                (2, cf_cel("return x;")),
+                (3, cf_cel("return x * 2.0;")),
+                (4, NodeKind::Add),
+                (5, NodeKind::Output),
+            ],
+            vec![(1, 2, "x"), (1, 3, "x"), (2, 4, "a"), (3, 4, "b"), (4, 5, "color")],
+        );
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("float ge_custom_2(float x)"), "{glsl}");
+        assert!(glsl.contains("float ge_custom_3(float x)"), "{glsl}");
+    }
+
+    #[test]
+    fn custom_function_en_vertices() {
+        let g = cf_grafo(
+            vec![
+                (1, NodeKind::Float { value: 0.5 }),
+                (2, cf_cel("return x * 0.1;")),
+                (3, NodeKind::VertexOutput),
+                (4, NodeKind::Output),
+                (5, NodeKind::Color { rgba: [1.0, 1.0, 1.0, 1.0] }),
+            ],
+            vec![(1, 2, "x"), (2, 3, "offset"), (5, 4, "color")],
+        );
+        let vert = g.compile_vertex().expect("compila").expect("hay vértices");
+        assert!(vert.contains("float ge_custom_2(float x)"), "{vert}");
+        assert!(vert.contains("ge_custom_2(n1)"), "{vert}");
+    }
+
+    #[test]
+    fn custom_function_deserializa_desde_json() {
+        let json = r#"{
+            "name": "custom_json",
+            "transparent": false,
+            "format_version": 1,
+            "properties": [],
+            "nodes": [
+                {"id": 1, "kind": {"kind": "Uv"}, "position": [0.0, 0.0]},
+                {"id": 2, "kind": {"kind": "CustomFunction", "inputs": [{"name": "x", "ty": "Float"}], "output_ty": "Float", "body": "return x;"}, "position": [0.0, 0.0]},
+                {"id": 3, "kind": {"kind": "Output"}, "position": [0.0, 0.0]}
+            ],
+            "edges": [
+                {"from_node": 1, "to_node": 2, "to_input": "x"},
+                {"from_node": 2, "to_node": 3, "to_input": "color"}
+            ]
+        }"#;
+        let g = ShaderGraph::from_json(json).expect("json válido");
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("float ge_custom_2(float x)"), "{glsl}");
+    }
+
 
     #[test]
     fn todos_los_prefabricados_compilan() {
