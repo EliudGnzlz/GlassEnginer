@@ -1597,14 +1597,14 @@ impl GlassRenderer {
         let scene_set4_layout = create_scene_set_layout(&device);
         let mesh_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
         let mesh_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
-        let pbr_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
-        let pbr_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
+        let pbr_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
         // Gemelos instanciados del PBR opaco: mismos layouts que pbr_pipeline;
         // el vertex lee model/object_color/lm_params del binding 1.
-        let pbr_pipeline_instanced = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
-        let pbr_pipeline_instanced_legacy = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), final_offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
-        let skinned_pipeline = GraphicsPipeline::new_skinned_pipeline(device.clone(), offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
-        let skinned_pipeline_legacy = GraphicsPipeline::new_skinned_pipeline(device.clone(), final_offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
+        let pbr_pipeline_instanced = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_pipeline_instanced_legacy = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), final_offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let skinned_pipeline = GraphicsPipeline::new_skinned_pipeline(device.clone(), offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let skinned_pipeline_legacy = GraphicsPipeline::new_skinned_pipeline(device.clone(), final_offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
         // Objetivos y pipelines de las vistas de portal (bloque
         // Portales): dos HDR de 1024² (las vistas desde cada
         // portal de la pareja), sus pipelines de superficie
@@ -1711,8 +1711,8 @@ impl GlassRenderer {
         // así que NO pueden crearse como pipelines de grafo) con
         // mezcla por alfa. Se registran en los mapas de pipelines
         // con nombre reservado tras construir el renderer.
-        let pbr_transparent = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
-        let pbr_transparent_legacy = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
+        let pbr_transparent = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
+        let pbr_transparent_legacy = GraphicsPipeline::new_mesh_pipeline_transparent(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None })?;
 
         // Recursos del mapa de sombras: imagen D32, UBO de frame, set
         // real (set 2 del PBR/piel) y de relleno (set 2 de grafos) y
@@ -2656,7 +2656,7 @@ impl GlassRenderer {
     /// Registra un pipeline de fragmento personalizado (material de grafo)
     /// bajo `name`. Mismo vertex shader y mismo layout que el PBR.
     pub fn register_fragment_pipeline(&mut self, name: &str, frag_spv: &[u8]) -> Result<(), RendererError> {
-        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false), None, None, None)
+        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false), None, None, None, false)
     }
 
     /// Fija el canal global que leerán los grafos desde el frame
@@ -3037,6 +3037,27 @@ impl GlassRenderer {
         }
     }
 
+    /// Enlaza el set 4 (texturas de escena) en un dibujo cuyo pipeline lo
+    /// declara (grafos con SceneColor/SceneDepth; el resto conserva su
+    /// layout sin él). La vista es la de Escena o la del Juego según el
+    /// pase; si la vista aún no tiene sus texturas (la copia no se hizo),
+    /// no se enlaza nada.
+    unsafe fn bind_scene_set(&self, cmd: vk::CommandBuffer, pipe: &GraphicsPipeline, es_escena: bool) {
+        if pipe.scene_set_layout.is_some() {
+            let vista = if es_escena { &self.scene_textures } else { &self.game_textures };
+            if let Some(t) = vista.as_ref() {
+                self.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipe.layout,
+                    4,
+                    &[t.descriptor_set],
+                    &[],
+                );
+            }
+        }
+    }
+
     /// Push `lm_params` para una entidad: [índice, tamaño del
     /// atlas, 0, 0] si está horneada; [-1, 0, 0, 0] si no.
     pub fn lm_params_for(&self, entity: u64) -> [f32; 4] {
@@ -3092,6 +3113,9 @@ impl GlassRenderer {
         sidecar: Option<&glass_core::shader_graph::GraphPipelineSidecar>,
         shadow_frag_spv: Option<&[u8]>,
         outline_vert_spv: Option<&[u8]>,
+        // (c2): el grafo usa SceneColor/SceneDepth → el pipeline lleva
+        // el set 4 con las texturas de escena; si no, layout sin set 4.
+        uses_scene_textures: bool,
     ) -> Result<(), RendererError> {
         // Constantes de especialización (interfaz §2.3): los valores efectivos
         // del grafo que fija el renderer. Solo un Master que permite
@@ -3114,6 +3138,11 @@ impl GlassRenderer {
             MeshPipelineLayouts {
                 shadow: Some(self.shadow.set_layout),
                 point_lights: Some(self.point_lights_layout),
+                scene: if uses_scene_textures {
+                    Some(self.scene_set4_layout)
+                } else {
+                    None
+                },
                 ..Default::default()
             },
             spec,
@@ -3132,6 +3161,11 @@ impl GlassRenderer {
             MeshPipelineLayouts {
                 shadow: Some(self.shadow.set_layout),
                 point_lights: Some(self.point_lights_layout),
+                scene: if uses_scene_textures {
+                    Some(self.scene_set4_layout)
+                } else {
+                    None
+                },
                 ..Default::default()
             },
             spec,
@@ -3438,6 +3472,25 @@ impl GlassRenderer {
                                 .as_ref()
                                 .map(GraphPipelineState::from_sidecar)
                                 .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
+                            // (c2): si el .graph.json del grafo existe y usa
+                            // SceneColor/SceneDepth, el pipeline lleva el set 4.
+                            // Ausente o inválido → false, sin aviso: la app ya
+                            // avisa de que falta el .graph.json.
+                            let usa_texturas_escena = {
+                                let ruta = shaders_dir
+                                    .join("../shader_graphs")
+                                    .join(format!("{name}.graph.json"));
+                                std::fs::read_to_string(&ruta)
+                                    .ok()
+                                    .and_then(|txt| {
+                                        glass_core::shader_graph::ShaderGraph::from_json(&txt).ok()
+                                    })
+                                    .map(|g| {
+                                        let (color, depth) = g.uses_scene_textures();
+                                        color || depth
+                                    })
+                                    .unwrap_or(false)
+                            };
                             if let Err(e) = self.register_graph_pipeline(
                                 name,
                                 vert_bytes.as_deref(),
@@ -3446,6 +3499,7 @@ impl GlassRenderer {
                                 sidecar_ok.as_ref(),
                                 shadow_bytes.as_deref(),
                                 outline_bytes.as_deref(),
+                                usa_texturas_escena,
                             ) {
                                 log::error!("Renderer: fallo registrando material de grafo '{}': {}", name, e);
                             }
@@ -4623,6 +4677,7 @@ impl GlassRenderer {
                     self.bind_point_lights_set(cmd, pipe, *light_slot);
                     self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
+                    self.bind_scene_set(cmd, pipe, es_escena);
                     {
                         let mut desc = 0u32;
                         if *tex_set != vk::DescriptorSet::null() && pipe.descriptor_set_layout.is_some() {
@@ -4635,6 +4690,9 @@ impl GlassRenderer {
                             desc += 1;
                         }
                         if pipe.point_lights_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.scene_set_layout.is_some() {
                             desc += 1;
                         }
                         if pipe.lm_set_layouts.is_some() {
@@ -4707,6 +4765,7 @@ impl GlassRenderer {
                             self.bind_point_lights_set(cmd, pipe, *light_slot);
                             self.bind_lightmap_sets(cmd, pipe);
                             self.bind_ibl_set(cmd, pipe);
+                            self.bind_scene_set(cmd, pipe, es_escena);
                             {
                                 let mut desc = 0u32;
                                 if *tex_set != vk::DescriptorSet::null()
@@ -4721,6 +4780,9 @@ impl GlassRenderer {
                                     desc += 1;
                                 }
                                 if pipe.point_lights_set_layout.is_some() {
+                                    desc += 1;
+                                }
+                                if pipe.scene_set_layout.is_some() {
                                     desc += 1;
                                 }
                                 if pipe.lm_set_layouts.is_some() {

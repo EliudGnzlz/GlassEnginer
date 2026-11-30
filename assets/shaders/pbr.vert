@@ -7,6 +7,10 @@ layout(location = 2) in vec2 in_uv;
 layout(location = 0) out vec3 v_world_pos;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv;
+// (c2): color por vértice para el nodo VertexColor (`v_color` en el
+// fragmento, location 4). El vértice Master ya lo escribe; aquí lo
+// escribe el vértice legacy (PBR y grafos legacy comparten este .vert).
+layout(location = 4) out vec4 v_color;
 
 layout(push_constant) uniform PushConstants {
     mat4 mvp;                // 64 bytes (offset 0)
@@ -33,5 +37,6 @@ void main() {
     v_normal = normal_matrix * in_normal;
 
     v_uv = in_uv;
+    v_color = u_push.object_color;
     gl_Position = u_push.mvp * vec4(in_position, 1.0);
 }

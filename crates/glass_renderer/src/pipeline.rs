@@ -20,6 +20,11 @@ pub struct MeshPipelineLayouts {
     pub point_lights: Option<vk::DescriptorSetLayout>,
     pub lm: Option<(vk::DescriptorSetLayout, vk::DescriptorSetLayout)>,
     pub ibl: Option<vk::DescriptorSetLayout>,
+    /// Set 4 (texturas de escena: color + profundidad) en los pipelines
+    /// de grafo cuyo grafo usa SceneColor/SceneDepth. En el PBR el set 4
+    /// es el lightmap, pero un grafo nunca pide lm y el PBR nunca pide
+    /// escena, así que el índice no colisiona en ningún pipeline.
+    pub scene: Option<vk::DescriptorSetLayout>,
 }
 
 pub struct GraphicsPipeline {
@@ -59,6 +64,10 @@ pub struct GraphicsPipeline {
     /// Set 6 (IBL de skybox): cubemap de entorno + UBO de parámetros.
     /// Solo los pipelines cuyo fragmento es el PBR lo declaran.
     pub ibl_set_layout: Option<vk::DescriptorSetLayout>,
+    /// Set 4 (texturas de escena) en los pipelines de grafo que usan
+    /// SceneColor/SceneDepth. `None` fuera de ellos; el bucle de dibujo
+    /// enlaza el set solo cuando este layout existe.
+    pub scene_set_layout: Option<vk::DescriptorSetLayout>,
 }
 
 /// Mezcla con la que se compone un pipeline de grafo (R1b-B1).
@@ -309,6 +318,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -435,6 +445,7 @@ impl GraphicsPipeline {
             point_lights: point_lights_set_layout,
             lm: lm_set_layouts,
             ibl: ibl_set_layout,
+            scene: scene_set_layout,
         } = layouts;
         let vert_module = Self::create_shader_module(&device, vert_spv)?;
         let frag_module = Self::create_shader_module(&device, frag_spv)?;
@@ -723,6 +734,15 @@ impl GraphicsPipeline {
             }
             set_layouts.push(pl);
         }
+        // Set 4 (texturas de escena): solo los pipelines de grafo cuyo
+        // grafo usa SceneColor/SceneDepth lo piden; el hueco se rellena
+        // como en los sets anteriores para no desplazarlo.
+        if let Some(scene) = scene_set_layout {
+            while set_layouts.len() < 4 {
+                set_layouts.push(descriptor_set_layout);
+            }
+            set_layouts.push(scene);
+        }
         // Sets 4 y 5 (lightmap): solo el PBR los pide; los huecos se
         // rellenan como en los sets anteriores para no desplazarlos.
         if let Some((lm_tex, lm_data)) = lm_set_layouts {
@@ -782,6 +802,7 @@ impl GraphicsPipeline {
             point_lights_set_layout,
             lm_set_layouts,
             ibl_set_layout,
+            scene_set_layout,
         })
     }
 
@@ -804,6 +825,8 @@ impl GraphicsPipeline {
             point_lights: point_lights_set_layout,
             lm: lm_set_layouts,
             ibl: ibl_set_layout,
+            // La piel es PBR: nunca muestrea las texturas de escena.
+            scene: _,
         } = layouts;
         let vert_module = Self::create_shader_module(&device, vert_spv)?;
         let frag_module = Self::create_shader_module(&device, frag_spv)?;
@@ -996,6 +1019,7 @@ impl GraphicsPipeline {
             point_lights_set_layout,
             lm_set_layouts,
             ibl_set_layout,
+            scene_set_layout: None,
         })
     }
 
@@ -1262,6 +1286,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -1403,6 +1428,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -1585,6 +1611,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -1714,6 +1741,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -1844,6 +1872,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
@@ -2069,6 +2098,7 @@ impl GraphicsPipeline {
             point_lights_set_layout: None,
             lm_set_layouts: None,
             ibl_set_layout: None,
+            scene_set_layout: None,
         })
     }
 
