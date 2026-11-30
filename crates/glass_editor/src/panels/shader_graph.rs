@@ -111,6 +111,15 @@ fn kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::NormalStrength { .. } => "💪 Fuerza de normal",
         NodeKind::NormalBlend => "🧭 Mezclar normales",
         NodeKind::NormalFromHeight { .. } => "⛰ Normal desde altura",
+        NodeKind::ViewDirection => "👁 Dirección de vista",
+        NodeKind::ScreenPosition => "🖥 Posición de pantalla",
+        NodeKind::VertexColor => "🎨 Color de vértice",
+        NodeKind::Camera => "📷 Cámara",
+        NodeKind::Object => "📦 Objeto",
+        NodeKind::SceneColor => "🌅 Color de escena",
+        NodeKind::SceneDepth => "🌑 Profundidad de escena",
+        NodeKind::SampleGradient { .. } => "🌈 Muestrear gradiente",
+        NodeKind::IsFrontFace => "🔺 Es cara frontal",
     }
 }
 
@@ -149,6 +158,7 @@ fn kind_inputs(kind: &NodeKind) -> &'static [&'static str] {
         NodeKind::NormalStrength { .. } => &["normal"],
         NodeKind::NormalBlend => &["a", "b"],
         NodeKind::NormalFromHeight { .. } => &["height"],
+        NodeKind::SampleGradient { .. } => &["t"],
         _ => &[],
     }
 }

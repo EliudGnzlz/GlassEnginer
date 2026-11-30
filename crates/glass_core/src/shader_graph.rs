@@ -694,6 +694,13 @@ pub const INTERACTION_GLOBALS_INACTIVE: [f32; 8] = [
     0.0,
 ];
 
+/// Parada de un gradiente para `SampleGradient`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    pub position: f32,
+    pub color: [f32; 4],
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum NodeKind {
@@ -1048,6 +1055,46 @@ pub enum NodeKind {
         #[serde(default = "one_f32")]
         strength: f32,
     },
+    /// Dirección hacia la cámara, normalizada, en espacio de mundo:
+    /// `normalize(camera_pos - v_world_pos)`. SOLO etapa de fragmento:
+    /// en vértices no existe `v_world_pos` interpolado todavía.
+    ViewDirection,
+    /// Posición de pantalla cruda del fragmento: xy en píxeles, z
+    /// profundidad de ventana, w = 1/w de clip. NO es UV normalizado:
+    /// el compilador no conoce el tamaño del viewport para dividir.
+    /// SOLO etapa de fragmento (usa `gl_FragCoord`).
+    ScreenPosition,
+    /// Color por vértice interpolado (`v_color`). El vértice que lo
+    /// alimenta se cablea en un paquete posterior (c2); hoy el vértice
+    /// PBR no lo emite, pero el nodo ya compila. SOLO etapa de
+    /// fragmento.
+    VertexColor,
+    /// Posición de la cámara en espacio de mundo (`u_push.camera_pos`).
+    /// Vale en ambas etapas: el push constant existe en las dos.
+    Camera,
+    /// Posición del objeto en espacio de mundo: la columna de
+    /// traslación de la matriz de modelo. Vale en ambas etapas.
+    Object,
+    /// Color de la escena ya renderizada (set 4, binding 0), muestreado
+    /// con `gl_FragCoord`. El cableado real del set 4 en el pipeline es
+    /// responsabilidad de un paquete posterior (c2); aquí solo se
+    /// declara el binding en el prelude cuando el nodo se usa. SOLO
+    /// etapa de fragmento.
+    SceneColor,
+    /// Profundidad de la escena ya renderizada (set 4, binding 1). SOLO
+    /// etapa de fragmento.
+    SceneDepth,
+    /// Interpola linealmente por tramos sobre una lista de paradas de
+    /// gradiente, ordenadas por posición. 0 paradas es un error de
+    /// compilación; 1 parada es ese color constante; 2+ encadena `mix`
+    /// anidados. Vale en ambas etapas.
+    SampleGradient {
+        #[serde(default)]
+        stops: Vec<GradientStop>,
+    },
+    /// 1.0 si el fragmento pertenece a una cara frontal, 0.0 si no
+    /// (`gl_FrontFacing`). SOLO etapa de fragmento.
+    IsFrontFace,
 }
 
 /// Modo de mezcla artística de `Blend`.
@@ -1838,6 +1885,8 @@ pub enum GraphError {
     InvalidAppendArity(u32),
     #[error("el nodo {0} (Remap) tiene in_min == in_max")]
     InvalidRemapRange(u32),
+    #[error("el nodo {node_id} (SampleGradient) no tiene paradas")]
+    InvalidGradient { node_id: u32 },
 }
 
 /// Aviso no bloqueante sobre un grafo (§1.1, §2.2). Su emisión durante
@@ -2054,6 +2103,7 @@ impl<'a> Compiler<'a> {
             NodeKind::NormalStrength { .. } => &["normal"],
             NodeKind::NormalBlend => &["a", "b"],
             NodeKind::NormalFromHeight { .. } => &["height"],
+            NodeKind::SampleGradient { .. } => &["t"],
             _ => &[],
         }
     }
@@ -2220,6 +2270,97 @@ impl<'a> Compiler<'a> {
                 self.emit_property(name)
             }
             NodeKind::TextureSample { slot } => self.emit_texture_sample(id, *slot),
+            NodeKind::ViewDirection => match self.stage {
+                Stage::Fragment => Ok(Emitted {
+                    expr: "normalize(u_push.camera_pos.xyz - v_world_pos)".into(),
+                    ty: GlslType::Vec3,
+                }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::ScreenPosition => match self.stage {
+                Stage::Fragment => Ok(Emitted {
+                    expr: "vec4(gl_FragCoord.xy, gl_FragCoord.z, gl_FragCoord.w)".into(),
+                    ty: GlslType::Vec4,
+                }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::VertexColor => match self.stage {
+                Stage::Fragment => Ok(Emitted { expr: "v_color".into(), ty: GlslType::Vec4 }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::Camera => Ok(Emitted {
+                expr: "u_push.camera_pos.xyz".into(),
+                ty: GlslType::Vec3,
+            }),
+            NodeKind::Object => Ok(Emitted {
+                expr: "vec3(u_push.model[3][0], u_push.model[3][1], u_push.model[3][2])".into(),
+                ty: GlslType::Vec3,
+            }),
+            NodeKind::SceneColor => match self.stage {
+                Stage::Fragment => Ok(Emitted {
+                    expr: "texture(scene_color_tex, gl_FragCoord.xy / vec2(textureSize(scene_color_tex, 0)))".into(),
+                    ty: GlslType::Vec4,
+                }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::SceneDepth => match self.stage {
+                Stage::Fragment => Ok(Emitted {
+                    expr: "texture(scene_depth_tex, gl_FragCoord.xy / vec2(textureSize(scene_depth_tex, 0))).r".into(),
+                    ty: GlslType::Float,
+                }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::IsFrontFace => match self.stage {
+                Stage::Fragment => Ok(Emitted {
+                    expr: "(gl_FrontFacing ? 1.0 : 0.0)".into(),
+                    ty: GlslType::Float,
+                }),
+                Stage::Vertex => Err(GraphError::FragmentOnlyNode(id)),
+            },
+            NodeKind::SampleGradient { stops } => {
+                let t = self.input_or(
+                    id,
+                    "t",
+                    Emitted { expr: "0.0".into(), ty: GlslType::Float },
+                )?;
+                let t_expr = coerce(&t.expr.clone(), t.ty, GlslType::Float);
+                if stops.is_empty() {
+                    return Err(GraphError::InvalidGradient { node_id: id });
+                }
+                let mut ordenadas = stops.clone();
+                ordenadas.sort_by(|a, b| {
+                    a.position
+                        .partial_cmp(&b.position)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let color_expr = |c: &[f32; 4]| {
+                    format!(
+                        "vec4({}, {}, {}, {})",
+                        fmt_f32(c[0]),
+                        fmt_f32(c[1]),
+                        fmt_f32(c[2]),
+                        fmt_f32(c[3])
+                    )
+                };
+                if ordenadas.len() == 1 {
+                    return Ok(Emitted { expr: color_expr(&ordenadas[0].color), ty: GlslType::Vec4 });
+                }
+                let mut expr = color_expr(&ordenadas[0].color);
+                for w in ordenadas.windows(2) {
+                    let (p0, p1) = (w[0].position, w[1].position);
+                    let c1 = color_expr(&w[1].color);
+                    expr = format!(
+                        "mix({}, {}, clamp(({} - {}) / ({} - {}), 0.0, 1.0))",
+                        expr,
+                        c1,
+                        t_expr,
+                        fmt_f32(p0),
+                        fmt_f32(p1),
+                        fmt_f32(p0)
+                    );
+                }
+                Ok(Emitted { expr, ty: GlslType::Vec4 })
+            }
             NodeKind::MainLightDirection => Ok(Emitted {
                 expr: "u_push.light_dir.xyz".into(),
                 ty: GlslType::Vec3,
@@ -3097,6 +3238,28 @@ impl ShaderGraph {
         pases
     }
 
+    /// Si el grafo, entre los nodos alcanzables desde el `Output`, usa
+    /// `SceneColor` y/o `SceneDepth`. Para que un paquete posterior (c2)
+    /// pueda decidir si cablea el set 4 sin tener que recorrer el grafo
+    /// otra vez. Un grafo sin `Output` no usa nada.
+    pub fn uses_scene_textures(&self) -> (bool, bool) {
+        let alcanzables = self.reachable_nodes();
+        let mut color = false;
+        let mut depth = false;
+        for n in &self.nodes {
+            if !alcanzables.contains(&n.id) {
+                continue;
+            }
+            match n.kind {
+                NodeKind::SceneColor => color = true,
+                NodeKind::SceneDepth => depth = true,
+                _ => {}
+            }
+        }
+        (color, depth)
+    }
+
+
     /// JSON del sidecar, para escribirlo en disco junto a los .spv.
     /// `None` si el grafo no es Master Stack (o si la serialización
     /// fallase: un sidecar que no se puede escribir nunca debe romper el
@@ -3544,6 +3707,39 @@ impl ShaderGraph {
         out
     }
 
+    /// Entradas de escena y de vértice que usa el grafo, declaradas en el
+    /// prelude del fragmento SOLO si un nodo alcanzable desde el Output las
+    /// pide (mismo patrón que `texture_extra_samplers`): `v_color` para
+    /// `VertexColor`, y los samplers del set 4 para `SceneColor`/`SceneDepth`.
+    /// Un nodo huérfano no declara nada (poda).
+    fn scene_inputs_glsl(&self, alcanzables: &std::collections::HashSet<u32>) -> String {
+        let mut usa_color = false;
+        let mut usa_profundidad = false;
+        let mut usa_vcolor = false;
+        for n in &self.nodes {
+            if !alcanzables.contains(&n.id) {
+                continue;
+            }
+            match n.kind {
+                NodeKind::SceneColor => usa_color = true,
+                NodeKind::SceneDepth => usa_profundidad = true,
+                NodeKind::VertexColor => usa_vcolor = true,
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        if usa_vcolor {
+            out.push_str("layout(location = 4) in vec4 v_color;\n");
+        }
+        if usa_color {
+            out.push_str("layout(set = 4, binding = 0) uniform sampler2D scene_color_tex;\n");
+        }
+        if usa_profundidad {
+            out.push_str("layout(set = 4, binding = 1) uniform sampler2D scene_depth_tex;\n");
+        }
+        out
+    }
+
     /// Punto de entrada del compilador de fragmentos.
     ///
     /// Despacha según el modo de salida declarado por el grafo: es el único
@@ -3652,6 +3848,7 @@ impl ShaderGraph {
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
         let extra_samplers = self.texture_extra_samplers(&alcanzables);
+        let scene_inputs = self.scene_inputs_glsl(&alcanzables);
         let point_lights = self.point_lights_ubo_glsl(&alcanzables);
 
         let defines = self.keyword_defines(state)?;
@@ -3664,6 +3861,7 @@ impl ShaderGraph {
              layout(location = 0) out vec4 out_color;\n\
              layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
              {extra_samplers}\
+             {scene_inputs}\
              layout(push_constant) uniform PushConstants {{\n\
              \x20   mat4 mvp;\n\
              \x20   mat4 model;\n\
@@ -3951,6 +4149,7 @@ impl ShaderGraph {
 
             let props_ubo = graph_properties_ubo_glsl(&self.properties);
             let extra_samplers = self.texture_extra_samplers(&alcanzables);
+            let scene_inputs = self.scene_inputs_glsl(&alcanzables);
             // El UBO de puntuales de Lit es el COMPLETO (`dir_cos`/`cone`)
             // y se declara siempre: `ge_lit` lo lee sin condición.
             let point_lights = self.point_lights_ubo_glsl_master();
@@ -4005,6 +4204,7 @@ impl ShaderGraph {
                  layout(location = 0) out vec4 out_color;\n\
                  layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
                  {extra_samplers}\
+                 {scene_inputs}\
                  layout(push_constant) uniform PushConstants {{\n\
                  \x20   mat4 mvp;\n\
                  \x20   mat4 model;\n\
@@ -4034,6 +4234,7 @@ impl ShaderGraph {
                  }}\n",
                 name = self.name,
                 extra_samplers = extra_samplers,
+                scene_inputs = scene_inputs,
                 globals = GRAPH_GLOBALS_GLSL,
                 props_ubo = props_ubo,
                 point_lights = point_lights,
@@ -4108,6 +4309,7 @@ impl ShaderGraph {
 
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
         let extra_samplers = self.texture_extra_samplers(&alcanzables);
+        let scene_inputs = self.scene_inputs_glsl(&alcanzables);
         let point_lights = self.point_lights_ubo_glsl(&alcanzables);
 
         // Plantilla espejo de la legacy: mismos bindings de set 0, mismo
@@ -4124,6 +4326,7 @@ impl ShaderGraph {
              layout(location = 0) out vec4 out_color;\n\
              layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
              {extra_samplers}\
+             {scene_inputs}\
              layout(push_constant) uniform PushConstants {{\n\
              \x20   mat4 mvp;\n\
              \x20   mat4 model;\n\
@@ -4142,6 +4345,7 @@ impl ShaderGraph {
              }}\n",
             name = self.name,
             extra_samplers = extra_samplers,
+            scene_inputs = scene_inputs,
             globals = GRAPH_GLOBALS_GLSL,
             props_ubo = props_ubo,
             point_lights = point_lights,
@@ -6480,6 +6684,406 @@ mod tests {
         };
         let err = g.compile_vertex().expect_err("debe fallar");
         assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
+    }
+
+    #[test]
+    fn view_direction_emite_camera_menos_posicion() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "viewdir".into(),
+            nodes: vec![nodo(1, NodeKind::ViewDirection), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains("normalize(u_push.camera_pos.xyz - v_world_pos)"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn screen_position_emite_fragcoord() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "screenpos".into(),
+            nodes: vec![nodo(1, NodeKind::ScreenPosition), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains("vec4(gl_FragCoord.xy, gl_FragCoord.z, gl_FragCoord.w)"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn vertex_color_emite_v_color_y_lo_declara() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "vcolor".into(),
+            nodes: vec![nodo(1, NodeKind::VertexColor), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("v_color"), "{glsl}");
+        assert!(glsl.contains("layout(location = 4) in vec4 v_color;"), "{glsl}");
+    }
+
+    #[test]
+    fn camera_y_object_emiten_push_constants() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "camobj".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Camera),
+                nodo(2, NodeKind::Object),
+                nodo(3, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("u_push.camera_pos.xyz"), "{glsl}");
+        assert!(
+            glsl.contains("vec3(u_push.model[3][0], u_push.model[3][1], u_push.model[3][2])"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn scene_color_y_depth_muestrean_con_fragcoord() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "escena".into(),
+            nodes: vec![
+                nodo(1, NodeKind::SceneColor),
+                nodo(2, NodeKind::SceneDepth),
+                nodo(3, NodeKind::Add),
+                nodo(4, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains(
+                "texture(scene_color_tex, gl_FragCoord.xy / vec2(textureSize(scene_color_tex, 0)))"
+            ),
+            "{glsl}"
+        );
+        assert!(
+            glsl.contains(
+                "texture(scene_depth_tex, gl_FragCoord.xy / vec2(textureSize(scene_depth_tex, 0))).r"
+            ),
+            "{glsl}"
+        );
+        assert!(
+            glsl.contains("layout(set = 4, binding = 0) uniform sampler2D scene_color_tex;"),
+            "{glsl}"
+        );
+        assert!(
+            glsl.contains("layout(set = 4, binding = 1) uniform sampler2D scene_depth_tex;"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn scene_inputs_solo_se_declaran_cuando_se_usan() {
+        // Sin nodos de escena: nada del set 4 ni de v_color en el prelude.
+        let sin_escena = ShaderGraph {
+            transparent: false,
+            name: "sin_escena".into(),
+            nodes: vec![nodo(1, NodeKind::Uv), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = sin_escena.compile_fragment().expect("compila");
+        assert!(!glsl.contains("scene_color_tex"), "{glsl}");
+        assert!(!glsl.contains("scene_depth_tex"), "{glsl}");
+        assert!(!glsl.contains("v_color"), "{glsl}");
+        // Solo SceneColor: declara el color, no la profundidad.
+        let solo_color = ShaderGraph {
+            transparent: false,
+            name: "solo_color".into(),
+            nodes: vec![nodo(1, NodeKind::SceneColor), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = solo_color.compile_fragment().expect("compila");
+        assert!(glsl.contains("scene_color_tex"), "{glsl}");
+        assert!(!glsl.contains("scene_depth_tex"), "{glsl}");
+        // SceneColor huérfano (sin camino al Output): no declara nada.
+        let huerfano = ShaderGraph {
+            transparent: false,
+            name: "huerfano".into(),
+            nodes: vec![
+                nodo(1, NodeKind::SceneColor),
+                nodo(2, NodeKind::Float { value: 0.5 }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = huerfano.compile_fragment().expect("compila");
+        assert!(!glsl.contains("scene_color_tex"), "{glsl}");
+        assert_eq!(huerfano.uses_scene_textures(), (false, false));
+    }
+
+    #[test]
+    fn uses_scene_textures_casos() {
+        let mk = |nodos: Vec<GraphNode>, aristas: Vec<GraphEdge>| ShaderGraph {
+            transparent: false,
+            name: "casos".into(),
+            nodes: nodos,
+            edges: aristas,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let ninguno = mk(
+            vec![nodo(1, NodeKind::Uv), nodo(2, NodeKind::Output)],
+            vec![arista(1, 2, "color")],
+        );
+        assert_eq!(ninguno.uses_scene_textures(), (false, false));
+        let color = mk(
+            vec![nodo(1, NodeKind::SceneColor), nodo(2, NodeKind::Output)],
+            vec![arista(1, 2, "color")],
+        );
+        assert_eq!(color.uses_scene_textures(), (true, false));
+        let ambos = mk(
+            vec![
+                nodo(1, NodeKind::SceneColor),
+                nodo(2, NodeKind::SceneDepth),
+                nodo(3, NodeKind::Output),
+            ],
+            vec![arista(1, 3, "color"), arista(2, 3, "color")],
+        );
+        assert_eq!(ambos.uses_scene_textures(), (true, true));
+    }
+
+    #[test]
+    fn sample_gradient_tres_paradas_anida_mix() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "gradiente".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(
+                    2,
+                    NodeKind::SampleGradient {
+                        stops: vec![
+                            GradientStop { position: 0.0, color: [1.0, 0.0, 0.0, 1.0] },
+                            GradientStop { position: 0.5, color: [0.0, 1.0, 0.0, 1.0] },
+                            GradientStop { position: 1.0, color: [0.0, 0.0, 1.0, 1.0] },
+                        ],
+                    },
+                ),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "t"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains(
+                "mix(vec4(1.0, 0.0, 0.0, 1.0), vec4(0.0, 1.0, 0.0, 1.0)"
+            ),
+            "{glsl}"
+        );
+        assert!(glsl.contains("vec4(0.0, 0.0, 1.0, 1.0)"), "{glsl}");
+    }
+
+    #[test]
+    fn sample_gradient_sin_paradas_es_error() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "grad_vacio".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(2, NodeKind::SampleGradient { stops: vec![] }),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "t"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        assert_eq!(
+            g.compile_fragment(),
+            Err(GraphError::InvalidGradient { node_id: 2 })
+        );
+    }
+
+    #[test]
+    fn sample_gradient_una_parada_es_color_directo() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "grad_uno".into(),
+            nodes: vec![
+                nodo(1, NodeKind::Float { value: 0.5 }),
+                nodo(
+                    2,
+                    NodeKind::SampleGradient {
+                        stops: vec![GradientStop {
+                            position: 0.25,
+                            color: [0.2, 0.4, 0.6, 1.0],
+                        }],
+                    },
+                ),
+                nodo(3, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "t"), arista(2, 3, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(
+            glsl.contains("vec4 n2 = vec4(0.200000, 0.400000, 0.600000, 1.0);"),
+            "{glsl}"
+        );
+    }
+
+    #[test]
+    fn is_front_face_emite_ternario() {
+        let g = ShaderGraph {
+            transparent: false,
+            name: "frontface".into(),
+            nodes: vec![nodo(1, NodeKind::IsFrontFace), nodo(2, NodeKind::Output)],
+            edges: vec![arista(1, 2, "color")],
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+        };
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("(gl_FrontFacing ? 1.0 : 0.0)"), "{glsl}");
+    }
+
+    #[test]
+    fn nodos_de_escena_son_solo_fragmento() {
+        for kind in [
+            NodeKind::ViewDirection,
+            NodeKind::ScreenPosition,
+            NodeKind::VertexColor,
+            NodeKind::SceneColor,
+            NodeKind::SceneDepth,
+            NodeKind::IsFrontFace,
+        ] {
+            let g = ShaderGraph {
+                transparent: false,
+                name: "solo_frag".into(),
+                nodes: vec![nodo(1, kind), nodo(2, NodeKind::VertexOutput)],
+                edges: vec![arista(1, 2, "offset")],
+                properties: vec![],
+                passes: vec![PassKind::Forward],
+                format_version: 1,
+                output_kind: OutputKind::Legacy,
+                graph_settings: GraphSettings::default(),
+                keywords: Vec::new(),
+                kind: "graph".to_string(),
+            };
+            let err = g.compile_vertex().expect_err("debe fallar en vértice");
+            assert!(matches!(err, GraphError::FragmentOnlyNode(1)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn deserializa_grafo_v1_con_nodos_de_escena() {
+        let json = r#"{
+            "transparent": false,
+            "name": "escena_json",
+            "nodes": [
+                {"id": 1, "kind": {"kind": "ViewDirection"}},
+                {"id": 2, "kind": {"kind": "Output"}}
+            ],
+            "edges": [
+                {"from_node": 1, "to_node": 2, "to_input": "color"}
+            ],
+            "properties": [],
+            "passes": ["forward"],
+            "format_version": 1,
+            "output_kind": "legacy",
+            "graph_settings": {},
+            "keywords": [],
+            "kind": "graph"
+        }"#;
+        let g: ShaderGraph = serde_json::from_str(json).expect("deserializa");
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("normalize(u_push.camera_pos.xyz - v_world_pos)"), "{glsl}");
     }
 
     #[test]
