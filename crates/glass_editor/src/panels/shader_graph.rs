@@ -615,20 +615,52 @@ impl ShaderGraphEditorPanel {
         let resultado = g.compile_fragment().and_then(|frag| {
             g.compile_vertex().map(|vert| (frag, vert))
         });
-        match resultado {
-            Ok((glsl, vert)) => {
-                let nota_vert = if vert.is_some() {
-                    " Incluye etapa de vértices (desplazamiento): su graph_<nombre>.vert.spv debe existir junto al .frag.spv."
-                } else {
-                    ""
-                };
-                self.status = Some(format!("✓ El grafo compila. Para usarlo como material, su .spv debe existir en assets/shaders/ y la entidad debe llevar shader = \"graph:<nombre>\".{nota_vert}"));
-                self.glsl_preview = glsl;
-            }
+        let (glsl, vert) = match resultado {
+            Ok(par) => par,
             Err(e) => {
                 self.status = Some(format!("❌ Error de compilación: {e}"));
                 self.glsl_preview.clear();
+                return;
             }
-        }
-    }
-}
+        };
+        // Pases derivados del Master Stack (R2): fragmento de sombra y
+        // vértice de contorno. Un fallo aquí es un fallo del grafo, no
+        // algo que deba aparecer al buscar el .spv.
+        let sombra = match g.compile_fragment_shadow() {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = Some(format!(
+                    "❌ Error de compilación en el fragmento de sombra: {e}"
+                ));
+                self.glsl_preview.clear();
+                return;
+            }
+        };
+        let contorno = match g.compile_vertex_outline() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some(format!(
+                    "❌ Error de compilación en el vértice de contorno: {e}"
+                ));
+                self.glsl_preview.clear();
+                return;
+            }
+        };
+        let nota_vert = if vert.is_some() {
+            " Incluye etapa de vértices (desplazamiento): su graph_<nombre>.vert.spv debe existir junto al .frag.spv."
+        } else {
+            ""
+        };
+        let nota_sombra = if sombra.is_some() {
+            " Incluye fragmento de sombra (recorte alfa): su graph_<nombre>.shadow.spv debe existir junto al .frag.spv."
+        } else {
+            ""
+        };
+        let nota_contorno = if contorno.is_some() {
+            " Incluye vértice de contorno: su graph_<nombre>.outline.vert.spv debe existir junto al .frag.spv."
+        } else {
+            ""
+        };
+        self.status = Some(format!("✓ El grafo compila. Para usarlo como material, su .spv debe existir en assets/shaders/ y la entidad debe llevar shader = \"graph:<nombre>\".{nota_vert}{nota_sombra}{nota_contorno}"));
+        self.glsl_preview = glsl;
+    }}

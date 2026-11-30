@@ -134,27 +134,31 @@ float graph_fbm_noise(vec2 uv, float scale, int octaves, float lacunarity, float
 "#;
 
 
-/// Función GLSL `ge_lit` generada por el compilador (R1a2c).
+/// Función GLSL `ge_lit` generada por el compilador (R2-A).
 ///
-/// Este paquete solo la DEFINE y la prueba: no la despacha ni la llama. La
-/// rama Lit (otro paquete) insertará el texto en línea dentro del GLSL del
-/// máster, después de las declaraciones de UBO y antes de `void main()`.
+/// Este paquete la DEFINE y la prueba: no la despacha ni la llama. La rama
+/// Lit la inserta en línea dentro del GLSL del máster, después de las
+/// declaraciones de UBO y antes de `void main()`.
 ///
-/// Contrato (fijado por Rayo, aquí solo se transcribe):
+/// Contrato (v2):
 /// - Firma: `vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic,
 ///   float roughness, float ao)`. `N` llega ya en espacio de mundo y
-///   `roughness = 1.0 - smoothness`.
-/// - BRDF Cook-Torrance copiada literalmente de `pbr.frag` (solo lectura):
-///   `DistributionGGX`, `GeometrySchlickGGX`, `GeometrySmith` y
-///   `fresnelSchlick`, aplicadas al sol y a las luces puntuales (con su
-///   atenuación por rango y su cono Spot intactos).
-/// - Factor de sombra SIEMPRE el literal `1.0`: en R1a2 no existe el set 2 ni
-///   se muestrean sombras (ni del sol ni de las puntuales).
-/// - Ambiente EMBEBIDO, constante fija de R1a2 (documentada en el propio
-///   GLSL): `vec3 ambient = kD * albedo * ao * vec3(0.03);`. Sin IBL, sin
-///   lightmaps y sin `material_params`.
-/// - Retorno: `ambient + Lo + Lo_points`, lineal HDR. Nada de niebla, nada de
-///   emisión (llega por puerto) y nada de mapeo de tono.
+///   `roughness = 1.0 - smoothness` (el main la clampea a [0.05, 1.0]).
+/// - La BRDF Cook-Torrance y la ESTRUCTURA son las de `pbr.frag`
+///   (`DistributionGGX`, `GeometrySchlickGGX`, `GeometrySmith` y
+///   `fresnelSchlick`, aplicadas al sol y a las puntuales con su atenuación
+///   por rango y su cono Spot intactos), con dos matices propios de esta
+///   variante: el término difuso va SIN dividir por π (`kD * albedo`, igual
+///   que el PBR) y el sol sigue la convención del renderer, en la que
+///   `u_push.light_dir.xyz` es la dirección HACIA la luz (`L` es esa misma
+///   dirección, sin negar), tal como la usa `pbr.frag`.
+/// - Esta es la variante SIN set 2: el factor de sombra del sol y de cada
+///   puntual es el literal `1.0`, y el ambiente es la constante embebida
+///   `kD * albedo * ao * vec3(0.03)` (documentada en el propio GLSL). La
+///   variante con sombras y ambiente de escena es `ge_lit_shadow_glsl`.
+/// - Retorno: `ambient + Lo + Lo_points`, lineal HDR. Nada de IBL, nada de
+///   lightmaps, nada de niebla, nada de emisión (llega por puerto) y nada de
+///   mapeo de tono.
 /// - La función NO recibe `emission` ni `alpha`: esos se resuelven en el
 ///   `main` que la llame.
 ///
@@ -164,7 +168,7 @@ float graph_fbm_noise(vec2 uv, float scale, int octaves, float lacunarity, float
 /// `ge_lit`. Requiere que el GLSL previo declare `u_push.light_dir` /
 /// `u_push.light_color`, `u_point_lights` y el varying `v_world_pos` que usa
 /// el bucle de puntuales tal cual se copia de `pbr.frag`.
-#[allow(dead_code)] // R1a2c: la rama Lit (otro paquete) es quien la inserta.
+#[allow(dead_code)] // La rama Lit la inserta entre los UBO y `void main()`.
 pub(crate) fn ge_lit_glsl() -> &'static str {
     r#"vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao);
 
@@ -211,16 +215,18 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 }
 
 vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao) {
-    // Sol: u_push.light_dir guarda la dirección de propagación, así que L
-    // (del fragmento hacia la luz) es su negada. V llega como parámetro,
-    // ya calculado por el main que invoca.
-    vec3 L = normalize(-u_push.light_dir.xyz);
+    // Sol: u_push.light_dir guarda la dirección HACIA la luz (así lo documenta
+    // el renderer y así lo usa pbr.frag), de modo que L es esa misma
+    // dirección, sin negar. V llega como parámetro, ya calculado por el main
+    // que invoca.
+    vec3 L = normalize(u_push.light_dir.xyz);
     vec3 H = normalize(V + L);
 
     // Reflectancia base al 0 % de ángulo
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // Ecuación de reflectancia Cook-Torrance (idéntica a pbr.frag)
+    // Ecuación de reflectancia Cook-Torrance: BRDF y estructura de pbr.frag,
+    // con el difuso SIN dividir por π (como el PBR).
     vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
     vec3 kS = F;
     vec3 kD = (1.0 - kS) * (1.0 - metallic);
@@ -231,10 +237,11 @@ vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float 
     float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
     vec3 specular = numerator / denominator;
 
-    // Iluminación directa solar. El último factor es la sombra: en R1a2 no
-    // hay sombras (sin set 2), así que es el literal 1.0. Nada de niebla ni
-    // de emisión aquí.
-    vec3 Lo = (kD * albedo / 3.14159265359 + specular) * u_push.light_color.rgb * max(dot(N, L), 0.0) * 1.0;
+    // Iluminación directa solar. El difuso va sin dividir por π y el último
+    // factor es la sombra: en esta variante no existe el set 2 ni se
+    // muestrean sombras, así que es el literal 1.0. Nada de niebla ni de
+    // emisión aquí.
+    vec3 Lo = (kD * albedo + specular) * u_push.light_color.rgb * max(dot(N, L), 0.0) * 1.0;
 
     // --- Puntuales: mismo BRDF Cook-Torrance que la direccional ---------
     // Atenuación: corte suave a 0 en el rango y caída 1/d², coherente
@@ -278,16 +285,17 @@ vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float 
                 0.0, 1.0);
             radiance_p *= f_cono;
         }
-        // Sombra de la puntual: constante 1.0 en R1a2 (sin atlas de cubos).
+        // Sombra de la puntual: constante 1.0 en esta variante (sin set 2,
+        // sin atlas de cubos).
         radiance_p *= 1.0;
 
         Lo_points += (kDp * albedo + specular_p) * radiance_p * NdotLp;
     }
 
-    // Ambiente EMBEBIDO (constante fija de R1a2): un difuso plano mínimo que
-    // evita el negro absoluto en las caras sin luz. Sin IBL, sin lightmaps,
-    // sin ambiente de escena y sin material_params: el parámetro ao modula
-    // la oclusión y kD conserva la conservación de energía.
+    // Ambiente EMBEBIDO (constante fija, sin set 2): un difuso plano mínimo
+    // que evita el negro absoluto en las caras sin luz. Sin IBL, sin
+    // lightmaps, sin ambiente de escena y sin material_params: el parámetro
+    // ao modula la oclusión y kD conserva la conservación de energía.
     vec3 ambient = kD * albedo * ao * vec3(0.03);
 
     // Salida lineal HDR: sin niebla, sin emisión (llega por puerto) y sin
@@ -296,6 +304,347 @@ vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float 
 }
 "#
 }
+
+
+/// Declaraciones GLSL del set 2 (interfaz de iluminación v2).
+///
+/// Es el set 2 de la interfaz de iluminación v2, con el layout EXACTO de
+/// `pbr.frag`: `ShadowUbo` (matrices de vista-proyección de las 4 cascadas,
+/// datos por cascada, `misc`, dirección de cámara, niebla y los tres colores
+/// del ambiente hemisférico), el atlas de sombras del sol
+/// (`sampler2DArrayShadow`) y el atlas de cubos de las luces puntuales.
+///
+/// Lo declara SOLO la plantilla Lit, y solo cuando la recepción de sombras es
+/// efectiva (`receive_shadows`) o siempre en Lit si el grafo permite
+/// `allow_material_override` (ahí la constant_id `GE_RECEIVE_SHADOWS` decide
+/// en el pipeline). Lo consume únicamente `ge_lit`, en su variante
+/// `ge_lit_shadow_glsl`, que NO repite estas declaraciones.
+#[allow(dead_code)] // La plantilla Lit es quien la inserta.
+pub(crate) fn shadow_ubo_glsl() -> &'static str {
+    r#"layout(set = 2, binding = 0) uniform ShadowUbo {
+    mat4 light_vp[4];
+    vec4 cascade_data[4];
+    vec4 misc;
+    vec4 cam_dir;
+    vec4 fog_color_dist;
+    vec4 fog_far_mode;
+    vec4 ambient_sky;
+    vec4 ambient_equator;
+    vec4 ambient_ground;
+} u_shadow;
+layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadow_map;
+layout(set = 2, binding = 2) uniform samplerCubeArray u_point_shadow_cubes;
+"#
+}
+
+
+/// Funciones de sombra de `pbr.frag` (copia literal) más `ge_lit` con sombras
+/// y ambiente de escena. Es la variante CON set 2.
+///
+/// Se copian carácter a carácter de `pbr.frag`: `point_shadow_factor`,
+/// `shadow_cascade` y `shadow_factor`, con sus comentarios en español. No se
+/// copian las declaraciones de lightmap (`lm_tex`, `u_lm`, sets 4 y 5) ni las
+/// de IBL (set 6) que aparecen intercaladas en el original: esta variante no
+/// las usa. De `pbr.frag` se toma también el ambiente hemisférico de escena
+/// del `main` (sin `kD`, como el PBR).
+///
+/// Lo que NO incluye, a propósito: niebla, IBL, lightmaps y los uniforms
+/// `has_light` / `material_params` (un grafo no interpreta `material_params`).
+/// Tampoco repite las declaraciones del set 2: van en `shadow_ubo_glsl`, que
+/// la plantilla inserta aparte. Da por declarados fuera `v_world_pos`,
+/// `u_push`, `u_point_lights` y el set 2.
+///
+/// Gobierno por especialización: con `gobernado_por_spec = true` (el grafo
+/// permite `allow_material_override`), el muestreo de sombras —solar y
+/// puntuales— se gobierna con la constant_id `GE_RECEIVE_SHADOWS`; el
+/// ambiente de escena NO se gobierna (con el set 2 declarado, siempre aplica;
+/// la especialización solo decide si se muestrean sombras).
+///
+///
+/// Confirmado al integrar: el UBO de puntuales del máster
+/// (`point_lights_ubo_glsl_master`) declara `shadow[8]` con el mismo
+/// layout que `pbr.frag`, así que `point_shadow_factor` lee su índice
+/// de cubo de ahí.
+pub(crate) fn ge_lit_shadow_glsl(gobernado_por_spec: bool) -> String {
+    // Punto de gobierno 1: factor de sombra solar.
+    let solar = if gobernado_por_spec {
+        "    float ge_shadow_f = GE_RECEIVE_SHADOWS ? shadow_factor(v_world_pos, N) : 1.0;\n    \
+         vec3 Lo = (kD * albedo + specular) * u_push.light_color.rgb * max(dot(N, L), 0.0) * ge_shadow_f;"
+    } else {
+        "    vec3 Lo = (kD * albedo + specular) * u_push.light_color.rgb * max(dot(N, L), 0.0) * shadow_factor(v_world_pos, N);"
+    };
+    // Punto de gobierno 2: factor de sombra de cada puntual.
+    let puntual = if gobernado_por_spec {
+        "        radiance_p *= GE_RECEIVE_SHADOWS ? point_shadow_factor(i) : 1.0;"
+    } else {
+        "        radiance_p *= point_shadow_factor(i);"
+    };
+    GE_LIT_SOMBRAS_BASE
+        .replace("GE_R2A_SOLAR", solar)
+        .replace("GE_R2A_PUNTUAL", puntual)
+}
+
+/// Texto base de `ge_lit_shadow_glsl`: sombras de `pbr.frag` + `ge_lit` con
+/// set 2, con dos centinelas (`GE_R2A_SOLAR`, `GE_R2A_PUNTUAL`) que la función
+/// sustituye según `gobernado_por_spec`. Por eso este texto NO es GLSL válido
+/// tal cual: siempre pasa por `ge_lit_shadow_glsl`.
+const GE_LIT_SOMBRAS_BASE: &str = r#"vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao);
+
+// ---------------------------------------------------------------------------
+// Sombras: copia literal de pbr.frag (point_shadow_factor, shadow_cascade y
+// shadow_factor, con sus comentarios). Usan v_world_pos, u_push, u_shadow,
+// shadow_map, u_point_shadow_cubes y u_point_lights, todos declarados fuera.
+// ---------------------------------------------------------------------------
+
+// Un tap del PCF de la luz puntual. d llega sin normalizar y con módulo =
+// distancia a la luz (el sampler de cubo normaliza por su cuenta); compara
+// a mano contra la profundidad NDC del fragmento porque el atlas es un
+// samplerCubeArray normal, no de comparación. Devuelve 1.0 si el tap
+// ilumina y 0.0 si está en sombra.
+float point_tap(int cube, vec3 d, float current, float bias) {
+    float sampled = texture(u_point_shadow_cubes, vec4(d, cube)).r;
+    return (current - bias <= sampled) ? 1.0 : 0.0;
+}
+
+// Factor de sombra de la luz puntual i para el fragmento: compara la
+// profundidad NDC del fragmento en la proyección del cubo (90°, cerca
+// en shadow.w, lejos en shadow.y) contra la guardada en el atlas, con un
+// PCF de 5 taps (centro + 4 diagonales sobre el plano tangente) que suaviza
+// el borde de la sombra en ~1 téxel de la cara. El desplazamiento de cada
+// tap escala con dist porque la huella del téxel y el error de profundidad
+// crecen con la distancia: un desplazamiento fijo en el plano tangente
+// subtendería un ángulo distinto en cada fragmento y el PCF se cerraría
+// (o se abriría) con la distancia a la luz.
+float point_shadow_factor(int i) {
+    vec4 sh = u_point_lights.shadow[i];
+    if (sh.x < -0.5) return 1.0;
+    vec3 dir = v_world_pos - u_point_lights.pos_range[i].xyz;
+    float dist = length(dir);
+    if (dist > sh.y || dist < 0.0001) return 1.0;
+    float current = sh.y * (dist - sh.w) / ((sh.y - sh.w) * dist);
+    int cube = int(sh.x + 0.5);
+    // Base ortonormal alrededor de la dirección al fragmento: la tangente
+    // se apoya en Y salvo que la dirección sea casi vertical (producto
+    // vectorial degenerado), donde se apoya en X.
+    vec3 ndir = dir / dist;
+    vec3 up = abs(ndir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tang = normalize(cross(ndir, up));
+    vec3 bitang = cross(ndir, tang);
+    // ~1 téxel de la cara de 512x512 (POINT_SHADOW_SIZE en Rust): al sumar
+    // (off * dist) a dir, cuyo módulo es dist, el desplazamiento angular
+    // equivale al de ese número de téxeles en la cara dominante.
+    const float off = 2.0 / 512.0;
+    float s = 0.0;
+    s += point_tap(cube, dir, current, sh.z);
+    s += point_tap(cube, dir + ( tang + bitang) * (off * dist), current, sh.z);
+    s += point_tap(cube, dir + ( tang - bitang) * (off * dist), current, sh.z);
+    s += point_tap(cube, dir + (-tang + bitang) * (off * dist), current, sh.z);
+    s += point_tap(cube, dir + (-tang - bitang) * (off * dist), current, sh.z);
+    return s / 5.0;
+}
+
+// Factor de luz (1 = a pleno sol, 0 = en sombra) con PCF 5x5 (25 taps). La
+// penumbra resultante abarca ~2 téxeles del mapa, de modo que el borde de la
+// sombra sale suave, al estilo de las sombras suaves de URP. La sombra
+// se desvanece junto al borde de la caja ortográfica para que nada
+// aparezca/desaparezca de golpe al cruzar el límite, y todo fragmento
+// fuera de la caja (o tras el plano lejano de la luz) queda a pleno sol.
+// Sombra de una única cascada: mismo PCF 5x5 de siempre, pero sesgado con el
+// bias en mundo de esa capa y leyendo su nivel del array.
+float shadow_cascade(int i, vec3 world_pos, vec3 n, float factor_angulo) {
+    vec3 sp = world_pos + n * (u_shadow.cascade_data[i].y * factor_angulo);
+    vec4 lc = u_shadow.light_vp[i] * vec4(sp, 1.0);
+    vec3 proj = lc.xyz / lc.w;
+    if (proj.z < 0.0 || proj.z > 1.0) return 1.0;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    float ref = proj.z - u_shadow.misc.w;
+    // Un texel de esta capa (1/tamaño) para el PCF 5x5.
+    float texel = u_shadow.cascade_data[i].x;
+    float s = 0.0;
+    for (int x = -2; x <= 2; x++) {
+        for (int y = -2; y <= 2; y++) {
+            s += texture(shadow_map, vec4(uv + vec2(float(x), float(y)) * texel, float(i), ref));
+        }
+    }
+    return s / 25.0;
+}
+
+float shadow_factor(vec3 world_pos, vec3 n) {
+    if (u_shadow.misc.z < 0.5) return 1.0;
+    // El desplazamiento crece a incidencia rasante (donde nace el acne) y
+    // se queda en un suelo del 70 % a incidencia perpendicular, tipo URP
+    // (el suelo garantiza que el desplazamiento nunca baja del valor
+    // constante anterior, 0,05 m, que ya era seguro a mediodía).
+    float ndotl = clamp(dot(n, u_push.light_dir.xyz), 0.0, 1.0);
+    float factor_angulo = max(1.0 - ndotl, 0.7);
+
+    // Selección de cascada: profundidad del fragmento sobre el eje de la
+    // cámara, comparada con el fin de cada tramo. Fuera de D se
+    // usa la capa 3 (el fade global ya apaga la sombra antes de D).
+    float depth = dot(world_pos - u_push.camera_pos.xyz, u_shadow.cam_dir.xyz);
+    int k = 3;
+    for (int i = 0; i < 3; i++) {
+        if (depth <= u_shadow.cascade_data[i].z) {
+            k = i;
+            break;
+        }
+    }
+    float s = shadow_cascade(k, world_pos, n, factor_angulo);
+
+    // Mezcla con la cascada siguiente en el último 15 % del tramo: el salto de
+    // resolución entre capas deja de verse como un escalón duro.
+    if (k < 3) {
+        float fin = u_shadow.cascade_data[k].z;
+        float inicio = (k == 0) ? 0.0 : u_shadow.cascade_data[k - 1].z;
+        float span = fin - inicio;
+        float blend = smoothstep(fin - 0.15 * span, fin, depth);
+        s = mix(s, shadow_cascade(k + 1, world_pos, n, factor_angulo), blend);
+    }
+
+    // Fade global a sin-sombra entre el 90 % y el 100 % de D: el borde de la
+    // última cascada se disuelve en vez de cortarse.
+    float fade = 1.0 - smoothstep(u_shadow.misc.y, u_shadow.misc.x, depth);
+    return mix(1.0, s, fade);
+}
+
+// ---------------------------------------------------------------------------
+// ge_lit: BRDF y estructura de pbr.frag, difuso SIN dividir por π, sol en la
+// convención «hacia la luz», sombras del set 2 y ambiente hemisférico de
+// escena. Sin niebla, sin IBL, sin lightmaps y sin material_params.
+// ---------------------------------------------------------------------------
+
+const float PI = 3.14159265359;
+
+// Normal Distribution Function (GGX / Trowbridge-Reitz)
+float DistributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+
+    float num = a2;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    denom = PI * denom * denom;
+
+    return num / max(denom, 0.0001);
+}
+
+// Geometry Function (Schlick-GGX)
+float GeometrySchlickGGX(float NdotV, float roughness) {
+    float r = (roughness + 1.0);
+    float k = (r * r) / 8.0;
+
+    float num = NdotV;
+    float denom = NdotV * (1.0 - k) + k;
+
+    return num / max(denom, 0.0001);
+}
+
+// Geometry Smith
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    float ggx2 = GeometrySchlickGGX(NdotV, roughness);
+    float ggx1 = GeometrySchlickGGX(NdotL, roughness);
+
+    return ggx1 * ggx2;
+}
+
+// Fresnel Schlick
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 ge_lit(vec3 albedo, vec3 N, vec3 V, float metallic, float roughness, float ao) {
+    // Sol: u_push.light_dir guarda la dirección HACIA la luz (así lo documenta
+    // el renderer y así lo usa pbr.frag), de modo que L es esa misma
+    // dirección, sin negar. V llega como parámetro ya calculado por el main.
+    vec3 L = normalize(u_push.light_dir.xyz);
+    vec3 H = normalize(V + L);
+
+    // Reflectancia base al 0 % de ángulo
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+
+    // Ecuación de reflectancia Cook-Torrance: BRDF y estructura de pbr.frag,
+    // con el difuso SIN dividir por π (como el PBR).
+    vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    vec3 kS = F;
+    vec3 kD = (1.0 - kS) * (1.0 - metallic);
+
+    float NDF = DistributionGGX(N, H, roughness);
+    float G = GeometrySmith(N, V, L, roughness);
+    vec3 numerator = NDF * G * F;
+    float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
+    vec3 specular = numerator / denominator;
+
+    // Iluminación directa solar con la sombra de las cascadas del set 2.
+    // Nada de niebla ni de emisión aquí.
+    GE_R2A_SOLAR
+
+    // --- Puntuales: mismo BRDF Cook-Torrance que la direccional ---------
+    // Atenuación: corte suave a 0 en el rango y caída 1/d², coherente
+    // con el tono físico del PBR y sin borde duro.
+    // Con sombra: hasta 4 puntuales la proyectan (atlas de cubos).
+    vec3 Lo_points = vec3(0.0);
+    for (int i = 0; i < int(u_point_lights.count); ++i) {
+        vec3 to_light = u_point_lights.pos_range[i].xyz - v_world_pos;
+        float d = length(to_light);
+        float range = max(u_point_lights.pos_range[i].w, 0.0001);
+        if (d >= range) continue;
+
+        vec3 Lp = to_light / max(d, 0.0001);
+        float atten = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
+        atten *= atten;
+        atten /= (d * d + 1.0);
+
+        vec3 Hp = normalize(V + Lp);
+        vec3 Fp = fresnelSchlick(max(dot(Hp, V), 0.0), F0);
+
+        float NDFp = DistributionGGX(N, Hp, roughness);
+        float Gp = GeometrySmith(N, V, Lp, roughness);
+        vec3 specular_p = (NDFp * Gp * Fp) /
+            (4.0 * max(dot(N, V), 0.0) * max(dot(N, Lp), 0.0) + 0.0001);
+
+        vec3 kSp = Fp;
+        vec3 kDp = vec3(1.0) - kSp;
+        kDp *= (1.0 - metallic);
+
+        float NdotLp = max(dot(N, Lp), 0.0);
+        vec3 radiance_p = u_point_lights.color_intensity[i].rgb
+                        * u_point_lights.color_intensity[i].w
+                        * atten;
+        // Cono Spot: fuera del ángulo exterior no llega luz; entre el
+        // interior y el exterior cae lineal en coseno (penumbra).
+        if (u_point_lights.cone[i].y > 0.5) {
+            float cos_a = dot(-Lp, u_point_lights.dir_cos[i].xyz);
+            float f_cono = clamp(
+                (cos_a - u_point_lights.dir_cos[i].w)
+                    / max(u_point_lights.cone[i].x - u_point_lights.dir_cos[i].w, 0.0001),
+                0.0, 1.0);
+            radiance_p *= f_cono;
+        }
+        // Sombra de la puntual: del atlas de cubos del set 2.
+        GE_R2A_PUNTUAL
+
+        Lo_points += (kDp * albedo + specular_p) * radiance_p * NdotLp;
+    }
+
+    // Ambiente hemisférico de escena (copia literal de pbr.frag): mezcla del
+    // color de ecuador con el del polo (cielo o suelo) según la componente Y
+    // de la normal, escalada por la intensidad de u_push.light_dir.w. Va SIN
+    // kD, como el PBR. Sin IBL (set 6), sin lightmaps (sets 4 y 5) y sin
+    // material_params.
+    float ambient_intensity = u_push.light_dir.w;
+    float amb_ny = clamp(N.y, -1.0, 1.0);
+    vec3 amb_pole = (amb_ny >= 0.0) ? u_shadow.ambient_sky.rgb : u_shadow.ambient_ground.rgb;
+    vec3 ambient_color = mix(u_shadow.ambient_equator.rgb, amb_pole, abs(amb_ny));
+    vec3 ambient = ambient_color * ambient_intensity * albedo * ao;
+
+    // Salida lineal HDR: sin niebla, sin emisión (llega por puerto) y sin
+    // mapeo de tono. El main que invoca decide lo de fuera.
+    return ambient + Lo + Lo_points;
+}
+"#;
 
 
 const GRAPH_GLOBALS_GLSL: &str = "\
@@ -1100,7 +1449,35 @@ impl Default for GraphSettings {
     }
 }
 
-/// Estado de pipeline resuelto de un grafo Master Stack (R1b-B1).
+/// Variante de la plantilla del vértice Master (R2-B).
+///
+/// `Normal` es el pase Forward de siempre (byte a byte igual al de R1a2a).
+/// `Contorno` es el pase Outline: no interpola normal ni tangente, extruye
+/// el vértice por su normal en ESPACIO DE OBJETO con el grosor de
+/// `u_push.material_params.x` y escribe el color plano en `v_color`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VarianteVerticeMaster {
+    Normal,
+    Contorno,
+}
+
+
+/// Defaults de `GraphPipelineSidecar` para sidecars escritos por versiones
+/// anteriores (sin los campos de R2-B).
+fn default_material_mode() -> MaterialMode {
+    MaterialMode::Unlit
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_alpha_clip_threshold() -> f32 {
+    0.5
+}
+
+/// Estado de pipeline resuelto de un grafo Master Stack (R1b-B1, extendido en
+/// R2-B con los ajustes que gobiernan los pases sintetizados).
 ///
 /// Es la proyección serializable de `GraphSettings` que consume el
 /// renderer junto al .spv: la app la escribe en
@@ -1108,13 +1485,36 @@ impl Default for GraphSettings {
 /// `Renderer::load_graph_materials`. Solo existe para grafos
 /// `OutputKind::MasterStack`: un grafo legacy no declara ajustes de
 /// pipeline y no tiene sidecar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+// NOTA (R2-B): el struct ya no deriva `Eq`: `alpha_clip_threshold: f32`
+// no lo cumple. `GraphSettings` hizo el mismo cambio en R1b.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GraphPipelineSidecar {
     pub surface: SurfaceMode,
     pub blend: BlendMode,
     pub depth_write: DepthWrite,
     pub render_face: RenderFace,
     pub sort_priority: i32,
+    /// Modo de material efectivo (§2.2). Default `Unlit` en sidecars viejos.
+    #[serde(default = "default_material_mode")]
+    pub material: MaterialMode,
+    /// El grafo participa en el pase Shadow.
+    #[serde(default)]
+    pub cast_shadows: bool,
+    /// El grafo recibe sombras. Default semántico de la tabla §2.2: true.
+    #[serde(default = "default_true")]
+    pub receive_shadows: bool,
+    /// El grafo participa en el pase Outline.
+    #[serde(default)]
+    pub outline: bool,
+    /// El pase Forward y el pase Shadow descartan por umbral.
+    #[serde(default)]
+    pub alpha_clipping: bool,
+    #[serde(default = "default_alpha_clip_threshold")]
+    pub alpha_clip_threshold: f32,
+    /// Se permite sobrescribir el material por instancia.
+    #[serde(default)]
+    pub allow_material_override: bool,
 }
 
 /// Un pase de render en el que un grafo puede participar (Fase 2S).
@@ -2002,10 +2402,12 @@ impl<'a> Compiler<'a> {
 type MapasValidados<'a> = (HashMap<u32, &'a GraphNode>, HashMap<(u32, &'a str), u32>);
 
 impl ShaderGraph {
-    /// Sidecar de pipeline del grafo: `Some` SOLO si es un Master Stack
-    /// (copia `surface`/`blend`/`depth_write`/`render_face`/`sort_priority`
-    /// de `graph_settings`); `None` en legacy, que se queda con el
-    /// marcador `.transparent` de siempre.
+    /// Sidecar del grafo, o `None` si es legacy (que se queda con el
+    /// marcador `.transparent` de siempre).
+    ///
+    /// Los cinco campos de R1b-B1 se copian tal cual de `graph_settings` y los
+    /// nuevos de R2-B (material, sombras, contorno, recorte) también: el
+    /// renderer decide con ellos qué .spv cargar y cómo configurar el pipeline.
     pub fn pipeline_sidecar(&self) -> Option<GraphPipelineSidecar> {
         if self.output_kind != OutputKind::MasterStack {
             return None;
@@ -2017,7 +2419,37 @@ impl ShaderGraph {
             depth_write: s.depth_write,
             render_face: s.render_face,
             sort_priority: s.sort_priority,
+            material: s.material,
+            cast_shadows: s.cast_shadows,
+            receive_shadows: s.receive_shadows,
+            outline: s.outline,
+            alpha_clipping: s.alpha_clipping,
+            alpha_clip_threshold: s.alpha_clip_threshold,
+            allow_material_override: s.allow_material_override,
         })
+    }
+
+    /// Pases que el grafo sintetiza realmente, que no siempre coinciden con la
+    /// declaración v1 de `passes`.
+    ///
+    /// Legacy: exactamente lo declarado (`self.passes.clone()`), como hoy.
+    ///
+    /// Master Stack: la declaración v1 se ignora (R0 §2.2) y los pases se
+    /// derivan de `graph_settings`: Forward siempre; Shadow si
+    /// `cast_shadows`; Outline si `outline`. El orden es Forward, Shadow,
+    /// Outline.
+    pub fn effective_passes(&self) -> Vec<PassKind> {
+        if self.output_kind != OutputKind::MasterStack {
+            return self.passes.clone();
+        }
+        let mut pases = vec![PassKind::Forward];
+        if self.graph_settings.cast_shadows {
+            pases.push(PassKind::Shadow);
+        }
+        if self.graph_settings.outline {
+            pases.push(PassKind::Outline);
+        }
+        pases
     }
 
     /// JSON del sidecar, para escribirlo en disco junto a los .spv.
@@ -2675,8 +3107,17 @@ impl ShaderGraph {
         // Alpha (§1.3): solo se evalúa con transparencia o recorte efectivos.
         // En R1a2 todavía no existe el override de material, así que se leen
         // directamente los `graph_settings`.
+        // R2-A: el descarte gobernado por especialización (Lit con
+        // `allow_material_override`) necesita `alpha` evaluado aunque el
+        // grafo no declare recorte: basta con que el puerto `alpha` esté
+        // conectado. La especialización no puede crear el puerto de la nada.
+        let recorte_gobernado = es_lit
+            && self.graph_settings.allow_material_override
+            && (self.graph_settings.alpha_clipping
+                || inputs.contains_key(&(master_id, "alpha")));
         let alpha_activo = matches!(self.graph_settings.surface, SurfaceMode::Transparent)
-            || self.graph_settings.alpha_clipping;
+            || self.graph_settings.alpha_clipping
+            || recorte_gobernado;
 
         // Conjunto alcanzable: el mismo recorrido hacia atrás del codegen
         // legacy, pero sembrado SOLO con las fuentes de los puertos que se
@@ -2709,7 +3150,7 @@ impl ShaderGraph {
                     semillas.push(src);
                 }
             }
-            if self.graph_settings.alpha_clipping {
+            if self.graph_settings.alpha_clipping && !recorte_gobernado {
                 if let Some(&src) = inputs.get(&(master_id, "alpha_clip_threshold")) {
                     semillas.push(src);
                 }
@@ -2776,7 +3217,12 @@ impl ShaderGraph {
         // Alpha Clip Threshold: solo con `alpha_clipping` efectivo. El umbral
         // llega del puerto si está conectado y, si no, de los settings.
         let mut linea_clip = String::new();
-        if self.graph_settings.alpha_clipping {
+        if recorte_gobernado {
+            // Descarte gobernado por especialización (§2.3): el umbral llega
+            // por constant_id, no por el puerto (que no se emite).
+            linea_clip =
+                "    if (GE_ALPHA_CLIP && alpha < GE_ALPHA_CLIP_THRESHOLD) discard;\n".to_string();
+        } else if self.graph_settings.alpha_clipping {
             let umbral = match compiler
                 .inputs
                 .get(&(master_id, "alpha_clip_threshold"))
@@ -2788,9 +3234,9 @@ impl ShaderGraph {
                 }
                 None => fmt_f32(self.graph_settings.alpha_clip_threshold),
             };
-            // TODO(R1b): el recorte también aplica al pase Shadow del Master
-            // Stack. Ese pase es de R1b y todavía no existe, así que aquí solo
-            // se emite el `discard` del pase principal.
+            // El recorte también aplica al pase Shadow del Master Stack:
+            // `compile_fragment_shadow` (R2-B) emite el mismo descarte con
+            // el subgrafo de alfa.
             linea_clip = format!("    if (alpha < {}) discard;\n", umbral);
         }
 
@@ -2864,13 +3310,48 @@ impl ShaderGraph {
             // y se declara siempre: `ge_lit` lo lee sin condición.
             let point_lights = self.point_lights_ubo_glsl_master();
 
-            // Segunda plantilla (la Unlit de abajo queda byte a byte):
-            // añade `v_tangent` y el texto de `ge_lit` entre los UBO y
-            // `void main()`. El bloque de push constants es idéntico al de
-            // Unlit y al del vértice, como exige el rango compartido.
+            // R2-A: el set 2 (interfaz de iluminación v2) y la variante de
+            // `ge_lit` con sombras y ambiente de escena se eligen juntos. Con
+            // `allow_material_override` el set 2 va SIEMPRE, porque la
+            // constant_id `GE_RECEIVE_SHADOWS` puede activar el muestreo por
+            // material aunque el grafo no lo pida.
+            let con_sombras = self.graph_settings.receive_shadows
+                || self.graph_settings.allow_material_override;
+            let set2_glsl = if con_sombras { shadow_ubo_glsl() } else { "" };
+            let ge_lit_txt = if con_sombras {
+                ge_lit_shadow_glsl(self.graph_settings.allow_material_override)
+            } else {
+                ge_lit_glsl().to_string()
+            };
+
+            // Constantes de especialización (§2.3): solo con override
+            // permitido. Los valores por defecto SON los settings del grafo
+            // (pez R2-A): un consumidor que cree el pipeline sin especializar
+            // obtiene el comportamiento del grafo; el renderer especializa
+            // con los valores efectivos del sidecar por pipeline.
+            let spec_glsl = if self.graph_settings.allow_material_override {
+                format!(
+                    "layout(constant_id = 0) const bool  GE_ALPHA_CLIP           = {};\n\
+                     layout(constant_id = 1) const bool  GE_RECEIVE_SHADOWS      = {};\n\
+                     layout(constant_id = 2) const float GE_ALPHA_CLIP_THRESHOLD = {};\n",
+                    self.graph_settings.alpha_clipping,
+                    self.graph_settings.receive_shadows,
+                    fmt_f32(self.graph_settings.alpha_clip_threshold)
+                )
+            } else {
+                String::new()
+            };
+
+            // Segunda plantilla (la Unlit de abajo queda byte a byte salvo
+            // el marcador de interfaz): añade `v_tangent`, el set 2 opcional,
+            // las constantes de especialización y el texto de `ge_lit` entre
+            // los UBO y `void main()`. El bloque de push constants es
+            // idéntico al de Unlit y al del vértice, como exige el rango
+            // compartido.
             let defines = self.keyword_defines(state)?;
             let glsl = format!(
                 "#version 450\n{defines}\
+                 // ge-lighting-iface: 2\n\
                  // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack Lit).\n\
                  layout(location = 0) in vec3 v_world_pos;\n\
                  layout(location = 1) in vec3 v_normal;\n\
@@ -2891,15 +3372,17 @@ impl ShaderGraph {
                  {globals}\
                  {props_ubo}\
                  {point_lights}\
+                 {set2_glsl}\
+                 {spec_glsl}\
                  {noise}\
-                 {ge_lit}\
+                 {ge_lit_txt}\
                  void main() {{\n{body}{decl_alpha}{linea_clip}\
                  \x20   vec3 base_color = {base_color};\n\
                  \x20   vec3 emission = {emission};\n\
                  \x20   float metallic = clamp({metallic}, 0.0, 1.0);\n\
                  \x20   float smoothness = clamp({smoothness}, 0.0, 1.0);\n\
                  \x20   float ao = clamp({ao}, 0.0, 1.0);\n\
-                 \x20   float roughness = 1.0 - smoothness;\n\
+                 \x20   float roughness = clamp(1.0 - smoothness, 0.05, 1.0);\n\
                  \x20   vec3 V = normalize(u_push.camera_pos.xyz - v_world_pos);\n\
                  {normal_mundo}\
                  \x20   out_color = vec4(ge_lit(base_color, N, V, metallic, roughness, ao) + emission, {alpha_salida});\n\
@@ -2909,8 +3392,10 @@ impl ShaderGraph {
                 globals = GRAPH_GLOBALS_GLSL,
                 props_ubo = props_ubo,
                 point_lights = point_lights,
+                set2_glsl = set2_glsl,
+                spec_glsl = spec_glsl,
                 noise = NOISE_GLSL,
-                ge_lit = ge_lit_glsl(),
+                ge_lit_txt = ge_lit_txt,
                 body = compiler.body,
                 decl_alpha = decl_alpha,
                 linea_clip = linea_clip,
@@ -2986,6 +3471,7 @@ impl ShaderGraph {
         let defines = self.keyword_defines(state)?;
         let glsl = format!(
             "#version 450\n{defines}\
+             // ge-lighting-iface: 2\n\
              // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de fragmentos, Master Stack).\n\
              layout(location = 0) in vec3 v_world_pos;\n\
              layout(location = 1) in vec3 v_normal;\n\
@@ -3075,6 +3561,164 @@ impl ShaderGraph {
         None
     }
 
+    /// Fragmento del pase Shadow de un grafo Master Stack.
+    ///
+    /// Evalúa SOLO el subgrafo de alfa del `MasterFragment` y descarta por el
+    /// umbral (patrón ShadowCaster: sin color, sin iluminación, sin `ge_lit`).
+    ///
+    /// Devuelve `Ok(None)` en dos casos: grafos legacy (usan el mecanismo de
+    /// siempre, vértice del grafo más el fragmento fijo de recorte por la
+    /// propiedad `alpha_clip`) y grafos Master Stack con
+    /// `graph_settings.alpha_clipping` apagado (sin recorte el pase de
+    /// profundidad no lleva fragmento).
+    ///
+    /// El descarte usa el umbral efectivo del grafo: la gobernanza por
+    /// especialización de §2.3 aplica al pase Forward; el pase Shadow usa el
+    /// valor de `graph_settings.alpha_clip_threshold` cuando el puerto
+    /// `alpha_clip_threshold` no está conectado.
+    ///
+    /// Lo escribe el editor como `graph_<n>.shadow.spv` y lo consume el
+    /// renderer como fragmento del pipeline de profundidad cuando ese archivo
+    /// existe.
+    pub fn compile_fragment_shadow(&self) -> Result<Option<String>, GraphError> {
+        self.compile_fragment_shadow_with_keywords(&KeywordState::new())
+    }
+
+    /// Implementación de `compile_fragment_shadow` con estado de keywords
+    /// explícito, siguiendo el patrón de `compile_fragment_with_keywords`.
+    fn compile_fragment_shadow_with_keywords(
+        &self,
+        state: &KeywordState,
+    ) -> Result<Option<String>, GraphError> {
+        // Los legacy no tienen pase Shadow propio.
+        if self.output_kind != OutputKind::MasterStack {
+            return Ok(None);
+        }
+        // Sin recorte, la profundidad se escribe sin fragmento.
+        if !self.graph_settings.alpha_clipping {
+            return Ok(None);
+        }
+
+        // Mismo camino que los demás compile Master.
+        self.validate_output_mode()?;
+
+        let (nodes, inputs) = self.validated_maps()?;
+
+        let master_id = self
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::MasterFragment { .. }))
+            .map(|n| n.id)
+            .ok_or(GraphError::MissingMasterBlock("MasterFragment"))?;
+
+        // Alcanzables del pase Shadow: se siembra SOLO desde los dos puertos de
+        // recorte. Ni color, ni iluminación, ni emisión entran aquí: este pase
+        // únicamente descarta. La regla de recorrido es la del Master (hacia
+        // atrás por las aristas).
+        let alcanzables = {
+            let mut semillas: Vec<u32> = Vec::new();
+            for puerto in ["alpha", "alpha_clip_threshold"] {
+                if let Some(&src) = inputs.get(&(master_id, puerto)) {
+                    semillas.push(src);
+                }
+            }
+
+            let mut rev: HashMap<u32, Vec<u32>> = HashMap::new();
+            for e in &self.edges {
+                rev.entry(e.to_node).or_default().push(e.from_node);
+            }
+            let mut set = std::collections::HashSet::new();
+            let mut pila = semillas;
+            while let Some(id) = pila.pop() {
+                if set.insert(id) {
+                    if let Some(fs) = rev.get(&id) {
+                        pila.extend(fs.iter().copied());
+                    }
+                }
+            }
+            set
+        };
+
+        let mut compiler = Compiler {
+            nodes,
+            inputs,
+            emitted: HashMap::new(),
+            visiting: Vec::new(),
+            body: String::new(),
+            stage: Stage::Fragment,
+            properties: &self.properties,
+            keywords: &self.keywords,
+            materializados: std::collections::HashSet::new(),
+        };
+
+        // Alpha: el puerto coercionado a float o el literal 1.0 si no está
+        // conectado (mismo criterio que el Master).
+        let alpha_expr = match compiler.inputs.get(&(master_id, "alpha")).copied() {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                coerce(&e.expr.clone(), e.ty, GlslType::Float)
+            }
+            None => "1.0".to_string(),
+        };
+
+        // Umbral: el puerto si está conectado y, si no, el valor del grafo.
+        let umbral = match compiler
+            .inputs
+            .get(&(master_id, "alpha_clip_threshold"))
+            .copied()
+        {
+            Some(src) => {
+                let e = compiler.emit(src)?;
+                coerce(&e.expr.clone(), e.ty, GlslType::Float)
+            }
+            None => fmt_f32(self.graph_settings.alpha_clip_threshold),
+        };
+
+        let defines = self.keyword_defines(state)?;
+        let samplers = self.texture_extra_samplers(&alcanzables);
+        let props_ubo = graph_properties_ubo_glsl(&self.properties);
+        let point_ubo = self.point_lights_ubo_glsl(&alcanzables);
+
+        let glsl = format!(
+            "#version 450\n{defines}\
+             // Generado por el grafo de shaders «{name}» de GlassEngine (fragmento del pase Shadow, Master Stack).\n\
+             layout(location = 0) in vec3 v_world_pos;\n\
+             layout(location = 1) in vec3 v_normal;\n\
+             layout(location = 2) in vec2 v_uv;\n\
+             layout(location = 3) in vec3 v_tangent;\n\
+             layout(set = 0, binding = 0) uniform sampler2D base_color_tex;\n\
+             {samplers}\
+             layout(push_constant) uniform PushConstants {{\n\
+             \x20   mat4 mvp;\n\
+             \x20   mat4 model;\n\
+             \x20   vec4 light_dir;\n\
+             \x20   vec4 light_color;\n\
+             \x20   vec4 material_params;\n\
+             \x20   vec4 object_color;\n\
+             \x20   vec4 camera_pos;\n\
+             }} u_push;\n\
+             {globals}\
+             {props_ubo}\
+             {point_ubo}\
+             {noise}\
+             void main() {{\n{body}\
+             \x20   float alpha = {alpha};\n\
+             \x20   if (alpha < {umbral}) discard;\n\
+             }}\n",
+            name = self.name,
+            globals = GRAPH_GLOBALS_GLSL,
+            noise = NOISE_GLSL,
+            body = compiler.body,
+            samplers = samplers,
+            props_ubo = props_ubo,
+            point_ubo = point_ubo,
+            alpha = alpha_expr,
+            umbral = umbral
+        );
+
+        Ok(Some(glsl))
+    }
+
     pub fn compile_vertex(&self) -> Result<Option<String>, GraphError> {
         self.compile_vertex_with_keywords(&KeywordState::new())
     }
@@ -3092,7 +3736,7 @@ impl ShaderGraph {
         // etapa de vértices.
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
-            return Ok(Some(self.compile_vertex_master(state)?.0));
+            return Ok(Some(self.compile_vertex_master(state, VarianteVerticeMaster::Normal)?.0));
         }
 
         let Some(vertex_output) = self
@@ -3182,7 +3826,7 @@ impl ShaderGraph {
         if self.output_kind == OutputKind::MasterStack {
             self.validate_output_mode()?;
             // Una sola llamada: se guarda la tupla y se devuelven sus dos partes.
-            let (glsl, avisos) = self.compile_vertex_master(state)?;
+            let (glsl, avisos) = self.compile_vertex_master(state, VarianteVerticeMaster::Normal)?;
             return Ok((Some(glsl), avisos));
         }
         // La ruta legacy delega en `compile_vertex` y nunca emite avisos.
@@ -3192,9 +3836,16 @@ impl ShaderGraph {
     /// Codegen de vértices del Master Stack (R1a2a, §1.2).
     ///
     /// Resuelve los tres puertos del bloque `MasterVertex` contra su subárbol
-    /// y emite la plantilla del Master: `gl_Position` con el MVP, y normal y
-    /// tangente en mundo interpoladas al fragmento (varyings `v_normal` y
+    /// y emite la plantilla del Master.
+    ///
+    /// Con `VarianteVerticeMaster::Normal`: `gl_Position` con el MVP, y normal
+    /// y tangente en mundo interpoladas al fragmento (varyings `v_normal` y
     /// `v_tangent`, que son la entrada del bloque Fragment Normal de R1a2b).
+    ///
+    /// Con `VarianteVerticeMaster::Contorno`: el mismo vértice desplazado,
+    /// extrudido por su normal en objeto, con la interfaz de varyings del
+    /// `outline.vert` fijo de hoy (`v_color`), el grosor en
+    /// `u_push.material_params.x` y el color en `u_push.object_color`.
     ///
     /// Regla del puerto `position`: el pipeline trabaja en espacio de objeto.
     /// Si la fuente DIRECTA del puerto es un bloque `Position` en espacio de
@@ -3204,7 +3855,11 @@ impl ShaderGraph {
     ///
     /// Devuelve el GLSL y la lista de avisos. En R1a2a la etapa de vértices
     /// nunca emite avisos, así que la lista siempre está vacía.
-    fn compile_vertex_master(&self, state: &KeywordState) -> Result<(String, Vec<GraphWarning>), GraphError> {
+    fn compile_vertex_master(
+        &self,
+        state: &KeywordState,
+        variante: VarianteVerticeMaster,
+    ) -> Result<(String, Vec<GraphWarning>), GraphError> {
         let (nodes, inputs) = self.validated_maps()?;
 
         // `validate_output_mode` ya garantiza que hay exactamente un
@@ -3243,6 +3898,8 @@ impl ShaderGraph {
         };
 
         // --- puerto `normal`: por defecto, el atributo de normal del vértice.
+        // La resolución es única para las dos variantes: el contorno usa
+        // `normal_obj` para extrudir, el pase Forward lo pasa a mundo.
         let normal_obj = match src_normal {
             Some(src) => {
                 let e = compiler.emit(src)?;
@@ -3256,6 +3913,8 @@ impl ShaderGraph {
         // Conectada: se emite aquí y se transforma como la normal; si no,
         // se deriva en el shader de la normal ya en mundo con la fórmula
         // de R0 §1.2 (con guarda anti-degenerada cuando N es paralela a Y).
+        // En la variante Contorno no se emite en la plantilla, pero el
+        // subgrafo se evalúa igual para que `body` sea el mismo.
         let tangente_mundo = match src_tangent {
             Some(src) => {
                 let e = compiler.emit(src)?;
@@ -3284,51 +3943,118 @@ impl ShaderGraph {
         let props_ubo = graph_properties_ubo_glsl(&self.properties);
 
         let defines = self.keyword_defines(state)?;
-        let glsl = format!(
-            "#version 450\n{defines}\
-             // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack).\n\
-             layout(location = 0) in vec3 in_position;\n\
-             layout(location = 1) in vec3 in_normal;\n\
-             layout(location = 2) in vec2 in_uv;\n\
-             layout(location = 0) out vec3 v_world_pos;\n\
-             layout(location = 1) out vec3 v_normal;\n\
-             layout(location = 2) out vec2 v_uv;\n\
-             // Tangente en mundo: entrada del bloque Fragment Normal en espacio\n\
-             // tangente (R1a2b); aquí sólo se calcula y se interpola.\n\
-             layout(location = 3) out vec3 v_tangent;\n\
-             layout(push_constant) uniform PushConstants {{\n\
-             \x20   mat4 mvp;\n\
-             \x20   mat4 model;\n\
-             \x20   vec4 light_dir;\n\
-             \x20   vec4 light_color;\n\
-             \x20   vec4 material_params;\n\
-             \x20   vec4 object_color;\n\
-             \x20   vec4 camera_pos;\n\
-             }} u_push;\n\
-             {globals}\
-             {props_ubo}\
-             {noise}\
-             void main() {{\n{body}\
-             \x20   // R0 §1.2: normal y tangente pasan a mundo con mat3(u_push.model).\n\
-             \x20   vec3 normal_ws = mat3(u_push.model) * {normal};\n\
-             \x20   vec3 tangent_ws = {tangente};\n\
-             \x20   v_world_pos = (u_push.model * vec4({pos}, 1.0)).xyz;\n\
-             \x20   v_normal = normal_ws;\n\
-             \x20   v_tangent = tangent_ws;\n\
-             \x20   v_uv = in_uv;\n\
-             \x20   gl_Position = u_push.mvp * vec4({pos}, 1.0);\n\
-             }}\n",
-            name = self.name,
-            globals = GRAPH_GLOBALS_GLSL,
-            props_ubo = props_ubo,
-            noise = NOISE_GLSL,
-            body = compiler.body,
-            normal = normal_obj,
-            tangente = tangente_mundo,
-            pos = pos_obj
-        );
+        // Solo cambia la plantilla; la resolución de puertos es la misma.
+        let glsl = match variante {
+            VarianteVerticeMaster::Normal => format!(
+                "#version 450\n{defines}\
+                 // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack).\n\
+                 layout(location = 0) in vec3 in_position;\n\
+                 layout(location = 1) in vec3 in_normal;\n\
+                 layout(location = 2) in vec2 in_uv;\n\
+                 layout(location = 0) out vec3 v_world_pos;\n\
+                 layout(location = 1) out vec3 v_normal;\n\
+                 layout(location = 2) out vec2 v_uv;\n\
+                 // Tangente en mundo: entrada del bloque Fragment Normal en espacio\n\
+                 // tangente (R1a2b); aquí sólo se calcula y se interpola.\n\
+                 layout(location = 3) out vec3 v_tangent;\n\
+                 layout(push_constant) uniform PushConstants {{\n\
+                 \x20   mat4 mvp;\n\
+                 \x20   mat4 model;\n\
+                 \x20   vec4 light_dir;\n\
+                 \x20   vec4 light_color;\n\
+                 \x20   vec4 material_params;\n\
+                 \x20   vec4 object_color;\n\
+                 \x20   vec4 camera_pos;\n\
+                 }} u_push;\n\
+                 {globals}\
+                 {props_ubo}\
+                 {noise}\
+                 void main() {{\n{body}\
+                 \x20   // R0 §1.2: normal y tangente pasan a mundo con mat3(u_push.model).\n\
+                 \x20   vec3 normal_ws = mat3(u_push.model) * {normal};\n\
+                 \x20   vec3 tangent_ws = {tangente};\n\
+                 \x20   v_world_pos = (u_push.model * vec4({pos}, 1.0)).xyz;\n\
+                 \x20   v_normal = normal_ws;\n\
+                 \x20   v_tangent = tangent_ws;\n\
+                 \x20   v_uv = in_uv;\n\
+                 \x20   gl_Position = u_push.mvp * vec4({pos}, 1.0);\n\
+                 }}\n",
+                name = self.name,
+                globals = GRAPH_GLOBALS_GLSL,
+                props_ubo = props_ubo,
+                noise = NOISE_GLSL,
+                body = compiler.body,
+                normal = normal_obj,
+                tangente = tangente_mundo,
+                pos = pos_obj
+            ),
+            VarianteVerticeMaster::Contorno => format!(
+                "#version 450\n{defines}\
+                 // Generado por el grafo de shaders «{name}» de GlassEngine (etapa de vértices, Master Stack, pase Outline).\n\
+                 layout(location = 0) in vec3 in_position;\n\
+                 layout(location = 1) in vec3 in_normal;\n\
+                 layout(location = 2) in vec2 in_uv;\n\
+                 layout(location = 0) out vec4 v_color;\n\
+                 layout(push_constant) uniform PushConstants {{\n\
+                 \x20   mat4 mvp;\n\
+                 \x20   mat4 model;\n\
+                 \x20   vec4 light_dir;\n\
+                 \x20   vec4 light_color;\n\
+                 \x20   vec4 material_params;\n\
+                 \x20   vec4 object_color;\n\
+                 \x20   vec4 camera_pos;\n\
+                 }} u_push;\n\
+                 {globals}\
+                 {props_ubo}\
+                 {noise}\
+                 void main() {{\n{body}\
+                 \x20   vec3 pos_contorno = {pos} + {normal} * u_push.material_params.x;\n\
+                 \x20   v_color = u_push.object_color;\n\
+                 \x20   gl_Position = u_push.mvp * vec4(pos_contorno, 1.0);\n\
+                 }}\n",
+                name = self.name,
+                globals = GRAPH_GLOBALS_GLSL,
+                props_ubo = props_ubo,
+                noise = NOISE_GLSL,
+                body = compiler.body,
+                normal = normal_obj,
+                pos = pos_obj
+            ),
+        };
         // En vértices (R1a2a) no hay avisos.
         Ok((glsl, Vec::new()))
+    }
+
+    /// Vértice del pase Outline de un grafo Master Stack.
+    ///
+    /// El contorno sigue al vértice desplazado del grafo: se extruye por la
+    /// normal en espacio de objeto y se proyecta con el mismo MVP, así que
+    /// respeta el desplazamiento del puerto `position` y la normal del puerto
+    /// `normal`. El grosor llega por `u_push.material_params.x` y el color por
+    /// `u_push.object_color`, el mismo canal que el contorno fijo legacy.
+    ///
+    /// Devuelve `Ok(None)` si el grafo no es Master Stack o si
+    /// `graph_settings.outline` está apagado. Lo escribe el editor como
+    /// `graph_<n>.outline.vert.spv` y lo consume el renderer si existe.
+    pub fn compile_vertex_outline(&self) -> Result<Option<String>, GraphError> {
+        self.compile_vertex_outline_with_keywords(&KeywordState::new())
+    }
+
+    /// Implementación de `compile_vertex_outline` con estado de keywords
+    /// explícito, siguiendo el patrón del archivo.
+    fn compile_vertex_outline_with_keywords(
+        &self,
+        state: &KeywordState,
+    ) -> Result<Option<String>, GraphError> {
+        if self.output_kind != OutputKind::MasterStack {
+            return Ok(None);
+        }
+        if !self.graph_settings.outline {
+            return Ok(None);
+        }
+        self.validate_output_mode()?;
+        let (glsl, _avisos) = self.compile_vertex_master(state, VarianteVerticeMaster::Contorno)?;
+        Ok(Some(glsl))
     }
 
     pub fn to_json(&self) -> String {
@@ -7135,7 +7861,10 @@ mod tests_lit_master {
     }
 
     #[test]
-    fn lit_compila_con_ge_lit_y_sin_set_2() {
+    fn lit_compila_con_ge_lit_y_con_set_2() {
+        // R2 supersede el interino de R1a2 («sin set 2»): el grafo Lit mínimo
+        // usa los settings por defecto, con `receive_shadows = true`, así que
+        // declara el set 2 y muestrea sombras.
         let glsl = grafo_lit_minimo()
             .compile_fragment()
             .expect("el grafo Lit mínimo debe compilar");
@@ -7147,15 +7876,14 @@ mod tests_lit_master {
             glsl.contains("out_color = vec4(ge_lit("),
             "la salida debe llamar a ge_lit en línea para poder sumarle emission:\n{glsl}"
         );
-        // Sin set 2 en R1a2: nada de sombras muestreadas.
-        assert!(!glsl.contains("set = 2"), "R1a2 no declara set 2:\n{glsl}");
+        assert!(glsl.contains("set = 2"), "R2 declara el set 2:\n{glsl}");
         assert!(
-            !glsl.contains("sampler2DShadow"),
-            "R1a2 no muestrea sombras:\n{glsl}"
+            glsl.contains("sampler2DArrayShadow"),
+            "R2 muestrea el atlas de sombras:\n{glsl}"
         );
         assert!(
-            !glsl.contains("point_shadow_factor"),
-            "R1a2 no usa point_shadow_factor:\n{glsl}"
+            glsl.contains("point_shadow_factor"),
+            "R2 usa point_shadow_factor:\n{glsl}"
         );
     }
 
@@ -7176,23 +7904,28 @@ mod tests_lit_master {
     }
 
     #[test]
-    fn lit_ambiente_embebido_y_sombra_uno() {
+    fn lit_ambiente_de_escena_y_sombra_muestreada() {
+        // R2 supersede el interino de R1a2 (ambiente embebido y factor 1.0):
+        // con los settings por defecto (`receive_shadows = true`) el ambiente
+        // es el hemisférico de escena del set 2 y la sombra se muestrea.
         let glsl = grafo_lit_minimo()
             .compile_fragment()
             .expect("el grafo Lit mínimo debe compilar");
-        // Ambiente embebido de R1a2 y función de C1 insertada literalmente.
         assert!(
-            glsl.contains("vec3(0.03)"),
-            "falta el ambiente embebido de R1a2:\n{glsl}"
+            !glsl.contains("vec3(0.03)"),
+            "el ambiente embebido de R1a2 ya no aplica con set 2:\n{glsl}"
         );
         assert!(
-            glsl.contains(ge_lit_glsl()),
-            "ge_lit debe insertarse tal cual, sin reescribirla"
+            glsl.contains("u_shadow.ambient_equator"),
+            "falta el ambiente hemisférico de escena:\n{glsl}"
         );
-        // Factor de sombra literal del sol: sin set 2 no hay muestreo.
         assert!(
-            glsl.contains("max(dot(N, L), 0.0) * 1.0"),
-            "el factor de sombra debe ser el literal 1.0:\n{glsl}"
+            glsl.contains(&ge_lit_shadow_glsl(false)),
+            "ge_lit con sombras debe insertarse tal cual, sin reescribirla"
+        );
+        assert!(
+            glsl.contains("shadow_factor(v_world_pos, N)"),
+            "el factor de sombra debe muestrearse del set 2:\n{glsl}"
         );
     }
 
@@ -8565,5 +9298,397 @@ mod tests_r1c_revision {
             Err(GraphError::UnknownNode(99))
         ));
     }
+
+    // ================= R2-A: `ge_lit` v2, set 2 y especialización ==========
+
+    fn grafo_master_lit_r2a(receive_shadows: bool, allow_material_override: bool) -> ShaderGraph {
+        ShaderGraph {
+            name: "r2a_lit".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: GraphSettings {
+                material: MaterialMode::Lit,
+                receive_shadows,
+                allow_material_override,
+                ..Default::default()
+            },
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    #[test]
+    fn lit_con_sombras_declara_el_set_2_y_no_el_ambiente_embebido() {
+        let glsl = grafo_master_lit_r2a(true, false).compile_fragment().expect("compila");
+        assert!(glsl.contains("layout(set = 2, binding = 0) uniform ShadowUbo"));
+        assert!(glsl.contains("sampler2DArrayShadow"));
+        assert!(glsl.contains("shadow_factor(v_world_pos, N)"));
+        assert!(glsl.contains("point_shadow_factor(i)"));
+        assert!(!glsl.contains("vec3(0.03)"));
+    }
+
+    #[test]
+    fn lit_sin_sombras_ni_override_se_queda_en_la_variante_embebida() {
+        let glsl = grafo_master_lit_r2a(false, false).compile_fragment().expect("compila");
+        assert!(!glsl.contains("set = 2"));
+        assert!(glsl.contains("vec3(0.03)"));
+        // Factor de sombra literal del sol en la variante sin set 2.
+        assert!(glsl.contains("max(dot(N, L), 0.0) * 1.0"));
+    }
+
+    #[test]
+    fn lit_con_override_declara_el_set_2_y_las_especializaciones() {
+        let glsl = grafo_master_lit_r2a(false, true).compile_fragment().expect("compila");
+        assert!(glsl.contains("layout(set = 2, binding = 0) uniform ShadowUbo"));
+        assert!(glsl.contains("layout(constant_id = 0) const bool  GE_ALPHA_CLIP"));
+        assert!(glsl.contains("layout(constant_id = 1) const bool  GE_RECEIVE_SHADOWS"));
+        assert!(glsl.contains("layout(constant_id = 2) const float GE_ALPHA_CLIP_THRESHOLD"));
+        assert!(glsl.contains("GE_RECEIVE_SHADOWS ? shadow_factor"));
+        // El difuso ya no va dividido por π y el sol no va negado.
+        assert!(!glsl.contains("albedo / 3.14159265359"));
+        assert!(!glsl.contains("-u_push.light_dir"));
+    }
+
+    #[test]
+    fn marcador_de_interfaz_en_lit_y_unlit_pero_no_en_legacy() {
+        let lit = grafo_master_lit_r2a(true, false).compile_fragment().expect("compila");
+        assert!(lit.contains("// ge-lighting-iface: 2"));
+
+        let mut unlit = grafo_master_lit_r2a(false, false);
+        unlit.graph_settings.material = MaterialMode::Unlit;
+        let unlit_glsl = unlit.compile_fragment().expect("compila");
+        assert!(unlit_glsl.contains("// ge-lighting-iface: 2"));
+
+        let legacy = ShaderGraph {
+            name: "r2a_legacy".to_string(),
+            nodes: vec![GraphNode { id: 0, kind: NodeKind::Output, position: [0.0, 0.0] }],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        };
+        let legacy_glsl = legacy.compile_fragment().expect("compila");
+        assert!(!legacy_glsl.contains("// ge-lighting-iface: 2"));
+    }
+
+    #[test]
+    fn lit_clampea_roughness_y_corrige_sol_y_difuso() {
+        let glsl = grafo_master_lit_r2a(true, false).compile_fragment().expect("compila");
+        assert!(glsl.contains("clamp(1.0 - smoothness, 0.05, 1.0)"));
+        assert!(!glsl.contains("-u_push.light_dir"));
+        assert!(!glsl.contains("albedo / 3.14159265359"));
+    }
+
+    #[test]
+    fn ge_lit_sin_set_2_usa_la_convencion_hacia_la_luz() {
+        let g = ge_lit_glsl();
+        assert!(g.contains("vec3 L = normalize(u_push.light_dir.xyz);"));
+        assert!(!g.contains("-u_push.light_dir"));
+        assert!(!g.contains("albedo / 3.14159265359"));
+        assert!(g.contains("(kD * albedo + specular)"));
+        assert!(g.contains("max(dot(N, L), 0.0) * 1.0"));
+        assert!(g.contains("vec3 ambient = kD * albedo * ao * vec3(0.03);"));
+    }
+
+    #[test]
+    fn ge_lit_shadow_glsl_alterna_el_gobierno_por_especializacion() {
+        let directo = ge_lit_shadow_glsl(false);
+        assert!(directo.contains("max(dot(N, L), 0.0) * shadow_factor(v_world_pos, N)"));
+        assert!(directo.contains("radiance_p *= point_shadow_factor(i);"));
+        assert!(!directo.contains("GE_RECEIVE_SHADOWS"));
+        // El set 2 NO se repite aquí: va en `shadow_ubo_glsl`.
+        assert!(!directo.contains("layout(set = 2, binding = 0) uniform ShadowUbo"));
+        assert!(!directo.contains("const float PI = 3.14159265359;\n\nconst float PI"));
+
+        let gobernado = ge_lit_shadow_glsl(true);
+        assert!(gobernado.contains(
+            "float ge_shadow_f = GE_RECEIVE_SHADOWS ? shadow_factor(v_world_pos, N) : 1.0;"
+        ));
+        assert!(gobernado.contains(
+            "radiance_p *= GE_RECEIVE_SHADOWS ? point_shadow_factor(i) : 1.0;"
+        ));
+        // El ambiente de escena no se gobierna: siempre aplica.
+        assert!(gobernado.contains("u_shadow.ambient_equator.rgb"));
+        assert!(gobernado.contains("mix(u_shadow.ambient_equator.rgb, amb_pole, abs(amb_ny))"));
+    }
+
+    #[test]
+    fn shadow_ubo_glsl_mantiene_el_layout_de_pbr() {
+        let s = shadow_ubo_glsl();
+        assert!(s.contains("layout(set = 2, binding = 0) uniform ShadowUbo {"));
+        assert!(s.contains("mat4 light_vp[4];"));
+        assert!(s.contains("vec4 cascade_data[4];"));
+        assert!(s.contains("layout(set = 2, binding = 1) uniform sampler2DArrayShadow shadow_map;"));
+        assert!(s.contains(
+            "layout(set = 2, binding = 2) uniform samplerCubeArray u_point_shadow_cubes;"
+        ));
+    }
+
+
+
+
+    // ============ R2-B: pases sintetizados del Master Stack ============
+
+    fn grafo_master_r2b(settings: GraphSettings) -> ShaderGraph {
+        ShaderGraph {
+            name: "prueba_r2b".to_string(),
+            nodes: vec![
+                GraphNode {
+                    id: 1,
+                    kind: NodeKind::MasterVertex { inputs: master_vertex_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+                GraphNode {
+                    id: 2,
+                    kind: NodeKind::MasterFragment { inputs: master_fragment_default_inputs() },
+                    position: [0.0, 0.0],
+                },
+            ],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 2,
+            output_kind: OutputKind::MasterStack,
+            graph_settings: settings,
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    fn grafo_legacy_r2b() -> ShaderGraph {
+        ShaderGraph {
+            name: "prueba_r2b_legacy".to_string(),
+            nodes: vec![GraphNode { id: 0, kind: NodeKind::Output, position: [0.0, 0.0] }],
+            edges: vec![],
+            transparent: false,
+            properties: vec![],
+            passes: default_passes(),
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+        }
+    }
+
+    // ---------------- 1. effective_passes ----------------
+
+    #[test]
+    fn effective_passes_legacy_devuelve_lo_declarado() {
+        let mut g = grafo_legacy_r2b();
+        g.passes = vec![PassKind::Forward, PassKind::Shadow];
+        assert_eq!(
+            g.effective_passes(),
+            vec![PassKind::Forward, PassKind::Shadow]
+        );
+    }
+
+    #[test]
+    fn effective_passes_master_sin_settings_es_solo_forward() {
+        // GraphSettings::default(): cast_shadows = false, outline = false.
+        let g = grafo_master_r2b(GraphSettings::default());
+        assert_eq!(g.effective_passes(), vec![PassKind::Forward]);
+    }
+
+    #[test]
+    fn effective_passes_master_ignora_la_declaracion_v1() {
+        let mut settings = GraphSettings::default();
+        settings.cast_shadows = true;
+        settings.outline = true;
+        let mut g = grafo_master_r2b(settings);
+        // La declaración v1 dice otra cosa: en Master Stack se ignora.
+        g.passes = vec![PassKind::Forward];
+        assert_eq!(
+            g.effective_passes(),
+            vec![PassKind::Forward, PassKind::Shadow, PassKind::Outline]
+        );
+    }
+
+    // ---------------- 2. compile_fragment_shadow ----------------
+
+    #[test]
+    fn shadow_none_para_grafos_legacy() {
+        let g = grafo_legacy_r2b();
+        assert!(g.compile_fragment_shadow().unwrap().is_none());
+    }
+
+    #[test]
+    fn shadow_none_sin_recorte() {
+        let g = grafo_master_r2b(GraphSettings::default());
+        assert!(g.compile_fragment_shadow().unwrap().is_none());
+    }
+
+    #[test]
+    fn shadow_con_recorte_evalua_alfa_y_descarta() {
+        let mut settings = GraphSettings::default();
+        settings.alpha_clipping = true;
+        let mut g = grafo_master_r2b(settings);
+        g.nodes.push(GraphNode {
+            id: 3,
+            kind: NodeKind::Float { value: 0.25 },
+            position: [0.0, 0.0],
+        });
+        g.edges.push(GraphEdge {
+            from_node: 3,
+            to_node: 2,
+            to_input: "alpha".to_string(),
+            from_output: String::new(),
+        });
+
+        let glsl = g
+            .compile_fragment_shadow()
+            .unwrap()
+            .expect("con recorte debe haber fragmento de shadow");
+        assert!(glsl.contains("float alpha ="));
+        // Umbral del grafo (0.5 por defecto, `fmt_f32` lo escribe 0.500000)
+        // porque el puerto del umbral no está conectado.
+        assert!(glsl.contains("if (alpha < 0.500000) discard;"));
+        // Patrón ShadowCaster: ni iluminación ni salida de color.
+        assert!(!glsl.contains("ge_lit"));
+        assert!(!glsl.contains("out_color"));
+    }
+
+    #[test]
+    fn shadow_sin_puerto_alfa_usa_el_literal_uno() {
+        let mut settings = GraphSettings::default();
+        settings.alpha_clipping = true;
+        let g = grafo_master_r2b(settings);
+
+        let glsl = g.compile_fragment_shadow().unwrap().unwrap();
+        assert!(glsl.contains("float alpha = 1.0;"));
+        assert!(glsl.contains("if (alpha < 0.500000) discard;"));
+    }
+
+    // ---------------- 3. compile_vertex_outline ----------------
+
+    #[test]
+    fn outline_none_sin_outline() {
+        let g = grafo_master_r2b(GraphSettings::default());
+        assert!(g.compile_vertex_outline().unwrap().is_none());
+    }
+
+    #[test]
+    fn outline_none_para_grafos_legacy() {
+        let mut g = grafo_legacy_r2b();
+        g.graph_settings.outline = true;
+        assert!(g.compile_vertex_outline().unwrap().is_none());
+    }
+
+    #[test]
+    fn outline_extruye_por_normal_en_objeto_y_no_interpola_tangente() {
+        let mut settings = GraphSettings::default();
+        settings.outline = true;
+        let g = grafo_master_r2b(settings);
+
+        let glsl = g
+            .compile_vertex_outline()
+            .unwrap()
+            .expect("con outline debe haber vértice de contorno");
+        assert!(glsl.contains("pos_contorno"));
+        assert!(glsl.contains("u_push.material_params.x"));
+        assert!(glsl.contains("v_color"));
+        assert!(!glsl.contains("v_tangent"));
+
+        // La variante Normal del mismo grafo no cambia.
+        let normal = g.compile_vertex().unwrap().expect("vértice normal");
+        assert!(normal.contains("v_tangent"));
+        assert!(!normal.contains("pos_contorno"));
+    }
+
+    // ---------------- 4. sidecar ----------------
+
+    #[test]
+    fn sidecar_copia_los_settings_nuevos() {
+        let mut settings = GraphSettings::default();
+        settings.material = MaterialMode::Lit;
+        settings.cast_shadows = true;
+        settings.receive_shadows = false;
+        settings.outline = true;
+        settings.alpha_clipping = true;
+        settings.alpha_clip_threshold = 0.3;
+        settings.allow_material_override = true;
+        let g = grafo_master_r2b(settings);
+
+        let s = g.pipeline_sidecar().expect("Master Stack tiene sidecar");
+        assert_eq!(s.material, MaterialMode::Lit);
+        assert!(s.cast_shadows);
+        assert!(!s.receive_shadows);
+        assert!(s.outline);
+        assert!(s.alpha_clipping);
+        assert_eq!(s.alpha_clip_threshold, 0.3);
+        assert!(s.allow_material_override);
+    }
+
+    #[test]
+    fn sidecar_antiguo_parsea_con_los_defaults() {
+        // Un sidecar de R1b-B1 (solo los cinco campos viejos) parsea con los
+        // defaults de §2.2 para los nuevos. Se construye quitando los campos
+        // nuevos de un sidecar actual serializado, sin depender de los
+        // literales serde de los enums.
+        let actual = grafo_master_r2b(GraphSettings::default())
+            .pipeline_sidecar()
+            .expect("sidecar");
+        let mut v = serde_json::to_value(actual).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        for campo in [
+            "material",
+            "cast_shadows",
+            "receive_shadows",
+            "outline",
+            "alpha_clipping",
+            "alpha_clip_threshold",
+            "allow_material_override",
+        ] {
+            obj.remove(campo);
+        }
+        let s: GraphPipelineSidecar = serde_json::from_value(v).unwrap();
+        assert_eq!(s.material, MaterialMode::Unlit);
+        assert!(!s.cast_shadows);
+        assert!(s.receive_shadows);
+        assert!(!s.outline);
+        assert!(!s.alpha_clipping);
+        assert_eq!(s.alpha_clip_threshold, 0.5);
+        assert!(!s.allow_material_override);
+    }
+
+
+    #[test]
+    fn spec_defaults_son_los_settings_del_grafo() {
+        // Pez R2-A: los defaults de las constant_id son los valores del
+        // grafo, no literales fijos: sin especialización del renderer, el
+        // comportamiento es el del grafo.
+        let mut g = grafo_master_lit_r2a(false, true);
+        g.graph_settings.alpha_clipping = true;
+        g.graph_settings.alpha_clip_threshold = 0.3;
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("const bool  GE_ALPHA_CLIP           = true;"));
+        assert!(glsl.contains("const bool  GE_RECEIVE_SHADOWS      = false;"));
+        assert!(glsl.contains("const float GE_ALPHA_CLIP_THRESHOLD = 0.300000;"));
+        // Y el descarte gobernado se emite con esos mismos settings.
+        assert!(glsl.contains("if (GE_ALPHA_CLIP && alpha < GE_ALPHA_CLIP_THRESHOLD) discard;"));
+    }
+
 }
 

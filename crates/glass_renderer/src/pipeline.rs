@@ -182,6 +182,16 @@ impl GraphPipelineState {
     }
 }
 
+/// Constantes de especialización del fragmento de un grafo Master con
+/// `allow_material_override` (interfaz §2.3): los valores efectivos del
+/// grafo que el renderer fija al crear el pipeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphSpecConstants {
+    pub alpha_clip: bool,
+    pub receive_shadows: bool,
+    pub alpha_clip_threshold: f32,
+}
+
 impl GraphicsPipeline {
     pub fn new(
         device: Arc<ash::Device>,
@@ -310,7 +320,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None)
     }
 
 
@@ -326,7 +336,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None, None)
     }
 
     /// Igual que `new_mesh_pipeline` pero transparente (mezcla por
@@ -339,7 +349,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None, None)
     }
 
     /// Variante PREMULTIPLICADA (V7, quad del canvas): mezcla
@@ -361,7 +371,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode))
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode), None)
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -378,6 +388,7 @@ impl GraphicsPipeline {
     /// comportamiento de una calcomanía, se compone sobre lo ya dibujado
     /// y no ocluye a lo que venga detrás); los Master Stack llegan con el
     /// estado resuelto de su sidecar.
+    #[allow(clippy::too_many_arguments)]
     pub fn new_graph_pipeline(
         device: Arc<ash::Device>,
         render_pass: vk::RenderPass,
@@ -386,6 +397,7 @@ impl GraphicsPipeline {
         globals_set_layout: vk::DescriptorSetLayout,
         state: GraphPipelineState,
         layouts: MeshPipelineLayouts,
+        spec: Option<GraphSpecConstants>,
     ) -> Result<Self, PipelineError> {
         Self::new_mesh_pipeline_impl(
             device,
@@ -399,6 +411,7 @@ impl GraphicsPipeline {
             Some(state),
             false,
             None,
+            spec,
         )
     }
 
@@ -415,6 +428,7 @@ impl GraphicsPipeline {
         graph_state: Option<GraphPipelineState>,
         premultiplied: bool,
         cull_override: Option<vk::CullModeFlags>,
+        spec: Option<GraphSpecConstants>,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
@@ -427,15 +441,53 @@ impl GraphicsPipeline {
 
         let entry_point = c"main";
 
+        // Especialización del fragmento (R2, §2.3): solo los grafos Master
+        // con `allow_material_override` la llevan; el resto (spec == None)
+        // crea el pipeline exactamente como hoy. Los datos, las entries y el
+        // `SpecializationInfo` deben seguir vivos hasta
+        // `create_graphics_pipelines`, así que son locales de esta función y
+        // `shader_stages` solo les guarda punteros.
+        let spec_data: [u32; 3] = match spec {
+            Some(s) => [
+                s.alpha_clip as u32,
+                s.receive_shadows as u32,
+                s.alpha_clip_threshold.to_bits(),
+            ],
+            None => [0u32; 3],
+        };
+        let spec_entries: [vk::SpecializationMapEntry; 3] = [
+            vk::SpecializationMapEntry::default()
+                .constant_id(0)
+                .offset(0)
+                .size(4),
+            vk::SpecializationMapEntry::default()
+                .constant_id(1)
+                .offset(4)
+                .size(4),
+            vk::SpecializationMapEntry::default()
+                .constant_id(2)
+                .offset(8)
+                .size(4),
+        ];
+        let spec_info = spec.map(|_| {
+            vk::SpecializationInfo::default()
+                .map_entries(&spec_entries)
+                .data(bytemuck::cast_slice(&spec_data))
+        });
+
+        let mut frag_stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(frag_module)
+            .name(entry_point);
+        if let Some(info) = spec_info.as_ref() {
+            frag_stage = frag_stage.specialization_info(info);
+        }
         let shader_stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
                 .module(vert_module)
                 .name(entry_point),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(frag_module)
-                .name(entry_point),
+            frag_stage,
         ];
 
         let mut binding_descriptions = vec![vk::VertexInputBindingDescription::default()
@@ -1802,6 +1854,11 @@ impl GraphicsPipeline {
         frag_spv: Option<&[u8]>,
         set0_layout: vk::DescriptorSetLayout,
         globals_layout: vk::DescriptorSetLayout,
+        // B1-R8: cull efectivo del material. Legacy llega con NONE (el
+        // comportamiento de siempre, bit a bit); un Master llega con su
+        // cull efectivo: la silueta que proyecta sombra es la silueta
+        // visible.
+        cull: vk::CullModeFlags,
     ) -> Result<(vk::Pipeline, vk::PipelineLayout), PipelineError> {
         let vert_module = Self::create_shader_module(&device, vert_spv)?;
         let frag_module = match frag_spv {
@@ -1851,7 +1908,7 @@ impl GraphicsPipeline {
             .rasterizer_discard_enable(false)
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(cull)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(true)
             .depth_bias_constant_factor(1.0)
@@ -2068,6 +2125,14 @@ mod tests_graph_pipeline_state {
             depth_write,
             render_face,
             sort_priority: 0,
+            // Campos R2-B con sus defaults semánticos (§2.2).
+            material: glass_core::shader_graph::MaterialMode::Unlit,
+            cast_shadows: false,
+            receive_shadows: true,
+            outline: false,
+            alpha_clipping: false,
+            alpha_clip_threshold: 0.5,
+            allow_material_override: false,
         }
     }
 

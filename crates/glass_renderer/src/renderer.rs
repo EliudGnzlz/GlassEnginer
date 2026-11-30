@@ -1,7 +1,7 @@
 use crate::context::VulkanContext;
 use crate::mesh::GpuMesh;
-use crate::offscreen::OffscreenTarget;
-use crate::pipeline::{GraphBlend, GraphPipelineState, GraphicsPipeline, MeshPipelineLayouts};
+use crate::offscreen::{OffscreenTarget, SceneTextures};
+use crate::pipeline::{GraphBlend, GraphPipelineState, GraphSpecConstants, GraphicsPipeline, MeshPipelineLayouts};
 use crate::swapchain::SwapchainContext;
 use crate::sdf_atlas::SdfAtlas;
 use crate::ui::{UiAtlasKind, UiRenderer, UiSegment};
@@ -599,6 +599,31 @@ impl Default for IblParamsUbo {
 }
 
 /// Layout del set 6 (IBL): cubemap de entorno + UBO de parámetros.
+/// Set 4 (R2-D): binding 0 = color de escena, binding 1 = profundidad de
+/// escena, ambos combined image sampler leídos en el fragment shader.
+fn create_scene_set_layout(device: &ash::Device) -> vk::DescriptorSetLayout {
+    let bindings = [
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        vk::DescriptorSetLayoutBinding::default()
+            .binding(1)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+    ];
+    unsafe {
+        device
+            .create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )
+            .expect("no se pudo crear el layout del set 4 (Scene Color/Depth)")
+    }
+}
+
 fn create_ibl_set_layout(device: &ash::Device) -> Result<vk::DescriptorSetLayout, vk::Result> {
     let bindings = [
         vk::DescriptorSetLayoutBinding::default()
@@ -863,6 +888,16 @@ pub struct GlassRenderer {
     pub swapchain_render_pass: vk::RenderPass,
     pub swapchain_framebuffers: Vec<vk::Framebuffer>,
     pub offscreen: OffscreenTarget,
+    /// Set 4 (R2-D): color y profundidad de escena. Se crea una vez en el
+    /// constructor; ningún pipeline lo usa todavía (eso es R3).
+    pub scene_set4_layout: vk::DescriptorSetLayout,
+    /// Texturas de escena de la vista de Escena y de la vista de Juego.
+    pub scene_textures: Option<SceneTextures>,
+    pub game_textures: Option<SceneTextures>,
+    /// Nombres de los pipelines de grafo registrados con mezcla != Opaque.
+    /// Es lo que dispara el corte en `record_view_pass` sin tener que
+    /// guardar la mezcla dentro de `GraphicsPipeline`.
+    pub graph_transparent_names: std::collections::HashSet<String>,
     pub game_offscreen: OffscreenTarget,
     /// Objetivos LDR de presentación (bloque de gráficos): con el post
     /// activo, los objetivos de arriba son HDR (lineal, R16G16B16A16_
@@ -1011,6 +1046,10 @@ pub struct GlassRenderer {
     /// del sol. `graph_depth_clip_pipelines` es la variante con el
     /// fragmento de recorte alfa (grafos con propiedad `alpha_clip`).
     pub graph_depth_pipelines: std::collections::HashMap<String, (vk::Pipeline, vk::PipelineLayout)>,
+    /// Grafos cuyo pipeline de profundidad lleva el fragmento de sombra
+    /// sintetizado del Master Stack (R2): su fragmento muestrea el set 0
+    /// aunque el proyector no traiga el `alpha_clip` legacy.
+    pub graph_shadow_sintetizado: std::collections::HashSet<String>,
     pub graph_depth_clip_pipelines: std::collections::HashMap<String, (vk::Pipeline, vk::PipelineLayout)>,
     pub graph_outline_pipelines: std::collections::HashMap<String, GraphicsPipeline>,
     pub graph_outline_pipelines_legacy: std::collections::HashMap<String, GraphicsPipeline>,
@@ -1552,6 +1591,10 @@ impl GlassRenderer {
         let lm_tex_layout = create_lm_tex_set_layout(&device)?;
         let lm_data_layout = create_lm_data_set_layout(&device)?;
         let ibl_layout = create_ibl_set_layout(&device)?;
+        // R2-D: layout del set 4 (color y profundidad de escena). Se crea
+        // una sola vez; el descriptor set de cada vista lo escribe
+        // SceneTextures al (re)crearse. Ningún pipeline lo usa en R2.
+        let scene_set4_layout = create_scene_set_layout(&device);
         let mesh_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
         let mesh_pipeline_legacy = GraphicsPipeline::new_mesh_pipeline(device.clone(), final_offscreen.render_pass, MESH_VERT_SPV, MESH_FRAG_SPV, MeshPipelineLayouts::default())?;
         let pbr_pipeline = GraphicsPipeline::new_mesh_pipeline(device.clone(), offscreen.render_pass, PBR_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout) })?;
@@ -2321,6 +2364,10 @@ impl GlassRenderer {
             swapchain_framebuffers,
             offscreen,
             game_offscreen,
+            scene_set4_layout,
+            scene_textures: None,
+            game_textures: None,
+            graph_transparent_names: std::collections::HashSet::new(),
             final_offscreen,
             final_game_offscreen,
             portal_targets,
@@ -2409,6 +2456,7 @@ impl GlassRenderer {
             graph_globals_pool,
             graph_globals_set,
             graph_depth_pipelines: std::collections::HashMap::new(),
+            graph_shadow_sintetizado: std::collections::HashSet::new(),
             graph_depth_clip_pipelines: std::collections::HashMap::new(),
             graph_outline_pipelines: std::collections::HashMap::new(),
             graph_outline_pipelines_legacy: std::collections::HashMap::new(),
@@ -2608,7 +2656,7 @@ impl GlassRenderer {
     /// Registra un pipeline de fragmento personalizado (material de grafo)
     /// bajo `name`. Mismo vertex shader y mismo layout que el PBR.
     pub fn register_fragment_pipeline(&mut self, name: &str, frag_spv: &[u8]) -> Result<(), RendererError> {
-        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false))
+        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false), None, None, None)
     }
 
     /// Fija el canal global que leerán los grafos desde el frame
@@ -2678,25 +2726,22 @@ impl GlassRenderer {
         self.shadow.resize(&self.device, &mut allocator, size)
     }
 
-    /// Enlaza el set 2 en un dibujo: el set real de sombras en el PBR
-    /// (su shader lo declara) y el de RELLENO en los grafos (su shader
-    /// no lo declara, pero su layout tiene la misma forma y el enlace
-    /// mantiene válidos los sets 0/1 al alternar pipelines). El
-    /// pipeline de mallas (Lambert) no declara set 2 y no recibe
-    /// sombra en esta entrega.
+    /// Enlaza el set 2 (sombras) del frame al pipeline dado. Desde R2
+    /// todos los pipelines que declaran set 2 — PBR, piel y grafos —
+    /// comparten el MISMO layout real (`self.shadow.set_layout`) y enlazan
+    /// el mismo descriptor set único del frame, así que ya no se discrimina
+    /// por `globals_set_layout`: un grafo Lit puede muestrear sombras. El
+    /// set de relleno queda sin uso (se conserva en `ShadowResources` por
+    /// compatibilidad de construcción, pero no se enlaza). El pipeline de
+    /// mallas (Lambert) sigue sin declarar set 2 y no entra aquí.
     unsafe fn bind_shadow_set(&self, cmd: vk::CommandBuffer, pipe: &GraphicsPipeline) {
         if pipe.shadow_set_layout.is_some() {
-            let set = if pipe.globals_set_layout.is_some() {
-                self.shadow.dummy_set
-            } else {
-                self.shadow.set
-            };
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipe.layout,
                 2,
-                &[set],
+                &[self.shadow.set],
                 &[],
             );
         }
@@ -3044,7 +3089,21 @@ impl GlassRenderer {
         vert_spv: Option<&[u8]>,
         frag_spv: &[u8],
         state: GraphPipelineState,
+        sidecar: Option<&glass_core::shader_graph::GraphPipelineSidecar>,
+        shadow_frag_spv: Option<&[u8]>,
+        outline_vert_spv: Option<&[u8]>,
     ) -> Result<(), RendererError> {
+        // Constantes de especialización (interfaz §2.3): los valores efectivos
+        // del grafo que fija el renderer. Solo un Master que permite
+        // sobrescritura de material las lleva; legacy y Masters sin ella crean
+        // el pipeline sin `specialization_info`, como hoy.
+        let spec = sidecar
+            .filter(|s| s.allow_material_override)
+            .map(|s| GraphSpecConstants {
+                alpha_clip: s.alpha_clipping,
+                receive_shadows: s.receive_shadows,
+                alpha_clip_threshold: s.alpha_clip_threshold,
+            });
         let pipeline = GraphicsPipeline::new_graph_pipeline(
             self.device.clone(),
             self.offscreen.render_pass,
@@ -3052,7 +3111,12 @@ impl GlassRenderer {
             frag_spv,
             self.graph_globals_layout,
             state,
-            MeshPipelineLayouts { shadow: Some(self.shadow.dummy_layout), point_lights: Some(self.point_lights_layout), ..Default::default() },
+            MeshPipelineLayouts {
+                shadow: Some(self.shadow.set_layout),
+                point_lights: Some(self.point_lights_layout),
+                ..Default::default()
+            },
+            spec,
         )?;
         let graph_set0 = pipeline.descriptor_set_layout;
         self.custom_pipelines.insert(name.to_string(), pipeline);
@@ -3065,61 +3129,121 @@ impl GlassRenderer {
             frag_spv,
             self.graph_globals_layout,
             state,
-            MeshPipelineLayouts { shadow: Some(self.shadow.dummy_layout), point_lights: Some(self.point_lights_layout), ..Default::default() },
+            MeshPipelineLayouts {
+                shadow: Some(self.shadow.set_layout),
+                point_lights: Some(self.point_lights_layout),
+                ..Default::default()
+            },
+            spec,
         )?;
         self.custom_pipelines_legacy.insert(name.to_string(), pipeline_legacy);
+        // R2-D: el corte de la pasada de vista necesita saber qué pipelines
+        // de grafo son transparentes sin añadir campos a GraphicsPipeline.
+        // Un re-registro opaco retira el nombre del conjunto.
+        if state.blend != GraphBlend::Opaque {
+            self.graph_transparent_names.insert(name.to_string());
+        } else {
+            self.graph_transparent_names.remove(name);
+        }
+
         // Pipelines de profundidad del grafo (Fase 2S): si el grafo
         // declara el pase Shadow, su sombra del sol se proyecta con su
         // etapa de vértices (desplazamiento incluido); un grafo sin
         // etapa propia usa el vértice PBR estándar, como en el pase
-        // hacia adelante. Con la propiedad especial `alpha_clip`
-        // (Float) se crea además la variante con recorte alfa.
+        // hacia adelante. Desde R2, un Master cuyo editor sintetizó el
+        // fragmento de sombra (`graph_<n>.shadow.spv`) usa ESE fragmento
+        // y no crea la variante legacy con recorte: el sintetizado ya
+        // recorta él mismo. Un grafo sin él conserva el camino de
+        // siempre: sin fragmento, más `DEPTH_CLIP_FRAG_SPV` si declara la
+        // propiedad especial `alpha_clip` (Float). El cull es el efectivo
+        // del material (B1-R8): NONE para legacy, sin regresión.
         {
             let vert = vert_spv.unwrap_or(PBR_VERT_SPV);
             let pases = glass_core::shader_graph::graph_passes(name)
                 .unwrap_or_else(|| vec![glass_core::shader_graph::PassKind::Forward]);
             if pases.contains(&glass_core::shader_graph::PassKind::Shadow) {
+                // El fragmento sintetizado muestrea la textura base, así que
+                // el pase de sombras debe enlazarle el set 0 aunque el
+                // proyector no traiga el umbral `alpha_clip` legacy. Si el
+                // pipeline no llega a crearse, el bucle de proyectores lo
+                // salta igual (no hay entrada en `graph_depth_pipelines`).
+                if shadow_frag_spv.is_some() {
+                    self.graph_shadow_sintetizado.insert(name.to_string());
+                } else {
+                    // Pez R2-C/D: sin fragmento sintetizado el nombre no
+                    // debe quedar en el conjunto (recarga tras borrar el .spv).
+                    self.graph_shadow_sintetizado.remove(name);
+                }
                 if let Some(set0) = graph_set0 {
-                    match GraphicsPipeline::new_depth_pipeline_graph(
-                        self.device.clone(),
-                        self.shadow.render_pass,
-                        vert,
-                        None,
-                        set0,
-                        self.graph_globals_layout,
-                    ) {
-                        Ok(p) => {
-                            self.graph_depth_pipelines.insert(name.to_string(), p);
-                        }
-                        Err(e) => log::warn!(
-                            "Renderer: fallo creando la profundidad de sombra del grafo '{}': {}",
-                            name, e
-                        ),
-                    }
-                    let con_clip = glass_core::shader_graph::graph_schema(name)
-                        .map(|props| {
-                            props.iter().any(|p| {
-                                p.name == "alpha_clip"
-                                    && matches!(p.kind, glass_core::shader_graph::PropertyKind::Float)
-                            })
-                        })
-                        .unwrap_or(false);
-                    if con_clip {
-                        match GraphicsPipeline::new_depth_pipeline_graph(
-                            self.device.clone(),
-                            self.shadow.render_pass,
-                            vert,
-                            Some(DEPTH_CLIP_FRAG_SPV),
-                            set0,
-                            self.graph_globals_layout,
-                        ) {
-                            Ok(p) => {
-                                self.graph_depth_clip_pipelines.insert(name.to_string(), p);
+                    match shadow_frag_spv {
+                        // Master con fragmento de sombra sintetizado: él
+                        // mismo recorta, no se crea la variante legacy.
+                        Some(spv) => {
+                            match GraphicsPipeline::new_depth_pipeline_graph(
+                                self.device.clone(),
+                                self.shadow.render_pass,
+                                vert,
+                                Some(spv),
+                                set0,
+                                self.graph_globals_layout,
+                                state.cull,
+                            ) {
+                                Ok(p) => {
+                                    self.graph_depth_pipelines.insert(name.to_string(), p);
+                                }
+                                Err(e) => log::warn!(
+                                    "Renderer: fallo creando la profundidad de sombra del grafo '{}': {}",
+                                    name, e
+                                ),
                             }
-                            Err(e) => log::warn!(
-                                "Renderer: fallo creando la profundidad con recorte del grafo '{}': {}",
-                                name, e
-                            ),
+                        }
+                        // Camino legacy intacto: sin fragmento + variante
+                        // con recorte si la propiedad `alpha_clip` existe.
+                        None => {
+                            match GraphicsPipeline::new_depth_pipeline_graph(
+                                self.device.clone(),
+                                self.shadow.render_pass,
+                                vert,
+                                None,
+                                set0,
+                                self.graph_globals_layout,
+                                state.cull,
+                            ) {
+                                Ok(p) => {
+                                    self.graph_depth_pipelines.insert(name.to_string(), p);
+                                }
+                                Err(e) => log::warn!(
+                                    "Renderer: fallo creando la profundidad de sombra del grafo '{}': {}",
+                                    name, e
+                                ),
+                            }
+                            let con_clip = glass_core::shader_graph::graph_schema(name)
+                                .map(|props| {
+                                    props.iter().any(|p| {
+                                        p.name == "alpha_clip"
+                                            && matches!(p.kind, glass_core::shader_graph::PropertyKind::Float)
+                                    })
+                                })
+                                .unwrap_or(false);
+                            if con_clip {
+                                match GraphicsPipeline::new_depth_pipeline_graph(
+                                    self.device.clone(),
+                                    self.shadow.render_pass,
+                                    vert,
+                                    Some(DEPTH_CLIP_FRAG_SPV),
+                                    set0,
+                                    self.graph_globals_layout,
+                                    state.cull,
+                                ) {
+                                    Ok(p) => {
+                                        self.graph_depth_clip_pipelines.insert(name.to_string(), p);
+                                    }
+                                    Err(e) => log::warn!(
+                                        "Renderer: fallo creando la profundidad con recorte del grafo '{}': {}",
+                                        name, e
+                                    ),
+                                }
+                            }
                         }
                     }
                 }
@@ -3127,15 +3251,19 @@ impl GlassRenderer {
         }
         // Pipelines de contorno (Fase 2S, S5): si el grafo declara el
         // pase Outline, su gemelo de contorno en ambas rutas (HDR y
-        // LDR). La app los pide con el nombre "outline:<grafo>".
+        // LDR). La app los pide con el nombre "outline:<grafo>". Desde R2
+        // el vértice es el sintetizado del Master si el editor lo escribió
+        // (`graph_<n>.outline.vert.spv`); si no, el estándar. El fragmento
+        // es siempre el del casco invertido (cull FRONT fijo).
         {
+            let outline_vert = outline_vert_spv.unwrap_or(OUTLINE_VERT_SPV);
             let pases_o = glass_core::shader_graph::graph_passes(name)
                 .unwrap_or_else(|| vec![glass_core::shader_graph::PassKind::Forward]);
             if pases_o.contains(&glass_core::shader_graph::PassKind::Outline) {
                 match GraphicsPipeline::new_outline_pipeline(
                     self.device.clone(),
                     self.offscreen.render_pass,
-                    OUTLINE_VERT_SPV,
+                    outline_vert,
                     OUTLINE_FRAG_SPV,
                 ) {
                     Ok(p) => {
@@ -3149,7 +3277,7 @@ impl GlassRenderer {
                 match GraphicsPipeline::new_outline_pipeline(
                     self.device.clone(),
                     self.final_offscreen.render_pass,
-                    OUTLINE_VERT_SPV,
+                    outline_vert,
                     OUTLINE_FRAG_SPV,
                 ) {
                     Ok(p) => {
@@ -3233,22 +3361,59 @@ impl GlassRenderer {
                             // presencia declara el pipeline transparente.
                             let transparent =
                                 shaders_dir.join(format!("graph_{}.transparent", name)).exists();
+                            // R2: fragmento de sombra sintetizado del Master
+                            // (solo lo escribe el editor si el grafo recorta
+                            // alfa). Su ausencia es el caso normal, sin aviso;
+                            // cualquier otro error de lectura se avisa y se
+                            // trata como ausente.
+                            let shadow_path =
+                                shaders_dir.join(format!("graph_{}.shadow.spv", name));
+                            let shadow_bytes = match std::fs::read(&shadow_path) {
+                                Ok(b) => Some(b),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                                Err(e) => {
+                                    log::warn!(
+                                        "Renderer: no se pudo leer el fragmento de sombra del grafo '{}' ({:?}: {}); se usa el camino legacy sin recorte sintetizado",
+                                        name, shadow_path, e
+                                    );
+                                    None
+                                }
+                            };
+                            // R2: vértice sintetizado del contorno (solo lo
+                            // escribe el editor si el grafo tiene outline).
+                            // Mismo criterio de ausencia silenciosa.
+                            let outline_path =
+                                shaders_dir.join(format!("graph_{}.outline.vert.spv", name));
+                            let outline_bytes = match std::fs::read(&outline_path) {
+                                Ok(b) => Some(b),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                                Err(e) => {
+                                    log::warn!(
+                                        "Renderer: no se pudo leer el vértice de contorno del grafo '{}' ({:?}: {}); se usa el vértice de contorno estándar",
+                                        name, outline_path, e
+                                    );
+                                    None
+                                }
+                            };
                             // R1b-B1: el sidecar de un Master Stack manda
                             // sobre el marcador. Si existe pero no parsea,
                             // se avisa y se sigue con el marcador, que es
                             // lo que hacía el grafo antes de tener ajustes.
+                            // R2: el struct parseado se conserva (`sidecar_ok`)
+                            // porque de él salen el estado, las constantes de
+                            // especialización y la ruta del set 2 real.
                             let sidecar_path =
                                 shaders_dir.join(format!("graph_{}.settings.json", name));
-                            let state = if sidecar_path.exists() {
+                            let sidecar_ok: Option<
+                                glass_core::shader_graph::GraphPipelineSidecar,
+                            > = if sidecar_path.exists() {
                                 match std::fs::read_to_string(&sidecar_path) {
                                     Ok(txt) => {
                                         match serde_json::from_str::<
                                             glass_core::shader_graph::GraphPipelineSidecar,
                                         >(&txt)
                                         {
-                                            Ok(sidecar) => Some(
-                                                GraphPipelineState::from_sidecar(&sidecar),
-                                            ),
+                                            Ok(sidecar) => Some(sidecar),
                                             Err(e) => {
                                                 log::warn!(
                                                     "Renderer: el sidecar {:?} del grafo '{}' no parsea ({}); se usa el marcador legacy",
@@ -3269,13 +3434,18 @@ impl GlassRenderer {
                             } else {
                                 None
                             };
-                            let state = state
+                            let state = sidecar_ok
+                                .as_ref()
+                                .map(GraphPipelineState::from_sidecar)
                                 .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
                             if let Err(e) = self.register_graph_pipeline(
                                 name,
                                 vert_bytes.as_deref(),
                                 &bytes,
                                 state,
+                                sidecar_ok.as_ref(),
+                                shadow_bytes.as_deref(),
+                                outline_bytes.as_deref(),
                             ) {
                                 log::error!("Renderer: fallo registrando material de grafo '{}': {}", name, e);
                             }
@@ -3754,7 +3924,13 @@ impl GlassRenderer {
                             &[self.graph_globals_set],
                             &[],
                         );
-                        if alpha_clip.is_some() {
+                        // R2: un grafo con fragmento de sombra sintetizado
+                        // muestrea la textura base aunque el proyector no
+                        // traiga el umbral `alpha_clip` legacy; sin set 0
+                        // enlazado leería un descriptor sin escribir.
+                        if alpha_clip.is_some()
+                            || self.graph_shadow_sintetizado.contains(graph)
+                        {
                             self.device.cmd_bind_descriptor_sets(
                                 cmd,
                                 vk::PipelineBindPoint::GRAPHICS,
@@ -3987,6 +4163,298 @@ impl GlassRenderer {
     /// bucle de dibujo; el comportamiento de Scene/Game es el de
     /// siempre.
     #[allow(clippy::too_many_arguments)]
+    /// (Re)crea las SceneTextures de una vista si su extent o su formato
+    /// de color difieren de los del offscreen activo. Se llama desde
+    /// `render_views` (&mut self), nunca desde `record_view_pass` (&self).
+    fn ensure_scene_textures(&mut self, es_escena: bool, extent: vk::Extent2D, color_format: vk::Format) {
+        let recreate = {
+            let slot = if es_escena { &self.scene_textures } else { &self.game_textures };
+            match slot.as_ref() {
+                Some(t) => {
+                    t.extent.width != extent.width
+                        || t.extent.height != extent.height
+                        || t.color_format != color_format
+                }
+                None => true,
+            }
+        };
+        if !recreate {
+            return;
+        }
+        let mut allocator = self.allocator.lock().unwrap();
+        let slot = if es_escena { &mut self.scene_textures } else { &mut self.game_textures };
+        if let Some(mut old) = slot.take() {
+            old.destroy(&mut allocator);
+        }
+        match SceneTextures::new(
+            self.device.clone(),
+            &mut allocator,
+            self.scene_set4_layout,
+            extent.width.max(1),
+            extent.height.max(1),
+            color_format,
+        ) {
+            Ok(t) => *slot = Some(t),
+            Err(e) => log::error!("SceneTextures: no se pudo crear: {}", e),
+        }
+    }
+
+    /// Layouts que R3 meterá en los pipeline layouts de grafo:
+    /// (set 4 = color y profundidad de escena, set 5 = IBL).
+    pub fn scene_set_layouts(&self) -> (vk::DescriptorSetLayout, vk::DescriptorSetLayout) {
+        (self.scene_set4_layout, self.ibl_set_layout)
+    }
+
+    /// Corte en la frontera transparente (R2-D): cierra la pasada de vista,
+    /// copia color y profundidad del offscreen a las texturas de escena y
+    /// reanuda con el render pass de CARGA. Como máximo una vez por pasada.
+    ///
+    /// FRONTERA ANOTADA: los transparentes PBR integrados no disparan el
+    /// corte en R2; la copia refleja opacos + lo ya dibujado hasta el primer
+    /// transparente DE GRAFO. Se refinará en R3 si un nodo lo necesita.
+    fn record_scene_cut(
+        &self,
+        cmd: vk::CommandBuffer,
+        target: &OffscreenTarget,
+        scene: &SceneTextures,
+    ) {
+        unsafe {
+            self.device.cmd_end_render_pass(cmd);
+
+            let copy_extent = vk::Extent3D {
+                width: target.extent.width,
+                height: target.extent.height,
+                depth: 1,
+            };
+            let color_range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+            let depth_range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+
+            // 1. Offscreen -> TRANSFER_SRC; escena -> TRANSFER_DST.
+            // El color del offscreen queda en SHADER_READ_ONLY_OPTIMAL (su
+            // finalLayout) y la profundidad en
+            // DEPTH_STENCIL_ATTACHMENT_OPTIMAL (finalLayout del depth).
+            let preparar = [
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(target.color_image)
+                    .subresource_range(color_range),
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .old_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(target.depth_image)
+                    .subresource_range(depth_range),
+                // El contenido previo de la escena se descarta: se copia la
+                // imagen entera, así que UNDEFINED como oldLayout es válido.
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(scene.color_image)
+                    .subresource_range(color_range),
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(scene.depth_image)
+                    .subresource_range(depth_range),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &preparar,
+            );
+
+            // 2. Copias (color y profundidad con aspect DEPTH).
+            let color_copy = vk::ImageCopy::default()
+                .src_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .mip_level(0)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .dst_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .mip_level(0)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .extent(copy_extent);
+            self.device.cmd_copy_image(
+                cmd,
+                target.color_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                scene.color_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[color_copy],
+            );
+
+            let depth_copy = vk::ImageCopy::default()
+                .src_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                        .mip_level(0)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .dst_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                        .mip_level(0)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .extent(copy_extent);
+            self.device.cmd_copy_image(
+                cmd,
+                target.depth_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                scene.depth_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[depth_copy],
+            );
+
+            // 3. Layouts de destino: escena en SHADER_READ_ONLY_OPTIMAL (como
+            // el set 4 declara) y offscreen otra vez en los initialLayout del
+            // pass de carga.
+            let terminar = [
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(scene.color_image)
+                    .subresource_range(color_range),
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(scene.depth_image)
+                    .subresource_range(depth_range),
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .dst_access_mask(
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::SHADER_READ,
+                    )
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(target.color_image)
+                    .subresource_range(color_range),
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .dst_access_mask(
+                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
+                            | vk::AccessFlags::SHADER_READ,
+                    )
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .new_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(target.depth_image)
+                    .subresource_range(depth_range),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER
+                    | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &terminar,
+            );
+
+            // 4. Reanudar la pasada con el pass de CARGA (load_op = LOAD).
+            // Los clear values se pasan igual: con LOAD el driver los ignora.
+            let clear_values = [
+                vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [0.06, 0.09, 0.14, 1.0],
+                    },
+                },
+                vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 1.0,
+                        stencil: 0,
+                    },
+                },
+            ];
+            let begin_load = vk::RenderPassBeginInfo::default()
+                .render_pass(target.render_pass_load)
+                .framebuffer(target.framebuffer_load)
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: target.extent,
+                })
+                .clear_values(&clear_values);
+            self.device.cmd_begin_render_pass(
+                cmd,
+                &begin_load,
+                vk::SubpassContents::INLINE,
+            );
+
+            // begin_render_pass resetea el estado dinámico y los binds.
+            let viewport = [vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: target.extent.width as f32,
+                height: target.extent.height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            }];
+            self.device.cmd_set_viewport(cmd, 0, &viewport);
+
+            let scissor = [vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent: target.extent,
+            }];
+            self.device.cmd_set_scissor(cmd, 0, &scissor);
+
+            scene.valid_this_frame.set(true);
+        }
+    }
+
     fn record_view_pass(
         &self,
         cmd: vk::CommandBuffer,
@@ -4019,6 +4487,14 @@ impl GlassRenderer {
             // gemelos legacy (ACES dentro del PBR).
             let legacy = !self.post_enabled;
             let target = if legacy { &self.final_offscreen } else { target };
+            // R2-D (pez): la validez de las texturas de escena es por
+            // frame; el corte de ESTA pasada la volverá a poner a true.
+            {
+                let vista = if es_escena { &self.scene_textures } else { &self.game_textures };
+                if let Some(t) = vista {
+                    t.valid_this_frame.set(false);
+                }
+            }
             let clear_values = [
                 vk::ClearValue {
                     color: vk::ClearColorValue {
@@ -4065,6 +4541,18 @@ impl GlassRenderer {
             self.device.cmd_set_scissor(cmd, 0, &scissor);
 
             if !meshes.is_empty() || !skinned.is_empty() || !portal_draws.is_empty() {
+                // Texturas de escena de ESTA vista. En legacy (sin post) el
+                // target es el offscreen final y su layout/uso difiere: no
+                // se corta, la pasada queda exactamente como hoy.
+                let scene_tex: Option<&SceneTextures> = if legacy {
+                    None
+                } else if es_escena {
+                    self.scene_textures.as_ref()
+                } else {
+                    self.game_textures.as_ref()
+                };
+                let mut cut_done = false;
+
                 // El pipeline se enlaza por lote: PBR por defecto o el
                 // material de grafo que pida la entidad.
                 let mut bound: *const GraphicsPipeline = std::ptr::null();
@@ -4078,6 +4566,29 @@ impl GlassRenderer {
                             continue;
                         }
                     }
+
+                    // Corte en la frontera transparente (R2-D), UNA sola vez
+                    // por pasada de vista: cierra el pass, copia color y
+                    // profundidad a las texturas de escena y reanuda con el
+                    // pass de CARGA. Disparan los pipelines de grafo cuya
+                    // mezcla no es Opaque y los contornos (nombre outline:*).
+                    //
+                    // FRONTERA ANOTADA: los transparentes PBR integrados no
+                    // disparan el corte en R2; la copia refleja opacos + lo
+                    // ya dibujado hasta el primer transparente DE GRAFO. Se
+                    // refinará en R3 si un nodo lo necesita.
+                    let dispara_corte = shader_name.as_deref().is_some_and(|n| {
+                        self.graph_transparent_names.contains(n) || n.starts_with("outline:")
+                    });
+                    if !cut_done && dispara_corte {
+                        if let Some(scene) = scene_tex {
+                            self.record_scene_cut(cmd, target, scene);
+                            // begin_render_pass invalida el pipeline enlazado.
+                            bound = std::ptr::null();
+                            cut_done = true;
+                        }
+                    }
+
                     let pipe = self.pipeline_for(shader_name, legacy);
                     if !std::ptr::eq(bound, pipe) {
                         self.device.cmd_bind_pipeline(
@@ -4698,6 +5209,9 @@ impl GlassRenderer {
                 if let Some(plan) = &scene_instancing {
                     self.set_instance_frame(false, &plan.instances);
                 }
+                if !legacy {
+                    self.ensure_scene_textures(true, self.offscreen.extent, self.offscreen.color_format);
+                }
                 let scene_target = if legacy { &self.final_offscreen } else { &self.offscreen };
                 self.record_view_pass(
                     cmd,
@@ -4728,6 +5242,9 @@ impl GlassRenderer {
                 };
                 if let Some(plan) = &game_instancing {
                     self.set_instance_frame(true, &plan.instances);
+                }
+                if !legacy {
+                    self.ensure_scene_textures(false, self.game_offscreen.extent, self.game_offscreen.color_format);
                 }
                 let game_target = if legacy { &self.final_game_offscreen } else { &self.game_offscreen };
                 self.record_view_pass(
@@ -5545,6 +6062,19 @@ impl Drop for GlassRenderer {
             // el CI con -D warnings no compilaba glass_renderer).
             self.device.destroy_descriptor_pool(self.ibl_pool, None);
             self.device.destroy_buffer(self.ibl_params_buffer, None);
+            // Set 4 (R2-D): primero las texturas (sus pools y sets usan el
+            // layout) y después el layout, en ese orden.
+            {
+                let mut allocator = self.allocator.lock().unwrap();
+                if let Some(mut t) = self.scene_textures.take() {
+                    t.destroy(&mut allocator);
+                }
+                if let Some(mut t) = self.game_textures.take() {
+                    t.destroy(&mut allocator);
+                }
+            }
+            self.device
+                .destroy_descriptor_set_layout(self.scene_set4_layout, None);
         }
         self.ui.destroy(&mut self.allocator.lock().unwrap());
         if let Some(ui_img) = &mut self.ui_images {
