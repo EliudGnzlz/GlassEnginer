@@ -4930,7 +4930,20 @@ fn lanzar_hub_al_salir() {
                 }
                 match std::fs::read_to_string(&path) {
                     Ok(contents) => match glass_core::shader_graph::ShaderGraph::from_json(&contents) {
-                        Ok(graph) => {
+                        Ok(mut graph) => {
+                            // R4-B: un vínculo registra el esquema del
+                            // origen resuelto (propiedades con overrides);
+                            // sin resolver, el UBO quedaría vacío.
+                            if graph.link.is_some() {
+                                match graph.resolve_link() {
+                                    Ok((resuelto, _avisos)) => graph = resuelto,
+                                    Err(e) => log::warn!(
+                                        "Grafo '{}': no se pudo resolver su vínculo: {}",
+                                        graph.name,
+                                        e
+                                    ),
+                                }
+                            }
                             glass_core::shader_graph::register_graph_schema(
                                 graph.name.clone(),
                                 graph.properties.clone(),
@@ -5022,6 +5035,65 @@ fn lanzar_hub_al_salir() {
                     },
                     Err(e) => {
                         log::warn!("No se pudo leer el grafo de shaders {:?}: {}", path, e);
+                    }
+                }
+            }
+        }
+
+        // R4-A (redo físico 2026-11-30): los grafos que SOLO viven en la
+        // librería también necesitan esquema y pases registrados. Sin
+        // esquema, resolver_props_set devuelve None y la entidad con ese
+        // grafo no se dibuja (el plano de espuma solo-de-librería
+        // desaparecía por completo). El proyecto tapa a la librería: solo
+        // se registra lo que el proyecto no haya registrado ya. No se
+        // tocan marcadores ni sidecars: esos los gestiona el renderer
+        // desde los .spv de cada lado.
+        if let Ok(entries) = std::fs::read_dir(self.raiz_motor.join("assets/engine/shader_graphs")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_graph_json = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(".graph.json"))
+                    .unwrap_or(false);
+                if !is_graph_json {
+                    continue;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(contents) => match glass_core::shader_graph::ShaderGraph::from_json(&contents) {
+                        Ok(mut graph) => {
+                            if graph.link.is_some() {
+                                match graph.resolve_link() {
+                                    Ok((resuelto, _avisos)) => graph = resuelto,
+                                    Err(e) => log::warn!(
+                                        "Grafo de librería '{}': no se pudo resolver su vínculo: {}",
+                                        graph.name,
+                                        e
+                                    ),
+                                }
+                            }
+                            if glass_core::shader_graph::graph_schema(&graph.name).is_some() {
+                                continue;
+                            }
+                            glass_core::shader_graph::register_graph_schema(
+                                graph.name.clone(),
+                                graph.properties.clone(),
+                            );
+                            glass_core::shader_graph::register_graph_passes(
+                                graph.name.clone(),
+                                graph.effective_passes(),
+                            );
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "No se pudo parsear el grafo de librería {:?}: {}",
+                                path,
+                                e
+                            );
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!("No se pudo leer el grafo de librería {:?}: {}", path, e);
                     }
                 }
             }

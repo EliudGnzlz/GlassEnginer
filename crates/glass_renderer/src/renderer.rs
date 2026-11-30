@@ -3525,6 +3525,13 @@ impl GlassRenderer {
                                         glass_core::shader_graph::ShaderGraph::from_json(&txt).ok()
                                     })
                                     .map(|g| {
+                                        // R4-B: un vínculo usa las texturas
+                                        // de escena de su origen resuelto.
+                                        let g = if g.link.is_some() {
+                                            g.resolve_link().map(|(r, _)| r).unwrap_or(g)
+                                        } else {
+                                            g
+                                        };
                                         let (color, depth) = g.uses_scene_textures();
                                         color || depth
                                     })

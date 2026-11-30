@@ -1390,10 +1390,41 @@ pub struct GraphEdge {
 }
 
 
+mod shader_graph_link;
+
+/// Overrides de un vínculo con la librería (R4-B, R0 §7.3): valores
+/// por defecto de propiedades declaradas y campos de `graph_settings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GraphLinkOverrides {
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub properties: std::collections::HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_settings: Option<serde_json::Value>,
+}
+
+/// Vínculo con overrides a un grafo de librería (R4-B, R0 §7.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GraphLink {
+    pub library: String,
+    #[serde(default)]
+    pub overrides: GraphLinkOverrides,
+}
+
+/// Origen de un grafo desacoplado (informativo, R0 §7.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetachedFrom {
+    pub library: String,
+    pub hash: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShaderGraph {
     pub name: String,
+    /// R4-B: con default para que un vínculo (§7.3, sin nodos ni aristas
+    /// propios) deserialice; un grafo normal siempre los trae.
+    #[serde(default)]
     pub nodes: Vec<GraphNode>,
+    #[serde(default)]
     pub edges: Vec<GraphEdge>,
     /// Si el material de este grafo se dibuja con mezcla alfa (y sin
     /// escritura de profundidad) en vez de opaco. Declaración de
@@ -1442,6 +1473,16 @@ pub struct ShaderGraph {
     /// comportamiento de hoy.
     #[serde(default, skip_serializing_if = "GraphSettings::es_por_defecto")]
     pub graph_settings: GraphSettings,
+
+    /// Vínculo con overrides a un grafo de librería (R4-B). Un grafo
+    /// con `link` tiene `format_version: 2` y no trae `nodes`, `edges`
+    /// ni `properties` propios: se resuelve contra la librería.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<GraphLink>,
+
+    /// Origen de un grafo desacoplado (informativo, R0 §7.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_from: Option<DetachedFrom>,
 
 
     /// Keywords de variante del grafo (R1b-B2): cada una se traduce en
@@ -1906,6 +1947,12 @@ pub enum GraphError {
     MissingMasterBlock(&'static str),
     #[error("el grafo es 'master_stack' pero tiene {1} bloques '{0}' (se requiere exactamente uno)")]
     DuplicateMasterBlock(&'static str, usize),
+    #[error("un vínculo no puede declarar nodos, aristas ni propiedades")]
+    LinkConContenido,
+    #[error("los vínculos no se pueden encadenar")]
+    LinkAnidado,
+    #[error("un vínculo exige format_version 2")]
+    LinkRequiresV2,
     #[error("el grafo usa 'master_stack' pero declara format_version 1 (el Master Stack exige v2)")]
     MasterStackRequiresV2,
 
@@ -1987,6 +2034,12 @@ pub enum GraphWarning {
     /// accidental (ARQUITECTURA_SHADERS_R0 §7.4).
     #[error("el grafo de proyecto \"{name}\" tapa al de la librería del motor del mismo nombre")]
     ShadowsLibrary { name: String },
+    #[error("override sobre la propiedad inexistente \"{name}\"; se ignora")]
+    UnknownPropertyOverride { name: String },
+    #[error("override de graph_settings desconocido \"{key}\"; se ignora")]
+    UnknownSettingsOverride { key: String },
+    #[error("override de la propiedad \"{name}\" con un valor que no encaja en su tipo; se ignora")]
+    InvalidPropertyOverride { name: String },
     /// Un grafo `master_stack` trae una declaración de pases v1
     /// (`passes`); se ignora porque en v2 los pases se derivan de
     /// `graph_settings` (§2.2).
@@ -5100,6 +5153,23 @@ impl ShaderGraph {
         if version == 0 || version > 2 {
             return Err(GraphLoadError::Graph(GraphError::UnsupportedFormatVersion(version)));
         }
+        // R4-B: un vínculo no trae contenido propio y exige v2.
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            if value.get("link").is_some() {
+                let trae = |campo: &str| {
+                    value
+                        .get(campo)
+                        .and_then(|v| v.as_array())
+                        .map_or(false, |a| !a.is_empty())
+                };
+                if trae("nodes") || trae("edges") || trae("properties") {
+                    return Err(GraphLoadError::Graph(GraphError::LinkConContenido));
+                }
+                if version != 2 {
+                    return Err(GraphLoadError::Graph(GraphError::LinkRequiresV2));
+                }
+            }
+        }
         let graph: ShaderGraph = serde_json::from_str(text)?;
         // §5: v1 implica `output_kind = "legacy"`; un v1 que declare
         // `master_stack` es un documento contradictorio, no se lee de
@@ -5175,6 +5245,9 @@ pub enum GraphLoadError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Graph(#[from] GraphError),
+    /// R4-B: no se pudo leer el archivo (p. ej. el origen de un vínculo).
+    #[error("no se pudo leer el archivo de grafo: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// Lee solo el campo `format_version` del JSON crudo, sin deserializar
@@ -5647,7 +5720,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     fn cf_cel(body: &str) -> NodeKind {
@@ -5783,6 +5858,104 @@ mod tests {
             .collect()
     }
 
+    // --- R4-B: vínculos con la librería (R0 §7.3) y desacoplado (§7.4) ---
+
+    /// Librería temporal con solo `espuma` (copia del asset real), para
+    /// resolver vínculos sin depender del árbol del repo.
+    fn biblioteca_temporal_con_espuma(etiqueta: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("glass_r4b_{}_{}", etiqueta, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let origen = format!(
+            "{}/../../assets/engine/shader_graphs/espuma.graph.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::copy(origen, dir.join("espuma.graph.json")).unwrap();
+        dir
+    }
+
+    fn vinculo_a_espuma(nombre: &str, overrides: &str) -> ShaderGraph {
+        let texto = format!(
+            r#"{{"name": "{nombre}", "format_version": 2, "link": {{"library": "espuma", "overrides": {overrides}}}}}"#
+        );
+        ShaderGraph::from_json(&texto).expect("el vínculo debe cargar")
+    }
+
+    #[test]
+    fn vinculo_con_override_de_propiedad_compila_con_el_valor_nuevo() {
+        let dir = biblioteca_temporal_con_espuma("a");
+        let vinculo = vinculo_a_espuma("mi_espuma", r#"{"properties": {"frecuencia": {"Float": 3.5}}}"#);
+        let (resuelto, avisos) = vinculo.resolve_link_en(&dir).expect("el vínculo resuelve");
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(resuelto.name, "mi_espuma");
+        let prop = resuelto.properties.iter().find(|p| p.name == "frecuencia").expect("la propiedad sigue");
+        assert_eq!(prop.default, PropertyValue::Float(3.5));
+        assert_eq!(resuelto.nodes.len(), 15, "los nodos son los del origen");
+        resuelto.compile_fragment().expect("el resuelto compila");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn override_sobre_propiedad_inexistente_se_ignora_con_aviso() {
+        let dir = biblioteca_temporal_con_espuma("b");
+        let vinculo = vinculo_a_espuma("mi_espuma", r#"{"properties": {"inexistente": {"Float": 1.0}}}"#);
+        let (resuelto, avisos) = vinculo.resolve_link_en(&dir).expect("el vínculo resuelve");
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(matches!(&avisos[0], GraphWarning::UnknownPropertyOverride { name } if name == "inexistente"));
+        assert_eq!(resuelto.properties.len(), 4, "las propiedades del origen no cambian");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn vinculo_con_el_mismo_nombre_que_su_origen_resuelve_a_la_libreria() {
+        let dir = biblioteca_temporal_con_espuma("c");
+        let vinculo = vinculo_a_espuma("espuma", "{}");
+        let (resuelto, avisos) = vinculo.resolve_link_en(&dir).expect("el vínculo resuelve");
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(resuelto.name, "espuma");
+        assert!(resuelto.link.is_none());
+        assert_eq!(resuelto.nodes.len(), 15, "resuelve al origen de librería, no a sí mismo");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn desacoplar_copia_con_overrides_y_anota_el_origen() {
+        let dir = biblioteca_temporal_con_espuma("d");
+        let vinculo = vinculo_a_espuma("mi_espuma", r#"{"properties": {"velocidad": {"Float": 7.0}}}"#);
+        let copia = vinculo.detach_link_en(&dir).expect("el desacoplado resuelve");
+        assert!(copia.link.is_none());
+        let prop = copia.properties.iter().find(|p| p.name == "velocidad").expect("la propiedad sigue");
+        assert_eq!(prop.default, PropertyValue::Float(7.0));
+        let origen = std::fs::read_to_string(dir.join("espuma.graph.json")).unwrap();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        origen.hash(&mut hasher);
+        let esperado = format!("{:016x}", hasher.finish());
+        assert_eq!(
+            copia.detached_from,
+            Some(DetachedFrom { library: "espuma".to_string(), hash: esperado })
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+
+    #[test]
+    fn vinculo_con_override_de_color_aplica_el_valor_nuevo() {
+        let dir = biblioteca_temporal_con_espuma("color");
+        let vinculo = vinculo_a_espuma("mi_espuma", r#"{"properties": {"color_espuma": {"Color": [1.0, 0.15, 0.1, 1.0]}}}"#);
+        let (resuelto, avisos) = vinculo.resolve_link_en(&dir).expect("el vínculo resuelve");
+        assert!(avisos.is_empty(), "{avisos:?}");
+        let prop = resuelto.properties.iter().find(|p| p.name == "color_espuma").expect("la propiedad sigue");
+        assert_eq!(prop.default, PropertyValue::Color([1.0, 0.15, 0.1, 1.0]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn vinculo_con_nodos_se_rechaza_al_cargar() {
+        let texto = r#"{"name": "roto", "format_version": 2, "nodes": [{"id": 1}], "link": {"library": "espuma"}}"#;
+        let err = ShaderGraph::from_json(texto).expect_err("el vínculo con contenido se rechaza");
+        assert!(matches!(err, GraphLoadError::Graph(GraphError::LinkConContenido)), "{err:?}");
+    }
+
     #[test]
     fn todos_los_prefabricados_compilan() {
         for g in todos_los_presets_de_libreria() {
@@ -5843,7 +6016,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let frag = g.compile_fragment().expect("fragmento compila");
         assert!(frag.contains("length(v_uv - vec2(0.5))"));
         let vert = g.compile_vertex().expect("vértices compila").expect("hay etapa de vértices");
@@ -5883,7 +6058,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(g.compile_fragment(), Err(GraphError::Cycle(_))));
     }
 
@@ -5902,7 +6079,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert_eq!(sin_output.compile_fragment(), Err(GraphError::MissingOutput));
 
         let mala = ShaderGraph {
@@ -5921,7 +6100,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(mala.compile_fragment(), Err(GraphError::UnknownInput(2, _))));
     }
 
@@ -6002,7 +6183,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -6054,7 +6237,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert_eq!(g.compile_fragment(), Err(GraphError::VertexOnlyNode(1)));
     }
 
@@ -6078,7 +6263,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert_eq!(g.compile_vertex(), Err(GraphError::StageUnsupported(1)));
     }
 
@@ -6124,7 +6311,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -6187,7 +6376,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let frag = g.compile_fragment().unwrap();
         assert!(frag.contains("vec4 n1 = u_globals.interaction_point;"), "{}", frag);
         // Radius en la etapa de vértices: el w crudo, sin distancias.
@@ -6252,7 +6443,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -6317,7 +6510,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert_eq!(glsl.matches("float graph_value_noise(").count(), 1, "{}", glsl);
         assert_eq!(glsl.matches("float graph_fbm_noise(").count(), 1, "{}", glsl);
@@ -6342,7 +6537,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let vert = g.compile_vertex().expect("compila").expect("hay vértice");
         assert!(vert.contains("graph_value_noise(in_uv, 8.0)"), "{}", vert);
     }
@@ -6375,7 +6572,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
         assert!(glsl.contains("vec2 n4 = (n3 / vec2(n5));"), "{glsl}");
@@ -6415,7 +6614,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n3 = 0.0;"), "{glsl}");
         assert!(glsl.contains("float n4 = 1.0;"), "{glsl}");
@@ -6449,7 +6650,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec4 n4 = vec4(n1, n2, n3, 1.0);"), "{glsl}");
     }
@@ -6496,7 +6699,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n4 = length(n3);"), "{glsl}");
         assert!(glsl.contains("float n5 = dot(n3, n3);"), "{glsl}");
@@ -6540,7 +6745,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("float n2 = clamp(n1, 0.0, 1.0);"), "{glsl}");
         assert!(glsl.contains("float n3 = pow(n1, 2.0);"), "{glsl}");
@@ -6583,7 +6790,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(n1 * n2)"), "{glsl}");
         assert!(glsl.contains("(1.0 - (1.0 - n1) * (1.0 - n2))"), "{glsl}");
@@ -6608,7 +6817,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("0.299 + 0.701 * cos(0.0) + 0.168 * sin(0.0)"), "{glsl}");
         assert!(glsl.contains("(n1).rgb"), "{glsl}");
@@ -6632,7 +6843,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(vec4(1.0) - n1)"), "{glsl}");
     }
@@ -6655,7 +6868,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(n1 * vec4(1.0, 0.0, 1.0, 0.0))"), "{glsl}");
     }
@@ -6678,7 +6893,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("gl_FragCoord"), "{glsl}");
         assert!(glsl.contains("0.050000"), "{glsl}");
@@ -6702,7 +6919,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.compile_vertex().expect_err("debe fallar");
         assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
     }
@@ -6735,7 +6954,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("normalize(vec3((n1).xy * 2.0, (n1).z))"), "{glsl}");
         assert!(
@@ -6762,7 +6983,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains("normalize(vec3(-dFdx(n1) * 1.0, -dFdy(n1) * 1.0, 1.0))"),
@@ -6788,7 +7011,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.compile_vertex().expect_err("debe fallar");
         assert!(matches!(err, GraphError::FragmentOnlyNode(2)));
     }
@@ -6807,7 +7032,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains("normalize(u_push.camera_pos.xyz - v_world_pos)"),
@@ -6829,7 +7056,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains("vec4(gl_FragCoord.xy, gl_FragCoord.z, gl_FragCoord.w)"),
@@ -6851,7 +7080,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("v_color"), "{glsl}");
         assert!(glsl.contains("layout(location = 4) in vec4 v_color;"), "{glsl}");
@@ -6876,7 +7107,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("u_push.camera_pos.xyz"), "{glsl}");
         assert!(
@@ -6904,7 +7137,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains(
@@ -6943,7 +7178,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = sin_escena.compile_fragment().expect("compila");
         assert!(!glsl.contains("scene_color_tex"), "{glsl}");
         assert!(!glsl.contains("scene_depth_tex"), "{glsl}");
@@ -6961,7 +7198,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = solo_color.compile_fragment().expect("compila");
         assert!(glsl.contains("scene_color_tex"), "{glsl}");
         assert!(!glsl.contains("scene_depth_tex"), "{glsl}");
@@ -6982,7 +7221,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = huerfano.compile_fragment().expect("compila");
         assert!(!glsl.contains("scene_color_tex"), "{glsl}");
         assert_eq!(huerfano.uses_scene_textures(), (false, false));
@@ -7002,7 +7243,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let ninguno = mk(
             vec![nodo(1, NodeKind::Uv), nodo(2, NodeKind::Output)],
             vec![arista(1, 2, "color")],
@@ -7051,7 +7294,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains(
@@ -7080,7 +7325,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert_eq!(
             g.compile_fragment(),
             Err(GraphError::InvalidGradient { node_id: 2 })
@@ -7113,7 +7360,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(
             glsl.contains("vec4 n2 = vec4(0.200000, 0.400000, 0.600000, 1.0);"),
@@ -7135,7 +7384,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("(gl_FrontFacing ? 1.0 : 0.0)"), "{glsl}");
     }
@@ -7162,7 +7413,9 @@ mod tests {
                 graph_settings: GraphSettings::default(),
                 keywords: Vec::new(),
                 kind: "graph".to_string(),
-            };
+                            link: None,
+                detached_from: None,
+};
             let err = g.compile_vertex().expect_err("debe fallar en vértice");
             assert!(matches!(err, GraphError::FragmentOnlyNode(1)), "{err:?}");
         }
@@ -7211,7 +7464,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("n1) * vec2(2.0, 2.0) + vec2(0.500000, 0.500000))"), "{glsl}");
     }
@@ -7235,7 +7490,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("mat2(cos(n2), sin(n2), -sin(n2), cos(n2))"), "{glsl}");
     }
@@ -7258,7 +7515,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("atan("), "{glsl}");
         assert!(glsl.contains("length("), "{glsl}");
@@ -7283,7 +7542,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2(1.0 / 4.0, 1.0 / 2.0)"), "{glsl}");
     }
@@ -7305,7 +7566,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let result = g.compile_vertex();
         assert!(matches!(result, Err(GraphError::FragmentOnlyNode(1))), "{:?}", result);
     }
@@ -7329,7 +7592,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains(".xy * ((n2) * 0.020000))"), "{glsl}");
     }
@@ -7352,7 +7617,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains(").yx;"), "{glsl}");
     }
@@ -7375,7 +7642,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let result = g.compile_fragment();
         assert!(matches!(result, Err(GraphError::InvalidSwizzleMask(2, _))), "{:?}", result);
     }
@@ -7399,7 +7668,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2(n1, n2)"), "{glsl}");
     }
@@ -7422,7 +7693,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("-1.0 + ((n1) - 0.0) / (1.0 - 0.0) * (1.0 - -1.0)"), "{glsl}");
     }
@@ -7445,7 +7718,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let result = g.compile_fragment();
         assert!(matches!(result, Err(GraphError::InvalidRemapRange(2))), "{:?}", result);
     }
@@ -7488,7 +7763,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("min(n1, n2)"), "{glsl}");
         assert!(glsl.contains("max(n1, n2)"), "{glsl}");
@@ -7524,7 +7801,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl2 = g2.compile_fragment().expect("compila");
         assert!(glsl2.contains("cross("), "{glsl2}");
         assert!(glsl2.contains("reflect("), "{glsl2}");
@@ -7582,7 +7861,9 @@ mod tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("vec2 n3 = (n1 - vec2(n2));"), "{glsl}");
         assert!(glsl.contains("float n4 = length(n3);"), "{glsl}");
@@ -7610,7 +7891,9 @@ fn property_no_textura_compila_y_declara_ubo() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("GraphProperties"));
     assert!(glsl.contains("p0"));
@@ -7639,7 +7922,9 @@ fn property_float_usa_sufijo_x() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     let glsl = graph.compile_fragment().expect("debe compilar");
     assert!(glsl.contains("u_props.p0.x"));
 }
@@ -7662,7 +7947,9 @@ fn property_no_declarada_es_error() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     assert_eq!(
         graph.compile_fragment(),
         Err(GraphError::UnknownProperty("no_existe".into()))
@@ -7689,7 +7976,9 @@ fn property_sobre_textura_es_error() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     assert_eq!(
         graph.compile_fragment(),
         Err(GraphError::PropertyTypeMismatch("albedo".into()))
@@ -7715,7 +8004,9 @@ fn properties_ubo_size_cuenta_solo_no_textura() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     assert_eq!(graph.properties_ubo_size(), 32);
 }
 
@@ -7739,7 +8030,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         graph_settings: GraphSettings::default(),
         keywords: Vec::new(),
         kind: "graph".to_string(),
-    };
+            link: None,
+        detached_from: None,
+};
     let glsl = g.compile_fragment().expect("debe compilar");
     assert!(!glsl.contains("GraphProperties"));
     // Y la librería migrada SÍ declara el UBO de propiedades.
@@ -7769,7 +8062,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("binding = 1"), "{glsl}");
         assert!(glsl.contains("tex_prop_0"), "{glsl}");
@@ -7794,7 +8089,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(glsl.contains("texture(base_color_tex"), "{glsl}");
         assert!(!glsl.contains("tex_prop_0"), "{glsl}");
@@ -7824,7 +8121,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("compila");
         assert!(!glsl.contains("tex_prop_1"), "sampler huérfano declarado:\n{glsl}");
     }
@@ -7847,7 +8146,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(
             g.compile_fragment(),
             Err(GraphError::TextureSlotWithoutProperty(1))
@@ -7874,7 +8175,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(
             g.compile_vertex(),
             Err(GraphError::FragmentOnlyNode(1))
@@ -7899,7 +8202,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_push.light_color.xyz"));
         assert!(!glsl.contains("u_point_lights"));
@@ -7923,7 +8228,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let glsl = g.compile_fragment().expect("debe compilar");
         assert!(glsl.contains("u_point_lights.pos_range[2].xyz"));
         assert!(glsl.contains("set = 3"));
@@ -7947,7 +8254,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(
             g.compile_fragment(),
             Err(GraphError::PointLightIndexOutOfRange(8))
@@ -7974,7 +8283,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };        assert!(matches!(
+                    link: None,
+            detached_from: None,
+};        assert!(matches!(
             g.compile_vertex(),
             Err(GraphError::FragmentOnlyNode(1))
         ));
@@ -8028,7 +8339,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let json = g.to_json();
         let g2 = ShaderGraph::from_json(&json).unwrap();
         assert!(g2.has_pass(PassKind::Shadow));
@@ -8064,7 +8377,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -8226,7 +8541,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MixedOutputModes("Output"));
 
@@ -8254,7 +8571,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MissingMasterBlock("MasterVertex"));
     }
@@ -8277,7 +8596,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::MissingMasterBlock("MasterFragment"));
     }
@@ -8307,7 +8628,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(g.validate_output_mode().is_ok());
     }
 
@@ -8335,7 +8658,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: ajustes,
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let sidecar = g.pipeline_sidecar().expect("un Master tiene sidecar");
         assert_eq!(sidecar.surface, SurfaceMode::Transparent);
         assert_eq!(sidecar.blend, BlendMode::Additive);
@@ -8363,7 +8688,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(g.pipeline_sidecar().is_none());
         assert!(g.sidecar_json().is_none());
     }
@@ -8393,7 +8720,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(g.validate_output_mode().is_ok());
     }
 
@@ -8484,7 +8813,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             },
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let json = original.to_json();
         let roundtrip = ShaderGraph::from_json(&json).expect("debe recargar");
         assert_eq!(original, roundtrip);
@@ -8537,7 +8868,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::DuplicateMasterBlock("MasterVertex", 2));
     }
@@ -8572,7 +8905,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let err = g.validate_output_mode().expect_err("debe fallar");
         assert_eq!(err, GraphError::DuplicateMasterBlock("MasterFragment", 2));
     }
@@ -8662,7 +8997,9 @@ fn grafo_sin_propiedades_no_declara_ubo() {
             },
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let guardado = g.to_json();
         let valor: serde_json::Value = serde_json::from_str(&guardado).expect("debe ser JSON");
         assert_eq!(valor.get("format_version"), Some(&serde_json::json!(2)));
@@ -8830,7 +9167,9 @@ mod pack_property_values_tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(g.compile_vertex(), Err(GraphError::FragmentOnlyNode(1))));
     }
 
@@ -8857,7 +9196,9 @@ mod pack_property_values_tests {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: "graph".to_string(),
-        };
+                    link: None,
+            detached_from: None,
+};
         assert!(matches!(
             g.compile_fragment(),
             Err(GraphError::TooManyProperties(33))
@@ -10202,7 +10543,9 @@ mod tests_r1b_b2_keywords {
             graph_settings: GraphSettings::default(),
             keywords,
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     /// Grafo legacy mínimo sin switch: un color fijo al Output.
@@ -10222,7 +10565,9 @@ mod tests_r1b_b2_keywords {
             graph_settings: GraphSettings::default(),
             keywords,
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -10484,7 +10829,9 @@ mod tests_r1b_b2_keywords {
             graph_settings: GraphSettings::default(),
             keywords: vec![bool_kw("USE_RED", false)],
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let vert = g.compile_vertex().expect("compila").expect("hay etapa de vértices");
         assert!(vert.contains("#ifdef USE_RED"), "el vértice emite el #ifdef del switch");
         assert!(!vert.contains("#define USE_RED\n"), "por defecto apagada no hay define");
@@ -10654,7 +11001,9 @@ mod tests_r1c_a_subgraph {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     #[test]
@@ -10710,7 +11059,9 @@ mod tests_r1c_b_expansion {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
@@ -11159,7 +11510,9 @@ mod tests_r1c_revision {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
@@ -11355,6 +11708,8 @@ mod tests_r1c_revision {
             },
             keywords: Vec::new(),
             kind: default_graph_kind(),
+            link: None,
+            detached_from: None,
         }
     }
 
@@ -11412,7 +11767,9 @@ mod tests_r1c_revision {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        };
+                    link: None,
+            detached_from: None,
+};
         let legacy_glsl = legacy.compile_fragment().expect("compila");
         assert!(!legacy_glsl.contains("// ge-lighting-iface: 2"));
     }
@@ -11499,7 +11856,9 @@ mod tests_r1c_revision {
             graph_settings: settings,
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     fn grafo_legacy_r2b() -> ShaderGraph {
@@ -11515,7 +11874,9 @@ mod tests_r1c_revision {
             graph_settings: GraphSettings::default(),
             keywords: Vec::new(),
             kind: default_graph_kind(),
-        }
+                    link: None,
+            detached_from: None,
+}
     }
 
     // ---------------- 1. effective_passes ----------------

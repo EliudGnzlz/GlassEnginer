@@ -16,6 +16,12 @@ fn main() {
 
     let text = std::fs::read_to_string(&src).expect("no se pudo leer el grafo");
     let graph = ShaderGraph::from_json(&text).expect("el JSON del grafo no parsea");
+    // R4-B: un vínculo se compila resuelto, con su propio nombre.
+    let graph = if graph.link.is_some() {
+        graph.resolve_link().expect("el vínculo debe resolverse").0
+    } else {
+        graph
+    };
     let frag = graph.compile_fragment().expect("el fragmento debe compilar");
     std::fs::write(dir.join(format!("{}.frag", graph.name)), frag).unwrap();
     match graph.compile_vertex().expect("la etapa de vértices debe compilar") {

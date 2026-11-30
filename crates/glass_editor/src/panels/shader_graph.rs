@@ -198,6 +198,12 @@ impl ShaderGraphEditorPanel {
                 if path.extension().and_then(|e| e.to_str()) == Some("json") {
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         if let Ok(g) = ShaderGraph::from_json(&text) {
+                            // R4-B: un vínculo se edita resuelto; el
+                            // archivo en disco conserva el vínculo.
+                            let g = match g.link.is_some() {
+                                true => g.resolve_link().map(|(r, _)| r).unwrap_or(g),
+                                false => g,
+                            };
                             loaded.push(g);
                         }
                     }
