@@ -33,6 +33,16 @@ struct WireMenu {
     spawn: [f32; 2],
 }
 
+/// Estado de la vista previa 3D del grafo actual (R5-C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewStatus {
+    SinGrafo,
+    SinSpv,
+    Desactualizado,
+    Listo,
+    SinCompilador,
+}
+
 pub struct ShaderGraphEditorPanel {
     graphs: Vec<ShaderGraph>,
     current: usize,
@@ -63,6 +73,16 @@ pub struct ShaderGraphEditorPanel {
     /// Blackboard (R5-B): valores de la keyword enum nueva, separados
     /// por comas.
     bb_new_kw_values: String,
+    /// Vista previa (R5-C): hay que re-renderizar la textura.
+    preview_dirty: bool,
+    /// Vista previa (R5-C): C2 debe regenerar el `.spv`.
+    preview_regen_requested: bool,
+    /// Vista previa (R5-C): última edición, para el debounce.
+    preview_last_edit: Option<std::time::Instant>,
+    /// Vista previa (R5-C): hash la última vez que se pidió regenerar.
+    preview_last_hash: u64,
+    /// Vista previa (R5-C): estado mostrado bajo la imagen.
+    preview_status: PreviewStatus,
 }
 
 impl Default for ShaderGraphEditorPanel {
@@ -738,6 +758,11 @@ impl ShaderGraphEditorPanel {
             bb_new_kw_ref: String::new(),
             bb_new_kw_bool: true,
             bb_new_kw_values: String::new(),
+            preview_dirty: true,
+            preview_regen_requested: false,
+            preview_last_edit: None,
+            preview_last_hash: 0,
+            preview_status: PreviewStatus::SinGrafo,
         }
     }
 
@@ -817,7 +842,7 @@ impl ShaderGraphEditorPanel {
         self.graphs.get_mut(self.current)
     }
 
-    pub fn render(&mut self, ui: &mut Ui) {
+    pub fn render(&mut self, ui: &mut Ui, preview_texture_id: Option<egui::TextureId>) {
         self.ensure_loaded();
         if self.graphs.is_empty() {
             ui.label("No hay grafos de shaders disponibles.");
@@ -898,12 +923,16 @@ impl ShaderGraphEditorPanel {
         ui.separator();
 
         // ---------- Lienzo + inspector ----------
+        self.actualizar_estado_preview();
+        self.maybe_request_preview_regen();
         ui.horizontal_top(|ui| {
             self.render_canvas(ui);
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(250.0);
                 self.render_blackboard(ui);
+                ui.separator();
+                self.render_preview(ui, preview_texture_id);
                 ui.separator();
                 self.render_inspector(ui);
             });
@@ -2025,11 +2054,181 @@ impl ShaderGraphEditorPanel {
         Some(next_id)
     }
 
+    /// Sección «Vista previa» de la columna derecha (R5-C): la textura que
+    /// dibuja C2, su estado y el botón de regeneración manual.
+    fn render_preview(&mut self, ui: &mut Ui, preview_texture_id: Option<egui::TextureId>) {
+        ui.heading("Vista previa");
+        let ancho = ui.available_width().min(250.0).max(1.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, 190.0), egui::Sense::hover());
+        if let Some(id) = preview_texture_id {
+            let textura = egui::load::SizedTexture::new(id, rect.size());
+            egui::Image::from_texture(textura).paint_at(ui, rect);
+        } else {
+            ui.painter()
+                .rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Vista previa no disponible",
+                egui::FontId::proportional(12.0),
+                egui::Color32::GRAY,
+            );
+        }
+        ui.separator();
+        let estado = match self.preview_status {
+            PreviewStatus::SinGrafo => "sin grafo".to_owned(),
+            PreviewStatus::SinSpv => "sin .spv — pulsa Regenerar".to_owned(),
+            PreviewStatus::Desactualizado => "desactualizado".to_owned(),
+            PreviewStatus::Listo => self
+                .current_graph_name()
+                .unwrap_or_else(|| "listo".to_owned()),
+            PreviewStatus::SinCompilador => "sin compilador SPIR-V".to_owned(),
+        };
+        ui.label(estado);
+        if ui.button("Regenerar .spv").clicked() {
+            self.preview_regen_requested = true;
+            self.preview_status = PreviewStatus::Desactualizado;
+        }
+    }
+
+    fn actualizar_estado_preview(&mut self) {
+        let Some(graph) = self.graphs.get(self.current) else {
+            self.preview_status = PreviewStatus::SinGrafo;
+            self.preview_last_edit = None;
+            return;
+        };
+        let hash = Self::preview_graph_hash(graph);
+        // Solo marcamos una edición nueva si no hay un debounce en curso.
+        if hash != self.preview_last_hash && self.preview_last_edit.is_none() {
+            self.preview_dirty = true;
+            self.preview_last_edit = Some(std::time::Instant::now());
+            self.preview_status = PreviewStatus::Desactualizado;
+        }
+    }
+
+    fn maybe_request_preview_regen(&mut self) {
+        if !self.preview_dirty {
+            return;
+        }
+        let Some(last_edit) = self.preview_last_edit else {
+            return;
+        };
+        if last_edit.elapsed() < std::time::Duration::from_millis(500) {
+            return;
+        }
+        let Some(graph) = self.resolved_current_graph() else {
+            self.preview_status = PreviewStatus::SinGrafo;
+            return;
+        };
+        if graph.compile_fragment().is_err() {
+            self.preview_status = PreviewStatus::Desactualizado;
+            // Se reintenta tras el debounce mientras siga pendiente.
+            self.preview_last_edit = Some(std::time::Instant::now());
+            return;
+        }
+        self.reregister_current_schema();
+        self.preview_regen_requested = true;
+        self.preview_last_hash = self
+            .graphs
+            .get(self.current)
+            .map(Self::preview_graph_hash)
+            .unwrap_or(self.preview_last_hash);
+        self.preview_last_edit = None;
+    }
+
+    /// El grafo actual con su vínculo resuelto, como lo edita el panel
+    /// (R4-B: un vínculo se edita resuelto; el archivo conserva el vínculo).
+    fn resolved_current_graph(&self) -> Option<ShaderGraph> {
+        let graph = self.graphs.get(self.current)?.clone();
+        if graph.link.is_some() {
+            Some(graph.resolve_link().map(|(r, _)| r).unwrap_or(graph))
+        } else {
+            Some(graph)
+        }
+    }
+
+    // Hash barato sobre el JSON serializado del grafo: detecta cambios en
+    // nodos, cables, propiedades y keywords sin marcar cada mutación a mano.
+    fn preview_graph_hash(graph: &ShaderGraph) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        match serde_json::to_string(graph) {
+            Ok(json) => json.hash(&mut hasher),
+            Err(_) => {
+                graph.name.hash(&mut hasher);
+                graph.nodes.len().hash(&mut hasher);
+                graph.edges.len().hash(&mut hasher);
+                graph.properties.len().hash(&mut hasher);
+                graph.keywords.len().hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Re-registra esquema y pases del grafo actual en memoria (R5-C).
+    /// OBLIGATORIO tras editar: si se añade una propiedad y no se
+    /// re-registra el esquema, el preview no dibuja nada (lección R4-B).
+    /// Mismo patrón que `preparar_assets`: nombre + propiedades, y pases
+    /// efectivos del grafo.
+    fn reregister_current_schema(&self) {
+        let Some(graph) = self.resolved_current_graph() else {
+            return;
+        };
+        glass_core::shader_graph::register_graph_schema(
+            graph.name.clone(),
+            graph.properties.clone(),
+        );
+        glass_core::shader_graph::register_graph_passes(
+            graph.name.clone(),
+            graph.effective_passes(),
+        );
+    }
+
+    pub fn current_graph_name(&self) -> Option<String> {
+        self.graphs.get(self.current).map(|graph| graph.name.clone())
+    }
+
+    /// El grafo actual en memoria, con su vínculo resuelto (R5-C): lo usa
+    /// C2 para regenerar el `.spv` sin reconstruirlo desde el registro.
+    pub fn current_graph(&self) -> Option<ShaderGraph> {
+        self.resolved_current_graph()
+    }
+
+    pub fn preview_dirty(&self) -> bool {
+        self.preview_dirty
+    }
+
+    pub fn mark_preview_clean(&mut self) {
+        self.preview_dirty = false;
+        self.preview_status = PreviewStatus::Listo;
+    }
+
+    pub fn regen_requested(&self) -> bool {
+        self.preview_regen_requested
+    }
+
+    pub fn take_regen_request(&mut self) -> bool {
+        let requested = self.preview_regen_requested;
+        self.preview_regen_requested = false;
+        requested
+    }
+
+    pub fn set_preview_no_compiler(&mut self) {
+        self.preview_status = PreviewStatus::SinCompilador;
+    }
+
+    pub fn set_preview_no_spv(&mut self) {
+        self.preview_status = PreviewStatus::SinSpv;
+    }
+
     fn save_current(&mut self) {
         let Some(g) = self.graphs.get(self.current) else { return };
         let dir = std::path::Path::new("assets/shader_graphs");
         let path = dir.join(format!("{}.graph.json", g.name));
         let result = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, g.to_json()));
+        if result.is_ok() {
+            self.reregister_current_schema();
+        }
         self.status = Some(match result {
             Ok(_) => format!("💾 Grafo guardado en {}", path.display()),
             Err(e) => format!("❌ No se pudo guardar: {e}"),
@@ -2092,6 +2291,7 @@ impl ShaderGraphEditorPanel {
         };
         self.status = Some(format!("✓ El grafo compila. Para usarlo como material, su .spv debe existir en assets/shaders/ y la entidad debe llevar shader = \"graph:<nombre>\".{nota_vert}{nota_sombra}{nota_contorno}"));
         self.glsl_preview = glsl;
+        self.reregister_current_schema();
     }}
 
 #[cfg(test)]
@@ -2160,6 +2360,48 @@ mod tests_r5a1 {
     fn grafo_vacio() -> ShaderGraph {
         ShaderGraph::from_json(r#"{"name":"vacio","nodes":[],"edges":[]}"#)
             .expect("grafo vacío válido")
+    }
+
+    #[test]
+    fn preview_empieza_sucio_y_se_limpia() {
+        let mut panel = ShaderGraphEditorPanel::new();
+        assert!(panel.preview_dirty());
+        panel.mark_preview_clean();
+        assert!(!panel.preview_dirty());
+        assert_eq!(panel.preview_status, PreviewStatus::Listo);
+    }
+
+    #[test]
+    fn take_regen_request_solo_una_vez() {
+        let mut panel = ShaderGraphEditorPanel::new();
+        panel.preview_regen_requested = true;
+        assert!(panel.take_regen_request());
+        assert!(!panel.take_regen_request());
+    }
+
+    #[test]
+    fn hash_cambia_al_anadir_una_propiedad() {
+        let vacio = grafo_vacio();
+        let mut con_propiedad = grafo_vacio();
+        con_propiedad.properties.push(PropertyDef {
+            name: "tinte".to_string(),
+            kind: PropertyKind::Color,
+            default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]),
+        });
+
+        assert_ne!(
+            ShaderGraphEditorPanel::preview_graph_hash(&vacio),
+            ShaderGraphEditorPanel::preview_graph_hash(&con_propiedad)
+        );
+    }
+
+    #[test]
+    fn estados_de_preview_sin_compilador_y_sin_spv() {
+        let mut panel = ShaderGraphEditorPanel::new();
+        panel.set_preview_no_compiler();
+        assert_eq!(panel.preview_status, PreviewStatus::SinCompilador);
+        panel.set_preview_no_spv();
+        assert_eq!(panel.preview_status, PreviewStatus::SinSpv);
     }
 
     fn grafo_con_propiedades() -> ShaderGraph {

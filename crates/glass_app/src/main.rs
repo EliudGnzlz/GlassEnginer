@@ -17,6 +17,8 @@ use glass_core::{GlassWindow, SceneManager, SceneState, WindowConfig};
 #[cfg(feature = "editor")]
 use glass_editor::EditorDockingLayout;
 #[cfg(feature = "editor")]
+use glass_editor::EditorTab;
+#[cfg(feature = "editor")]
 use glass_editor::docking::AvisoBanner;
 #[cfg(feature = "editor")]
 use glass_launcher::tipos::{ProjectTemplate, SampleScenePreset};
@@ -2144,6 +2146,10 @@ fn load_input_axis_defs(base: &std::path::Path) -> Vec<glass_scripting::input_ax
     }
 }
 
+/// Id de entidad reservado para el preview del shader graph (R5-C). Los
+/// ids reales son secuenciales y pequeños: nunca llegan a u64::MAX.
+pub const GRAPH_PREVIEW_ENTITY_ID: u64 = u64::MAX;
+
 struct GlassEngineApp {
     window_config: WindowConfig,
     vulkan_config: VulkanConfig,
@@ -2168,6 +2174,12 @@ struct GlassEngineApp {
     game_desc_pool: Option<vk::DescriptorPool>,
     #[cfg(feature = "editor")]
     game_viewport_texture_id: Option<egui::TextureId>,
+    #[cfg(feature = "editor")]
+    graph_preview_desc_layout: Option<vk::DescriptorSetLayout>,
+    #[cfg(feature = "editor")]
+    graph_preview_desc_pool: Option<vk::DescriptorPool>,
+    #[cfg(feature = "editor")]
+    graph_preview_texture_id: Option<egui::TextureId>,
     #[cfg(feature = "editor")]
     editor_layout: EditorDockingLayout,
     /// Foto de la escena autorada al entrar en Play: lo que se toca en
@@ -3904,6 +3916,12 @@ impl GlassEngineApp {
             game_desc_pool: None,
             #[cfg(feature = "editor")]
             game_viewport_texture_id: None,
+            #[cfg(feature = "editor")]
+            graph_preview_desc_layout: None,
+            #[cfg(feature = "editor")]
+            graph_preview_desc_pool: None,
+            #[cfg(feature = "editor")]
+            graph_preview_texture_id: None,
             #[cfg(feature = "editor")]
             editor_layout: EditorDockingLayout::new(),
             #[cfg(feature = "editor")]
@@ -10839,6 +10857,110 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             if game_meshes_arg.is_some() {
                 renderer.render_post(vk_ctx.graphics_queue, glass_renderer::PostView::Game)?;
             }
+
+            // ── R5-C: preview del shader graph ─────────────────────────
+            // Los UBOs globales ya están subidos por `upload_frame_ubos`
+            // dentro de `render_views`. Solo existe con el editor: en la
+            // build de juego no hay `editor_layout` ni `EditorTab`.
+            #[cfg(feature = "editor")]
+            {
+            let mut forzar_preview = false;
+
+            // 1) Regeneración del .spv pedida por el panel (C3).
+            if self.editor_layout.shader_graph.take_regen_request() {
+                if let Some(nombre) = self.editor_layout.shader_graph.current_graph_name() {
+                    match self.editor_layout.shader_graph.current_graph() {
+                        Some(grafo) => {
+                            match regenerate_graph_spv(
+                                renderer,
+                                &grafo,
+                                &nombre,
+                                &self.raiz_motor,
+                                std::path::Path::new("assets/shaders"),
+                            ) {
+                                RegenSpv::Regenerado => {
+                                    log::info!("R5-C: .spv de '{}' regenerado", nombre);
+                                    forzar_preview = true;
+                                }
+                                RegenSpv::SinCompilador => {
+                                    log::warn!("R5-C: no se encontró glslangValidator (tools/ ni PATH); '{}' conserva su .spv anterior", nombre);
+                                    self.editor_layout.shader_graph.set_preview_no_compiler();
+                                }
+                                RegenSpv::Fallido(e) => {
+                                    log::error!("R5-C: no se pudo regenerar el .spv de '{}': {}", nombre, e);
+                                }
+                            }
+                        }
+                        None => log::warn!("R5-C: el grafo '{}' no está registrado en memoria; no se regenera", nombre),
+                    }
+                }
+            }
+
+            // 2) Pintado del preview: solo con el tab visible y el panel
+            //    sucio (o tras regenerar). Si no, se reusa la textura previa.
+            if self.editor_layout.tab_visible(&EditorTab::ShaderGraph)
+                && (forzar_preview || self.editor_layout.shader_graph.preview_dirty())
+            {
+                if let Some(nombre) = self.editor_layout.shader_graph.current_graph_name() {
+                    let shader_name = format!("graph:{}", nombre);
+                    if renderer.has_graph_pipeline_legacy(&shader_name) {
+                        let props_set = resolver_props_set(
+                            renderer,
+                            &mut self.graph_props_state,
+                            GRAPH_PREVIEW_ENTITY_ID,
+                            &nombre,
+                            &serde_json::Map::new(),
+                        );
+                        // TODO R5-C: set 0 real del grafo para el id de
+                        // preview (réplica del pre-pase de 8722-8780 sobre
+                        // `graph_tex_state`). Hasta entonces `TextureSample`
+                        // en preview lee el fallback.
+                        let tex_set = renderer.fallback_set;
+
+                        // La caché ya está tomada en lectura por `cache`
+                        // más arriba; una segunda lectura compartida no
+                        // bloquea. El guard vive hasta el draw.
+                        let cache_guard = self.asset_cache.read().ok();
+                        if let Some(mesh) = cache_guard
+                            .as_ref()
+                            .and_then(|c| c.meshes.get("sphere"))
+                        {
+                            let (mvp, ojo) = preview_camera_mvp();
+                            let pc = glass_renderer::MeshPushConstants {
+                                // El default es [0,0,0,0.5]; Fresnel y la
+                                // dirección de vista necesitan el ojo real.
+                                camera_pos: [ojo[0], ojo[1], ojo[2], 1.0],
+                                ..glass_renderer::MeshPushConstants::new(mvp)
+                            };
+                            let item = (
+                                mesh,
+                                pc,
+                                tex_set,
+                                Some(shader_name),
+                                (0, mesh.index_count),
+                                props_set,
+                                0,
+                                vk::DescriptorSet::null(),
+                                2000,
+                            );
+                            if let Err(e) = renderer.render_graph_preview(vk_ctx.graphics_queue, item) {
+                                log::error!("R5-C: fallo al renderizar el preview de '{}': {}", nombre, e);
+                            }
+                        } else {
+                            // Sin esfera integrada (p. ej. un sphere.glb del
+                            // proyecto la tapó): se deja el target con el clear.
+                            log::warn!("R5-C: malla 'sphere' no disponible para el preview de '{}'", nombre);
+                        }
+                    } else {
+                        // Sin pipeline registrado NUNCA se dibuja una esfera
+                        // PBR por accidente: el panel muestra su placeholder.
+                        log::debug!("R5-C: pipeline '{}' no registrado; preview sin dibujar", shader_name);
+                        self.editor_layout.shader_graph.set_preview_no_spv();
+                    }
+                    self.editor_layout.shader_graph.mark_preview_clean();
+                }
+            }
+            } // fin del bloque cfg(editor) del preview
         } else {
             renderer.render_offscreen(vk_ctx.graphics_queue)?;
         }
@@ -11097,6 +11219,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             let scene_manager = &self.scene_manager;
             let scene_tid = self.viewport_texture_id;
             let game_tid = self.game_viewport_texture_id;
+            let graph_preview_tid = self.graph_preview_texture_id;
 
             let mut full_output = self.egui_ctx.run_ui(raw_input, |ui| {
                 if cargando {
@@ -11127,6 +11250,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         ui,
                         scene_tid,
                         game_tid,
+                        graph_preview_tid,
                         scene_state,
                         scene_manager,
                     );
@@ -11626,7 +11750,7 @@ impl ApplicationHandler for GlassEngineApp {
 
         // 2. Inicializar egui en Modo Editor (si no es standalone)
         #[cfg(feature = "editor")]
-        let (egui_winit, egui_renderer, layout, pool, viewport_texture_id, game_layout, game_pool, game_viewport_texture_id) = if !self.is_standalone {
+        let (egui_winit, egui_renderer, layout, pool, viewport_texture_id, game_layout, game_pool, game_viewport_texture_id, graph_preview_layout, graph_preview_pool, graph_preview_texture_id) = if !self.is_standalone {
             let ew = EguiWinitState::new(
                 self.egui_ctx.clone(),
                 egui::ViewportId::ROOT,
@@ -11680,14 +11804,26 @@ impl ApplicationHandler for GlassEngineApp {
                 }
             };
 
+            // Preview del shader graph (R5-C): target propio, mismo patrón
+            // de error que los otros dos.
+            let (p_lay, p_pl, p_set) = match renderer.create_graph_preview_descriptor_set() {
+                Ok(res) => res,
+                Err(e) => {
+                    log::error!("Fallo al crear descriptor set para preview de shader graph: {}", e);
+                    event_loop.exit();
+                    return;
+                }
+            };
+
             let mut er = er;
             let tid = er.add_user_texture(set);
             let g_tid = er.add_user_texture(g_set);
-            log::info!("Texturas Offscreen vinculadas exitosamente con egui::TextureId: Scene {:?}, Game {:?}", tid, g_tid);
-            (Some(ew), Some(er), Some(lay), Some(pl), Some(tid), Some(g_lay), Some(g_pl), Some(g_tid))
+            let p_tid = er.add_user_texture(p_set);
+            log::info!("Texturas Offscreen vinculadas exitosamente con egui::TextureId: Scene {:?}, Game {:?}, GraphPreview {:?}", tid, g_tid, p_tid);
+            (Some(ew), Some(er), Some(lay), Some(pl), Some(tid), Some(g_lay), Some(g_pl), Some(g_tid), Some(p_lay), Some(p_pl), Some(p_tid))
         } else {
             log::info!("Iniciando en Modo Standalone (sin egui, sin servidor MCP)...");
-            (None, None, None, None, None, None, None, None)
+            (None, None, None, None, None, None, None, None, None, None, None)
         };
 
         // 5. Precarga de modelos, materiales y primitivas (`preparar_assets`).
@@ -11759,6 +11895,9 @@ impl ApplicationHandler for GlassEngineApp {
             self.game_desc_layout = game_layout;
             self.game_desc_pool = game_pool;
             self.game_viewport_texture_id = game_viewport_texture_id;
+            self.graph_preview_desc_layout = graph_preview_layout;
+            self.graph_preview_desc_pool = graph_preview_pool;
+            self.graph_preview_texture_id = graph_preview_texture_id;
         }
 
         // Conectar el bridge de scripting con el SceneState
@@ -12888,6 +13027,204 @@ fn raiz_motor_actual() -> std::path::PathBuf {
 ///
 /// Devuelve `None` si el grafo no tiene esquema registrado, o si su esquema
 /// no declara ninguna propiedad no-textura (no hay UBO que subir).
+// ── R5-C: preview y regeneración del .spv del shader graph ─────────────
+
+/// Etapas SPIR-V que puede producir un grafo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EtapaSpv {
+    Fragment,
+    Vertex,
+    FragmentShadow,
+    VertexOutline,
+}
+
+impl EtapaSpv {
+    /// Sufijo de la etapa (mismo que usa `load_graph_materials` en
+    /// `assets/shaders`: `.frag`, `.vert`, `.shadow`, `.outline.vert`).
+    fn sufijo(self) -> &'static str {
+        match self {
+            EtapaSpv::Fragment => ".frag",
+            EtapaSpv::Vertex => ".vert",
+            EtapaSpv::FragmentShadow => ".shadow",
+            EtapaSpv::VertexOutline => ".outline.vert",
+        }
+    }
+}
+
+/// GLSL temporal: `<nombre>.frag`, `<nombre>.vert`, ...
+fn nombre_glsl(nombre: &str, etapa: EtapaSpv) -> String {
+    format!("{}{}", nombre, etapa.sufijo())
+}
+
+/// .spv final: `graph_<nombre>.frag.spv`, `graph_<nombre>.shadow.spv`, ...
+fn nombre_spv(nombre: &str, etapa: EtapaSpv) -> String {
+    format!("graph_{}{}.spv", nombre, etapa.sufijo())
+}
+
+fn nombre_ejecutable_glslang() -> &'static str {
+    if cfg!(windows) {
+        "glslangValidator.exe"
+    } else {
+        "glslangValidator"
+    }
+}
+
+/// Busca `glslangValidator`: primero `<raíz del motor>/tools`, luego el
+/// `PATH` recibido (inyectable para testear sin tocar el entorno real).
+fn glslang_validator_path(
+    raiz_motor: &std::path::Path,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let exe = nombre_ejecutable_glslang();
+    let local = raiz_motor.join("tools").join(exe);
+    if local.is_file() {
+        return Some(local);
+    }
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        let cand = dir.join(exe);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Atajo con el `PATH` real del proceso.
+fn localizar_glslang(raiz_motor: &std::path::Path) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH");
+    glslang_validator_path(raiz_motor, path.as_deref())
+}
+
+/// Resultado de un intento de regeneración del SPIR-V.
+enum RegenSpv {
+    /// .spv publicados y pipelines recargados.
+    Regenerado,
+    /// Sin `glslangValidator`: el panel debe mostrar «sin compilador SPIR-V».
+    SinCompilador,
+    /// GLSL o glslang fallaron: no se tocó `assets/shaders/`.
+    Fallido(String),
+}
+
+/// GLSL de cada etapa declarada por el grafo. Las etapas opcionales
+/// (`compile_vertex`, `compile_fragment_shadow`, `compile_vertex_outline`)
+/// devuelven `Option`: se omiten cuando el grafo no las declara.
+fn glsl_por_etapa(
+    graph: &glass_core::shader_graph::ShaderGraph,
+) -> Result<Vec<(EtapaSpv, String)>, String> {
+    let frag = graph
+        .compile_fragment()
+        .map_err(|e| format!("compile_fragment: {}", e))?;
+    let mut etapas = vec![(EtapaSpv::Fragment, frag)];
+    if let Ok(Some(v)) = graph.compile_vertex() {
+        etapas.push((EtapaSpv::Vertex, v));
+    }
+    if let Ok(Some(s)) = graph.compile_fragment_shadow() {
+        etapas.push((EtapaSpv::FragmentShadow, s));
+    }
+    if let Ok(Some(v)) = graph.compile_vertex_outline() {
+        etapas.push((EtapaSpv::VertexOutline, v));
+    }
+    Ok(etapas)
+}
+
+/// Compila a GLSL, pasa por `glslangValidator` y publica los `.spv` en
+/// `shaders_dir`. Si algo falla antes de mover nada, el último .spv bueno
+/// sigue intacto en disco.
+fn regenerate_graph_spv(
+    renderer: &mut glass_renderer::GlassRenderer,
+    graph: &glass_core::shader_graph::ShaderGraph,
+    nombre: &str,
+    raiz_motor: &std::path::Path,
+    shaders_dir: &std::path::Path,
+) -> RegenSpv {
+    let etapas = match glsl_por_etapa(graph) {
+        Ok(e) => e,
+        Err(e) => return RegenSpv::Fallido(e),
+    };
+
+    let glslang = match localizar_glslang(raiz_motor) {
+        Some(p) => p,
+        None => return RegenSpv::SinCompilador,
+    };
+
+    let temp = std::env::temp_dir().join("glass_graph_spv");
+    if let Err(e) = std::fs::create_dir_all(&temp) {
+        return RegenSpv::Fallido(format!("no se pudo crear {}: {}", temp.display(), e));
+    }
+
+    let mut generados: Vec<(EtapaSpv, std::path::PathBuf)> = Vec::with_capacity(etapas.len());
+    for (etapa, glsl) in &etapas {
+        let src = temp.join(nombre_glsl(nombre, *etapa));
+        if let Err(e) = std::fs::write(&src, glsl) {
+            return RegenSpv::Fallido(format!("no se pudo escribir {}: {}", src.display(), e));
+        }
+        let dst = temp.join(nombre_spv(nombre, *etapa));
+        let salida = match std::process::Command::new(&glslang)
+            .arg("-V")
+            .arg("-o")
+            .arg(&dst)
+            .arg(&src)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                return RegenSpv::Fallido(format!(
+                    "no se pudo ejecutar {}: {}",
+                    glslang.display(),
+                    e
+                ))
+            }
+        };
+        if !salida.status.success() {
+            return RegenSpv::Fallido(format!(
+                "glslangValidator falló en {}: {}",
+                src.display(),
+                String::from_utf8_lossy(&salida.stderr)
+            ));
+        }
+        generados.push((*etapa, dst));
+    }
+
+    if let Err(e) = std::fs::create_dir_all(shaders_dir) {
+        return RegenSpv::Fallido(format!("no se pudo crear {}: {}", shaders_dir.display(), e));
+    }
+    for (etapa, tmp) in &generados {
+        let destino = shaders_dir.join(nombre_spv(nombre, *etapa));
+        if std::fs::rename(tmp, &destino).is_err() {
+            // `rename` falla entre volúmenes: copiar y borrar el temporal.
+            if let Err(e) = std::fs::copy(tmp, &destino) {
+                return RegenSpv::Fallido(format!(
+                    "no se pudo publicar {}: {}",
+                    destino.display(),
+                    e
+                ));
+            }
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+
+    // Una sola recarga; el `AssetWatcher` puede disparar otra (idempotente).
+    let _ = renderer.reload_graph_materials(shaders_dir);
+    RegenSpv::Regenerado
+}
+
+/// Vista 3/4 fija del preview (az −35°, el 22°), la de la miniatura
+/// software. Devuelve el MVP plano [f32; 16] y la posición del ojo.
+fn preview_camera_mvp() -> ([f32; 16], [f32; 3]) {
+    let az = (-35.0_f32).to_radians();
+    let el = 22.0_f32.to_radians();
+    let dist = 3.2_f32;
+    let ojo = [
+        dist * el.cos() * az.sin(),
+        dist * el.sin(),
+        dist * el.cos() * az.cos(),
+    ];
+    let vista = look_at(ojo, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let proj = perspective_matrix(45.0_f32.to_radians(), 256.0 / 192.0, 0.1, 100.0);
+    (matmul(&proj, &vista), ojo)
+}
+
 fn resolver_props_set(
     renderer: &mut glass_renderer::GlassRenderer,
     estado: &mut std::collections::HashMap<u64, (vk::DescriptorSet, Vec<f32>)>,
@@ -15252,5 +15589,80 @@ mod expulsion_clock_tests {
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 0);
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 0);
         assert_eq!(delta_expulsion_ms(0.4, &mut r2), 1);
+    }
+}
+
+#[cfg(test)]
+mod r5c2_preview_tests {
+    use super::*;
+
+    #[test]
+    fn el_spv_del_fragmento_se_llama_graph_mas_el_nombre() {
+        assert_eq!(
+            nombre_spv("mi_grafo", EtapaSpv::Fragment),
+            "graph_mi_grafo.frag.spv"
+        );
+        assert_eq!(
+            nombre_spv("mi_grafo", EtapaSpv::Vertex),
+            "graph_mi_grafo.vert.spv"
+        );
+        assert_eq!(
+            nombre_spv("mi_grafo", EtapaSpv::FragmentShadow),
+            "graph_mi_grafo.shadow.spv"
+        );
+        assert_eq!(
+            nombre_spv("mi_grafo", EtapaSpv::VertexOutline),
+            "graph_mi_grafo.outline.vert.spv"
+        );
+        assert_eq!(nombre_glsl("mi_grafo", EtapaSpv::Fragment), "mi_grafo.frag");
+    }
+
+    fn raiz_de_prueba(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "glass_r5c2_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tocar_glslang(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(nombre_ejecutable_glslang()), b"").unwrap();
+    }
+
+    #[test]
+    fn encuentra_glslang_en_el_path_simulado() {
+        let raiz = raiz_de_prueba("path");
+        let bin = raiz.join("bin");
+        tocar_glslang(&bin);
+        let path = std::ffi::OsString::from(bin.as_os_str());
+        let hallado = glslang_validator_path(&raiz.join("motor"), Some(path.as_os_str()));
+        assert_eq!(hallado, Some(bin.join(nombre_ejecutable_glslang())));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn tools_del_motor_tiene_prioridad_sobre_el_path() {
+        let raiz = raiz_de_prueba("tools");
+        let tools = raiz.join("motor").join("tools");
+        let bin = raiz.join("bin");
+        tocar_glslang(&tools);
+        tocar_glslang(&bin);
+        let path = std::ffi::OsString::from(bin.as_os_str());
+        let hallado = glslang_validator_path(&raiz.join("motor"), Some(path.as_os_str()));
+        assert_eq!(hallado, Some(tools.join(nombre_ejecutable_glslang())));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn sin_glslang_no_hay_ruta() {
+        let raiz = raiz_de_prueba("sin");
+        let path = std::ffi::OsString::from(raiz.join("vacio").as_os_str());
+        assert!(glslang_validator_path(&raiz.join("motor"), Some(path.as_os_str())).is_none());
+        assert!(glslang_validator_path(&raiz.join("motor"), None).is_none());
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 }

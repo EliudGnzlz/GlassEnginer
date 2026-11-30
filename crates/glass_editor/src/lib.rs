@@ -10,7 +10,7 @@ pub mod tool_prefs;
 pub mod gizmo_prefs;
 pub mod undo;
 
-pub use docking::{DecisionCierre, EditorDockingLayout};
+pub use docking::{DecisionCierre, EditorDockingLayout, EditorTab};
 pub use panels::{GameResolution, PlayState, ViewportTab};
 
 

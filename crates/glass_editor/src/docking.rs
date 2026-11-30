@@ -779,6 +779,7 @@ impl EditorDockingLayout {
         ui: &mut egui::Ui,
         scene_texture_id: Option<egui::TextureId>,
         game_texture_id: Option<egui::TextureId>,
+        graph_preview_texture_id: Option<egui::TextureId>,
         scene_state: &Arc<Mutex<SceneState>>,
         scene_manager: &Arc<Mutex<SceneManager>>,
     ) {
@@ -1637,6 +1638,7 @@ impl EditorDockingLayout {
 
             scene_texture_id,
             game_texture_id,
+            graph_preview_texture_id,
             selected_entity_id: &mut selected_id,
             scene_state,
             inspector_prev_entidad: &mut self.inspector_prev_entidad,
@@ -2195,6 +2197,8 @@ struct EditorTabViewer<'a> {
 
     scene_texture_id: Option<egui::TextureId>,
     game_texture_id: Option<egui::TextureId>,
+    /// Textura del preview del shader graph (None si no hay descriptor set).
+    graph_preview_texture_id: Option<egui::TextureId>,
     selected_entity_id: &'a mut Option<u64>,
     scene_state: &'a Arc<Mutex<SceneState>>,
     inspector_prev_entidad: &'a mut Option<u64>,
@@ -2315,7 +2319,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                 self.project.render(ui);
             }
             EditorTab::ShaderGraph => {
-                self.shader_graph.render(ui);
+                self.shader_graph.render(ui, self.graph_preview_texture_id);
             }
             EditorTab::MeshForge => {
                 // El panel edita la malla de la entidad seleccionada: se

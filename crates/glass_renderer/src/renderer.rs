@@ -953,6 +953,8 @@ pub struct GlassRenderer {
     /// pipelines `*_legacy` y la cadena no se ejecuta.
     pub final_offscreen: OffscreenTarget,
     pub final_game_offscreen: OffscreenTarget,
+    /// Preview diminuto (256×192, LDR) donde se dibuja la esfera del grafo (R5-C).
+    pub graph_preview_offscreen: OffscreenTarget,
     /// Objetivos HDR de las vistas de portal (bloque Portales):
     /// la escena renderizada desde las cámaras virtuales de
     /// cada portal de la pareja. Las superficies de portal los
@@ -1606,6 +1608,15 @@ impl GlassRenderer {
         // el 3D con el post activo) y los de presentación en el UNORM
         // LDR de siempre (los consume la UI, el blit y egui; sin post,
         // el 3D se dibuja directamente en ellos).
+        // R5-C: preview del grafo. Compatible con los pipelines gemelos
+        // legacy: mismo formato, profundidad y muestras que
+        // `final_offscreen`, solo cambia el tamaño.
+        let graph_preview_offscreen = OffscreenTarget::new(
+            device.clone(),
+            &mut allocator.lock().unwrap(),
+            256,
+            192,
+        )?;
         let offscreen = OffscreenTarget::with_format(
             device.clone(),
             &mut allocator.lock().unwrap(),
@@ -2522,6 +2533,7 @@ impl GlassRenderer {
             graph_transparent_names: std::collections::HashSet::new(),
             final_offscreen,
             final_game_offscreen,
+            graph_preview_offscreen,
             portal_targets,
             portal_sets,
             portal_pipeline,
@@ -4102,6 +4114,33 @@ impl GlassRenderer {
         .map_err(|e| RendererError::Descriptor(e.to_string()))?;
 
         Ok((layout, pool, set))
+    }
+
+    /// Igual que `create_offscreen_descriptor_set`, pero muestreando el
+    /// preview del grafo (R5-C).
+    pub fn create_graph_preview_descriptor_set(
+        &self,
+    ) -> Result<(vk::DescriptorSetLayout, vk::DescriptorPool, vk::DescriptorSet), RendererError> {
+        let layout = egui_ash_renderer::vulkan::create_vulkan_descriptor_set_layout(&self.device)
+            .map_err(|e| RendererError::Descriptor(e.to_string()))?;
+        let pool = egui_ash_renderer::vulkan::create_vulkan_descriptor_pool(&self.device, 16)
+            .map_err(|e| RendererError::Descriptor(e.to_string()))?;
+        let set = egui_ash_renderer::vulkan::create_vulkan_descriptor_set(
+            &self.device,
+            layout,
+            pool,
+            self.graph_preview_offscreen.color_view,
+            self.graph_preview_offscreen.sampler,
+        )
+        .map_err(|e| RendererError::Descriptor(e.to_string()))?;
+
+        Ok((layout, pool, set))
+    }
+
+    /// ¿Existe ya el pipeline gemelo legacy del grafo `name` (con el
+    /// prefijo `graph:` incluido)? (R5-C)
+    pub fn has_graph_pipeline_legacy(&self, name: &str) -> bool {
+        self.custom_pipelines_legacy.contains_key(name)
     }
 
     /// Crea un DescriptorSet para la textura de juego compatible con egui_ash_renderer (Game View).
@@ -5847,6 +5886,124 @@ impl GlassRenderer {
     /// que sin esta limpieza queda la UI de la escena anterior. La
     /// app lo llama solo en ese caso: con HDR y vista fresca el post
     /// ya lo escribió y limpiarlo borraría el 3D.
+    /// Dibuja un único ítem del grafo en `graph_preview_offscreen` (R5-C).
+    ///
+    /// No reutiliza `record_view_pass`: con `GLASS_POST=0` esa ruta ignora
+    /// el target y su corte R2-D copiaría el color del preview a las
+    /// texturas de escena reales. Aquí no hay corte (el blending del grafo
+    /// basta) y no se toca `valid_this_frame`.
+    pub fn render_graph_preview(
+        &mut self,
+        queue: vk::Queue,
+        item: MeshDrawItem<'_>,
+    ) -> Result<(), RendererError> {
+        let (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, _cola) =
+            item;
+
+        // El llamante garantiza Some("graph:<nombre>"); si no, no dibujamos
+        // PBR por accidente.
+        if shader_name.is_none() {
+            return Ok(());
+        }
+
+        // Gemelos legacy: pipelines del grafo contra el render pass LDR.
+        let pipe = self.pipeline_for(&shader_name, true);
+
+        unsafe {
+            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            self.device.reset_fences(&[self.fence])?;
+
+            let cmd = self.command_buffer;
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(cmd, &begin_info)?;
+
+            let target = &self.graph_preview_offscreen;
+            let clear_values = [
+                vk::ClearValue { color: vk::ClearColorValue { float32: [0.02, 0.02, 0.03, 1.0] } },
+                vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } },
+            ];
+            let render_pass_begin_info = vk::RenderPassBeginInfo::default()
+                .render_pass(target.render_pass)
+                .framebuffer(target.framebuffer)
+                .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: target.extent })
+                .clear_values(&clear_values);
+            self.device.cmd_begin_render_pass(
+                cmd,
+                &render_pass_begin_info,
+                vk::SubpassContents::INLINE,
+            );
+
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: target.extent.width as f32,
+                height: target.extent.height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            self.device.cmd_set_viewport(cmd, 0, &[viewport]);
+            self.device.cmd_set_scissor(
+                cmd,
+                0,
+                &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: target.extent }],
+            );
+
+            self.device
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
+
+            // Misma guarda que el bucle de `record_view_pass`: los
+            // pipelines sin sets (contorno) mueren si se les enlaza un
+            // descriptor set.
+            if tex_set != vk::DescriptorSet::null() && pipe.descriptor_set_layout.is_some() {
+                self.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipe.layout,
+                    0,
+                    &[tex_set],
+                    &[],
+                );
+            }
+
+            self.bind_graph_globals(cmd, pipe, props_set);
+            self.bind_shadow_set(cmd, pipe);
+            self.bind_point_lights_set(cmd, pipe, light_slot);
+            self.bind_lightmap_sets(cmd, pipe);
+            self.bind_ibl_set(cmd, pipe);
+            self.bind_scene_set(cmd, pipe, /* es_escena */ false);
+            self.bind_material_maps_set(cmd, pipe, maps_set);
+
+            let push_bytes = bytemuck::bytes_of(&push_consts);
+            self.device.cmd_push_constants(
+                cmd,
+                pipe.layout,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                push_bytes,
+            );
+
+            self.device.cmd_bind_index_buffer(
+                cmd,
+                mesh.index_buffer,
+                0,
+                vk::IndexType::UINT32,
+            );
+            self.device
+                .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
+            self.device.cmd_draw_indexed(cmd, range.1, 1, range.0, 0, 0);
+
+            self.device.cmd_end_render_pass(cmd);
+            self.device.end_command_buffer(cmd)?;
+
+            let command_buffers = [cmd];
+            let submit_info = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
+            self.device.queue_submit(queue, &submit_info, self.fence)?;
+        }
+
+        Ok(())
+    }
+
     pub fn limpiar_final_game_offscreen(&mut self, queue: vk::Queue) -> Result<(), RendererError> {
         unsafe {
             self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
