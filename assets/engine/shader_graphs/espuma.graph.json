@@ -1,0 +1,279 @@
+{
+  "name": "espuma",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": {
+        "kind": "Uv"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": {
+        "kind": "Property",
+        "name": "frecuencia"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": {
+        "kind": "Multiply"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 4,
+      "kind": {
+        "kind": "Time"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 5,
+      "kind": {
+        "kind": "Property",
+        "name": "velocidad"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 6,
+      "kind": {
+        "kind": "Multiply"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 7,
+      "kind": {
+        "kind": "Add"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 8,
+      "kind": {
+        "kind": "Sine"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 9,
+      "kind": {
+        "kind": "Smoothstep",
+        "edge0": 0.6,
+        "edge1": 0.95
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 10,
+      "kind": {
+        "kind": "Property",
+        "name": "color_base"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 11,
+      "kind": {
+        "kind": "Property",
+        "name": "color_espuma"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 12,
+      "kind": {
+        "kind": "Mix"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 13,
+      "kind": {
+        "kind": "Output"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 14,
+      "kind": {
+        "kind": "RadialUv",
+        "edge0": 0.7,
+        "edge1": 1.0
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 15,
+      "kind": {
+        "kind": "Multiply"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from_node": 1,
+      "to_node": 3,
+      "to_input": "a"
+    },
+    {
+      "from_node": 2,
+      "to_node": 3,
+      "to_input": "b"
+    },
+    {
+      "from_node": 4,
+      "to_node": 6,
+      "to_input": "a"
+    },
+    {
+      "from_node": 5,
+      "to_node": 6,
+      "to_input": "b"
+    },
+    {
+      "from_node": 3,
+      "to_node": 7,
+      "to_input": "a"
+    },
+    {
+      "from_node": 6,
+      "to_node": 7,
+      "to_input": "b"
+    },
+    {
+      "from_node": 7,
+      "to_node": 8,
+      "to_input": "x"
+    },
+    {
+      "from_node": 8,
+      "to_node": 9,
+      "to_input": "x"
+    },
+    {
+      "from_node": 10,
+      "to_node": 12,
+      "to_input": "a"
+    },
+    {
+      "from_node": 11,
+      "to_node": 12,
+      "to_input": "b"
+    },
+    {
+      "from_node": 9,
+      "to_node": 12,
+      "to_input": "t"
+    },
+    {
+      "from_node": 12,
+      "to_node": 15,
+      "to_input": "a"
+    },
+    {
+      "from_node": 14,
+      "to_node": 15,
+      "to_input": "b"
+    },
+    {
+      "from_node": 15,
+      "to_node": 13,
+      "to_input": "color"
+    }
+  ],
+  "transparent": true,
+  "properties": [
+    {
+      "name": "frecuencia",
+      "kind": "Float",
+      "default": {
+        "Float": 30.0
+      }
+    },
+    {
+      "name": "velocidad",
+      "kind": "Float",
+      "default": {
+        "Float": -2.0
+      }
+    },
+    {
+      "name": "color_base",
+      "kind": "Color",
+      "default": {
+        "Color": [
+          0.05,
+          0.25,
+          0.5,
+          1.0
+        ]
+      }
+    },
+    {
+      "name": "color_espuma",
+      "kind": "Color",
+      "default": {
+        "Color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    }
+  ],
+  "passes": [
+    "Forward"
+  ]
+}

@@ -1,7 +1,7 @@
 //! Test golden R0: la ruta legacy compila byte a byte.
 //!
 //! Compila los 16 `.graph.json` de `assets/shader_graphs/` y los 6 presets
-//! de `glass_core::shader_graph::presets` con el codegen actual y compara
+//! de la librería (`assets/engine/shader_graphs/`) con el codegen actual y compara
 //! el resultado con las doradas:
 //! - GLSL: `crates/glass_core/tests/doradas_glsl/<nombre>.{frag,vert}.glsl`
 //!   (texto exacto).
@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use glass_core::shader_graph::{presets, ShaderGraph};
+use glass_core::shader_graph::ShaderGraph;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -123,7 +123,17 @@ fn casos_de_assets() -> Vec<Caso> {
 /// su archivo (bien: actualizar la lista) o apareció una deriva nueva
 /// (revisar antes de aceptar).
 fn casos_de_presets() -> (Vec<Caso>, Vec<String>) {
-    let todos = presets::all();
+    let nombres = ["agua", "espuma", "fragmentos", "laser", "brisa", "tormenta_arena"];
+    let lib_dir = repo_root().join("assets/engine/shader_graphs");
+    let mut todos = Vec::new();
+    for nombre in nombres {
+        let ruta_lib = lib_dir.join(format!("{nombre}.graph.json"));
+        let texto = std::fs::read_to_string(&ruta_lib)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {e}", ruta_lib.display()));
+        let g = ShaderGraph::from_json(&texto)
+            .unwrap_or_else(|e| panic!("no se pudo cargar el preset '{nombre}': {e}"));
+        todos.push(g);
+    }
     assert_eq!(todos.len(), 6, "se esperaban 6 presets, se encontraron {}", todos.len());
     let mut casos = Vec::new();
     let mut deriva = Vec::new();
@@ -232,7 +242,7 @@ fn golden_r0_legacy_assets_y_presets() {
     let tmp_dir = std::env::temp_dir().join(format!("glass_golden_r0_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("no se pudo crear el directorio temporal");
 
-    let mut casos = casos_de_assets();
+    let casos = casos_de_assets();
     let (casos_preset, deriva) = casos_de_presets();
     // Deriva conocida (ver `casos_de_presets`): si cambia, revisar antes de tocar la lista.
     assert_eq!(
@@ -244,7 +254,13 @@ fn golden_r0_legacy_assets_y_presets() {
     // determinismo (sin dorada: sus `.spv`/`.glsl` corresponden al archivo,
     // no a la función).
     for nombre in &deriva {
-        let g = presets::all().into_iter().find(|p| &p.name == nombre).expect("preset con deriva");
+        let ruta_lib = repo_root()
+            .join("assets/engine/shader_graphs")
+            .join(format!("{nombre}.graph.json"));
+        let texto = std::fs::read_to_string(&ruta_lib)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {e}", ruta_lib.display()));
+        let g = ShaderGraph::from_json(&texto)
+            .unwrap_or_else(|e| panic!("no se pudo cargar el preset con deriva '{nombre}': {e}"));
         let frag = g.compile_fragment().expect("el preset con deriva debe compilar");
         assert_eq!(frag, g.compile_fragment().expect("segunda compilación del preset"));
         if let Some(vert) = g.compile_vertex().expect("la etapa de vértices del preset debe compilar") {
@@ -254,10 +270,14 @@ fn golden_r0_legacy_assets_y_presets() {
             );
         }
     }
-    casos.extend(casos_preset);
-
+    // R4-A: los .spv de los presets ya no están en assets/shaders/ sino
+    // en la librería; cada grupo se verifica contra su propio directorio.
+    let lib_dir = repo_root().join("assets/engine/shader_graphs");
     for caso in &casos {
         verificar_caso(caso, &shaders_dir, &glsl_dir, &tmp_dir);
+    }
+    for caso in &casos_preset {
+        verificar_caso(caso, &lib_dir, &glsl_dir, &tmp_dir);
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

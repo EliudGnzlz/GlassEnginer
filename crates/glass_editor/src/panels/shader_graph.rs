@@ -13,7 +13,8 @@
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use glass_core::shader_graph::{
-    presets, GraphEdge, GraphNode, InteractionComponent, NodeKind, PositionAxis, PositionSpace,
+    GraphEdge, GraphNode, GraphWarning, InteractionComponent, NodeKind, PositionAxis,
+    PositionSpace,
     ShaderGraph,
 };
 
@@ -204,7 +205,37 @@ impl ShaderGraphEditorPanel {
             }
         }
         if loaded.is_empty() {
-            loaded = presets::all();
+            // R4-A: sin grafos de proyecto, la librería del motor.
+            let lib_dir = std::path::Path::new("assets/engine/shader_graphs");
+            if let Ok(entries) = std::fs::read_dir(lib_dir) {
+                let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                paths.sort();
+                for path in paths {
+                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            if let Ok(g) = ShaderGraph::from_json(&text) {
+                                loaded.push(g);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // R4-A: un grafo de proyecto que tapa a uno de librería se avisa
+        // en el estado del panel (el de proyecto gana, §7.4).
+        let avisos: Vec<String> = loaded
+            .iter()
+            .filter(|g| {
+                std::path::Path::new("assets/engine/shader_graphs")
+                    .join(format!("{}.graph.json", g.name))
+                    .is_file()
+            })
+            .map(|g| {
+                GraphWarning::ShadowsLibrary { name: g.name.clone() }.to_string()
+            })
+            .collect();
+        if !avisos.is_empty() {
+            self.status = Some(format!("⚠ {}", avisos.join(" | ")));
         }
         for g in &mut loaded {
             if g.nodes.iter().all(|n| n.position == [0.0, 0.0]) {

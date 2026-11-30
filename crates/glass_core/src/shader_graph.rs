@@ -1,8 +1,9 @@
 //! Grafo de shaders propio del motor (estilo Shader Graph, sin copiarlo):
 //! un modelo de datos serializable de nodos y conexiones que compila a un
-//! fragment shader GLSL. La librería de prefabricados (`presets`) son grafos
-//! normales guardados como JSON: se aprende y se personaliza editándolos,
-//! igual que un material duplicado en Unity.
+//! fragment shader GLSL. La librería de prefabricados (los 6 grafos de
+//! `assets/engine/shader_graphs/`) son grafos normales guardados como JSON:
+//! se aprende y se personaliza editándolos, igual que un material
+//! duplicado en Unity.
 //!
 //! Alcance: el modelo, el compilador a GLSL con detección de ciclos y
 //! coerción de tipos, los prefabricados y el uso como material en runtime.
@@ -1981,6 +1982,11 @@ pub enum GraphWarning {
     /// aplica su propia iluminación: riesgo de iluminar dos veces.
     #[error("posible doble iluminación en el nodo {node_id}: el grafo está en modo Lit y el nodo también calcula luz")]
     DoubleLighting { node_id: u32 },
+    /// R4-A: un grafo de proyecto tapa a uno de librería del mismo
+    /// nombre; gana el de proyecto, pero se avisa porque puede ser
+    /// accidental (ARQUITECTURA_SHADERS_R0 §7.4).
+    #[error("el grafo de proyecto \"{name}\" tapa al de la librería del motor del mismo nombre")]
+    ShadowsLibrary { name: String },
     /// Un grafo `master_stack` trae una declaración de pases v1
     /// (`passes`); se ignora porque en v2 los pases se derivan de
     /// `graph_settings` (§2.2).
@@ -5385,320 +5391,97 @@ where
 /// La librería de prefabricados: grafos abiertos y editables, pensados para
 /// aprender modificándolos. Cada uno es un `ShaderGraph` normal que se puede
 /// guardar como JSON en `assets/shader_graphs/`.
-pub mod presets {
+// R4-A: el módulo `presets` se eliminó. La librería de grafos vive ahora
+// en `assets/engine/shader_graphs/` (ARQUITECTURA_SHADERS_R0 §7); el motor
+// y el editor la resuelven como proyecto→librería.
+
+/// Rutas resueltas para un grafo (`.graph.json` + `.frag.spv`), según si
+/// viene de proyecto o de librería del motor. Función pura para poder
+/// probar la resolución proyecto→librería sin un `Renderer` real.
+/// Devuelve (json, spv, tapa_a_libreria): el tercer valor es `true` cuando
+/// el nombre existe en proyecto Y en librería (gana el proyecto).
+pub fn resolver_rutas_graph(
+    shaders_dir: &std::path::Path,
+    nombre_crudo: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, bool), ()> {
+    let (nombre, solo_lib) = match nombre_crudo.strip_prefix("lib:") {
+        Some(n) => (n, true),
+        None => (nombre_crudo, false),
+    };
+    let proyecto_dir = shaders_dir.join("../shader_graphs");
+    let lib_dir = shaders_dir.join("../engine/shader_graphs");
+    let proyecto_json = proyecto_dir.join(format!("{nombre}.graph.json"));
+    let proyecto_spv = shaders_dir.join(format!("graph_{nombre}.frag.spv"));
+    let lib_json = lib_dir.join(format!("{nombre}.graph.json"));
+    let lib_spv = lib_dir.join(format!("graph_{nombre}.frag.spv"));
+
+    let proyecto_existe = proyecto_json.is_file();
+    let lib_existe = lib_json.is_file();
+
+    if !solo_lib && proyecto_existe {
+        Ok((proyecto_json, proyecto_spv, lib_existe))
+    } else if lib_existe {
+        Ok((lib_json, lib_spv, false))
+    } else {
+        Err(())
+    }
+}
+
+#[cfg(test)]
+mod resolver_rutas_graph_tests {
     use super::*;
 
-    fn node(id: u32, kind: NodeKind) -> GraphNode {
-        GraphNode { id, kind, position: [0.0, 0.0] }
+    fn arbol(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let shaders = tmp.join("assets/shaders");
+        let proyecto = tmp.join("assets/shader_graphs");
+        let lib = tmp.join("assets/engine/shader_graphs");
+        std::fs::create_dir_all(&shaders).unwrap();
+        std::fs::create_dir_all(&proyecto).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        (shaders, proyecto, lib)
     }
 
-    fn edge(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
-        GraphEdge { from_node, to_node, to_input: to_input.to_string(), from_output: String::new() }
+    #[test]
+    fn resuelve_solo_libreria() {
+        let tmp = std::env::temp_dir().join("glass_r4a_test_a");
+        let (shaders, _proyecto, lib) = arbol(&tmp);
+        std::fs::write(lib.join("agua.graph.json"), "{}").unwrap();
+        let (json, spv, shadows) = resolver_rutas_graph(&shaders, "agua").unwrap();
+        assert!(json.ends_with("engine/shader_graphs/agua.graph.json"));
+        assert!(spv.ends_with("engine/shader_graphs/graph_agua.frag.spv"));
+        assert!(!shadows);
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// Agua: mezcla de azul profundo y azul claro movida por dos ondas.
-    pub fn agua() -> ShaderGraph {
-        // onda = sin((uv.x + uv.y) * 8 + tiempo * 1.5) * 0.5 + 0.5
-        ShaderGraph {
-            transparent: false,
-            name: "agua".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(2, NodeKind::Property { name: "frecuencia".into() }),
-                node(3, NodeKind::Multiply), // uv * 8 (vec2)
-                node(4, NodeKind::Time),
-                node(5, NodeKind::Property { name: "velocidad".into() }),
-                node(6, NodeKind::Multiply), // tiempo * 1.5
-                node(7, NodeKind::Add),      // (uv*8) + (t*1.5) -> vec2
-                node(8, NodeKind::Sine),     // sin(...) vec2
-                node(9, NodeKind::Property { name: "color_profundo".into() }),
-                node(10, NodeKind::Property { name: "color_claro".into() }),
-                node(11, NodeKind::Mix),
-                node(12, NodeKind::Output),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(2, 3, "b"),
-                edge(4, 6, "a"),
-                edge(5, 6, "b"),
-                edge(3, 7, "a"),
-                edge(6, 7, "b"),
-                edge(7, 8, "x"),
-                edge(9, 11, "a"),
-                edge(10, 11, "b"),
-                edge(8, 11, "t"),
-                edge(11, 12, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "frecuencia".into(), kind: PropertyKind::Float, default: PropertyValue::Float(8.0) },
-                PropertyDef { name: "velocidad".into(), kind: PropertyKind::Float, default: PropertyValue::Float(1.5) },
-                PropertyDef { name: "color_profundo".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.02, 0.15, 0.35, 1.0]) },
-                PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.15, 0.55, 0.85, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
+    #[test]
+    fn prefijo_lib_fuerza_libreria() {
+        let tmp = std::env::temp_dir().join("glass_r4a_test_b");
+        let (shaders, proyecto, lib) = arbol(&tmp);
+        std::fs::write(proyecto.join("agua.graph.json"), "{proyecto}").unwrap();
+        std::fs::write(lib.join("agua.graph.json"), "{lib}").unwrap();
+        let (json, _spv, _shadows) = resolver_rutas_graph(&shaders, "lib:agua").unwrap();
+        assert!(json.ends_with("engine/shader_graphs/agua.graph.json"));
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// Espuma: bandas blancas suaves que avanzan con el tiempo.
-    pub fn espuma() -> ShaderGraph {
-        // banda = smoothstep(0.6, 0.95, sin(uv.y * 30 - tiempo * 2))
-        // color = mix(azul, blanco, banda)
-        // Salida: color * RadialUv — el patrón de siempre con el alfa
-        // recortado a un disco suave (grafo transparente): sobre un
-        // quad plano se lee como espuma redonda, sin esquinas.
-        ShaderGraph {
-            transparent: true,
-            name: "espuma".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(2, NodeKind::Property { name: "frecuencia".into() }),
-                node(3, NodeKind::Multiply),
-                node(4, NodeKind::Time),
-                node(5, NodeKind::Property { name: "velocidad".into() }),
-                node(6, NodeKind::Multiply),
-                node(7, NodeKind::Add),
-                node(8, NodeKind::Sine),
-                node(9, NodeKind::Smoothstep { edge0: 0.6, edge1: 0.95 }),
-                node(10, NodeKind::Property { name: "color_base".into() }),
-                node(11, NodeKind::Property { name: "color_espuma".into() }),
-                node(12, NodeKind::Mix),
-                node(13, NodeKind::Output),
-                node(14, NodeKind::RadialUv { edge0: 0.7, edge1: 1.0 }),
-                node(15, NodeKind::Multiply),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(2, 3, "b"),
-                edge(4, 6, "a"),
-                edge(5, 6, "b"),
-                edge(3, 7, "a"),
-                edge(6, 7, "b"),
-                edge(7, 8, "x"),
-                edge(8, 9, "x"),
-                edge(10, 12, "a"),
-                edge(11, 12, "b"),
-                edge(9, 12, "t"),
-                edge(12, 15, "a"),
-                edge(14, 15, "b"),
-                edge(15, 13, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "frecuencia".into(), kind: PropertyKind::Float, default: PropertyValue::Float(30.0) },
-                PropertyDef { name: "velocidad".into(), kind: PropertyKind::Float, default: PropertyValue::Float(-2.0) },
-                PropertyDef { name: "color_base".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.05, 0.25, 0.5, 1.0]) },
-                PropertyDef { name: "color_espuma".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
+    #[test]
+    fn duplicado_proyecto_y_libreria_avisa_y_gana_proyecto() {
+        let tmp = std::env::temp_dir().join("glass_r4a_test_c");
+        let (shaders, proyecto, lib) = arbol(&tmp);
+        std::fs::write(proyecto.join("agua.graph.json"), "{proyecto}").unwrap();
+        std::fs::write(lib.join("agua.graph.json"), "{lib}").unwrap();
+        let (json, _spv, shadows) = resolver_rutas_graph(&shaders, "agua").unwrap();
+        assert!(json.ends_with("shader_graphs/agua.graph.json"));
+        assert!(shadows);
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// Fragmentos: destellos cristalinos fríos con borde de Fresnel.
-    pub fn fragmentos() -> ShaderGraph {
-        // destello = sin(uv.x*40) * sin(uv.y*40); color = mix(base, blanco, fresnel * destello)
-        ShaderGraph {
-            transparent: false,
-            name: "fragmentos".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(2, NodeKind::Property { name: "frecuencia".into() }),
-                node(3, NodeKind::Multiply),
-                node(4, NodeKind::Sine),
-                node(5, NodeKind::Fresnel { power: 2.0 }),
-                node(6, NodeKind::Multiply), // fresnel * destello
-                node(7, NodeKind::Property { name: "color_base".into() }),
-                node(8, NodeKind::Property { name: "color_destello".into() }),
-                node(9, NodeKind::Mix),
-                node(10, NodeKind::Output),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(2, 3, "b"),
-                edge(3, 4, "x"),
-                edge(5, 6, "a"),
-                edge(4, 6, "b"),
-                edge(7, 9, "a"),
-                edge(8, 9, "b"),
-                edge(6, 9, "t"),
-                edge(9, 10, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "frecuencia".into(), kind: PropertyKind::Float, default: PropertyValue::Float(40.0) },
-                PropertyDef { name: "color_base".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.1, 0.12, 0.2, 1.0]) },
-                PropertyDef { name: "color_destello".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.85, 0.95, 1.0, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
-    }
-
-    /// Láser: núcleo brillante vertical que se desvanece hacia los lados.
-    pub fn laser() -> ShaderGraph {
-        // nucleo = 1 - smoothstep(0.0, 0.5, abs(uv.x - 0.5)); color = rojo * nucleo + nucleo
-        ShaderGraph {
-            transparent: false,
-            name: "laser".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(3, NodeKind::Add), // uv + (-0.5) por el puerto b con Float -0.5
-                node(4, NodeKind::Float { value: -0.5 }),
-                node(5, NodeKind::Abs),
-                node(6, NodeKind::Smoothstep { edge0: 0.0, edge1: 0.5 }),
-                node(7, NodeKind::OneMinus),
-                node(8, NodeKind::Property { name: "color".into() }),
-                node(9, NodeKind::Multiply),
-                node(10, NodeKind::Output),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(4, 3, "b"),
-                edge(3, 5, "x"),
-                edge(5, 6, "x"),
-                edge(6, 7, "x"),
-                edge(8, 9, "a"),
-                edge(7, 9, "b"),
-                edge(9, 10, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "color".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 0.1, 0.1, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
-    }
-
-    /// Brisa: gradiente suave que respira con el tiempo (hojas/césped).
-    pub fn brisa() -> ShaderGraph {
-        // t = sin(uv.x * 3 + tiempo * 0.8); color = mix(verde oscuro, verde claro, t)
-        ShaderGraph {
-            transparent: false,
-            name: "brisa".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(2, NodeKind::Property { name: "frecuencia".into() }),
-                node(3, NodeKind::Multiply),
-                node(4, NodeKind::Time),
-                node(5, NodeKind::Property { name: "velocidad".into() }),
-                node(6, NodeKind::Multiply),
-                node(7, NodeKind::Add),
-                node(8, NodeKind::Sine),
-                node(9, NodeKind::Property { name: "color_oscuro".into() }),
-                node(10, NodeKind::Property { name: "color_claro".into() }),
-                node(11, NodeKind::Mix),
-                node(12, NodeKind::Output),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(2, 3, "b"),
-                edge(4, 6, "a"),
-                edge(5, 6, "b"),
-                edge(3, 7, "a"),
-                edge(6, 7, "b"),
-                edge(7, 8, "x"),
-                edge(9, 11, "a"),
-                edge(10, 11, "b"),
-                edge(8, 11, "t"),
-                edge(11, 12, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "frecuencia".into(), kind: PropertyKind::Float, default: PropertyValue::Float(3.0) },
-                PropertyDef { name: "velocidad".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.8) },
-                PropertyDef { name: "color_oscuro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.08, 0.3, 0.08, 1.0]) },
-                PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.45, 0.75, 0.3, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
-    }
-
-    /// Tormenta de arena: capas de ondas cálidas que corren con el viento.
-    pub fn tormenta_arena() -> ShaderGraph {
-        // capas = sin(uv.x*12 + tiempo*3) * sin(uv.y*7 - tiempo*1.7)
-        // color = mix(arena oscura, arena clara, capas)
-        ShaderGraph {
-            transparent: false,
-            name: "tormenta_arena".into(),
-            nodes: vec![
-                node(1, NodeKind::Uv),
-                node(2, NodeKind::Property { name: "frecuencia".into() }),
-                node(3, NodeKind::Multiply),
-                node(4, NodeKind::Time),
-                node(5, NodeKind::Float { value: 3.0 }),
-                node(6, NodeKind::Multiply),
-                node(7, NodeKind::Add),
-                node(8, NodeKind::Sine),
-                node(9, NodeKind::Float { value: 7.0 }),
-                node(10, NodeKind::Multiply), // uv * 7 (segunda capa)
-                node(11, NodeKind::Float { value: -1.7 }),
-                node(12, NodeKind::Multiply), // tiempo * -1.7
-                node(13, NodeKind::Add),
-                node(14, NodeKind::Sine),
-                node(15, NodeKind::Multiply), // capa1 * capa2
-                node(16, NodeKind::Property { name: "color_oscuro".into() }),
-                node(17, NodeKind::Property { name: "color_claro".into() }),
-                node(18, NodeKind::Mix),
-                node(19, NodeKind::Output),
-            ],
-            edges: vec![
-                edge(1, 3, "a"),
-                edge(2, 3, "b"),
-                edge(4, 6, "a"),
-                edge(5, 6, "b"),
-                edge(3, 7, "a"),
-                edge(6, 7, "b"),
-                edge(7, 8, "x"),
-                edge(1, 10, "a"),
-                edge(9, 10, "b"),
-                edge(4, 12, "a"),
-                edge(11, 12, "b"),
-                edge(10, 13, "a"),
-                edge(12, 13, "b"),
-                edge(13, 14, "x"),
-                edge(8, 15, "a"),
-                edge(14, 15, "b"),
-                edge(16, 18, "a"),
-                edge(17, 18, "b"),
-                edge(15, 18, "t"),
-                edge(18, 19, "color"),
-            ],
-            properties: vec![
-                PropertyDef { name: "frecuencia".into(), kind: PropertyKind::Float, default: PropertyValue::Float(12.0) },
-                PropertyDef { name: "color_oscuro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.45, 0.32, 0.15, 1.0]) },
-                PropertyDef { name: "color_claro".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.9, 0.75, 0.45, 1.0]) },
-            ],
-            passes: vec![PassKind::Forward],
-            format_version: 1,
-            output_kind: OutputKind::Legacy,
-            graph_settings: GraphSettings::default(),
-            keywords: Vec::new(),
-            kind: "graph".to_string(),
-        }
-    }
-
-    /// Toda la librería, en el orden en que la mostrará el editor.
-    pub fn all() -> Vec<ShaderGraph> {
-        vec![agua(), espuma(), fragmentos(), laser(), brisa(), tormenta_arena()]
+    #[test]
+    fn sin_proyecto_ni_libreria_falla() {
+        let tmp = std::env::temp_dir().join("glass_r4a_test_d");
+        let (shaders, _proyecto, _lib) = arbol(&tmp);
+        assert!(resolver_rutas_graph(&shaders, "inexistente").is_err());
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }
 
@@ -5982,9 +5765,27 @@ mod tests {
     }
 
 
+    /// R4-A: los presets viven en la librería (`assets/engine/
+    /// shader_graphs/`), no en código. Los tests los cargan de ahí.
+    fn preset_de_libreria(nombre: &str) -> ShaderGraph {
+        let ruta = format!(
+            "{}/../../assets/engine/shader_graphs/{nombre}.graph.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let texto = std::fs::read_to_string(&ruta).expect("preset de librería legible");
+        ShaderGraph::from_json(&texto).expect("preset de librería válido")
+    }
+
+    fn todos_los_presets_de_libreria() -> Vec<ShaderGraph> {
+        ["agua", "espuma", "fragmentos", "laser", "brisa", "tormenta_arena"]
+            .into_iter()
+            .map(preset_de_libreria)
+            .collect()
+    }
+
     #[test]
     fn todos_los_prefabricados_compilan() {
-        for g in presets::all() {
+        for g in todos_los_presets_de_libreria() {
             let glsl = g.compile_fragment().unwrap_or_else(|e| panic!("{}: {}", g.name, e));
             assert!(glsl.contains("void main()"), "{}", g.name);
             assert!(glsl.contains("out_color ="), "{}", g.name);
@@ -5993,7 +5794,7 @@ mod tests {
 
     #[test]
     fn la_espuma_es_transparente_y_lleva_la_mascara_radial() {
-        let g = presets::espuma();
+        let g = preset_de_libreria("espuma");
         assert!(g.transparent, "la espuma se declara transparente");
         let glsl = g.compile_fragment().expect("la espuma compila");
         // La máscara radial horneada: distancia a la UV centrada y el
@@ -6007,7 +5808,7 @@ mod tests {
             "el alfa cae con smoothstep(0.7, 1.0):\n{glsl}"
         );
         // El resto de prefabricados sigue opaco.
-        for g in presets::all() {
+        for g in todos_los_presets_de_libreria() {
             if g.name != "espuma" {
                 assert!(!g.transparent, "{} no debe ser transparente", g.name);
             }
@@ -6051,7 +5852,7 @@ mod tests {
 
     #[test]
     fn el_json_de_un_prefabricado_es_ida_y_vuelta() {
-        let g = presets::agua();
+        let g = preset_de_libreria("agua");
         let text = g.to_json();
         let back = ShaderGraph::from_json(&text).expect("json válido");
         assert_eq!(back.name, "agua");
@@ -6208,7 +6009,7 @@ mod tests {
     fn sin_vertex_output_no_hay_etapa_de_vertices() {
         // Ningún prefabricado declara desplazamiento: todos devuelven None
         // (no-regresión: el runtime seguirá usando el vértice estándar).
-        for g in presets::all() {
+        for g in todos_los_presets_de_libreria() {
             assert_eq!(g.compile_vertex(), Ok(None), "{}", g.name);
         }
         // Y con VertexOutput presente pero sin conectar, también None.
@@ -6400,7 +6201,7 @@ mod tests {
         // compilando el fragmento y devolviendo None en vértices. La
         // plantilla declara el UBO siempre, pero declararlo no consume el
         // canal: ningún prefabricado emite una lectura de u_globals.
-        for g in presets::all() {
+        for g in todos_los_presets_de_libreria() {
             let frag = g.compile_fragment().unwrap();
             assert!(!frag.contains("= u_globals.interaction_point"), "{}", g.name);
             assert_eq!(g.compile_vertex(), Ok(None), "{}", g.name);
@@ -7942,7 +7743,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
     let glsl = g.compile_fragment().expect("debe compilar");
     assert!(!glsl.contains("GraphProperties"));
     // Y la librería migrada SÍ declara el UBO de propiedades.
-    let glsl_agua = presets::agua().compile_fragment().expect("debe compilar");
+    let glsl_agua = preset_de_libreria("agua").compile_fragment().expect("debe compilar");
     assert!(glsl_agua.contains("GraphProperties"));
 }
 

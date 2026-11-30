@@ -3365,18 +3365,57 @@ impl GlassRenderer {
     /// (`GraphPipelineState::legacy`); con sidecar ilegible se avisa y se
     /// cae también al marcador.
     pub fn load_graph_materials(&mut self, shaders_dir: &std::path::Path) {
-        let entries = match std::fs::read_dir(shaders_dir) {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(rest) = fname.strip_prefix("graph_") {
-                if let Some(name) = rest.strip_suffix(".frag.spv") {
+        // R4-A: proyecto primero, librería después. Un nombre en
+        // proyecto tapa al de librería (se avisa con el warning de
+        // resolución y el de librería no se registra). El `.graph.json`
+        // de cada candidato viaja con él: en proyecto vive en
+        // `../shader_graphs`, en librería junto al `.spv`.
+        let lib_dir = shaders_dir.join("../engine/shader_graphs");
+        let mut candidatos: Vec<(std::path::PathBuf, String, std::path::PathBuf)> =
+            Vec::new();
+        let mut vistos: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for dir in [shaders_dir.to_path_buf(), lib_dir.clone()] {
+            let de_libreria = dir == lib_dir;
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(rest) = fname.strip_prefix("graph_") {
+                    if let Some(name) = rest.strip_suffix(".frag.spv") {
+                        if !vistos.insert(name.to_string()) {
+                            if de_libreria {
+                                log::warn!(
+                                    "Renderer: el grafo de proyecto '{}' tapa al de la librería del motor del mismo nombre",
+                                    name
+                                );
+                            }
+                            continue;
+                        }
+                        let ruta_grafo = if de_libreria {
+                            dir.join(format!("{name}.graph.json"))
+                        } else {
+                            shaders_dir
+                                .join("../shader_graphs")
+                                .join(format!("{name}.graph.json"))
+                        };
+                        candidatos.push((path, name.to_string(), ruta_grafo));
+                    }
+                }
+            }
+        }
+        for (path, name, ruta_grafo) in candidatos {
                     match std::fs::read(&path) {
                         Ok(bytes) => {
-                            let vert_path = shaders_dir.join(format!("graph_{}.vert.spv", name));
+                            let dir_spv = path.parent().unwrap_or(shaders_dir);
+                            let vert_path = dir_spv.join(format!("graph_{}.vert.spv", name));
                             // Solo «no existe» es el caso normal (grafo sin
                             // etapa de vértices); cualquier otro error de
                             // lectura se avisa, no se traga como ausencia.
@@ -3396,14 +3435,14 @@ impl GlassRenderer {
                             // .spv, como el .vert.spv hermano: su mera
                             // presencia declara el pipeline transparente.
                             let transparent =
-                                shaders_dir.join(format!("graph_{}.transparent", name)).exists();
+                                dir_spv.join(format!("graph_{}.transparent", name)).exists();
                             // R2: fragmento de sombra sintetizado del Master
                             // (solo lo escribe el editor si el grafo recorta
                             // alfa). Su ausencia es el caso normal, sin aviso;
                             // cualquier otro error de lectura se avisa y se
                             // trata como ausente.
                             let shadow_path =
-                                shaders_dir.join(format!("graph_{}.shadow.spv", name));
+                                dir_spv.join(format!("graph_{}.shadow.spv", name));
                             let shadow_bytes = match std::fs::read(&shadow_path) {
                                 Ok(b) => Some(b),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -3419,7 +3458,7 @@ impl GlassRenderer {
                             // escribe el editor si el grafo tiene outline).
                             // Mismo criterio de ausencia silenciosa.
                             let outline_path =
-                                shaders_dir.join(format!("graph_{}.outline.vert.spv", name));
+                                dir_spv.join(format!("graph_{}.outline.vert.spv", name));
                             let outline_bytes = match std::fs::read(&outline_path) {
                                 Ok(b) => Some(b),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -3439,7 +3478,7 @@ impl GlassRenderer {
                             // porque de él salen el estado, las constantes de
                             // especialización y la ruta del set 2 real.
                             let sidecar_path =
-                                shaders_dir.join(format!("graph_{}.settings.json", name));
+                                dir_spv.join(format!("graph_{}.settings.json", name));
                             let sidecar_ok: Option<
                                 glass_core::shader_graph::GraphPipelineSidecar,
                             > = if sidecar_path.exists() {
@@ -3479,10 +3518,8 @@ impl GlassRenderer {
                             // Ausente o inválido → false, sin aviso: la app ya
                             // avisa de que falta el .graph.json.
                             let usa_texturas_escena = {
-                                let ruta = shaders_dir
-                                    .join("../shader_graphs")
-                                    .join(format!("{name}.graph.json"));
-                                std::fs::read_to_string(&ruta)
+                                let ruta = &ruta_grafo;
+                                std::fs::read_to_string(ruta)
                                     .ok()
                                     .and_then(|txt| {
                                         glass_core::shader_graph::ShaderGraph::from_json(&txt).ok()
@@ -3494,7 +3531,7 @@ impl GlassRenderer {
                                     .unwrap_or(false)
                             };
                             if let Err(e) = self.register_graph_pipeline(
-                                name,
+                                &name,
                                 vert_bytes.as_deref(),
                                 &bytes,
                                 state,
@@ -3508,8 +3545,6 @@ impl GlassRenderer {
                         }
                         Err(e) => log::error!("Renderer: no se pudo leer {:?}: {}", path, e),
                     }
-                }
-            }
         }
     }
 
