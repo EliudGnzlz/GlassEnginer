@@ -5,8 +5,8 @@ namespace GlassEngine.Core.Scripts;
 
 /// <summary>
 /// Medición M8 (evaluación de buffers). Cuenta frames en el standalone:
-/// calienta 120 frames, registra [M8Medicion] INICIO, cuenta 600 frames
-/// más y registra [M8Medicion] FIN. El driver mide el tiempo de pared
+/// calienta 120 frames, registra [M8Medicion] INICIO, cuenta 200 frames
+/// más y registra [M8Medicion] FIN (200 bastan: el FPS es estable). El driver mide el tiempo de pared
 /// entre ambas líneas y calcula el FPS. No toca materiales ni escenas.
 /// </summary>
 public sealed class M8MedicionTest : GlassBehaviour
@@ -22,7 +22,7 @@ public sealed class M8MedicionTest : GlassBehaviour
         {
             Debug.Log("[M8Medicion] INICIO");
         }
-        if (_frame == 720)
+        if (_frame == 320)
         {
             Debug.Log("[M8Medicion] FIN");
             _fin = true;
