@@ -5677,49 +5677,90 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
-                // ==========================================
+                                // ==========================================
                 // 5. COMPONENTE SCRIPT C# (.NET CORECLR)
                 // ==========================================
-                let mut accion_script = AccionCabecera::Nada;
-                let mut remove_script = false;
-                if let Some(ref mut script_name) = entity.script {
+                let es_multi_script = es_multi
+                    && entity.script.is_some()
+                    && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.script.is_some()));
+
+                if es_multi_script {
+                    let mut accion_script = AccionCabecera::Nada;
+                    let mut remove_script = false;
+
+                    let nombre_comun = multi_entities.as_ref().is_some_and(|otras| {
+                        entity.script.as_ref().is_some_and(|prim| {
+                            otras.iter().all(|e| e.script.as_deref() == Some(prim.as_str()))
+                        })
+                    });
+                    let mut nombre_script = if nombre_comun {
+                        entity.script.clone().unwrap_or_default()
+                    } else {
+                        "—".to_string()
+                    };
+                    let nombre_script_inicial = nombre_script.clone();
+
+                    let todas_script_data = entity.script_data.is_some()
+                        && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.script_data.is_some()));
+
+                    let mut move_speed = entity.script_data.as_ref().map(|d| d.move_speed).unwrap_or(0.0);
+                    let mut jump_velocity = entity.script_data.as_ref().map(|d| d.jump_velocity).unwrap_or(0.0);
+                    let mut auto_demo = entity.script_data.as_ref().map(|d| d.auto_demo).unwrap_or(false);
+
+                    let (move_speed_mixto, jump_velocity_mixto, auto_demo_mixto) = if todas_script_data {
+                        if let (Some(prim), Some(otras)) = (entity.script_data.as_ref(), multi_entities.as_ref()) {
+                            (
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.move_speed.to_bits() != prim.move_speed.to_bits())),
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.jump_velocity.to_bits() != prim.jump_velocity.to_bits())),
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.auto_demo != prim.auto_demo)),
+                            )
+                        } else {
+                            (false, false, false)
+                        }
+                    } else {
+                        (false, false, false)
+                    };
+
+                    let mut cambio_move_speed = false;
+                    let mut cambio_jump_velocity = false;
+                    let mut cambio_auto_demo = false;
+
                     seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Script:");
-                            ui.text_edit_singleline(script_name);
+                            ui.text_edit_singleline(&mut nombre_script);
                         });
 
-                        if let Some(ref mut script_data) = entity.script_data {
+                        if todas_script_data {
                             ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
 
                             ui.horizontal(|ui| {
                                 ui.label("Move Speed:");
-                                if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
-                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                        move_speed: script_data.move_speed,
-                                        jump_velocity: script_data.jump_velocity,
-                                        auto_demo: script_data.auto_demo as u8,
-                                    });
+                                if ui.add(DragValue::new(&mut move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
+                                    cambio_move_speed = true;
+                                }
+                                if move_speed_mixto {
+                                    ui.label("(mixto)");
                                 }
                             });
 
                             ui.horizontal(|ui| {
                                 ui.label("Jump Velocity:");
-                                if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
-                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                        move_speed: script_data.move_speed,
-                                        jump_velocity: script_data.jump_velocity,
-                                        auto_demo: script_data.auto_demo as u8,
-                                    });
+                                if ui.add(DragValue::new(&mut jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
+                                    cambio_jump_velocity = true;
+                                }
+                                if jump_velocity_mixto {
+                                    ui.label("(mixto)");
                                 }
                             });
 
-                            if ui.checkbox(&mut script_data.auto_demo, "AutoDemo (Simulación Guiada)").changed() {
-                                glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                    move_speed: script_data.move_speed,
-                                    jump_velocity: script_data.jump_velocity,
-                                    auto_demo: script_data.auto_demo as u8,
-                                });
+                            let etiqueta_auto_demo = if auto_demo_mixto {
+                                "AutoDemo (Simulación Guiada) (mixto)"
+                            } else {
+                                "AutoDemo (Simulación Guiada)"
+                            };
+                            if ui.checkbox(&mut auto_demo, etiqueta_auto_demo).changed() {
+                                cambio_auto_demo = true;
                             }
                         }
 
@@ -5727,56 +5768,301 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                     });
                     ui.separator();
-                }
-                if accion_script == AccionCabecera::Quitar {
-                    remove_script = true;
-                } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
-                }
-                if remove_script {
-                    entity.script = None;
-                    entity.script_data = None;
-                    entity.components.retain(|c| c != "Script");
+
+                    if accion_script == AccionCabecera::Quitar {
+                        remove_script = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
+                    }
+
+                    if remove_script {
+                        entity.script = None;
+                        entity.script_data = None;
+                        entity.components.retain(|c| c != "Script");
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for e in otras.iter_mut() {
+                                e.script = None;
+                                e.script_data = None;
+                                e.components.retain(|c| c != "Script");
+                            }
+                        }
+                    } else {
+                        if nombre_script != nombre_script_inicial {
+                            entity.script = Some(nombre_script.clone());
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    e.script = Some(nombre_script.clone());
+                                }
+                            }
+                        }
+
+                        let cambio_script_data = cambio_move_speed || cambio_jump_velocity || cambio_auto_demo;
+                        if cambio_script_data {
+                            if let Some(d) = entity.script_data.as_mut() {
+                                if cambio_move_speed {
+                                    d.move_speed = move_speed;
+                                }
+                                if cambio_jump_velocity {
+                                    d.jump_velocity = jump_velocity;
+                                }
+                                if cambio_auto_demo {
+                                    d.auto_demo = auto_demo;
+                                }
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(d) = e.script_data.as_mut() {
+                                        if cambio_move_speed {
+                                            d.move_speed = move_speed;
+                                        }
+                                        if cambio_jump_velocity {
+                                            d.jump_velocity = jump_velocity;
+                                        }
+                                        if cambio_auto_demo {
+                                            d.auto_demo = auto_demo;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(d) = entity.script_data.as_ref() {
+                                glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                    move_speed: d.move_speed,
+                                    jump_velocity: d.jump_velocity,
+                                    auto_demo: d.auto_demo as u8,
+                                });
+                            }
+                        }
+                    }
+                } else if !es_multi {
+                    let mut accion_script = AccionCabecera::Nada;
+                    let mut remove_script = false;
+                    if let Some(ref mut script_name) = entity.script {
+                        seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Script:");
+                                ui.text_edit_singleline(script_name);
+                            });
+
+                            if let Some(ref mut script_data) = entity.script_data {
+                                ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Move Speed:");
+                                    if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
+                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                            move_speed: script_data.move_speed,
+                                            jump_velocity: script_data.jump_velocity,
+                                            auto_demo: script_data.auto_demo as u8,
+                                        });
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Jump Velocity:");
+                                    if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
+                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                            move_speed: script_data.move_speed,
+                                            jump_velocity: script_data.jump_velocity,
+                                            auto_demo: script_data.auto_demo as u8,
+                                        });
+                                    }
+                                });
+
+                                if ui.checkbox(&mut script_data.auto_demo, "AutoDemo (Simulación Guiada)").changed() {
+                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                        move_speed: script_data.move_speed,
+                                        jump_velocity: script_data.jump_velocity,
+                                        auto_demo: script_data.auto_demo as u8,
+                                    });
+                                }
+                            }
+
+                            ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
+
+                        });
+                        ui.separator();
+                    }
+                    if accion_script == AccionCabecera::Quitar {
+                        remove_script = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
+                    }
+                    if remove_script {
+                        entity.script = None;
+                        entity.script_data = None;
+                        entity.components.retain(|c| c != "Script");
+                    }
                 }
 
-                // ==========================================
+                                // ==========================================
                 // 6. COMPONENTE AUDIOSOURCE (KIRA 2D/3D)
                 // ==========================================
-                let mut accion_audio = AccionCabecera::Nada;
-                let mut remove_audio = false;
-                if let Some(ref mut audio) = entity.audio {
+                let es_multi_audio = es_multi
+                    && entity.audio.is_some()
+                    && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.audio.is_some()));
+
+                if es_multi_audio {
+                    let mut accion_audio = AccionCabecera::Nada;
+                    let mut remove_audio = false;
+                    let entity_id = entity.id;
+
+                    let clip_comun = multi_entities.as_ref().is_some_and(|otras| {
+                        entity.audio.as_ref().is_some_and(|prim| {
+                            otras.iter().all(|e| e.audio.as_ref().is_some_and(|a| a.clip_name.as_str() == prim.clip_name.as_str()))
+                        })
+                    });
+                    let mut clip_name = if clip_comun {
+                        entity.audio.as_ref().map(|a| a.clip_name.clone()).unwrap_or_default()
+                    } else {
+                        "—".to_string()
+                    };
+                    let clip_name_inicial = clip_name.clone();
+
+                    let mut volumen = entity.audio.as_ref().map(|a| a.volume).unwrap_or(0.0);
+                    let mut pitch = entity.audio.as_ref().map(|a| a.pitch).unwrap_or(0.0);
+
+                    let (volumen_mixto, pitch_mixto) = if let (Some(prim), Some(otras)) = (entity.audio.as_ref(), multi_entities.as_ref()) {
+                        (
+                            otras.iter().any(|e| e.audio.as_ref().is_some_and(|a| a.volume.to_bits() != prim.volume.to_bits())),
+                            otras.iter().any(|e| e.audio.as_ref().is_some_and(|a| a.pitch.to_bits() != prim.pitch.to_bits())),
+                        )
+                    } else {
+                        (false, false)
+                    };
+
+                    let mut cambio_volumen = false;
+                    let mut cambio_pitch = false;
+                    let mut probar_audio = false;
+
                     seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Audio Clip:");
-                            egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
-                                .selected_text(&audio.clip_name)
+                            egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity_id))
+                                .selected_text(&clip_name)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
-                                    ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                    ui.selectable_value(&mut clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                    ui.selectable_value(&mut clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
                                 });
                         });
 
-                        ui.add(Slider::new(&mut audio.volume, 0.0..=1.0).text("Volumen"));
-                        ui.add(Slider::new(&mut audio.pitch, 0.1..=3.0).text("Pitch"));
+                        let texto_volumen = if volumen_mixto { "Volumen (mixto)" } else { "Volumen" };
+                        if ui.add(Slider::new(&mut volumen, 0.0..=1.0).text(texto_volumen)).changed() {
+                            cambio_volumen = true;
+                        }
+
+                        let texto_pitch = if pitch_mixto { "Pitch (mixto)" } else { "Pitch" };
+                        if ui.add(Slider::new(&mut pitch, 0.1..=3.0).text(texto_pitch)).changed() {
+                            cambio_pitch = true;
+                        }
 
                         ui.horizontal(|ui| {
                             if ui.button("▶ Probar Audio (Preescucha)").clicked() {
-                                if let Some(audio_sys) = glass_audio::get_global_audio_system() {
-                                    audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
-                                }
+                                probar_audio = true;
                             }
                         });
                     });
                     ui.separator();
-                }
-                if accion_audio == AccionCabecera::Quitar {
-                    remove_audio = true;
-                } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
-                }
-                if remove_audio {
-                    entity.audio = None;
-                    entity.components.retain(|c| c != "AudioSource");
+
+                    if accion_audio == AccionCabecera::Quitar {
+                        remove_audio = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
+                    }
+
+                    if remove_audio {
+                        entity.audio = None;
+                        entity.components.retain(|c| c != "AudioSource");
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for e in otras.iter_mut() {
+                                e.audio = None;
+                                e.components.retain(|c| c != "AudioSource");
+                            }
+                        }
+                    } else {
+                        if clip_name != clip_name_inicial {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.clip_name = clip_name.clone();
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.clip_name = clip_name.clone();
+                                    }
+                                }
+                            }
+                        }
+
+                        if cambio_volumen {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.volume = volumen;
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.volume = volumen;
+                                    }
+                                }
+                            }
+                        }
+
+                        if cambio_pitch {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.pitch = pitch;
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.pitch = pitch;
+                                    }
+                                }
+                            }
+                        }
+
+                        if probar_audio {
+                            if let Some(audio) = entity.audio.as_ref() {
+                                if let Some(audio_sys) = glass_audio::get_global_audio_system() {
+                                    audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
+                                }
+                            }
+                        }
+                    }
+                } else if !es_multi {
+                    let mut accion_audio = AccionCabecera::Nada;
+                    let mut remove_audio = false;
+                    if let Some(ref mut audio) = entity.audio {
+                        seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Audio Clip:");
+                                egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
+                                    .selected_text(&audio.clip_name)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                        ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                    });
+                            });
+
+                            ui.add(Slider::new(&mut audio.volume, 0.0..=1.0).text("Volumen"));
+                            ui.add(Slider::new(&mut audio.pitch, 0.1..=3.0).text("Pitch"));
+
+                            ui.horizontal(|ui| {
+                                if ui.button("▶ Probar Audio (Preescucha)").clicked() {
+                                    if let Some(audio_sys) = glass_audio::get_global_audio_system() {
+                                        audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_audio == AccionCabecera::Quitar {
+                        remove_audio = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
+                    }
+                    if remove_audio {
+                        entity.audio = None;
+                        entity.components.retain(|c| c != "AudioSource");
+                    }
                 }
 
                 // ==========================================
