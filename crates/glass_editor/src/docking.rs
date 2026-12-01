@@ -2275,9 +2275,10 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                 } else {
                     let mesh_bounds = &self.viewport.mesh_bounds;
                     let assets_root = self.project.assets_root.clone();
-                    self.inspector.render(
+                                        self.inspector.render(
                         ui,
                         *self.selected_entity_id,
+                        &self.hierarchy.selected_entities,
                         self.scene_state,
                         mesh_bounds,
                         &assets_root,

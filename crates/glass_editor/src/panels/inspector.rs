@@ -1465,6 +1465,23 @@ pub fn seccion_componente<R>(
 /// hay proporción que guardar y los demás reciben el mismo delta. El
 /// valor nuevo se acota a ≥ 0 (con actual > 0, un nuevo negativo da
 /// factor 0 y todo queda en 0) y ningún resultado es negativo ni NaN.
+pub fn valores_comunes(valores: &[[f32; 3]]) -> [Option<f32>; 3] {
+    // Devuelve, por eje, `Some(v)` si todas las entradas coinciden en ese eje
+    // y `None` si alguna difiere. Lista vacía -> [None, None, None].
+    let mut resultado = [None, None, None];
+    if let Some(primero) = valores.first() {
+        resultado = [Some(primero[0]), Some(primero[1]), Some(primero[2])];
+        for v in &valores[1..] {
+            for (slot, valor) in resultado.iter_mut().zip(v.iter()) {
+                if *slot != Some(*valor) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    resultado
+}
+
 pub fn escala_proporcional(actual: [f32; 3], eje: usize, nuevo: f32) -> [f32; 3] {
     if eje >= 3 {
         return actual;
@@ -2427,10 +2444,11 @@ impl InspectorPanel {
     // demasiadas cosas para agruparlas sin una refactorización mayor;
     // el parámetro extra es el aviso de pool lleno del canvas.
     #[allow(clippy::too_many_arguments)]
-    pub fn render(
+        pub fn render(
         &mut self,
         ui: &mut Ui,
         selected_id: Option<u64>,
+        selected_ids: &[u64],
         scene_state: &Arc<Mutex<SceneState>>,
         model_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
         assets_root: &Path,
@@ -2514,15 +2532,33 @@ impl InspectorPanel {
             })
             .unwrap_or(false);
 
-        let entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
-            Some(e) => e,
-            None => {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Ningún GameObject seleccionado.\nSelecciona uno en la Escena 3D o en la Jerarquía.").color(Color32::GRAY));
-                });
-                return;
-            }
-        };
+                let es_multi = selected_ids.len() >= 2 && selected_id.is_some();
+        let primary_id = selected_id;
+        let mut multi_entities: Option<Vec<&mut EntityData>> = None;
+        let entity: &mut EntityData;
+        if es_multi {
+            let mut ents: Vec<&mut EntityData> = scene
+                .entities
+                .iter_mut()
+                .filter(|e| selected_ids.contains(&e.id))
+                .collect();
+            // Ordenar según el orden de selección
+            ents.sort_by_key(|e| selected_ids.iter().position(|id| *id == e.id).unwrap());
+            let pid = primary_id.unwrap();
+            let primary_idx = ents.iter().position(|e| e.id == pid).unwrap();
+            entity = ents.remove(primary_idx);
+            multi_entities = Some(ents);
+        } else {
+            entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
+                Some(e) => e,
+                None => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new("Ningún GameObject seleccionado.\nSelecciona uno en la Escena 3D o en la Jerarquía.").color(Color32::GRAY));
+                    });
+                    return;
+                }
+            };
+        }
 
         // La lista de modelos del selector de malla se refresca al cambiar
         // la entidad seleccionada, cuando la sección pide un refresco, o
@@ -2558,22 +2594,189 @@ impl InspectorPanel {
                 // ==========================================
                 // 1. CABECERA DEL GAMEOBJECT ESTILO UNITY
                 // ==========================================
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut entity.active, "");
-                    let icon = if entity.components.iter().any(|c| c == "Camera") {
-                        "🎥"
-                    } else if entity.components.iter().any(|c| c == "Light") {
-                        "☼"
-                    } else if entity.components.iter().any(|c| c == "MeshRenderer") {
-                        "⬡"
-                    } else {
-                        "▣"
-                    };
-                    ui.label(icon);
-                    ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
-                    ui.checkbox(&mut entity.is_static, "Static");
-                });
+                                if let Some(ref mut otros) = multi_entities {
+                    // Ruta multi: cabecera
+                    ui.horizontal(|ui| {
+                        // Checkbox active: común o mixto
+                        let mut active_comun = true;
+                        let primer_active = entity.active;
+                        for e in otros.iter() {
+                            if e.active != primer_active {
+                                active_comun = false;
+                                break;
+                            }
+                        }
+                        let mut active_val = if active_comun { primer_active } else { entity.active };
+                        let resp = ui.checkbox(&mut active_val, "");
+                        if !active_comun {
+                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                        }
+                        if resp.changed() {
+                            entity.active = active_val;
+                            for e in otros.iter_mut() {
+                                e.active = active_val;
+                            }
+                        }
 
+                        // Icono de la primaria
+                        let icon = if entity.components.iter().any(|c| c == "Camera") {
+                            "🎥"
+                        } else if entity.components.iter().any(|c| c == "Light") {
+                            "☼"
+                        } else if entity.components.iter().any(|c| c == "MeshRenderer") {
+                            "⬡"
+                        } else {
+                            "▣"
+                        };
+                        ui.label(icon);
+
+                        // Nombre solo primaria
+                        ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
+
+                        // Checkbox is_static: común o mixto
+                        let mut static_comun = true;
+                        let primer_static = entity.is_static;
+                        for e in otros.iter() {
+                            if e.is_static != primer_static {
+                                static_comun = false;
+                                break;
+                            }
+                        }
+                        let mut static_val = if static_comun { primer_static } else { entity.is_static };
+                        let resp = ui.checkbox(&mut static_val, "Static");
+                        if !static_comun {
+                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                        }
+                        if resp.changed() {
+                            entity.is_static = static_val;
+                            for e in otros.iter_mut() {
+                                e.is_static = static_val;
+                            }
+                        }
+
+                        // Etiqueta "N objetos" + primaria
+                        ui.label(RichText::new(format!("{} objetos", selected_ids.len())).color(Color32::GRAY));
+                        ui.label(RichText::new(format!("#{}", primary_id.unwrap())).color(Color32::GRAY));
+                    });
+                    // TODO: combos Tag/Layer no incluidos en el ancla original; deben aplicarse a todas.
+                } else {
+                    // Ruta single: código original
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut entity.active, "");
+                        let icon = if entity.components.iter().any(|c| c == "Camera") {
+                            "🎥"
+                        } else if entity.components.iter().any(|c| c == "Light") {
+                            "☼"
+                        } else if entity.components.iter().any(|c| c == "MeshRenderer") {
+                            "⬡"
+                        } else {
+                            "▣"
+                        };
+                        ui.label(icon);
+                        ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
+                        ui.checkbox(&mut entity.is_static, "Static");
+                    });
+                }
+
+                                if es_multi {
+                    // Etiquetas y capas en multi: se muestra el valor común si
+                    // todas lo comparten; si es mixto, el de la primaria con
+                    // " (mixto)". Cualquier cambio se escribe en todas.
+                    let tag_comun = {
+                        let mut comun: Option<String> = Some(entity.tag.clone());
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for otra in otros.iter() {
+                                let coincide = comun.as_deref() == Some(otra.tag.as_str());
+                                if !coincide {
+                                    comun = None;
+                                    break;
+                                }
+                            }
+                        }
+                        comun
+                    };
+                    let layer_comun = {
+                        let mut comun: Option<String> = Some(entity.layer.clone());
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for otra in otros.iter() {
+                                let coincide = comun.as_deref() == Some(otra.layer.as_str());
+                                if !coincide {
+                                    comun = None;
+                                    break;
+                                }
+                            }
+                        }
+                        comun
+                    };
+                    let tag_texto = match &tag_comun {
+                        Some(v) => v.clone(),
+                        None => format!("{} (mixto)", entity.tag),
+                    };
+                    let layer_texto = match &layer_comun {
+                        Some(v) => v.clone(),
+                        None => format!("{} (mixto)", entity.layer),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Tag:");
+                        egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
+                            .selected_text(tag_texto)
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for opcion in [
+                                    "Untagged",
+                                    "Player",
+                                    "MainCamera",
+                                    "Platform",
+                                    "Floor",
+                                    "Obstacle",
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            tag_comun.as_deref() == Some(opcion),
+                                            opcion,
+                                        )
+                                        .clicked()
+                                    {
+                                        entity.tag = opcion.to_string();
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.tag = opcion.to_string();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+
+                        ui.label("Layer:");
+                        egui::ComboBox::from_id_salt(format!("layer_combo_{}", entity.id))
+                            .selected_text(layer_texto)
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for opcion in [
+                                    "Default",
+                                    "TransparentFX",
+                                    "Ignore Raycast",
+                                    "Water",
+                                    "UI",
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            layer_comun.as_deref() == Some(opcion),
+                                            opcion,
+                                        )
+                                        .clicked()
+                                    {
+                                        entity.layer = opcion.to_string();
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.layer = opcion.to_string();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                } else {
                 ui.horizontal(|ui| {
                     ui.label("Tag:");
                     egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
@@ -2600,6 +2803,7 @@ impl InspectorPanel {
                             ui.selectable_value(&mut entity.layer, "UI".into(), "UI");
                         });
                 });
+                }
 
                 ui.separator();
 
@@ -2770,7 +2974,7 @@ impl InspectorPanel {
                 let mut accion_transform = AccionCabecera::Nada;
                 ui.horizontal(|ui| {
                     let resp_titulo = ui.add(
-                        egui::Label::new(RichText::new("📐 Transform").strong())
+                                                egui::Label::new(RichText::new("📐 Transform").strong())
                             .sense(egui::Sense::click()),
                     );
                     resp_titulo.context_menu(|ui| {
@@ -2799,9 +3003,16 @@ impl InspectorPanel {
                     entity.transform.position = [0.0, 0.0, 0.0];
                     entity.transform.set_rotation_euler([0.0, 0.0, 0.0]);
                     entity.transform.scale = [1.0, 1.0, 1.0];
+                    if let Some(ref mut otros) = multi_entities {
+                        for e in otros.iter_mut() {
+                            e.transform.position = [0.0, 0.0, 0.0];
+                            e.transform.set_rotation_euler([0.0, 0.0, 0.0]);
+                            e.transform.scale = [1.0, 1.0, 1.0];
+                        }
+                    }
                 }
 
-                egui::Grid::new(format!("transform_grid_{}", entity.id))
+                                egui::Grid::new(format!("transform_grid_{}", entity.id))
                     .num_columns(4)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
@@ -2809,6 +3020,190 @@ impl InspectorPanel {
                         let green = Color32::from_rgb(75, 205, 100);
                         let blue = Color32::from_rgb(70, 140, 245);
 
+                        if es_multi {
+                            // Valores comunes de todas las seleccionadas (la
+                            // primaria incluida) para detectar los ejes mixtos.
+                            let mut posiciones: Vec<[f32; 3]> = Vec::new();
+                            let mut rotaciones: Vec<[f32; 3]> = Vec::new();
+                            let mut escalas: Vec<[f32; 3]> = Vec::new();
+                            posiciones.push(entity.transform.position);
+                            rotaciones.push(entity.transform.rotation());
+                            escalas.push(entity.transform.scale);
+                            if let Some(otros) = multi_entities.as_ref() {
+                                for otra in otros.iter() {
+                                    posiciones.push(otra.transform.position);
+                                    rotaciones.push(otra.transform.rotation());
+                                    escalas.push(otra.transform.scale);
+                                }
+                            }
+                            let pos_comun = valores_comunes(&posiciones);
+                            let rot_comun = valores_comunes(&rotaciones);
+                            let esc_comun = valores_comunes(&escalas);
+
+                            // Posición (multi): cada eje se edita sobre una copia
+                            // local; si el eje es mixto parte del valor de la
+                            // primaria y se marca con "≠". Cualquier cambio se
+                            // aplica a todas las seleccionadas.
+                            ui.label("Posición");
+                            let mut pos_local = [
+                                pos_comun[0].unwrap_or(entity.transform.position[0]),
+                                pos_comun[1].unwrap_or(entity.transform.position[1]),
+                                pos_comun[2].unwrap_or(entity.transform.position[2]),
+                            ];
+                            let mut pos_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if pos_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[0] = ui
+                                    .add(DragValue::new(&mut pos_local[0]).speed(0.05))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if pos_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[1] = ui
+                                    .add(DragValue::new(&mut pos_local[1]).speed(0.05))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if pos_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[2] = ui
+                                    .add(DragValue::new(&mut pos_local[2]).speed(0.05))
+                                    .changed();
+                            });
+                            for (eje, cambio) in pos_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = pos_local[eje];
+                                    entity.transform.position[eje] = nuevo;
+                                    if let Some(otros) = multi_entities.as_mut() {
+                                        for otra in otros.iter_mut() {
+                                            otra.transform.position[eje] = nuevo;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+
+                            // Rotación (multi): se edita el Euler local y se
+                            // reaplica el setter en cada entidad para no dejar
+                            // el cuaternión autoritativo desactualizado.
+                            ui.label("Rotación");
+                            let rot_primaria = entity.transform.rotation();
+                            let mut rot_local = [
+                                rot_comun[0].unwrap_or(rot_primaria[0]),
+                                rot_comun[1].unwrap_or(rot_primaria[1]),
+                                rot_comun[2].unwrap_or(rot_primaria[2]),
+                            ];
+                            let mut rot_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if rot_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[0] = ui
+                                    .add(DragValue::new(&mut rot_local[0]).speed(0.5).suffix("°"))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if rot_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[1] = ui
+                                    .add(DragValue::new(&mut rot_local[1]).speed(0.5).suffix("°"))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if rot_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[2] = ui
+                                    .add(DragValue::new(&mut rot_local[2]).speed(0.5).suffix("°"))
+                                    .changed();
+                            });
+                            for (eje, cambio) in rot_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = rot_local[eje];
+                                    let mut euler = entity.transform.rotation();
+                                    euler[eje] = nuevo;
+                                    entity.transform.set_rotation_euler(euler);
+                                    if let Some(otros) = multi_entities.as_mut() {
+                                        for otra in otros.iter_mut() {
+                                            let mut euler_otra = otra.transform.rotation();
+                                            euler_otra[eje] = nuevo;
+                                            otra.transform.set_rotation_euler(euler_otra);
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+
+                            // Escala (multi): el candado de proporción actúa
+                            // por entidad, cada una con su escala actual.
+                            let texto_candado = if self.escala_bloqueada {
+                                "🔒 Escala"
+                            } else {
+                                "🔓 Escala"
+                            };
+                            if ui.small_button(texto_candado).clicked() {
+                                self.escala_bloqueada = !self.escala_bloqueada;
+                            }
+                            let esc_primaria = entity.transform.scale;
+                            let mut esc_local = [
+                                esc_comun[0].unwrap_or(esc_primaria[0]),
+                                esc_comun[1].unwrap_or(esc_primaria[1]),
+                                esc_comun[2].unwrap_or(esc_primaria[2]),
+                            ];
+                            let mut esc_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if esc_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[0] = ui
+                                    .add(DragValue::new(&mut esc_local[0]).speed(0.02))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if esc_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[1] = ui
+                                    .add(DragValue::new(&mut esc_local[1]).speed(0.02))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if esc_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[2] = ui
+                                    .add(DragValue::new(&mut esc_local[2]).speed(0.02))
+                                    .changed();
+                            });
+                            for (eje, cambio) in esc_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = esc_local[eje];
+                                    if self.escala_bloqueada {
+                                        let escala_primaria = entity.transform.scale;
+                                        entity.transform.scale =
+                                            escala_proporcional(escala_primaria, eje, nuevo);
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                let escala_otra = otra.transform.scale;
+                                                otra.transform.scale =
+                                                    escala_proporcional(escala_otra, eje, nuevo);
+                                            }
+                                        }
+                                    } else {
+                                        entity.transform.scale[eje] = nuevo;
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.transform.scale[eje] = nuevo;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        } else {
                         // Posición
                         ui.label("Posición");
                         ui.horizontal(|ui| {
@@ -2881,6 +3276,7 @@ impl InspectorPanel {
                             }
                         });
                         ui.end_row();
+                        }
                     });
 
                 ui.separator();
@@ -5416,7 +5812,7 @@ mod tests {
         escala_proporcional, estado_instancia_prefab, estado_referencia, extraer_componente,
         instalar_componente, listar_physmats, localizar_anadida, ref_de_arrastre,
         referencias_a_physmat,
-        scan_model_names_in, spec_virtual, tamano_convertido, AccionCollider, EstadoInstanciaPrefab,
+        scan_model_names_in, spec_virtual, tamano_convertido, valores_comunes, AccionCollider, EstadoInstanciaPrefab,
         EstadoRef, TipoComponente,
     };
     use glass_core::physics_material::PhysicsMaterial;
@@ -6411,10 +6807,30 @@ mod tests {
         let mut anidada = ent_prefab(7, "Arbol", Some(1), &[], Some(9));
         anidada.prefab_source = Some("prefabs/arbol.prefab".to_string());
         ents.push(anidada);
-        assert_eq!(localizar_anadida(&ents, 1, Some(0), "Puerta", 0), Some(6));
+                assert_eq!(localizar_anadida(&ents, 1, Some(0), "Puerta", 0), Some(6));
         assert_eq!(localizar_anadida(&ents, 1, Some(0), "Arbol", 0), Some(7));
     }
 
+    #[test]
+    fn valores_comunes_todos_los_ejes_coinciden() {
+        let valores = [[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]];
+        assert_eq!(
+            valores_comunes(&valores),
+            [Some(1.0), Some(2.0), Some(3.0)]
+        );
+    }
+
+    #[test]
+    fn valores_comunes_un_eje_mixto() {
+        let valores = [[1.0, 2.0, 3.0], [1.0, 5.0, 3.0], [1.0, 2.0, 3.0]];
+        assert_eq!(valores_comunes(&valores), [Some(1.0), None, Some(3.0)]);
+    }
+
+    #[test]
+    fn valores_comunes_lista_vacia() {
+        let valores: &[[f32; 3]] = &[];
+        assert_eq!(valores_comunes(valores), [None, None, None]);
+    }
 }
 
 #[cfg(test)]
