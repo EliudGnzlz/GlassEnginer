@@ -612,6 +612,7 @@ pub(crate) fn default_value_for(kind: PropertyKind) -> PropertyValue {
         PropertyKind::Vec3 => PropertyValue::Vec3([0.0, 0.0, 0.0]),
         PropertyKind::Vec4 => PropertyValue::Vec4([0.0, 0.0, 0.0, 0.0]),
         PropertyKind::Texture2D => PropertyValue::Texture(String::new()),
+        PropertyKind::Bool => PropertyValue::Bool(false),
     }
 }
 
@@ -680,6 +681,7 @@ fn bb_kind_label(k: PropertyKind) -> &'static str {
         PropertyKind::Vec3 => "vec3",
         PropertyKind::Vec4 => "vec4",
         PropertyKind::Texture2D => "textura",
+        PropertyKind::Bool => "bool",
     }
 }
 
@@ -695,6 +697,7 @@ pub(crate) fn property_output_type(graph: &ShaderGraph, name: &str) -> Option<Gl
         PropertyKind::Vec3 => Some(GlslType::Vec3),
         PropertyKind::Color | PropertyKind::Vec4 => Some(GlslType::Vec4),
         PropertyKind::Texture2D => None,
+        PropertyKind::Bool => Some(GlslType::Float),
     }
 }
 
@@ -1926,6 +1929,11 @@ impl ShaderGraphEditorPanel {
                         name: name.clone(),
                         kind,
                         default: default_value_for(kind),
+                        label: None,
+                        min: None,
+                        max: None,
+                        hdr: false,
+                        tooltip: None,
                     });
                     new_index = Some(g.properties.len() - 1);
                 }
@@ -2363,6 +2371,15 @@ impl ShaderGraphEditorPanel {
                 );
                 if resp.changed() {
                     new_default = Some(PropertyValue::Texture(path));
+                }
+            }
+            PropertyKind::Bool => {
+                let mut v = match prop.default {
+                    PropertyValue::Bool(b) => b,
+                    _ => false,
+                };
+                if ui.checkbox(&mut v, "").changed() {
+                    new_default = Some(PropertyValue::Bool(v));
                 }
             }
         }
@@ -3488,6 +3505,7 @@ mod tests_r5a1 {
             name: "tinte".to_string(),
             kind: PropertyKind::Color,
             default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]),
+        label: None, min: None, max: None, hdr: false, tooltip: None,
         });
 
         assert_ne!(
@@ -3508,10 +3526,10 @@ mod tests_r5a1 {
     fn grafo_con_propiedades() -> ShaderGraph {
         let mut g = grafo_vacio();
         g.properties = vec![
-            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5) },
-            PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]) },
-            PropertyDef { name: "desplazamiento".into(), kind: PropertyKind::Vec3, default: PropertyValue::Vec3([0.0, 0.0, 0.0]) },
-            PropertyDef { name: "mapa".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
+            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "desplazamiento".into(), kind: PropertyKind::Vec3, default: PropertyValue::Vec3([0.0, 0.0, 0.0]), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "mapa".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()), label: None, min: None, max: None, hdr: false, tooltip: None },
         ];
         g
     }
@@ -3587,6 +3605,7 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
             name: "tinte".into(),
             kind: PropertyKind::Color,
             default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]),
+        label: None, min: None, max: None, hdr: false, tooltip: None,
         });
         g.nodes.push(GraphNode {
             id: 1,
@@ -3609,11 +3628,13 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
             name: "a".into(),
             kind: PropertyKind::Float,
             default: PropertyValue::Float(0.0),
+        label: None, min: None, max: None, hdr: false, tooltip: None,
         });
         g.properties.push(PropertyDef {
             name: "b".into(),
             kind: PropertyKind::Float,
             default: PropertyValue::Float(1.0),
+        label: None, min: None, max: None, hdr: false, tooltip: None,
         });
         rename_property(&mut g, "a", "a2");
         assert_eq!(g.properties[0].name, "a2");
