@@ -4140,97 +4140,431 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
                 let cotas_entidad = super::gizmo_3d::entity_local_bounds(entity, model_bounds);
                 if let Some(ref mut phys) = entity.physics {
-                    if phys.has_rigidbody {
+                                        let mostrar_rigidbody = if es_multi {
+                        phys.has_rigidbody
+                            && multi_entities.as_ref().is_some_and(|v| {
+                                v.iter().all(|e| {
+                                    e.physics.as_ref().is_some_and(|p| p.has_rigidbody)
+                                })
+                            })
+                    } else {
+                        phys.has_rigidbody
+                    };
+                    if mostrar_rigidbody {
                         seccion_componente(ui, "rigidbody", "⚙ Rigidbody", TipoComponente::Rigidbody, true, self.portapapeles.as_ref(), &mut accion_rb, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Tipo de Cuerpo:");
-                                egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
-                                    .selected_text(&phys.body_type)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut phys.body_type, "Dynamic".into(), "Dynamic (Física y gravedad)");
-                                        ui.selectable_value(&mut phys.body_type, "Static".into(), "Static (Inmóvil)");
-                                        ui.selectable_value(&mut phys.body_type, "Kinematic".into(), "Kinematic (Controlado)");
-                                    });
-                            });
-
-                            // Lee/pone un bit de `phys.constraints` con una casilla.
-                            macro_rules! casilla_bit {
-                                ($ui:expr, $label:expr, $bit:expr) => {{
-                                    let mut v = (phys.constraints & $bit) != 0;
-                                    if $ui.checkbox(&mut v, $label).changed() {
-                                        if v {
-                                            phys.constraints |= $bit;
-                                        } else {
-                                            phys.constraints &= !$bit;
+                            if es_multi {
+                                // Tipo de cuerpo
+                                let mut tipo = phys.body_type.clone();
+                                let mut tipo_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.body_type != tipo {
+                                                tipo_mixto = true;
+                                                break;
+                                            }
                                         }
                                     }
-                                }};
-                            }
-
-                            ui.horizontal(|ui| {
-                                ui.label("Masa:");
-                                ui.add(DragValue::new(&mut phys.mass).speed(0.1).range(0.01..=500.0).suffix(" kg"));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Drag:");
-                                ui.add(DragValue::new(&mut phys.linear_damping).speed(0.05).range(0.0..=100.0));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Angular Drag:");
-                                ui.add(DragValue::new(&mut phys.angular_damping).speed(0.05).range(0.0..=100.0));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.checkbox(&mut phys.use_gravity, "Use Gravity");
-                                ui.checkbox(&mut phys.interpolate, "Interpolate");
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Is Kinematic");
-                                if phys.body_type == "Static" {
-                                    let mut apagada = false;
-                                    ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
-                                } else {
-                                    let mut kinematic = phys.body_type == "Kinematic";
-                                    if ui.checkbox(&mut kinematic, "").changed() {
-                                        phys.body_type = if kinematic { "Kinematic" } else { "Dynamic" }.into();
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Tipo de Cuerpo:");
+                                    let texto = if tipo_mixto {
+                                        format!("{} (mixto)", tipo)
+                                    } else {
+                                        tipo.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut tipo, "Dynamic".into(), "Dynamic (Física y gravedad)");
+                                            ui.selectable_value(&mut tipo, "Static".into(), "Static (Inmóvil)");
+                                            ui.selectable_value(&mut tipo, "Kinematic".into(), "Kinematic (Controlado)");
+                                        });
+                                });
+                                if tipo != phys.body_type {
+                                    phys.body_type = tipo.clone();
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(p) = other.physics.as_mut() {
+                                                p.body_type = tipo.clone();
+                                            }
+                                        }
                                     }
                                 }
-                            });
 
-                            ui.horizontal(|ui| {
-                                ui.label("Collision Detection:");
-                                egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
-                                    .selected_text(if phys.ccd { "Continua" } else { "Discreta" })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut phys.ccd, false, "Discreta");
-                                        ui.selectable_value(&mut phys.ccd, true, "Continua");
+                                // Masa
+                                let mut masa = phys.mass;
+                                let mut masa_mixta = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.mass - masa).abs() > f32::EPSILON {
+                                                masa_mixta = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if masa_mixta { "Masa (mixto):" } else { "Masa:" });
+                                    if ui.add(DragValue::new(&mut masa).speed(0.1).range(0.01..=500.0).suffix(" kg")).changed() {
+                                        phys.mass = masa;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.mass = masa;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Drag lineal
+                                let mut drag = phys.linear_damping;
+                                let mut drag_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.linear_damping - drag).abs() > f32::EPSILON {
+                                                drag_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if drag_mixto { "Drag (mixto):" } else { "Drag:" });
+                                    if ui.add(DragValue::new(&mut drag).speed(0.05).range(0.0..=100.0)).changed() {
+                                        phys.linear_damping = drag;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.linear_damping = drag;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Drag angular
+                                let mut angular_drag = phys.angular_damping;
+                                let mut angular_drag_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.angular_damping - angular_drag).abs() > f32::EPSILON {
+                                                angular_drag_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if angular_drag_mixto { "Angular Drag (mixto):" } else { "Angular Drag:" });
+                                    if ui.add(DragValue::new(&mut angular_drag).speed(0.05).range(0.0..=100.0)).changed() {
+                                        phys.angular_damping = angular_drag;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.angular_damping = angular_drag;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Use Gravity e Interpolate
+                                let mut use_gravity = phys.use_gravity;
+                                let mut gravity_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.use_gravity != use_gravity {
+                                                gravity_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let mut interpolate = phys.interpolate;
+                                let mut interpolate_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.interpolate != interpolate {
+                                                interpolate_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    let label_g = if gravity_mixto { "Use Gravity (mixto)" } else { "Use Gravity" };
+                                    if ui.checkbox(&mut use_gravity, label_g).changed() {
+                                        phys.use_gravity = use_gravity;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.use_gravity = use_gravity;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let label_i = if interpolate_mixto { "Interpolate (mixto)" } else { "Interpolate" };
+                                    if ui.checkbox(&mut interpolate, label_i).changed() {
+                                        phys.interpolate = interpolate;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.interpolate = interpolate;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Is Kinematic
+                                let mut tipo_comun = Some(phys.body_type.clone());
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if tipo_comun.as_ref().is_some_and(|t| t != &p.body_type) {
+                                                tipo_comun = None;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let es_static = tipo_comun.as_deref() == Some("Static");
+                                let mut kinematic = if let Some(ref t) = tipo_comun {
+                                    t == "Kinematic"
+                                } else {
+                                    phys.body_type == "Kinematic"
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label("Is Kinematic");
+                                    if es_static {
+                                        let mut apagada = false;
+                                        ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
+                                    } else {
+                                        if ui.checkbox(&mut kinematic, "").changed() {
+                                            let nuevo_tipo = if kinematic { "Kinematic" } else { "Dynamic" };
+                                            phys.body_type = nuevo_tipo.into();
+                                            if let Some(ref mut multi) = multi_entities {
+                                                for other in multi.iter_mut() {
+                                                    if let Some(p) = other.physics.as_mut() {
+                                                        p.body_type = nuevo_tipo.into();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Collision Detection
+                                let mut ccd = phys.ccd;
+                                let mut ccd_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.ccd != ccd {
+                                                ccd_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Collision Detection:");
+                                    let texto = if ccd_mixto {
+                                        format!("{} (mixto)", if ccd { "Continua" } else { "Discreta" })
+                                    } else {
+                                        if ccd { "Continua".to_string() } else { "Discreta".to_string() }
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut ccd, false, "Discreta");
+                                            ui.selectable_value(&mut ccd, true, "Continua");
+                                        });
+                                });
+                                if ccd != phys.ccd {
+                                    phys.ccd = ccd;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(p) = other.physics.as_mut() {
+                                                p.ccd = ccd;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Constraints
+                                macro_rules! casilla_bit_multi {
+                                    ($ui:expr, $label:expr, $bit:expr) => {{
+                                        let mut v = (phys.constraints & $bit) != 0;
+                                        let mut mixto = false;
+                                        if let Some(ref multi) = multi_entities {
+                                            for other in multi.iter() {
+                                                if let Some(p) = other.physics.as_ref() {
+                                                    if ((p.constraints & $bit) != 0) != v {
+                                                        mixto = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let label = if mixto {
+                                            format!("{} ≠", $label)
+                                        } else {
+                                            $label.to_string()
+                                        };
+                                        if $ui.checkbox(&mut v, label).changed() {
+                                            if v {
+                                                phys.constraints |= $bit;
+                                            } else {
+                                                phys.constraints &= !$bit;
+                                            }
+                                            if let Some(ref mut multi) = multi_entities {
+                                                for other in multi.iter_mut() {
+                                                    if let Some(p) = other.physics.as_mut() {
+                                                        if v {
+                                                            p.constraints |= $bit;
+                                                        } else {
+                                                            p.constraints &= !$bit;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }};
+                                }
+                                ui.label(RichText::new("Constraints").strong());
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Position");
+                                        casilla_bit_multi!(ui, "X", 1);
+                                        casilla_bit_multi!(ui, "Y", 2);
+                                        casilla_bit_multi!(ui, "Z", 4);
                                     });
-                            });
-
-                            ui.label(RichText::new("Constraints").strong());
-                            ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Freeze Position");
-                                    casilla_bit!(ui, "X", 1);
-                                    casilla_bit!(ui, "Y", 2);
-                                    casilla_bit!(ui, "Z", 4);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Rotation");
+                                        casilla_bit_multi!(ui, "X", 8);
+                                        casilla_bit_multi!(ui, "Y", 16);
+                                        casilla_bit_multi!(ui, "Z", 32);
+                                    });
                                 });
+
+                                // Velocidad lineal (solo lectura)
+                                let mut velocidad_mixta = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.linear_velocity != phys.linear_velocity {
+                                                velocidad_mixta = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if velocidad_mixta {
+                                    ui.label(RichText::new("Velocidad Lineal: —").color(Color32::from_rgb(160, 210, 255)));
+                                } else {
+                                    ui.label(RichText::new(format!(
+                                        "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
+                                        phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
+                                    )).color(Color32::from_rgb(160, 210, 255)));
+                                }
+                            } else {
                                 ui.horizontal(|ui| {
-                                    ui.label("Freeze Rotation");
-                                    casilla_bit!(ui, "X", 8);
-                                    casilla_bit!(ui, "Y", 16);
-                                    casilla_bit!(ui, "Z", 32);
+                                    ui.label("Tipo de Cuerpo:");
+                                    egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
+                                        .selected_text(&phys.body_type)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut phys.body_type, "Dynamic".into(), "Dynamic (Física y gravedad)");
+                                            ui.selectable_value(&mut phys.body_type, "Static".into(), "Static (Inmóvil)");
+                                            ui.selectable_value(&mut phys.body_type, "Kinematic".into(), "Kinematic (Controlado)");
+                                        });
                                 });
-                            });
 
-                            ui.label(RichText::new(format!(
-                                "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
-                                phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
-                            )).color(Color32::from_rgb(160, 210, 255)));
+                                // Lee/pone un bit de `phys.constraints` con una casilla.
+                                macro_rules! casilla_bit {
+                                    ($ui:expr, $label:expr, $bit:expr) => {{
+                                        let mut v = (phys.constraints & $bit) != 0;
+                                        if $ui.checkbox(&mut v, $label).changed() {
+                                            if v {
+                                                phys.constraints |= $bit;
+                                            } else {
+                                                phys.constraints &= !$bit;
+                                            }
+                                        }
+                                    }};
+                                }
 
+                                ui.horizontal(|ui| {
+                                    ui.label("Masa:");
+                                    ui.add(DragValue::new(&mut phys.mass).speed(0.1).range(0.01..=500.0).suffix(" kg"));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Drag:");
+                                    ui.add(DragValue::new(&mut phys.linear_damping).speed(0.05).range(0.0..=100.0));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Angular Drag:");
+                                    ui.add(DragValue::new(&mut phys.angular_damping).speed(0.05).range(0.0..=100.0));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut phys.use_gravity, "Use Gravity");
+                                    ui.checkbox(&mut phys.interpolate, "Interpolate");
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Is Kinematic");
+                                    if phys.body_type == "Static" {
+                                        let mut apagada = false;
+                                        ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
+                                    } else {
+                                        let mut kinematic = phys.body_type == "Kinematic";
+                                        if ui.checkbox(&mut kinematic, "").changed() {
+                                            phys.body_type = if kinematic { "Kinematic" } else { "Dynamic" }.into();
+                                        }
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Collision Detection:");
+                                    egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
+                                        .selected_text(if phys.ccd { "Continua" } else { "Discreta" })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut phys.ccd, false, "Discreta");
+                                            ui.selectable_value(&mut phys.ccd, true, "Continua");
+                                        });
+                                });
+
+                                ui.label(RichText::new("Constraints").strong());
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Position");
+                                        casilla_bit!(ui, "X", 1);
+                                        casilla_bit!(ui, "Y", 2);
+                                        casilla_bit!(ui, "Z", 4);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Rotation");
+                                        casilla_bit!(ui, "X", 8);
+                                        casilla_bit!(ui, "Y", 16);
+                                        casilla_bit!(ui, "Z", 32);
+                                    });
+                                });
+
+                                ui.label(RichText::new(format!(
+                                    "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
+                                    phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
+                                )).color(Color32::from_rgb(160, 210, 255)));
+                            }
                         });
                     }
 
@@ -4582,21 +4916,35 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else {
                     self.ejecutar_accion_cabecera(entity, TipoComponente::Rigidbody, accion_rb);
                 }
-                if remove_rigidbody || remove_collider {
-                    if let Some(ref mut phys) = entity.physics {
-                        if remove_rigidbody {
+                                if remove_rigidbody {
+                    fn quitar_rigidbody(ent: &mut EntityData) {
+                        if let Some(ref mut phys) = ent.physics {
                             phys.has_rigidbody = false;
                         }
-                        if remove_collider {
-                            phys.has_collider = false;
+                        ent.components.retain(|c| c != "RigidBody");
+                        let sin_componentes = ent
+                            .physics
+                            .as_ref()
+                            .is_some_and(|p| !p.has_rigidbody && !p.has_collider);
+                        if sin_componentes {
+                            ent.physics = None;
+                            ent.components.retain(|c| c != "StaticCollider");
                         }
                     }
-                    if remove_rigidbody {
-                        entity.components.retain(|c| c != "RigidBody");
+                    quitar_rigidbody(&mut *entity);
+                    if es_multi {
+                        if let Some(ref mut multi) = multi_entities {
+                            for ent in multi.iter_mut() {
+                                quitar_rigidbody(ent);
+                            }
+                        }
                     }
-                    if remove_collider {
-                        entity.components.retain(|c| c != "Collider");
+                }
+                if remove_collider {
+                    if let Some(ref mut phys) = entity.physics {
+                        phys.has_collider = false;
                     }
+                    entity.components.retain(|c| c != "Collider");
                     let sin_componentes = entity
                         .physics
                         .as_ref()
@@ -4608,87 +4956,405 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 }
 
                 // ==========================================
-                // 4b. COMPONENTE CHARACTER CONTROLLER
+                                // 4b. COMPONENTE CHARACTER CONTROLLER
                 // ==========================================
                 let mut accion_character = AccionCabecera::Nada;
                 let mut remove_character = false;
-                if let Some(ref mut cc) = entity.character {
-                    seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
-                        ui.checkbox(&mut cc.enabled, "Enabled");
-                        ui.horizontal(|ui| {
-                            ui.label("Slope Limit");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.slope_limit_deg)
-                                    .speed(0.5)
-                                    .range(0.0..=90.0)
-                                    .suffix("°"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Step Offset");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.step_offset)
-                                    .speed(0.01)
-                                    .range(0.0..=2.0),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Skin Width");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.skin_width)
-                                    .speed(0.001)
-                                    .range(0.001..=0.5),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Min Move Distance");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.min_move_distance)
-                                    .speed(0.0005)
-                                    .range(0.0..=0.1),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Center");
-                            ui.add(egui::DragValue::new(&mut cc.center[0]).speed(0.01).prefix("X "));
-                            ui.add(egui::DragValue::new(&mut cc.center[1]).speed(0.01).prefix("Y "));
-                            ui.add(egui::DragValue::new(&mut cc.center[2]).speed(0.01).prefix("Z "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Radius");
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut cc.radius)
-                                    .speed(0.01)
-                                    .range(0.01..=2.0),
-                            );
-                            // La cápsula exige height ≥ 2·radio + 0.02
-                            // (half_height = height/2 − radius ≥ 0.01, el
-                            // mínimo que el runtime garantiza al crearla).
-                            if resp.changed() && cc.height < cc.radius * 2.0 + 0.02 {
-                                cc.height = cc.radius * 2.0 + 0.02;
+                let mostrar_character = if es_multi {
+                    entity.character.is_some()
+                        && multi_entities.as_ref().is_some_and(|v| {
+                            v.iter().all(|e| e.character.is_some())
+                        })
+                } else {
+                    entity.character.is_some()
+                };
+                if mostrar_character {
+                    if es_multi {
+                        let cc = entity.character.as_mut().unwrap();
+                        seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
+                            // Enabled
+                            let mut enabled = cc.enabled;
+                            let mut enabled_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if c.enabled != enabled {
+                                            enabled_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let label = if enabled_mixto { "Enabled (mixto)" } else { "Enabled" };
+                            if ui.checkbox(&mut enabled, label).changed() {
+                                cc.enabled = enabled;
+                                if let Some(ref mut multi) = multi_entities {
+                                    for other in multi.iter_mut() {
+                                        if let Some(c) = other.character.as_mut() {
+                                            c.enabled = enabled;
+                                        }
+                                    }
+                                }
+                            }
+                            // Slope Limit
+                            let mut slope = cc.slope_limit_deg;
+                            let mut slope_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.slope_limit_deg - slope).abs() > f32::EPSILON {
+                                            slope_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if slope_mixto { "Slope Limit (mixto)" } else { "Slope Limit" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut slope)
+                                        .speed(0.5)
+                                        .range(0.0..=90.0)
+                                        .suffix("°"),
+                                ).changed() {
+                                    cc.slope_limit_deg = slope;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.slope_limit_deg = slope;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Step Offset
+                            let mut step = cc.step_offset;
+                            let mut step_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.step_offset - step).abs() > f32::EPSILON {
+                                            step_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if step_mixto { "Step Offset (mixto)" } else { "Step Offset" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut step)
+                                        .speed(0.01)
+                                        .range(0.0..=2.0),
+                                ).changed() {
+                                    cc.step_offset = step;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.step_offset = step;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Skin Width
+                            let mut skin = cc.skin_width;
+                            let mut skin_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.skin_width - skin).abs() > f32::EPSILON {
+                                            skin_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if skin_mixto { "Skin Width (mixto)" } else { "Skin Width" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut skin)
+                                        .speed(0.001)
+                                        .range(0.001..=0.5),
+                                ).changed() {
+                                    cc.skin_width = skin;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.skin_width = skin;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Min Move Distance
+                            let mut min_move = cc.min_move_distance;
+                            let mut min_move_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.min_move_distance - min_move).abs() > f32::EPSILON {
+                                            min_move_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if min_move_mixto { "Min Move Distance (mixto)" } else { "Min Move Distance" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut min_move)
+                                        .speed(0.0005)
+                                        .range(0.0..=0.1),
+                                ).changed() {
+                                    cc.min_move_distance = min_move;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.min_move_distance = min_move;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Center (comun por eje con el helper
+                            // valores_comunes, como el Transform).
+                            let mut centros: Vec<[f32; 3]> = vec![cc.center];
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        centros.push(c.center);
+                                    }
+                                }
+                            }
+                            let centro_comun = valores_comunes(&centros);
+                            let mut center = [
+                                centro_comun[0].unwrap_or(cc.center[0]),
+                                centro_comun[1].unwrap_or(cc.center[1]),
+                                centro_comun[2].unwrap_or(cc.center[2]),
+                            ];
+                            let center_mixto = centro_comun.iter().any(|c| c.is_none());
+                            ui.horizontal(|ui| {
+                                ui.label(if center_mixto { "Center (mixto)" } else { "Center" });
+                                let mut cx = center[0];
+                                let mut cy = center[1];
+                                let mut cz = center[2];
+                                let resp_x = ui.add(egui::DragValue::new(&mut cx).speed(0.01).prefix("X "));
+                                let resp_y = ui.add(egui::DragValue::new(&mut cy).speed(0.01).prefix("Y "));
+                                let resp_z = ui.add(egui::DragValue::new(&mut cz).speed(0.01).prefix("Z "));
+                                if resp_x.changed() || resp_y.changed() || resp_z.changed() {
+                                    center = [cx, cy, cz];
+                                    cc.center = center;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.center = center;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Radius
+                            let mut radius = cc.radius;
+                            let mut radius_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.radius - radius).abs() > f32::EPSILON {
+                                            radius_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if radius_mixto { "Radius (mixto)" } else { "Radius" });
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut radius)
+                                        .speed(0.01)
+                                        .range(0.01..=2.0),
+                                );
+                                if resp.changed() {
+                                    cc.radius = radius;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.radius = radius;
+                                            }
+                                        }
+                                    }
+                                    let min_h = radius * 2.0 + 0.02;
+                                    if cc.height < min_h {
+                                        cc.height = min_h;
+                                    }
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                if c.height < min_h {
+                                                    c.height = min_h;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Height
+                            let mut height = cc.height;
+                            let mut height_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.height - height).abs() > f32::EPSILON {
+                                            height_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let mut radio_comun = Some(cc.radius);
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if radio_comun.as_ref().is_some_and(|r| (r - c.radius).abs() > f32::EPSILON) {
+                                            radio_comun = None;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let radio_para_min = radio_comun.unwrap_or(cc.radius);
+                            let min_h = radio_para_min * 2.0 + 0.02;
+                            ui.horizontal(|ui| {
+                                ui.label(if height_mixto { "Height (mixto)" } else { "Height" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut height)
+                                        .speed(0.01)
+                                        .range(min_h..=10.0),
+                                ).changed() {
+                                    cc.height = height;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.height = height;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Detect Collisions
+                            let mut detect = cc.detect_collisions;
+                            let mut detect_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if c.detect_collisions != detect {
+                                            detect_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let label = if detect_mixto { "Detect Collisions (mixto)" } else { "Detect Collisions" };
+                            if ui.checkbox(&mut detect, label).changed() {
+                                cc.detect_collisions = detect;
+                                if let Some(ref mut multi) = multi_entities {
+                                    for other in multi.iter_mut() {
+                                        if let Some(c) = other.character.as_mut() {
+                                            c.detect_collisions = detect;
+                                        }
+                                    }
+                                }
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Height");
-                            // Mínimo conjunto con el radio: la cápsula no
-                            // puede bajar de 2·radio + 0.02 (ver Radius).
-                            let min_h = cc.radius * 2.0 + 0.02;
-                            ui.add(
-                                egui::DragValue::new(&mut cc.height)
-                                    .speed(0.01)
-                                    .range(min_h..=10.0),
-                            );
-                        });
-                        ui.checkbox(&mut cc.detect_collisions, "Detect Collisions");
-                    });
-                    if egui::collapsing_header::CollapsingState::load_with_default_open(
-                        ui.ctx(),
-                        ui.make_persistent_id(("seccion_componente", "character")),
-                        false,
-                    )
-                    .is_open()
-                    {
-                        self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                        if egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(),
+                            ui.make_persistent_id(("seccion_componente", "character")),
+                            false,
+                        )
+                        .is_open()
+                        {
+                            self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                        }
+                    } else {
+                        if let Some(ref mut cc) = entity.character {
+                            seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
+                                ui.checkbox(&mut cc.enabled, "Enabled");
+                                ui.horizontal(|ui| {
+                                    ui.label("Slope Limit");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.slope_limit_deg)
+                                            .speed(0.5)
+                                            .range(0.0..=90.0)
+                                            .suffix("°"),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Step Offset");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.step_offset)
+                                            .speed(0.01)
+                                            .range(0.0..=2.0),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Skin Width");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.skin_width)
+                                            .speed(0.001)
+                                            .range(0.001..=0.5),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Min Move Distance");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.min_move_distance)
+                                            .speed(0.0005)
+                                            .range(0.0..=0.1),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Center");
+                                    ui.add(egui::DragValue::new(&mut cc.center[0]).speed(0.01).prefix("X "));
+                                    ui.add(egui::DragValue::new(&mut cc.center[1]).speed(0.01).prefix("Y "));
+                                    ui.add(egui::DragValue::new(&mut cc.center[2]).speed(0.01).prefix("Z "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Radius");
+                                    let resp = ui.add(
+                                        egui::DragValue::new(&mut cc.radius)
+                                            .speed(0.01)
+                                            .range(0.01..=2.0),
+                                    );
+                                    // La cápsula exige height ≥ 2·radio + 0.02
+                                    // (half_height = height/2 − radius ≥ 0.01, el
+                                    // mínimo que el runtime garantiza al crearla).
+                                    if resp.changed() && cc.height < cc.radius * 2.0 + 0.02 {
+                                        cc.height = cc.radius * 2.0 + 0.02;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Height");
+                                    // Mínimo conjunto con el radio: la cápsula no
+                                    // puede bajar de 2·radio + 0.02 (ver Radius).
+                                    let min_h = cc.radius * 2.0 + 0.02;
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.height)
+                                            .speed(0.01)
+                                            .range(min_h..=10.0),
+                                    );
+                                });
+                                ui.checkbox(&mut cc.detect_collisions, "Detect Collisions");
+                            });
+                            if egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                ui.make_persistent_id(("seccion_componente", "character")),
+                                false,
+                            )
+                            .is_open()
+                            {
+                                self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                            }
+                        }
                     }
                 }
                 if accion_character == AccionCabecera::Quitar {
@@ -4697,8 +5363,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     self.ejecutar_accion_cabecera(entity, TipoComponente::CharacterController, accion_character);
                 }
                 if remove_character {
-                    entity.character = None;
-                    entity.components.retain(|c| c != "CharacterController");
+                    fn quitar_character(ent: &mut EntityData) {
+                        ent.character = None;
+                        ent.components.retain(|c| c != "CharacterController");
+                    }
+                    quitar_character(&mut *entity);
+                    if es_multi {
+                        if let Some(ref mut multi) = multi_entities {
+                            for ent in multi.iter_mut() {
+                                quitar_character(ent);
+                            }
+                        }
+                    }
                 }
 
                 // ==========================================
