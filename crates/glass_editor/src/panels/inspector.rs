@@ -6096,130 +6096,378 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     ""
                 };
 
-                let mut accion_canvas = AccionCabecera::Nada;
+                                let mut accion_canvas = AccionCabecera::Nada;
                 let mut remove_canvas = false;
-                if let Some(ref mut canvas) = entity.canvas {
-                    seccion_componente(ui, "canvas", "🖼 Canvas (Sistema UI)", TipoComponente::Canvas, true, self.portapapeles.as_ref(), &mut accion_canvas, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Modo de Render:");
-                            egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
-                                .selected_text(&canvas.render_mode)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
+                let mostrar_canvas = if es_multi {
+                    entity.canvas.is_some() && multi_entities.as_ref().is_none_or(|v| v.iter().all(|e| e.canvas.is_some()))
+                } else {
+                    entity.canvas.is_some()
+                };
+                if mostrar_canvas {
+                    if let Some(ref mut canvas) = entity.canvas {
+                        seccion_componente(ui, "canvas", "🖼 Canvas (Sistema UI)", TipoComponente::Canvas, true, self.portapapeles.as_ref(), &mut accion_canvas, |ui| {
+                            if es_multi {
+                                // Calcular valores comunes
+                                let mut render_mode_comun = Some(canvas.render_mode.clone());
+                                let mut sorting_order_comun = Some(canvas.sorting_order);
+                                let mut camera_comun = Some(canvas.camera);
+                                let mut plane_distance_comun = Some(canvas.plane_distance);
+                                let mut ref_res_x_comun = Some(canvas.reference_resolution[0]);
+                                let mut ref_res_y_comun = Some(canvas.reference_resolution[1]);
+
+                                if let Some(ref multis) = multi_entities {
+                                    for e in multis.iter() {
+                                        if let Some(c) = e.canvas.as_ref() {
+                                            if let Some(ref v) = render_mode_comun {
+                                                if c.render_mode != *v { render_mode_comun = None; }
+                                            }
+                                            if let Some(v) = sorting_order_comun {
+                                                if c.sorting_order != v { sorting_order_comun = None; }
+                                            }
+                                            if let Some(v) = camera_comun {
+                                                if c.camera != v { camera_comun = None; }
+                                            }
+                                            if let Some(v) = plane_distance_comun {
+                                                if c.plane_distance != v { plane_distance_comun = None; }
+                                            }
+                                            if let Some(v) = ref_res_x_comun {
+                                                if c.reference_resolution[0] != v { ref_res_x_comun = None; }
+                                            }
+                                            if let Some(v) = ref_res_y_comun {
+                                                if c.reference_resolution[1] != v { ref_res_y_comun = None; }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Modo de Render:");
+                                    let mixed = render_mode_comun.is_none();
+                                    let mut modo_editado = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
+                                    let mut modo_cambiado = false;
+                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_multi_{}", entity.id))
+                                        .selected_text(if mixed { "(mixto)".to_string() } else { modo_editado.clone() })
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_value(&mut modo_editado, MODO_OVERLAY.into(), "Screen Space - Overlay").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                            if ui.selectable_value(&mut modo_editado, MODO_CAMERA.into(), "Screen Space - Camera").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                            if ui.selectable_value(&mut modo_editado, MODO_WORLD.into(), "World Space").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                        });
+                                    if modo_cambiado {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.render_mode = modo_editado.clone();
+                                                }
+                                            }
+                                        }
+                                        canvas.render_mode = modo_editado.clone();
+                                    }
                                 });
-                        });
-                        // P4 (V7): orden de dibujo entre canvases
-                        // (D7): a mayor sorting_order, más encima.
-                        // A igualdad de orden manda la distancia a
-                        // la cámara (Camera/World); a igualdad de
-                        // distancia, el
-                        // orden de la jerarquía. El coplanar se rompe
-                        // por orden, no por geometría.
-                        ui.horizontal(|ui| {
-                            ui.label("Orden:");
-                            ui.add(DragValue::new(&mut canvas.sorting_order))
-                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
-                        });
-                        if canvas_sin_set.contains(&entity.id) {
-                            ui.label(egui::RichText::new(
-                                "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
-                            ).color(egui::Color32::YELLOW));
-                        }
-                        // P3 (V7): Q11 retiró — World ya pinta como
-                        // quad en la vista de juego. Ningún modo
-                        // muestra ya el aviso de «sin efecto».
-                        // P2: campos de Camera (solo en ese modo).
-                        if canvas.render_mode == MODO_CAMERA {
-                            // P2b (V7): aviso de fallback si no hay
-                            // cámara válida (el canvas se pinta como
-                            // Overlay; el detalle está en el log).
-                            if canvas_sin_camara {
-                                ui.label(egui::RichText::new(
-                                    "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
-                                ).color(egui::Color32::YELLOW));
-                            }
-                            ui.horizontal(|ui| {
-                                ui.label("Cámara:");
-                                let texto_actual = canvas
-                                    .camera
-                                    .and_then(|id| {
-                                        camaras_escena
-                                            .iter()
-                                            .find(|(cid, _, _)| *cid == id)
-                                            .map(|(_, nombre, _)| nombre.clone())
-                                    })
-                                    .unwrap_or_else(|| "(Cámara de la vista)".to_string());
-                                egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
-                                    .selected_text(texto_actual)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut canvas.camera,
-                                            None,
-                                            "(Cámara de la vista)",
-                                        );
-                                        for (id, nombre, _) in &camaras_escena {
-                                            ui.selectable_value(
-                                                &mut canvas.camera,
-                                                Some(*id),
-                                                nombre,
-                                            );
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Orden:");
+                                    let mixed = sorting_order_comun.is_none();
+                                    let mut orden_editado = sorting_order_comun.unwrap_or(canvas.sorting_order);
+                                    let response = ui.add(DragValue::new(&mut orden_editado)
+                                        .prefix(if mixed { "— " } else { "" }))
+                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                                    if response.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.sorting_order = orden_editado;
+                                                }
+                                            }
+                                        }
+                                        canvas.sorting_order = orden_editado;
+                                    }
+                                });
+
+                                if canvas_sin_set.contains(&entity.id) {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+
+                                let modo_para_avisos = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
+
+                                if modo_para_avisos == MODO_CAMERA {
+                                    if canvas_sin_camara {
+                                        ui.label(egui::RichText::new(
+                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                        ).color(egui::Color32::YELLOW));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label("Cámara:");
+                                        let mixed = camera_comun.is_none();
+                                        let mut camara_editada = camera_comun.unwrap_or(canvas.camera);
+                                        let texto_actual = if mixed {
+                                            "(mixto)".to_string()
+                                        } else {
+                                            camara_editada
+                                                .and_then(|id| {
+                                                    camaras_escena
+                                                        .iter()
+                                                        .find(|(cid, _, _)| *cid == id)
+                                                        .map(|(_, nombre, _)| nombre.clone())
+                                                })
+                                                .unwrap_or_else(|| "(Cámara de la vista)".to_string())
+                                        };
+                                        let mut camara_cambiada = false;
+                                        egui::ComboBox::from_id_salt(format!("canvas_camera_multi_{}", entity.id))
+                                            .selected_text(texto_actual)
+                                            .show_ui(ui, |ui| {
+                                                if ui.selectable_value(&mut camara_editada, None, "(Cámara de la vista)").clicked() {
+                                                    camara_cambiada = true;
+                                                }
+                                                for (id, nombre, _) in &camaras_escena {
+                                                    if ui.selectable_value(&mut camara_editada, Some(*id), nombre).clicked() {
+                                                        camara_cambiada = true;
+                                                    }
+                                                }
+                                            });
+                                        if camara_cambiada {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut c) = e.canvas {
+                                                        c.camera = camara_editada;
+                                                    }
+                                                }
+                                            }
+                                            canvas.camera = camara_editada;
                                         }
                                     });
-                            });
-                            ui.horizontal(|ui| {
-                                // La distancia derivada con la altura de
-                                // referencia y el fov de la cámara elegida:
-                                // al activar la fija, el canvas conserva
-                                // su tamaño en pantalla.
-                                let fov_elegido = canvas
-                                    .camera
-                                    .and_then(|id| {
-                                        camaras_escena
-                                            .iter()
-                                            .find(|(cid, _, _)| *cid == id)
-                                            .map(|(_, _, fov)| *fov)
-                                    })
-                                    .unwrap_or(60.0);
-                                let derivada = (canvas.reference_resolution[1] / 2.0)
-                                    / (fov_elegido.to_radians() / 2.0).tan();
-                                let mut distancia_fija = canvas.plane_distance.is_some();
-                                if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
-                                    canvas.plane_distance =
-                                        if distancia_fija { Some(derivada) } else { None };
+                                    ui.horizontal(|ui| {
+                                        let mixed_distancia = plane_distance_comun.is_none();
+                                        let mut distancia_fija_editada = plane_distance_comun.map(|opt| opt.is_some()).unwrap_or_else(|| canvas.plane_distance.is_some());
+                                        let checkbox_response = ui.checkbox(&mut distancia_fija_editada, "Distancia fija");
+                                        if mixed_distancia {
+                                            ui.label("(mixto)");
+                                        }
+                                        if checkbox_response.changed() {
+                                            if distancia_fija_editada {
+                                                let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                                let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
+                                                canvas.plane_distance = Some(derivada);
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            let fov = c.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                                            let d = (c.reference_resolution[1] / 2.0) / (fov.to_radians() / 2.0).tan();
+                                                            c.plane_distance = Some(d);
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                canvas.plane_distance = None;
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = None;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let valor_comun = plane_distance_comun.and_then(|opt| opt);
+                                        if let Some(d) = valor_comun {
+                                            let mut d_editada = d;
+                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("d: ").speed(0.1));
+                                            if resp.changed() {
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = Some(d_editada);
+                                                        }
+                                                    }
+                                                }
+                                                canvas.plane_distance = Some(d_editada);
+                                            }
+                                        } else if mixed_distancia {
+                                            let mut d_editada = canvas.plane_distance.unwrap_or(0.0);
+                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("— d: ").speed(0.1));
+                                            if resp.changed() {
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = Some(d_editada);
+                                                        }
+                                                    }
+                                                }
+                                                canvas.plane_distance = Some(d_editada);
+                                            }
+                                        } else {
+                                            let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                            let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
+                                            ui.label(format!("derivada ({derivada:.1})"));
+                                        }
+                                    });
                                 }
-                                if let Some(d) = canvas.plane_distance.as_mut() {
-                                    ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
-                                } else {
-                                    ui.label(format!("derivada ({derivada:.1})"));
+
+                                if modo_para_avisos == MODO_WORLD {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                    ).color(egui::Color32::YELLOW));
                                 }
-                            });
-                        }
-                        // P3 (V7, D8): en World Space el tamaño lo
-                        // fijan el rect (size_delta) y la escala del
-                        // Transform; la Resolución de referencia no
-                        // afecta al tamaño en el mundo — queda
-                        // deshabilitada, con aviso visible.
-                        if canvas.render_mode == MODO_WORLD {
-                            ui.label(egui::RichText::new(
-                                "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
-                            ).color(egui::Color32::YELLOW));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Resolución Ref:");
-                            let en_world = canvas.render_mode == MODO_WORLD;
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
-                            );
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
-                            );
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Resolución Ref:");
+                                    let en_world = modo_para_avisos == MODO_WORLD;
+                                    let mixed_x = ref_res_x_comun.is_none();
+                                    let mixed_y = ref_res_y_comun.is_none();
+                                    let mut w = ref_res_x_comun.unwrap_or(canvas.reference_resolution[0]);
+                                    let mut h = ref_res_y_comun.unwrap_or(canvas.reference_resolution[1]);
+                                    let resp_w = ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut w).prefix(if mixed_x { "— W: " } else { "W: " }),
+                                    );
+                                    let resp_h = ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut h).prefix(if mixed_y { "— H: " } else { "H: " }),
+                                    );
+                                    if resp_w.changed() || resp_h.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.reference_resolution[0] = w;
+                                                    c.reference_resolution[1] = h;
+                                                }
+                                            }
+                                        }
+                                        canvas.reference_resolution[0] = w;
+                                        canvas.reference_resolution[1] = h;
+                                    }
+                                });
+                            } else {
+                                // Ruta single: código original intacto
+                                ui.horizontal(|ui| {
+                                    ui.label("Modo de Render:");
+                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
+                                        .selected_text(&canvas.render_mode)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
+                                        });
+                                });
+                                // P4 (V7): orden de dibujo entre canvases
+                                // (D7): a mayor sorting_order, más encima.
+                                // A igualdad de orden manda la distancia a
+                                // la cámara (Camera/World); a igualdad de
+                                // distancia, el
+                                // orden de la jerarquía. El coplanar se rompe
+                                // por orden, no por geometría.
+                                ui.horizontal(|ui| {
+                                    ui.label("Orden:");
+                                    ui.add(DragValue::new(&mut canvas.sorting_order))
+                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                                });
+                                if canvas_sin_set.contains(&entity.id) {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                                // P3 (V7): Q11 retiró — World ya pinta como
+                                // quad en la vista de juego. Ningún modo
+                                // muestra ya el aviso de «sin efecto».
+                                // P2: campos de Camera (solo en ese modo).
+                                if canvas.render_mode == MODO_CAMERA {
+                                    // P2b (V7): aviso de fallback si no hay
+                                    // cámara válida (el canvas se pinta como
+                                    // Overlay; el detalle está en el log).
+                                    if canvas_sin_camara {
+                                        ui.label(egui::RichText::new(
+                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                        ).color(egui::Color32::YELLOW));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label("Cámara:");
+                                        let texto_actual = canvas
+                                            .camera
+                                            .and_then(|id| {
+                                                camaras_escena
+                                                    .iter()
+                                                    .find(|(cid, _, _)| *cid == id)
+                                                    .map(|(_, nombre, _)| nombre.clone())
+                                            })
+                                            .unwrap_or_else(|| "(Cámara de la vista)".to_string());
+                                        egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
+                                            .selected_text(texto_actual)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut canvas.camera,
+                                                    None,
+                                                    "(Cámara de la vista)",
+                                                );
+                                                for (id, nombre, _) in &camaras_escena {
+                                                    ui.selectable_value(
+                                                        &mut canvas.camera,
+                                                        Some(*id),
+                                                        nombre,
+                                                    );
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        // La distancia derivada con la altura de
+                                        // referencia y el fov de la cámara elegida:
+                                        // al activar la fija, el canvas conserva
+                                        // su tamaño en pantalla.
+                                        let fov_elegido = canvas
+                                            .camera
+                                            .and_then(|id| {
+                                                camaras_escena
+                                                    .iter()
+                                                    .find(|(cid, _, _)| *cid == id)
+                                                    .map(|(_, _, fov)| *fov)
+                                            })
+                                            .unwrap_or(60.0);
+                                        let derivada = (canvas.reference_resolution[1] / 2.0)
+                                            / (fov_elegido.to_radians() / 2.0).tan();
+                                        let mut distancia_fija = canvas.plane_distance.is_some();
+                                        if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
+                                            canvas.plane_distance =
+                                                if distancia_fija { Some(derivada) } else { None };
+                                        }
+                                        if let Some(d) = canvas.plane_distance.as_mut() {
+                                            ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
+                                        } else {
+                                            ui.label(format!("derivada ({derivada:.1})"));
+                                        }
+                                    });
+                                }
+                                // P3 (V7, D8): en World Space el tamaño lo
+                                // fijan el rect (size_delta) y la escala del
+                                // Transform; la Resolución de referencia no
+                                // afecta al tamaño en el mundo — queda
+                                // deshabilitada, con aviso visible.
+                                if canvas.render_mode == MODO_WORLD {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Resolución Ref:");
+                                    let en_world = canvas.render_mode == MODO_WORLD;
+                                    ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                                    );
+                                    ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                                    );
+                                });
+                            }
                         });
-                    });
-                    ui.separator();
+                        ui.separator();
+                    }
                 }
                 if accion_canvas == AccionCabecera::Quitar {
                     remove_canvas = true;
@@ -6229,98 +6477,386 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_canvas {
                     entity.canvas = None;
                     entity.components.retain(|c| c != "Canvas");
+                    if es_multi {
+                        if let Some(ref mut multis) = multi_entities {
+                            for e in multis.iter_mut() {
+                                e.canvas = None;
+                                e.components.retain(|c| c != "Canvas");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_rect = AccionCabecera::Nada;
+                                let mut accion_rect = AccionCabecera::Nada;
 
                 let mut remove_rect = false;
-                if let Some(ref mut rt) = entity.rect_transform {
-                    seccion_componente(ui, "rect", "⊡ RectTransform (Geometría UI 2D)", TipoComponente::RectTransform, true, self.portapapeles.as_ref(), &mut accion_rect, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Posición Anclada:");
-                            ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Tamaño Delta:");
-                            ui.add_enabled(
-                                estilos_efectivos.width.is_none(),
-                                DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
-                            );
-                            ui.add_enabled(
-                                estilos_efectivos.height.is_none(),
-                                DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
-                            );
-                            if estilos_efectivos.width.is_some()
-                                || estilos_efectivos.height.is_some()
-                            {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
+                let mostrar_rect = if es_multi {
+                    entity.rect_transform.is_some() && multi_entities.as_ref().is_none_or(|v| v.iter().all(|e| e.rect_transform.is_some()))
+                } else {
+                    entity.rect_transform.is_some()
+                };
+                if mostrar_rect {
+                    if let Some(ref mut rt) = entity.rect_transform {
+                        seccion_componente(ui, "rect", "⊡ RectTransform (Geometría UI 2D)", TipoComponente::RectTransform, true, self.portapapeles.as_ref(), &mut accion_rect, |ui| {
+                            if es_multi {
+                                // Calcular valores comunes
+                                let mut anchored_pos_comun = Some(rt.anchored_position);
+                                let mut size_delta_comun = Some(rt.size_delta);
+                                let mut pivot_comun = Some(rt.pivot);
+                                let mut anchor_min_comun = Some(rt.anchor_min);
+                                let mut anchor_max_comun = Some(rt.anchor_max);
+
+                                if let Some(ref multis) = multi_entities {
+                                    for e in multis.iter() {
+                                        if let Some(r) = e.rect_transform.as_ref() {
+                                            if let Some(v) = anchored_pos_comun { if r.anchored_position != v { anchored_pos_comun = None; } }
+                                            if let Some(v) = size_delta_comun { if r.size_delta != v { size_delta_comun = None; } }
+                                            if let Some(v) = pivot_comun { if r.pivot != v { pivot_comun = None; } }
+                                            if let Some(v) = anchor_min_comun { if r.anchor_min != v { anchor_min_comun = None; } }
+                                            if let Some(v) = anchor_max_comun { if r.anchor_max != v { anchor_max_comun = None; } }
+                                        }
+                                    }
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Posición Anclada:");
+                                    let mixed = anchored_pos_comun.is_none();
+                                    let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
+                                    let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchored_position = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchored_position = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Tamaño Delta:");
+                                    let mixed = size_delta_comun.is_none();
+                                    let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
+                                    let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
+                                    let resp_w = ui.add_enabled(
+                                        estilos_efectivos.width.is_none(),
+                                        DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
+                                    );
+                                    let resp_h = ui.add_enabled(
+                                        estilos_efectivos.height.is_none(),
+                                        DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
+                                    );
+                                    if resp_w.changed() || resp_h.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    if estilos_efectivos.width.is_none() { r.size_delta[0] = w; }
+                                                    if estilos_efectivos.height.is_none() { r.size_delta[1] = h; }
+                                                }
+                                            }
+                                        }
+                                        if estilos_efectivos.width.is_none() { rt.size_delta[0] = w; }
+                                        if estilos_efectivos.height.is_none() { rt.size_delta[1] = h; }
+                                    }
+                                    if estilos_efectivos.width.is_some() || estilos_efectivos.height.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Pivote:");
+                                    let mixed = pivot_comun.is_none();
+                                    let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
+                                    let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.pivot = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.pivot = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Mín:");
+                                    let mixed = anchor_min_comun.is_none();
+                                    let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
+                                    let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchor_min = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Máx:");
+                                    let mixed = anchor_max_comun.is_none();
+                                    let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
+                                    let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_max = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchor_max = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Preset:");
+                                    if ui.button("Sup-Izq").clicked() {
+                                        let nuevo_min = [0.0, 1.0];
+                                        let nuevo_max = [0.0, 1.0];
+                                        let nuevo_pivot = [0.0, 1.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Sup-Der").clicked() {
+                                        let nuevo_min = [1.0, 1.0];
+                                        let nuevo_max = [1.0, 1.0];
+                                        let nuevo_pivot = [1.0, 1.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Inf-Izq").clicked() {
+                                        let nuevo_min = [0.0, 0.0];
+                                        let nuevo_max = [0.0, 0.0];
+                                        let nuevo_pivot = [0.0, 0.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Inf-Der").clicked() {
+                                        let nuevo_min = [1.0, 0.0];
+                                        let nuevo_max = [1.0, 0.0];
+                                        let nuevo_pivot = [1.0, 0.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("");
+                                    if ui.button("Centro").clicked() {
+                                        let nuevo_min = [0.5, 0.5];
+                                        let nuevo_max = [0.5, 0.5];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar H").clicked() {
+                                        let nuevo_min = [0.0, 0.5];
+                                        let nuevo_max = [1.0, 0.5];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar V").clicked() {
+                                        let nuevo_min = [0.5, 0.0];
+                                        let nuevo_max = [0.5, 1.0];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar").clicked() {
+                                        let nuevo_min = [0.0, 0.0];
+                                        let nuevo_max = [1.0, 1.0];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
+                            } else {
+                                // Ruta single: código original intacto
+                                ui.horizontal(|ui| {
+                                    ui.label("Posición Anclada:");
+                                    ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Tamaño Delta:");
+                                    ui.add_enabled(
+                                        estilos_efectivos.width.is_none(),
+                                        DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
+                                    );
+                                    ui.add_enabled(
+                                        estilos_efectivos.height.is_none(),
+                                        DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
+                                    );
+                                    if estilos_efectivos.width.is_some()
+                                        || estilos_efectivos.height.is_some()
+                                    {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Pivote:");
+                                    ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Mín:");
+                                    ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Máx:");
+                                    ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Preset:");
+                                    if ui.button("Sup-Izq").clicked() {
+                                        rt.anchor_min = [0.0, 1.0];
+                                        rt.anchor_max = [0.0, 1.0];
+                                        rt.pivot = [0.0, 1.0];
+                                    }
+                                    if ui.button("Sup-Der").clicked() {
+                                        rt.anchor_min = [1.0, 1.0];
+                                        rt.anchor_max = [1.0, 1.0];
+                                        rt.pivot = [1.0, 1.0];
+                                    }
+                                    if ui.button("Inf-Izq").clicked() {
+                                        rt.anchor_min = [0.0, 0.0];
+                                        rt.anchor_max = [0.0, 0.0];
+                                        rt.pivot = [0.0, 0.0];
+                                    }
+                                    if ui.button("Inf-Der").clicked() {
+                                        rt.anchor_min = [1.0, 0.0];
+                                        rt.anchor_max = [1.0, 0.0];
+                                        rt.pivot = [1.0, 0.0];
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("");
+                                    if ui.button("Centro").clicked() {
+                                        rt.anchor_min = [0.5, 0.5];
+                                        rt.anchor_max = [0.5, 0.5];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar H").clicked() {
+                                        rt.anchor_min = [0.0, 0.5];
+                                        rt.anchor_max = [1.0, 0.5];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar V").clicked() {
+                                        rt.anchor_min = [0.5, 0.0];
+                                        rt.anchor_max = [0.5, 1.0];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar").clicked() {
+                                        rt.anchor_min = [0.0, 0.0];
+                                        rt.anchor_max = [1.0, 1.0];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                });
+                                ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Pivote:");
-                            ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Ancla Mín:");
-                            ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Ancla Máx:");
-                            ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Preset:");
-                            if ui.button("Sup-Izq").clicked() {
-                                rt.anchor_min = [0.0, 1.0];
-                                rt.anchor_max = [0.0, 1.0];
-                                rt.pivot = [0.0, 1.0];
-                            }
-                            if ui.button("Sup-Der").clicked() {
-                                rt.anchor_min = [1.0, 1.0];
-                                rt.anchor_max = [1.0, 1.0];
-                                rt.pivot = [1.0, 1.0];
-                            }
-                            if ui.button("Inf-Izq").clicked() {
-                                rt.anchor_min = [0.0, 0.0];
-                                rt.anchor_max = [0.0, 0.0];
-                                rt.pivot = [0.0, 0.0];
-                            }
-                            if ui.button("Inf-Der").clicked() {
-                                rt.anchor_min = [1.0, 0.0];
-                                rt.anchor_max = [1.0, 0.0];
-                                rt.pivot = [1.0, 0.0];
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("");
-                            if ui.button("Centro").clicked() {
-                                rt.anchor_min = [0.5, 0.5];
-                                rt.anchor_max = [0.5, 0.5];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar H").clicked() {
-                                rt.anchor_min = [0.0, 0.5];
-                                rt.anchor_max = [1.0, 0.5];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar V").clicked() {
-                                rt.anchor_min = [0.5, 0.0];
-                                rt.anchor_max = [0.5, 1.0];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar").clicked() {
-                                rt.anchor_min = [0.0, 0.0];
-                                rt.anchor_max = [1.0, 1.0];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                        });
-                        ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
-                    });
-                    ui.separator();
+                        ui.separator();
+                    }
                 }
                 if accion_rect == AccionCabecera::Quitar {
                     remove_rect = true;
@@ -6330,6 +6866,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_rect {
                     entity.rect_transform = None;
                     entity.components.retain(|c| c != "RectTransform");
+                    if es_multi {
+                        if let Some(ref mut multis) = multi_entities {
+                            for e in multis.iter_mut() {
+                                e.rect_transform = None;
+                                e.components.retain(|c| c != "RectTransform");
+                            }
+                        }
+                    }
                 }
 
                 let mut accion_text = AccionCabecera::Nada;
