@@ -127,7 +127,7 @@ El frente consumió sobre todo en los dos módulos con peces (M2 y M5) y en la s
 - El warn de variante sin resolver se repite por frame mientras la variante cíclica está seleccionada (ruido de log). ANOTADO (también nota (1) del APTO de M4).
 - El Inspector de una variante muestra los valores crudos del archivo en las filas y los resueltos solo en la preview (nota (2) del APTO de M4). ANOTADO, pulido de presentación.
 - Enter del renombre inline solo confirma si el campo pierde el foco en el mismo frame (preexistente, no de M3). Frente de faltas de la UI del editor.
-- M8: la copia de `M8MedicionTest.cs` en el worktree `GlassEnginer-main-med` debe retirarse para dejarlo pristino (pendiente de este cierre).
+- M8: la copia de `M8MedicionTest.cs` en el worktree `GlassEnginer-main-med` fue retirada el 2026-12-01 durante el cierre (worktree verificado pristino, en `ebb0411`, sin cambios). Cerrada.
 
 ## 10. Estado
 
