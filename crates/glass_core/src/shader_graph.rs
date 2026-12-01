@@ -9078,6 +9078,11 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 name: "mascara".into(),
                 kind: PropertyKind::Texture2D,
                 default: PropertyValue::Texture("checker".into()),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             }],
         
             passes: vec![PassKind::Forward],
