@@ -1,0 +1,1308 @@
+[
+  {
+    "id": 1,
+    "name": "Camara",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0,
+        0.6,
+        11.5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    },
+    "components": [
+      "Transform",
+      "Camera"
+    ],
+    "mesh": null,
+    "camera": {
+      "fov": 60,
+      "near_clip": 0.1,
+      "far_clip": 200,
+      "is_main": true
+    },
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 2,
+    "name": "Sol",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    },
+    "components": [
+      "Transform",
+      "Light"
+    ],
+    "mesh": null,
+    "camera": null,
+    "light": {
+      "light_type": "Directional",
+      "color": [
+        1,
+        0.95,
+        0.85
+      ],
+      "intensity": 1.1,
+      "range": 0,
+      "cast_shadow": false
+    },
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 3,
+    "name": "Fondo",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0,
+        0,
+        -4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        34,
+        22,
+        0.5
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        0.07,
+        0.07,
+        0.09
+      ],
+      "wireframe": false,
+      "shader": "pbr.vert.spv",
+      "model": "cube",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 10,
+    "name": "Esfera_toon",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -4.7,
+        4.35,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:toon",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 11,
+    "name": "Esfera_matcap",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -2.35,
+        4.35,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:matcap",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 12,
+    "name": "Esfera_cristal",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0.0,
+        4.35,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:cristal",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 13,
+    "name": "Esfera_cielo",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        2.3500000000000005,
+        4.35,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:cielo",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 14,
+    "name": "Esfera_contorno",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        4.7,
+        4.35,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:contorno",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 15,
+    "name": "Esfera_disolver",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -4.7,
+        1.8499999999999996,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:disolver",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 16,
+    "name": "Esfera_holograma",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -2.35,
+        1.8499999999999996,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:holograma",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 17,
+    "name": "Esfera_portal",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0.0,
+        1.8499999999999996,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:portal",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 18,
+    "name": "Esfera_lava",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        2.3500000000000005,
+        1.8499999999999996,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:lava",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 19,
+    "name": "Esfera_nieve",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        4.7,
+        1.8499999999999996,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:nieve",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 20,
+    "name": "Esfera_hielo",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -4.7,
+        -0.6500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:hielo",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 21,
+    "name": "Esfera_electricidad",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -2.35,
+        -0.6500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:electricidad",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 22,
+    "name": "Esfera_escudo",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0.0,
+        -0.6500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:escudo",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 23,
+    "name": "Esfera_fantasma",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        2.3500000000000005,
+        -0.6500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:fantasma",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 24,
+    "name": "Esfera_neon",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        4.7,
+        -0.6500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:neon",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 25,
+    "name": "Esfera_aurora",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -4.7,
+        -3.1500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:aurora",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 26,
+    "name": "Esfera_galaxia",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        -2.35,
+        -3.1500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:galaxia",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 27,
+    "name": "Esfera_marmol",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        0.0,
+        -3.1500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:marmol",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 28,
+    "name": "Esfera_madera",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        2.3500000000000005,
+        -3.1500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:madera",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  },
+  {
+    "id": 29,
+    "name": "Esfera_oxido",
+    "tag": "Untagged",
+    "layer": "Default",
+    "is_static": false,
+    "active": true,
+    "parent": null,
+    "children": [],
+    "transform": {
+      "position": [
+        4.7,
+        -3.1500000000000004,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.7,
+        1.7,
+        1.7
+      ]
+    },
+    "components": [
+      "Transform",
+      "MeshRenderer"
+    ],
+    "mesh": {
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "wireframe": false,
+      "shader": "graph:oxido",
+      "model": "sphere",
+      "material": ""
+    },
+    "camera": null,
+    "light": null,
+    "physics": null,
+    "script": null,
+    "script_data": null,
+    "audio": null,
+    "canvas": null,
+    "rect_transform": null,
+    "ui_text": null,
+    "ui_button": null,
+    "ui_image": null,
+    "ui_drag": null,
+    "portal": null,
+    "animator": null,
+    "fog": null
+  }
+]

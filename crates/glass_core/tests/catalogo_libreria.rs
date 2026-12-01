@@ -10,12 +10,17 @@
 //!   aplica) coincide byte a byte con el recién compilado usando
 //!   `glslangValidator` (misma exigencia y misma fragilidad de versión
 //!   que `golden_r0`: el byte a byte depende de glslang 15.1.0).
+//! - todo grafo transparente del catálogo (salvo `espuma`, legacy
+//!   anterior a R8) trae su sidecar `graph_<nombre>.settings.json` con
+//!   `render_face: front`: sin él, la cara trasera lava el fresnel.
 //!
 //! Los `.spv` que falten se generan con el test ignorado
 //! `generar_spv_catalogo` (`cargo test --test catalogo_libreria
 //! -- --ignored generar`), nunca en silencio desde este test.
 
-use glass_core::shader_graph::{cargar_subgrafos, NodeKind, ShaderGraph, SubGraph};
+use glass_core::shader_graph::{
+    cargar_subgrafos, GraphPipelineSidecar, NodeKind, RenderFace, ShaderGraph, SubGraph,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -132,6 +137,27 @@ fn catalogo_libreria() {
         let nombre = nombre_de(ruta, ".graph.json");
         let json = std::fs::read_to_string(ruta).expect("no se pudo leer el .graph.json");
         let g = expandir(&nombre, &json, &dir);
+        // Regla de render-face (R8, depuración del fresnel): un grafo
+        // transparente legacy se dibuja a dos caras (cull NONE) y sin
+        // escritura de profundidad, así que la cara trasera (fresnel ≈ 1
+        // en todo el disco) lava el efecto de la cara frontal. Todo
+        // transparente del catálogo exige sidecar con render_face front.
+        // Excepción: `espuma`, anterior a R8, se mantiene legacy.
+        if g.transparent && nombre != "espuma" {
+            let sidecar_ruta = dir.join(format!("graph_{nombre}.settings.json"));
+            let sidecar_txt = std::fs::read_to_string(&sidecar_ruta).unwrap_or_else(|_| {
+                panic!("el grafo transparente '{nombre}' necesita su sidecar {}", sidecar_ruta.display())
+            });
+            let sidecar: GraphPipelineSidecar = serde_json::from_str(&sidecar_txt)
+                .unwrap_or_else(|e| {
+                    panic!("el sidecar de '{nombre}' no parsea: {e}")
+                });
+            assert_eq!(
+                sidecar.render_face,
+                RenderFace::Front,
+                "el sidecar de '{nombre}' debe declarar render_face: front"
+            );
+        }
         let (frag_spv, vert_spv) = compilar_grafo(&g, &tmp, &nombre);
         let dorada_frag = dir.join(format!("graph_{nombre}.frag.spv"));
         assert!(
