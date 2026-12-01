@@ -9076,6 +9076,24 @@ mod tests_catchup {
     }
 
     #[test]
+    fn app_exec_tools_declaradas_sin_duplicados() {
+        // Revisión pez R8 (H2): la unión de APP_EXEC_TOOLS se hizo a
+        // mano en el merge de lu/mcp-ui; una entrada sin handler daría
+        // "unknown tool" en runtime y el compilador no lo caza.
+        // tools/list es la declaración canónica de cada tool.
+        let srv = servidor();
+        let resp = srv
+            .handle_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_or_default();
+        let mut vistas = std::collections::HashSet::new();
+        for tool in APP_EXEC_TOOLS {
+            assert!(vistas.insert(tool), "APP_EXEC_TOOLS duplicada: {tool}");
+            assert!(resp.contains(tool), "tools/list no declara {tool}");
+            assert!(is_mutating_tool(tool), "{tool} debería ser mutante");
+        }
+    }
+
+    #[test]
     fn scene_list_y_load_con_manager() {
         let dir = std::env::temp_dir().join(format!("glass_mcp_m2_scenes_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("crear dir temporal");

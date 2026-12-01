@@ -14,8 +14,8 @@
     {
       "id": 2,
       "kind": {
-        "kind": "Float",
-        "value": 1.4
+        "kind": "Property",
+        "name": "velocidad"
       },
       "position": [
         0.0,
@@ -195,13 +195,8 @@
     {
       "id": 20,
       "kind": {
-        "kind": "Color",
-        "rgba": [
-          0.65,
-          0.9,
-          2.2,
-          1.0
-        ]
+        "kind": "Property",
+        "name": "color"
       },
       "position": [
         1600.0,
@@ -347,7 +342,27 @@
     }
   ],
   "transparent": false,
-  "properties": [],
+  "properties": [
+    {
+      "name": "velocidad",
+      "kind": "Float",
+      "default": {
+        "Float": 1.4
+      }
+    },
+    {
+      "name": "color",
+      "kind": "Color",
+      "default": {
+        "Color": [
+          0.65,
+          0.9,
+          2.2,
+          1.0
+        ]
+      }
+    }
+  ],
   "passes": [
     "Forward"
   ]

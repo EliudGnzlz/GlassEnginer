@@ -11,15 +11,19 @@
 //!   `glslangValidator` (misma exigencia y misma fragilidad de versión
 //!   que `golden_r0`: el byte a byte depende de glslang 15.1.0).
 //! - todo grafo transparente del catálogo (salvo `espuma`, legacy
-//!   anterior a R8) trae su sidecar `graph_<nombre>.settings.json` con
-//!   `render_face: front`: sin él, la cara trasera lava el fresnel.
+//!   anterior a R8 y a propósito) trae su sidecar
+//!   `graph_<nombre>.settings.json` con la superficie, el blend, el
+//!   depth_write y el render_face que le corresponden (tabla en el test):
+//!   sin él, la cara trasera lava el fresnel. El conjunto de
+//!   transparentes es explícito: si cambia, el test lo caza.
 //!
 //! Los `.spv` que falten se generan con el test ignorado
 //! `generar_spv_catalogo` (`cargo test --test catalogo_libreria
 //! -- --ignored generar`), nunca en silencio desde este test.
 
 use glass_core::shader_graph::{
-    cargar_subgrafos, GraphPipelineSidecar, NodeKind, RenderFace, ShaderGraph, SubGraph,
+    cargar_subgrafos, BlendMode, DepthWrite, GraphPipelineSidecar, NodeKind, RenderFace,
+    ShaderGraph, SubGraph, SurfaceMode,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -133,30 +137,80 @@ fn catalogo_libreria() {
         "se esperaban al menos 16 .graph.json en la librería, hay {}",
         grafos.len()
     );
+    let mut transparentes: Vec<String> = Vec::new();
     for ruta in &grafos {
         let nombre = nombre_de(ruta, ".graph.json");
         let json = std::fs::read_to_string(ruta).expect("no se pudo leer el .graph.json");
         let g = expandir(&nombre, &json, &dir);
-        // Regla de render-face (R8, depuración del fresnel): un grafo
-        // transparente legacy se dibuja a dos caras (cull NONE) y sin
-        // escritura de profundidad, así que la cara trasera (fresnel ≈ 1
-        // en todo el disco) lava el efecto de la cara frontal. Todo
-        // transparente del catálogo exige sidecar con render_face front.
-        // Excepción: `espuma`, anterior a R8, se mantiene legacy.
-        if g.transparent && nombre != "espuma" {
-            let sidecar_ruta = dir.join(format!("graph_{nombre}.settings.json"));
-            let sidecar_txt = std::fs::read_to_string(&sidecar_ruta).unwrap_or_else(|_| {
-                panic!("el grafo transparente '{nombre}' necesita su sidecar {}", sidecar_ruta.display())
-            });
-            let sidecar: GraphPipelineSidecar = serde_json::from_str(&sidecar_txt)
-                .unwrap_or_else(|e| {
-                    panic!("el sidecar de '{nombre}' no parsea: {e}")
+        // El nombre del grafo es su contrato: el loader indexa por
+        // `g.name` y el sidecar se busca por el nombre de archivo; ambos
+        // tienen que coincidir, o el sidecar no protege a quien lo usa.
+        assert_eq!(
+            g.name, nombre,
+            "el grafo de {} se llama '{}'",
+            ruta.display(),
+            g.name
+        );
+        // Regla de sidecar (R8, depuración del fresnel; revisión pez
+        // 2026-12-01, H5/H6): un grafo transparente legacy se dibuja a
+        // dos caras (cull NONE) y sin escritura de profundidad, así que
+        // la cara trasera (fresnel ≈ 1 en todo el disco) lava el efecto
+        // de la cara frontal. Todo transparente del catálogo exige su
+        // sidecar con la superficie, el blend, el depth_write y el
+        // render_face declarados:
+        // - los 7 con fresnel (cristal, escudo, fantasma, hielo,
+        //   holograma, xray, burbujas): front; los emisivos (escudo,
+        //   holograma, xray) en aditivo, el resto en alfa;
+        // - aurora, cascada y disolver: a dos caras (van en quads que se
+        //   miran por detrás; disolver deja ver el interior por los
+        //   huecos) en alfa. El recorte opaco sería lo correcto para
+        //   disolver, pero el pase legacy ignora `alpha_clipping` (el
+        //   descarte solo se emite en Master Stack): queda como
+        //   seguimiento, no como ajuste mudo.
+        // Excepción: `espuma`, anterior a R8, se mantiene legacy a
+        // propósito (no mover bytes ni comportamiento de un asset viejo).
+        // Los 5 campos del sidecar no tienen default de serde: un
+        // sidecar `{}` o con una errata en el nombre del campo no parsea.
+        if g.transparent {
+            transparentes.push(nombre.clone());
+            if nombre != "espuma" {
+                let sidecar_ruta = dir.join(format!("graph_{nombre}.settings.json"));
+                let sidecar_txt = std::fs::read_to_string(&sidecar_ruta).unwrap_or_else(|_| {
+                    panic!(
+                        "el grafo transparente '{nombre}' necesita su sidecar {}",
+                        sidecar_ruta.display()
+                    )
                 });
-            assert_eq!(
-                sidecar.render_face,
-                RenderFace::Front,
-                "el sidecar de '{nombre}' debe declarar render_face: front"
-            );
+                let sidecar: GraphPipelineSidecar = serde_json::from_str(&sidecar_txt)
+                    .unwrap_or_else(|e| {
+                        panic!("el sidecar de '{nombre}' no parsea: {e}")
+                    });
+                let (surface, blend, depth_write, render_face) = match nombre.as_str() {
+                    "escudo" | "holograma" | "xray" => (
+                        SurfaceMode::Transparent,
+                        BlendMode::Additive,
+                        DepthWrite::Auto,
+                        RenderFace::Front,
+                    ),
+                    "cristal" | "fantasma" | "hielo" | "burbujas" => (
+                        SurfaceMode::Transparent,
+                        BlendMode::Alpha,
+                        DepthWrite::Auto,
+                        RenderFace::Front,
+                    ),
+                    "aurora" | "cascada" | "disolver" => (
+                        SurfaceMode::Transparent,
+                        BlendMode::Alpha,
+                        DepthWrite::Auto,
+                        RenderFace::Both,
+                    ),
+                    otro => panic!("el grafo transparente '{otro}' no tiene regla de sidecar en el test"),
+                };
+                assert_eq!(sidecar.surface, surface, "el sidecar de '{nombre}' debe declarar surface: {surface:?}");
+                assert_eq!(sidecar.blend, blend, "el sidecar de '{nombre}' debe declarar blend: {blend:?}");
+                assert_eq!(sidecar.depth_write, depth_write, "el sidecar de '{nombre}' debe declarar depth_write: {depth_write:?}");
+                assert_eq!(sidecar.render_face, render_face, "el sidecar de '{nombre}' debe declarar render_face: {render_face:?}");
+            }
         }
         let (frag_spv, vert_spv) = compilar_grafo(&g, &tmp, &nombre);
         let dorada_frag = dir.join(format!("graph_{nombre}.frag.spv"));
@@ -184,6 +238,17 @@ fn catalogo_libreria() {
             );
         }
     }
+    // Recuento explícito: si alguien cambia `transparent` de un grafo,
+    // o añade uno transparente sin su regla de sidecar, el test lo caza.
+    transparentes.sort();
+    assert_eq!(
+        transparentes,
+        vec![
+            "aurora", "burbujas", "cascada", "cristal", "disolver", "escudo", "espuma",
+            "fantasma", "hielo", "holograma", "xray",
+        ],
+        "el conjunto de grafos transparentes cambió: actualiza la regla de sidecar"
+    );
 }
 
 /// Genera (o regenera) los `.spv` de la librería. Ignorado a propósito:

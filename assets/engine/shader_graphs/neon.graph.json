@@ -11,7 +11,14 @@
     { "id": 8, "kind": { "kind": "Add" }, "position": [640.0, 240.0] },
     { "id": 9, "kind": { "kind": "Property", "name": "color" }, "position": [0.0, 400.0] },
     { "id": 10, "kind": { "kind": "Multiply" }, "position": [800.0, 320.0] },
-    { "id": 11, "kind": { "kind": "Output" }, "position": [960.0, 320.0] }
+    { "id": 11, "kind": { "kind": "Output" }, "position": [1120.0, 320.0] },
+    { "id": 12, "kind": { "kind": "Normal" }, "position": [0.0, 560.0] },
+    { "id": 13, "kind": { "kind": "ViewDirection" }, "position": [0.0, 720.0] },
+    { "id": 14, "kind": { "kind": "SubGraph", "subgraph": "fresnel" }, "position": [160.0, 640.0] },
+    { "id": 15, "kind": { "kind": "Float", "value": 0.6 }, "position": [320.0, 720.0] },
+    { "id": 16, "kind": { "kind": "Multiply" }, "position": [480.0, 640.0] },
+    { "id": 17, "kind": { "kind": "OneMinus" }, "position": [640.0, 640.0] },
+    { "id": 18, "kind": { "kind": "Multiply" }, "position": [960.0, 480.0] }
   ],
   "edges": [
     { "from_node": 1, "to_node": 3, "to_input": "a" },
@@ -23,7 +30,14 @@
     { "from_node": 6, "to_node": 8, "to_input": "b" },
     { "from_node": 9, "to_node": 10, "to_input": "a" },
     { "from_node": 8, "to_node": 10, "to_input": "b" },
-    { "from_node": 10, "to_node": 11, "to_input": "color" }
+    { "from_node": 12, "to_node": 14, "to_input": "normal" },
+    { "from_node": 13, "to_node": 14, "to_input": "vista" },
+    { "from_node": 14, "to_node": 16, "to_input": "a" },
+    { "from_node": 15, "to_node": 16, "to_input": "b" },
+    { "from_node": 16, "to_node": 17, "to_input": "x" },
+    { "from_node": 10, "to_node": 18, "to_input": "a" },
+    { "from_node": 17, "to_node": 18, "to_input": "b" },
+    { "from_node": 18, "to_node": 11, "to_input": "color" }
   ],
   "transparent": false,
   "properties": [

@@ -1,6 +1,6 @@
 {
   "surface": "transparent",
-  "blend": "alpha",
+  "blend": "additive",
   "depth_write": "auto",
   "render_face": "front",
   "sort_priority": 0

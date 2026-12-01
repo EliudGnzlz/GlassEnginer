@@ -10356,6 +10356,38 @@ mod pack_property_values_tests {
     }
 
     #[test]
+    fn bool_se_empaqueta_como_f32_0_o_1() {
+        // Revisión pez R8 (H3): el shader lee la propiedad Bool como
+        // float; si el empaquetado escribiera 1u, el patrón de bits
+        // 0x00000001 se leería como ~1.4e-45 y la propiedad quedaría
+        // siempre en falso sin ningún error visible.
+        let esquema = vec![PropertyDef {
+            name: "activado".into(),
+            kind: PropertyKind::Bool,
+            default: PropertyValue::Bool(false),
+            label: None,
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: None,
+        }];
+        let mut overrides = serde_json::Map::new();
+        overrides.insert("activado".into(), json!(true));
+        assert_eq!(
+            pack_property_values(&esquema, &overrides),
+            vec![1.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            pack_property_values(&esquema, &serde_json::Map::new()),
+            vec![0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            pack_default(&PropertyValue::Bool(true)),
+            [1.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
     fn override_vec2_con_mas_de_dos_componentes_toma_los_dos_primeros() {
         let mut overrides = serde_json::Map::new();
         overrides.insert("offset".into(), json!([3.0, 4.0, 999.0]));

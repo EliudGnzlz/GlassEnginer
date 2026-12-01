@@ -13,7 +13,7 @@
   "outputs": [
     {
       "id": "cuantizado",
-      "name": "valor",
+      "name": "cuantizado",
       "ty": "float"
     }
   ],
