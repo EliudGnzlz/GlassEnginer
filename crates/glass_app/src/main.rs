@@ -10486,6 +10486,13 @@ for name in wanted {
             // enteran.
             renderer.set_graph_globals(glass_scripting::bindings::get_graph_globals_state());
 
+            // R6-A2: texturas globales. Mismo momento del frame que el UBO (antes de grabar).
+            if let Ok(cache) = self.asset_cache.read() {
+                let global_textures = glass_scripting::bindings::get_graph_global_textures_state();
+                let global_texture_views = cache.global_texture_views(&global_textures);
+                renderer.set_graph_global_textures(&global_texture_views);
+            }
+
             // IBL (set 6): el cubemap del cielo se regenera solo si el
             // sol se movió o cambió de color (con freno de 2 s). Sin luz
             // direccional, el entorno se desactiva y el shader vuelve

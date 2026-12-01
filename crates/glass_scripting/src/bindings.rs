@@ -1360,6 +1360,26 @@ pub unsafe extern "C" fn graph_clear_global(name: *const c_char) -> i32 {
     status_of(with_registry(|g| g.clear(n)))
 }
 
+/// Callback invocado por C# (`Shader.SetGlobalTexture`): publica una textura
+/// global por (modelo GLB, índice de imagen). Modelo nulo o índice negativo
+/// → TEXTURE_NOT_BOUND (5). Devuelve el código de estado (0 = ok).
+/// # Safety
+/// `name` y `model` deben ser C-strings UTF-8 válidos o nulos; lo invoca el host C#.
+pub unsafe extern "C" fn graph_set_global_texture(name: *const c_char, model: *const c_char, image: i32) -> i32 {
+    let Some(n) = global_name(name) else { return GLOBAL_STATUS_INVALID_NAME };
+    let Some(m) = global_name(model) else { return glass_core::globals::GLOBAL_STATUS_TEXTURE_NOT_BOUND };
+    if image < 0 {
+        return glass_core::globals::GLOBAL_STATUS_TEXTURE_NOT_BOUND;
+    }
+    status_of(with_registry(|g| g.set_texture(n, m, image as usize)))
+}
+
+/// Ranuras de textura vigentes, para que la app las resuelva y las entregue
+/// al Renderer por frame (junto a `get_graph_globals_state`).
+pub fn get_graph_global_textures_state() -> glass_core::globals::GlobalTexturesSnapshot {
+    with_registry(|g| g.texture_snapshot()).unwrap_or_else(|| std::array::from_fn(|_| None))
+}
+
 /// Escribe en `out` el nombre de la escena en la posición `index`.
 /// # Safety
 /// `out` debe ser null (consulta de tamaño) o apuntar a memoria

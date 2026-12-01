@@ -125,6 +125,13 @@ public delegate int SetGlobalVectorDelegate(IntPtr nameUtf8, float x, float y, f
 public delegate int SetGlobalColorDelegate(IntPtr nameUtf8, float r, float g, float b, float a);
 
 /// <summary>
+/// Publica una textura global: nombre del global, modelo GLB e índice de imagen.
+/// Devuelve el código de estado del registro Rust (0 = ok).
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetGlobalTextureDelegate(IntPtr nameUtf8, IntPtr modelUtf8, int image);
+
+/// <summary>
 /// Devuelve el global con nombre a cero y libera su ranura.
 /// Devuelve el código de estado del registro Rust (0 = ok).
 /// </summary>

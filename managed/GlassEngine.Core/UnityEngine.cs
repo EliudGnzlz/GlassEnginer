@@ -1327,7 +1327,8 @@ namespace UnityEngine
     /// cambian, o cada frame si animan. Los errores (nombre reservado o
     /// inválido, valor no finito, colisión de ranura) se reportan con
     /// Debug.LogError y la escritura se descarta. Las texturas globales
-    /// llegan en una versión posterior.
+    /// (<see cref="SetGlobalTexture"/>) se identifican por modelo GLB e
+    /// índice de imagen; sin publicar o tras ClearGlobal se leen blancas.
     /// </summary>
     public static class Shader
     {
@@ -1390,7 +1391,19 @@ namespace UnityEngine
             Report("SetGlobalColor", name, RuntimeBridge.SetGlobalColor(name, value.r, value.g, value.b, value.a));
         }
 
-        /// <summary>Devuelve el global a cero y libera su ranura. Limpiar uno no publicado no hace nada.</summary>
+        /// <summary>
+        /// Publica una textura global por nombre: <paramref name="model"/> es el
+        /// nombre del modelo GLB cargado e <paramref name="image"/> el índice de
+        /// imagen dentro de él (como las texturas de propiedad). El grafo la
+        /// muestrea con su nodo Global (entrada UV → vec4). Si el modelo aún no
+        /// está cargado se lee blanca hasta que cargue.
+        /// </summary>
+        public static void SetGlobalTexture(string name, string model, int image = 0)
+        {
+            Report("SetGlobalTexture", name, RuntimeBridge.SetGlobalTexture(name, model, image));
+        }
+
+        /// <summary>Devuelve el global a cero (o la textura a la de defecto) y libera su ranura. Limpiar uno no publicado no hace nada.</summary>
         public static void ClearGlobal(string name)
         {
             Report("ClearGlobal", name, RuntimeBridge.ClearGlobal(name));
@@ -1406,7 +1419,7 @@ namespace UnityEngine
                 case 2: Debug.LogError($"Shader.{method}: nombre de global inválido '{name}'."); return;
                 case 3: Debug.LogError($"Shader.{method}: valor no finito para '{name}'; descartado."); return;
                 case 4: Debug.LogError($"Shader.{method}: '{name}' colisiona con otro global en su ranura; renómbralo."); return;
-                case 5: Debug.LogError($"Shader.{method}: las texturas globales aún no están soportadas ('{name}')."); return;
+                case 5: Debug.LogError($"Shader.{method}: '{name}' no referencia ninguna textura (modelo nulo o vacío, o índice de imagen negativo)."); return;
                 case -2: Debug.LogError($"Shader.{method}: nombre nulo."); return;
                 case -4: Debug.LogError($"Shader.{method}: el puente de globales no está conectado (motor desactualizado)."); return;
                 default: Debug.LogError($"Shader.{method}: error {status} en '{name}'."); return;

@@ -675,6 +675,23 @@ impl AssetCache {
         self.default_texture.as_ref().map(|tex| tex.image_view)
     }
 
+    /// R6-A2: vistas del binding 2 del set 1. Ranura vacía o textura aún no
+    /// cargada → textura por defecto (blanca), vía `view_for_image`. Se llama
+    /// cada frame: un modelo que carga tarde entra solo, sin republicar.
+    /// Sin textura por defecto todavía (arranque), la vista es null y el
+    /// renderer salta la escritura hasta que exista.
+    pub fn global_texture_views(
+        &self,
+        refs: &glass_core::globals::GlobalTexturesSnapshot,
+    ) -> [vk::ImageView; glass_core::globals::GLOBAL_TEXTURE_SLOTS] {
+        std::array::from_fn(|i| match &refs[i] {
+            Some(r) => self
+                .view_for_image(Some(r.model.as_str()), Some(r.image))
+                .unwrap_or(vk::ImageView::null()),
+            None => self.view_for_image(None, None).unwrap_or(vk::ImageView::null()),
+        })
+    }
+
     /// Aloja (del `descriptor_pool` propio) y escribe un descriptor set con
     /// 4 bindings COMBINED_IMAGE_SAMPLER (0..=3), uno por textura de grafo.
     /// Las entradas `None` de `views` se rellenan con la vista por defecto

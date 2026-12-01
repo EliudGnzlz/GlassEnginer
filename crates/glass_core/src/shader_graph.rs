@@ -869,6 +869,24 @@ float graph_interaction_distance(vec3 world_pos) {
 }
 "#;
 
+/// R6-A2: texturas globales (set 1, binding 2). Se declara SOLO si el grafo
+/// lee un global de textura (`graph_reads_global_texture`): el resto de
+/// grafos compila byte-idéntico (golden_r0). El 16 = `GLOBAL_TEXTURE_SLOTS` (test).
+pub const GRAPH_GLOBAL_TEXTURES_GLSL: &str =
+    "layout(set = 1, binding = 2) uniform sampler2D u_global_textures[16];\n";
+
+/// ¿Algún nodo Global del grafo lee un global declarado como textura?
+pub(crate) fn graph_reads_global_texture(graph: &ShaderGraph) -> bool {
+    graph.nodes.iter().any(|n| match &n.kind {
+        NodeKind::Global { name } => global_is_texture(name, &graph.globals),
+        _ => false,
+    })
+}
+
+fn global_is_texture(name: &str, decls: &[crate::globals::GlobalDecl]) -> bool {
+    decls.iter().any(|d| d.name == name && d.ty == crate::globals::GlobalType::Texture)
+}
+
 /// Expresión GLSL del tiempo del motor (antes `u_push.light_color.w`).
 pub const TIME_GLSL_EXPR: &str = "u_globals.engine_time.x";
 
@@ -895,12 +913,16 @@ fn emit_time() -> Emitted {
 
 /// Codegen del nodo `Global`. Los reservados leen el canal del motor; el resto
 /// se resuelve contra las declaraciones del grafo.
+// R6-A2, opción A: el nodo Global de textura muestrea él mismo (entrada
+// "uv" → vec4). B obligaba a tocar todo match exhaustivo sobre `GlslType` y
+// a crear un consumidor de sampler; A solo añade una entrada y un brazo.
 fn emit_global(
     node_id: u32,
     name: &str,
     decls: &[crate::globals::GlobalDecl],
+    uv: Option<&Emitted>,
 ) -> Result<Emitted, GraphError> {
-    use crate::globals::{global_slot, GlobalType};
+    use crate::globals::{global_slot, global_texture_slot, GlobalType};
     match name {
         "Time" => return Ok(emit_time()),
         "InteractionPoint" => {
@@ -929,7 +951,24 @@ fn emit_global(
             expr: format!("u_globals.user_globals[{slot}]"),
             ty: GlslType::Vec4,
         }),
-        GlobalType::Texture => Err(GraphError::GlobalTypeMismatch(node_id, name.to_string())),
+        GlobalType::Texture => {
+            // Sin UV solo si el dispatch no la resolvió (error interno).
+            let uv = uv.ok_or_else(|| GraphError::GlobalTypeMismatch(node_id, name.to_string()))?;
+            let t = global_texture_slot(name);
+            Ok(Emitted {
+                expr: format!("texture(u_global_textures[{t}], {})", global_texture_uv(uv)),
+                ty: GlslType::Vec4,
+            })
+        }
+    }
+}
+
+/// UV de un global de textura llevada a vec2 (float se replica, vec3/vec4 → .xy).
+fn global_texture_uv(e: &Emitted) -> String {
+    match e.ty {
+        GlslType::Vec2 => e.expr.clone(),
+        GlslType::Float => format!("vec2({})", e.expr),
+        GlslType::Vec3 | GlslType::Vec4 => format!("({}).xy", e.expr),
     }
 }
 
@@ -937,7 +976,7 @@ fn emit_global(
 /// reservados (el grafo no puede sombrear canales del motor), sin duplicados
 /// y sin colisión de ranura entre sí.
 pub fn validate_global_decls(decls: &[crate::globals::GlobalDecl]) -> Result<(), GraphError> {
-    use crate::globals::{global_slot, is_reserved_global, is_valid_global_name};
+    use crate::globals::{global_slot, global_texture_slot, is_reserved_global, is_valid_global_name, GlobalType};
     for (i, d) in decls.iter().enumerate() {
         if is_reserved_global(&d.name) {
             return Err(GraphError::ReservedGlobalName(d.name.clone()));
@@ -954,6 +993,17 @@ pub fn validate_global_decls(decls: &[crate::globals::GlobalDecl]) -> Result<(),
                     d.name.clone(),
                     prev.name.clone(),
                     global_slot(&d.name),
+                ));
+            }
+            // R6-A2: dos texturas no pueden compartir ranura de textura (% 16).
+            if prev.ty == GlobalType::Texture
+                && d.ty == GlobalType::Texture
+                && global_texture_slot(&prev.name) == global_texture_slot(&d.name)
+            {
+                return Err(GraphError::GlobalSlotCollision(
+                    d.name.clone(),
+                    prev.name.clone(),
+                    global_texture_slot(&d.name),
                 ));
             }
         }
@@ -2756,7 +2806,25 @@ impl<'a> Compiler<'a> {
             // mismo acceso vale en vértice y fragmento: el UBO global se
             // declara en las dos plantillas.
             NodeKind::Time => Ok(emit_time()),
-            NodeKind::Global { name } => emit_global(id, name, self.globals),
+            NodeKind::Global { name } => {
+                // R6-A2: solo los globales de textura evalúan la entrada
+                // "uv" (los de valor no la tocan: su GLSL no cambia).
+                let uv = if global_is_texture(name, self.globals) {
+                    Some(
+                        self.input_or(
+                            id,
+                            "uv",
+                            match self.stage {
+                                Stage::Fragment => Emitted { expr: "v_uv".into(), ty: GlslType::Vec2 },
+                                Stage::Vertex => Emitted { expr: "in_uv".into(), ty: GlslType::Vec2 },
+                            },
+                        )?,
+                    )
+                } else {
+                    None
+                };
+                emit_global(id, name, self.globals, uv.as_ref())
+            }
             NodeKind::Property { name } => {
                 // Auditoría 2S (M-7): la plantilla de vértices NO declara
                 // GraphProperties; sin esta guarda el nodo emitía u_props
@@ -4418,7 +4486,7 @@ impl ShaderGraph {
              \x20   vec4 object_color;\n\
              \x20   vec4 camera_pos;\n\
              }} u_push;\n\
-             {globals}\
+             {globals}{global_textures}\
              {props_ubo}\
              {point_lights}\
              {noise}{hex_tiling}\
@@ -4428,6 +4496,7 @@ impl ShaderGraph {
              }}\n",
             name = self.name,
             globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
@@ -4765,7 +4834,7 @@ impl ShaderGraph {
                  \x20   vec4 object_color;\n\
                  \x20   vec4 camera_pos;\n\
                  }} u_push;\n\
-                 {globals}\
+                 {globals}{global_textures}\
                  {props_ubo}\
                  {point_lights}\
                  {set2_glsl}\
@@ -4789,6 +4858,7 @@ impl ShaderGraph {
                 extra_samplers = extra_samplers,
                 scene_inputs = scene_inputs,
                 globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
                 props_ubo = props_ubo,
                 point_lights = point_lights,
                 set2_glsl = set2_glsl,
@@ -4892,7 +4962,7 @@ impl ShaderGraph {
              \x20   vec4 object_color;\n\
              \x20   vec4 camera_pos;\n\
              }} u_push;\n\
-             {globals}\
+             {globals}{global_textures}\
              {props_ubo}\
              {point_lights}\
              {noise}{hex_tiling}\
@@ -4904,6 +4974,7 @@ impl ShaderGraph {
             extra_samplers = extra_samplers,
             scene_inputs = scene_inputs,
             globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
@@ -5106,7 +5177,7 @@ impl ShaderGraph {
              \x20   vec4 object_color;\n\
              \x20   vec4 camera_pos;\n\
              }} u_push;\n\
-             {globals}\
+             {globals}{global_textures}\
              {props_ubo}\
              {point_ubo}\
              {noise}{hex_tiling}\
@@ -5117,6 +5188,7 @@ impl ShaderGraph {
              }}\n",
             name = self.name,
             globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
             noise = NOISE_GLSL,
             hex_tiling = self.hex_tiling_glsl(&alcanzables),
             body = compiler.body,
@@ -5200,7 +5272,7 @@ impl ShaderGraph {
              \x20   vec4 object_color;\n\
              \x20   vec4 camera_pos;\n\
              }} u_push;\n\
-             {globals}\
+             {globals}{global_textures}\
              {props_ubo}\
              {noise}\
              {custom_fns}\
@@ -5213,6 +5285,7 @@ impl ShaderGraph {
              }}\n",
             name = self.name,
             globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
             props_ubo = props_ubo,
             noise = NOISE_GLSL,
             body = compiler.body,
@@ -5384,7 +5457,7 @@ impl ShaderGraph {
                  \x20   vec4 object_color;\n\
                  \x20   vec4 camera_pos;\n\
                  }} u_push;\n\
-                 {globals}\
+                 {globals}{global_textures}\
                  {props_ubo}\
                  {noise}\
                  {custom_fns}\
@@ -5400,6 +5473,7 @@ impl ShaderGraph {
                  }}\n",
                 name = self.name,
                 globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
                 props_ubo = props_ubo,
                 noise = NOISE_GLSL,
                 body = compiler.body,
@@ -5423,7 +5497,7 @@ impl ShaderGraph {
                  \x20   vec4 object_color;\n\
                  \x20   vec4 camera_pos;\n\
                  }} u_push;\n\
-                 {globals}\
+                 {globals}{global_textures}\
                  {props_ubo}\
                  {noise}\
                  {custom_fns}\
@@ -5434,6 +5508,7 @@ impl ShaderGraph {
                  }}\n",
                 name = self.name,
                 globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
+            global_textures = if graph_reads_global_texture(self) { GRAPH_GLOBAL_TEXTURES_GLSL } else { "" },
                 props_ubo = props_ubo,
                 noise = NOISE_GLSL,
                 body = compiler.body,
@@ -6863,9 +6938,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_texture_global_is_not_bound_yet() {
+    fn registry_texture_global_empty_model_is_not_bound() {
         let mut r = GlobalRegistry::new();
-        let e = r.set_texture("Noise").unwrap_err();
+        let e = r.set_texture("Noise", "", 0).unwrap_err();
         assert_eq!(e, GlobalError::TextureNotBound("Noise".into()));
         assert_eq!(e.status_code(), GLOBAL_STATUS_TEXTURE_NOT_BOUND);
     }
@@ -6921,41 +6996,41 @@ mod tests {
             decl("Params", GlobalType::Vec4),
             decl("Tint", GlobalType::Color),
         ];
-        let f = emit_global(1, "Wind", &decls).unwrap();
+        let f = emit_global(1, "Wind", &decls, None).unwrap();
         assert_eq!(f.expr, format!("u_globals.user_globals[{}].x", global_slot("Wind")));
         assert!(matches!(f.ty, GlslType::Float));
-        let v3 = emit_global(2, "WindDir", &decls).unwrap();
+        let v3 = emit_global(2, "WindDir", &decls, None).unwrap();
         assert_eq!(v3.expr, format!("u_globals.user_globals[{}].xyz", global_slot("WindDir")));
         assert!(matches!(v3.ty, GlslType::Vec3));
-        let v4 = emit_global(3, "Params", &decls).unwrap();
+        let v4 = emit_global(3, "Params", &decls, None).unwrap();
         assert_eq!(v4.expr, format!("u_globals.user_globals[{}]", global_slot("Params")));
         assert!(matches!(v4.ty, GlslType::Vec4));
-        assert!(matches!(emit_global(4, "Tint", &decls).unwrap().ty, GlslType::Vec4));
+        assert!(matches!(emit_global(4, "Tint", &decls, None).unwrap().ty, GlslType::Vec4));
         assert!(needs_extended_globals([NodeKind::Global { name: "Wind".into() }].iter()));
     }
 
     #[test]
     fn global_node_unknown_name_reports_node_id() {
-        let err = emit_global(42, "Missing", &[]).unwrap_err();
+        let err = emit_global(42, "Missing", &[], None).unwrap_err();
         assert!(matches!(err, GraphError::UnknownGlobal(42, ref n) if n == "Missing"));
         assert!(err.to_string().contains("42"));
     }
 
     #[test]
-    fn global_node_texture_type_mismatch() {
+    fn global_node_texture_without_uv_reports_mismatch() {
         let decls = vec![decl("Noise", GlobalType::Texture)];
         assert!(matches!(
-            emit_global(7, "Noise", &decls),
+            emit_global(7, "Noise", &decls, None),
             Err(GraphError::GlobalTypeMismatch(7, ref n)) if n == "Noise"
         ));
     }
 
     #[test]
     fn global_node_reads_reserved_engine_channels() {
-        let t = emit_global(1, "Time", &[]).unwrap();
+        let t = emit_global(1, "Time", &[], None).unwrap();
         assert_eq!(t.expr, TIME_GLSL_EXPR);
-        assert_eq!(emit_global(2, "InteractionPoint", &[]).unwrap().expr, "u_globals.interaction_point");
-        assert_eq!(emit_global(3, "InteractionShape", &[]).unwrap().expr, "u_globals.interaction_shape");
+        assert_eq!(emit_global(2, "InteractionPoint", &[], None).unwrap().expr, "u_globals.interaction_point");
+        assert_eq!(emit_global(3, "InteractionShape", &[], None).unwrap().expr, "u_globals.interaction_shape");
     }
 
     #[test]
@@ -13145,3 +13220,119 @@ mod tests_r1c_revision {
 
 }
 
+
+#[cfg(test)]
+mod r6a2_tests {
+    use super::*;
+    use crate::globals::{global_slot, global_texture_slot, GlobalDecl, GlobalType, GLOBAL_TEXTURE_SLOTS};
+
+    fn decl(name: &str, ty: GlobalType) -> GlobalDecl {
+        GlobalDecl { name: name.into(), ty }
+    }
+
+    fn g_grafo(nodes: Vec<(u32, NodeKind)>, edges: Vec<(u32, u32, &str)>, globals: Vec<GlobalDecl>) -> ShaderGraph {
+        ShaderGraph {
+            transparent: false,
+            name: "custom".into(),
+            nodes: nodes
+                .into_iter()
+                .map(|(id, kind)| GraphNode { id, kind, position: [0.0, 0.0] })
+                .collect(),
+            edges: edges
+                .into_iter()
+                .map(|(from_node, to_node, to_input)| GraphEdge {
+                    from_node,
+                    to_node,
+                    to_input: to_input.into(),
+                    from_output: String::new(),
+                })
+                .collect(),
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+            link: None,
+            detached_from: None,
+            groups: Vec::new(),
+            notes: Vec::new(),
+            globals,
+        }
+    }
+
+    #[test]
+    fn global_textura_muestrea() {
+        let decls = vec![decl("mapa", GlobalType::Texture)];
+        let uv = Emitted { expr: "p".into(), ty: GlslType::Vec3 };
+        let e = emit_global(7, "mapa", &decls, Some(&uv)).unwrap();
+        assert_eq!(e.expr, format!("texture(u_global_textures[{}], (p).xy)", global_texture_slot("mapa")));
+        assert_eq!(e.ty, GlslType::Vec4);
+
+        let uv2 = Emitted { expr: "v".into(), ty: GlslType::Vec2 };
+        let e = emit_global(7, "mapa", &decls, Some(&uv2)).unwrap();
+        assert_eq!(e.expr, format!("texture(u_global_textures[{}], v)", global_texture_slot("mapa")));
+    }
+
+    #[test]
+    fn global_de_valor_no_cambia() {
+        let decls = vec![decl("velocidad", GlobalType::Float)];
+        let e = emit_global(1, "velocidad", &decls, None).unwrap();
+        assert_eq!(e.expr, format!("u_globals.user_globals[{}].x", global_slot("velocidad")));
+        assert_eq!(e.ty, GlslType::Float);
+    }
+
+    #[test]
+    fn declaracion_glsl_cuadra_con_las_ranuras() {
+        assert!(GRAPH_GLOBAL_TEXTURES_GLSL.contains(&format!("u_global_textures[{GLOBAL_TEXTURE_SLOTS}]")));
+        assert!(GRAPH_GLOBAL_TEXTURES_GLSL.contains("set = 1, binding = 2"));
+    }
+
+    #[test]
+    fn colision_de_ranura_de_textura_entre_declaraciones() {
+        let a = "tex_0".to_string();
+        let b = (1..100_000)
+            .map(|i| format!("tex_{i}"))
+            .find(|n| global_texture_slot(n) == global_texture_slot(&a) && global_slot(n) != global_slot(&a))
+            .unwrap();
+        let dos_texturas = vec![decl(&a, GlobalType::Texture), decl(&b, GlobalType::Texture)];
+        assert!(matches!(
+            validate_global_decls(&dos_texturas),
+            Err(GraphError::GlobalSlotCollision(_, _, s)) if s == global_texture_slot(&a)
+        ));
+        // Solo compiten texturas por la ranura de textura.
+        let mixto = vec![decl(&a, GlobalType::Texture), decl(&b, GlobalType::Float)];
+        assert!(validate_global_decls(&mixto).is_ok());
+    }
+
+    #[test]
+    fn grafo_con_global_textura_declara_el_binding_y_sin_ella_no() {
+        // Con textura global (sin cable uv → v_uv por defecto).
+        let g = g_grafo(
+            vec![
+                (1, NodeKind::Global { name: "mapa".into() }),
+                (2, NodeKind::Output),
+            ],
+            vec![(1, 2, "color")],
+            vec![decl("mapa", GlobalType::Texture)],
+        );
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains(GRAPH_GLOBAL_TEXTURES_GLSL));
+        assert!(glsl.contains(&format!(
+            "texture(u_global_textures[{}], v_uv)",
+            global_texture_slot("mapa")
+        )));
+        // Sin ella: mismo grafo con global de valor → ni la declaración ni el sampler.
+        let g2 = g_grafo(
+            vec![
+                (1, NodeKind::Global { name: "viento".into() }),
+                (2, NodeKind::Output),
+            ],
+            vec![(1, 2, "color")],
+            vec![decl("viento", GlobalType::Vec3)],
+        );
+        let glsl2 = g2.compile_fragment().expect("compila");
+        assert!(!glsl2.contains("u_global_textures"));
+    }
+}

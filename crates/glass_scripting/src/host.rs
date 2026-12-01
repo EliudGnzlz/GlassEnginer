@@ -309,6 +309,12 @@ type InitGlobalValuesBridgeFn = unsafe extern "system" fn(
     *const c_void, // graph_set_global_color
     *const c_void, // graph_clear_global
 );
+/// Puente de texturas globales (R6-A2, `Shader.SetGlobalTexture`). Export
+/// NUEVO y separado: `InitGlobalValuesBridgeFn` conserva sus 4 punteros.
+/// `ClearGlobal` ya libera la textura (lo hace `GlobalRegistry::clear`).
+type InitGlobalTexturesBridgeFn = unsafe extern "system" fn(
+    *const c_void, // graph_set_global_texture
+);
 /// Puente de instanciación real de entidades (bloque homónimo):
 /// entrega a C# los callbacks para crear, destruir, activar/desactivar
 /// entidades de la escena viva y consultar sus conteos
@@ -965,6 +971,27 @@ impl ScriptHost {
             log::warn!(
                 "Shader.SetGlobal* no estara disponible: el ensamblado managed \
                  no exporta InitGlobalValuesBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de texturas globales (R6-A2): opcional e independiente. Un
+        // ensamblado anterior no exporta `InitGlobalTexturesBridge`; el motor
+        // arranca igual, los grafos leen la textura por defecto y
+        // `Shader.SetGlobalTexture` responde -4 hasta recompilar el managed.
+        if let Ok(init_global_textures_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitGlobalTexturesBridgeFn>(
+                bridge_type,
+                pdcstr!("InitGlobalTexturesBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# GlobalTextures FFI...");
+            unsafe {
+                init_global_textures_fn(crate::bindings::graph_set_global_texture as *const c_void);
+            }
+        } else {
+            log::warn!(
+                "Shader.SetGlobalTexture no estara disponible: el ensamblado managed \
+                 no exporta InitGlobalTexturesBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

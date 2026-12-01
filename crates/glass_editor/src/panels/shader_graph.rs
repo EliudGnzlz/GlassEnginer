@@ -724,7 +724,8 @@ fn global_type_label(t: GlobalType) -> &'static str {
 
 /// Puertos de un nodo resueltos contra un grafo: igual que `kind_ports`,
 /// pero un nodo `Property` emite el tipo de su propiedad declarada (o
-/// ningún puerto si no existe o es textura). Los demás nodos delegan.
+/// ningún puerto si no existe o es textura). Un `Global` de textura (R6-A2)
+/// tiene entrada "uv" y emite el vec4 muestreado. Los demás nodos delegan.
 pub(crate) fn kind_ports_for(
     graph: &ShaderGraph,
     kind: &NodeKind,
@@ -733,6 +734,9 @@ pub(crate) fn kind_ports_for(
         return (vec![], property_output_type(graph, name));
     }
     if let NodeKind::Global { name } = kind {
+        if graph.globals.iter().any(|d| d.name == *name && d.ty == GlobalType::Texture) {
+            return (vec![("uv", GlslType::Vec2)], Some(GlslType::Vec4));
+        }
         return (vec![], global_output_type(graph, name));
     }
     kind_ports(kind)
@@ -2836,7 +2840,7 @@ impl ShaderGraphEditorPanel {
                         ui.label(RichText::new(format!("⚠ '{name}' no está declarado en Globales: el grafo no compilará.")).color(Color32::from_rgb(255, 180, 80)));
                     }
                     Some(d) if d.ty == GlobalType::Texture => {
-                        ui.label(RichText::new("⚠ Las texturas globales aún no tienen amarre (R6-A2).").color(Color32::from_rgb(255, 180, 80)));
+                        ui.label(format!("Tipo: {} (entrada UV → vec4; sin publicar se lee blanca)", global_type_label(d.ty)));
                     }
                     Some(d) => {
                         ui.label(format!("Tipo: {}", global_type_label(d.ty)));
@@ -3602,7 +3606,9 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
         let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "tinte".into() });
         assert_eq!(t, Some(GlslType::Vec4));
         let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "mapa".into() });
-        assert_eq!(t, None);
+        assert_eq!(t, Some(GlslType::Vec4));
+        let (inputs, _) = kind_ports_for(&g, &NodeKind::Global { name: "mapa".into() });
+        assert_eq!(inputs, vec![("uv", GlslType::Vec2)]);
         let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "no_existe".into() });
         assert_eq!(t, None);
     }

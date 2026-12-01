@@ -1579,7 +1579,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// Publica un global float con nombre. Códigos: 0 = ok, -2 = nombre
     /// nulo, -4 = puente no conectado; 1..5 = error del registro Rust
     /// (reservado, nombre inválido, no finito, colisión de ranura,
-    /// textura sin amarre).
+    /// referencia de textura inválida).
     /// </summary>
     public static int SetGlobalFloat(string name, float value)
     {
@@ -1650,6 +1650,51 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         finally
         {
             Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Puente de texturas globales (R6-A2, Shader.SetGlobalTexture)
+    // -----------------------------------------------------------------------
+    //
+    // Export NUEVO y separado: InitGlobalValuesBridge conserva sus 4 punteros.
+    // ClearGlobal (puente anterior) ya libera la textura en el registro Rust.
+
+    private static SetGlobalTextureDelegate? _setGlobalTexture;
+
+    /// <summary>True cuando Rust conectó el puente de texturas globales.</summary>
+    public static bool GlobalTexturesAvailable => _setGlobalTexture is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitGlobalTexturesBridge")]
+    public static void InitGlobalTexturesBridge(IntPtr setTextureFn)
+    {
+        if (setTextureFn != IntPtr.Zero)
+            _setGlobalTexture = Marshal.GetDelegateForFunctionPointer<SetGlobalTextureDelegate>(setTextureFn);
+
+        Log(2, "GlassEngine.Core GlobalTexturesBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Publica una textura global: <paramref name="model"/> es el nombre del
+    /// modelo GLB y <paramref name="image"/> el índice de imagen. Mismos
+    /// códigos que <see cref="SetGlobalFloat"/>; modelo nulo o índice
+    /// negativo los valida Rust (5).
+    /// </summary>
+    public static int SetGlobalTexture(string name, string model, int image)
+    {
+        if (_setGlobalTexture is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8Name = Marshal.StringToCoTaskMemUTF8(name);
+        IntPtr utf8Model = IntPtr.Zero;
+        try
+        {
+            if (model is not null) utf8Model = Marshal.StringToCoTaskMemUTF8(model);
+            return _setGlobalTexture(utf8Name, utf8Model, image);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8Model); // IntPtr.Zero es no-op
+            Marshal.FreeCoTaskMem(utf8Name);
         }
     }
 

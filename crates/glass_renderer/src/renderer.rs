@@ -1142,6 +1142,11 @@ pub struct GlassRenderer {
     #[allow(dead_code)]
     graph_globals_allocation: Option<Allocation>,
     graph_globals_mapped: *mut u8,
+    /// Sampler de las texturas globales (R6-A2, set 1 binding 2): lineal
+    /// + repeat, propio para no depender del de material.
+    graph_global_textures_sampler: vk::Sampler,
+    /// Vistas escritas en el binding 2 del set global (null = aún sin escribir).
+    graph_global_textures_views: [vk::ImageView; glass_core::globals::GLOBAL_TEXTURE_SLOTS],
     /// Buffer de respaldo del binding 1 (propiedades de grafo) para las
     /// mallas que dibujan con el set global en vez de un set de
     /// instancia propio: 32 vec4 a cero, el tope de propiedades que
@@ -1865,6 +1870,21 @@ impl GlassRenderer {
             device.create_descriptor_pool(&pool_info, None)?
         };
 
+        // 5a2. Sampler de las texturas globales (R6-A2, set 1 binding 2):
+        // propio, para no depender del de material. Lineal + repeat.
+        let graph_global_textures_sampler = unsafe {
+            let info = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::LINEAR)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::REPEAT)
+                .address_mode_v(vk::SamplerAddressMode::REPEAT)
+                .address_mode_w(vk::SamplerAddressMode::REPEAT)
+                .min_lod(0.0)
+                .max_lod(vk::LOD_CLAMP_NONE);
+            device.create_sampler(&info, None)?
+        };
+
         // 5b. Canal global de los grafos: layout + pool + buffer + set del
         // UBO `GraphGlobals` (dos vec4). Se crea una sola vez y lo comparten
         // todos los pipelines de grafo; ningún otro pipeline lo declara.
@@ -1896,13 +1916,27 @@ impl GlassRenderer {
                         .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                         .descriptor_count(1)
                         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
+                    // Binding 2 (R6-A2): texturas globales. Los bindings 0 y 1
+                    // no se mueven; un shader que no lo declara sigue siendo
+                    // compatible (el layout es superconjunto) y, al no usarlo
+                    // estáticamente, no exige descriptores válidos.
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(2)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .descriptor_count(glass_core::globals::GLOBAL_TEXTURE_SLOTS as u32)
+                        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
                 ];
                 let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
                 let layout = device.create_descriptor_set_layout(&layout_info, None)?;
 
-                let pool_sizes = [vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(2)];
+                let pool_sizes = [
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(2),
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .descriptor_count(glass_core::globals::GLOBAL_TEXTURE_SLOTS as u32),
+                ];
                 let pool_info = vk::DescriptorPoolCreateInfo::default()
                     .pool_sizes(&pool_sizes)
                     .max_sets(1);
@@ -2623,6 +2657,8 @@ impl GlassRenderer {
             graph_globals_layout,
             graph_globals_pool,
             graph_globals_set,
+            graph_global_textures_sampler,
+            graph_global_textures_views: [vk::ImageView::null(); glass_core::globals::GLOBAL_TEXTURE_SLOTS],
             graph_depth_pipelines: std::collections::HashMap::new(),
             graph_shadow_sintetizado: std::collections::HashSet::new(),
             graph_depth_clip_pipelines: std::collections::HashMap::new(),
@@ -2844,6 +2880,44 @@ impl GlassRenderer {
     /// dos primeros vec4 del bloque.
     pub fn set_graph_globals(&mut self, globals: glass_core::globals::GraphGlobalsBlock) {
         self.graph_globals = globals;
+    }
+
+    /// R6-A2: amarra las texturas globales (set 1, binding 2). `views[i]` es
+    /// la vista ya resuelta de la ranura i (por defecto si no hay
+    /// publicación). Solo escribe si algo cambió; el set no se recrea.
+    pub fn set_graph_global_textures(
+        &mut self,
+        views: &[vk::ImageView; glass_core::globals::GLOBAL_TEXTURE_SLOTS],
+    ) {
+        if self.graph_global_textures_views == *views || views.iter().any(|v| *v == vk::ImageView::null()) {
+            return;
+        }
+        // El set es único y lo usan todos los frames en vuelo: sin
+        // UPDATE_AFTER_BIND no se puede reescribir mientras la GPU lo lee.
+        // Cambia rara vez (publicar/limpiar/cargar modelo): esperar es aceptable.
+        unsafe {
+            if let Err(e) = self.device.device_wait_idle() {
+                log::warn!("texturas globales: device_wait_idle falló ({e:?}); se reintenta el próximo frame");
+                return;
+            }
+            let infos: Vec<vk::DescriptorImageInfo> = views
+                .iter()
+                .map(|v| {
+                    vk::DescriptorImageInfo::default()
+                        .sampler(self.graph_global_textures_sampler)
+                        .image_view(*v)
+                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                })
+                .collect();
+            let write = [vk::WriteDescriptorSet::default()
+                .dst_set(self.graph_globals_set)
+                .dst_binding(2)
+                .dst_array_element(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&infos)];
+            self.device.update_descriptor_sets(&write, &[]);
+        }
+        self.graph_global_textures_views = *views;
     }
 
     /// El canal global vigente en el lado CPU.
@@ -6700,6 +6774,8 @@ impl Drop for GlassRenderer {
                 .destroy_pipeline_layout(self.pbr_depth_clip_pipeline.1, None);
             self.device
                 .destroy_descriptor_set_layout(self.graph_globals_layout, None);
+            self.device
+                .destroy_sampler(self.graph_global_textures_sampler, None);
             // Set 6 (IBL): pool y UBO de parámetros creados en el init;
             // se destruyen aquí como el resto de pools del renderer
             // (sin esto, además, los campos quedaban «nunca leídos» y
