@@ -18,6 +18,7 @@ use glass_core::shader_graph::{
     GraphNote, GraphWarning, InteractionComponent, KeywordKind, NodeKind, PositionAxis,
     PositionSpace, PropertyDef, PropertyKind, PropertyValue, ShaderGraph,
 };
+use glass_core::globals::{validate_user_global_name, GlobalDecl, GlobalType};
 
 const NODE_W: f32 = 150.0;
 const CANVAS_W: f32 = 1500.0;
@@ -180,6 +181,14 @@ pub struct ShaderGraphEditorPanel {
     /// Blackboard (R5-B): índice del tipo de la propiedad nueva en
     /// `BB_PROP_KINDS` (Float, Color, Vec2, Vec3, Vec4, Texture2D).
     bb_new_prop_kind: usize,
+    /// Blackboard (R6-B): índice del global seleccionado en
+    /// `graph.globals`, o `None` si no hay selección.
+    bb_sel_global: Option<usize>,
+    /// Blackboard (R6-B): nombre tecleado para el global nuevo.
+    bb_new_global_name: String,
+    /// Blackboard (R6-B): índice del tipo del global nuevo en
+    /// `BB_GLOBAL_KINDS` (Float, Vec3, Vec4, Color).
+    bb_new_global_kind: usize,
     /// Blackboard (R5-B): referencia tecleada para la keyword nueva.
     bb_new_kw_ref: String,
     /// Blackboard (R5-B): `true` = keyword booleana; `false` = enum.
@@ -625,6 +634,26 @@ fn rename_property(graph: &mut ShaderGraph, old: &str, new: &str) {
     }
 }
 
+/// Renombra un global y todos los nodos `NodeKind::Global` que lo
+/// referenciaban (espejo de `rename_property`).
+fn rename_global(graph: &mut ShaderGraph, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    for decl in graph.globals.iter_mut() {
+        if decl.name == old {
+            decl.name = new.to_string();
+        }
+    }
+    for node in graph.nodes.iter_mut() {
+        if let NodeKind::Global { name } = &mut node.kind {
+            if name.as_str() == old {
+                *name = new.to_string();
+            }
+        }
+    }
+}
+
 const BB_PROP_KINDS: [PropertyKind; 6] = [
     PropertyKind::Float,
     PropertyKind::Color,
@@ -632,6 +661,15 @@ const BB_PROP_KINDS: [PropertyKind; 6] = [
     PropertyKind::Vec3,
     PropertyKind::Vec4,
     PropertyKind::Texture2D,
+];
+
+/// Tipos ofrecidos al declarar un global nuevo en el blackboard (R6-B):
+/// solo los legibles como valor; `Texture` queda fuera hasta R6-A2.
+const BB_GLOBAL_KINDS: [GlobalType; 4] = [
+    GlobalType::Float,
+    GlobalType::Vec3,
+    GlobalType::Vec4,
+    GlobalType::Color,
 ];
 
 fn bb_kind_label(k: PropertyKind) -> &'static str {
@@ -660,6 +698,30 @@ pub(crate) fn property_output_type(graph: &ShaderGraph, name: &str) -> Option<Gl
     }
 }
 
+/// Tipo GLSL que emite un nodo `Global` con ese nombre, resuelto contra
+/// los globales declarados del grafo (mismo mapa que el codegen del
+/// core: Float→Float, Vec3→Vec3, Color/Vec4→Vec4). `None` si el global
+/// no existe o es `Texture` (no se lee como valor; su amarre llega en R6-A2).
+pub(crate) fn global_output_type(graph: &ShaderGraph, name: &str) -> Option<GlslType> {
+    let def = graph.globals.iter().find(|d| d.name == name)?;
+    match def.ty {
+        GlobalType::Float => Some(GlslType::Float),
+        GlobalType::Vec3 => Some(GlslType::Vec3),
+        GlobalType::Color | GlobalType::Vec4 => Some(GlslType::Vec4),
+        GlobalType::Texture => None,
+    }
+}
+
+fn global_type_label(t: GlobalType) -> &'static str {
+    match t {
+        GlobalType::Float => "float",
+        GlobalType::Vec3 => "vec3",
+        GlobalType::Vec4 => "vec4",
+        GlobalType::Color => "color",
+        GlobalType::Texture => "textura",
+    }
+}
+
 /// Puertos de un nodo resueltos contra un grafo: igual que `kind_ports`,
 /// pero un nodo `Property` emite el tipo de su propiedad declarada (o
 /// ningún puerto si no existe o es textura). Los demás nodos delegan.
@@ -669,6 +731,9 @@ pub(crate) fn kind_ports_for(
 ) -> (Vec<(&'static str, GlslType)>, Option<GlslType>) {
     if let NodeKind::Property { name } = kind {
         return (vec![], property_output_type(graph, name));
+    }
+    if let NodeKind::Global { name } = kind {
+        return (vec![], global_output_type(graph, name));
     }
     kind_ports(kind)
 }
@@ -706,6 +771,7 @@ fn node_catalog_categories() -> Vec<(&'static str, Vec<(&'static str, NodeKind)>
             "Entradas",
             vec![
                 ("Tiempo", NodeKind::Time),
+                ("Global", NodeKind::Global { name: String::new() }),
                 ("UV", NodeKind::Uv),
                 ("Normal", NodeKind::Normal),
                 (
@@ -953,6 +1019,9 @@ impl ShaderGraphEditorPanel {
             bb_sel_kw: None,
             bb_new_prop_name: String::new(),
             bb_new_prop_kind: 0,
+            bb_sel_global: None,
+            bb_new_global_name: String::new(),
+            bb_new_global_kind: 0,
             bb_new_kw_ref: String::new(),
             bb_new_kw_bool: true,
             bb_new_kw_values: String::new(),
@@ -1771,6 +1840,7 @@ impl ShaderGraphEditorPanel {
                 {
                     self.bb_sel_prop = Some(i);
                     self.bb_sel_kw = None;
+                    self.bb_sel_global = None;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("🗑").clicked() {
@@ -1859,6 +1929,120 @@ impl ShaderGraphEditorPanel {
             self.add_property_node(&name);
         }
 
+        // ---------- Globales (R6-B) ----------
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Globales")
+                .size(11.0)
+                .strong()
+                .color(Color32::from_rgb(150, 155, 165)),
+        );
+        ui.add_space(2.0);
+
+        // Snapshot para no arrastrar el préstamo del grafo durante la UI.
+        let globals: Vec<(String, GlobalType)> = self.graphs[self.current]
+            .globals
+            .iter()
+            .map(|d| (d.name.clone(), d.ty))
+            .collect();
+
+        let mut global_delete: Option<usize> = None;
+        let mut global_to_node: Option<String> = None;
+
+        for (i, (name, ty)) in globals.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        self.bb_sel_global == Some(i),
+                        format!("{} ({})", name, global_type_label(*ty)),
+                    )
+                    .clicked()
+                {
+                    self.bb_sel_global = Some(i);
+                    self.bb_sel_prop = None;
+                    self.bb_sel_kw = None;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("🗑").clicked() {
+                        global_delete = Some(i);
+                    }
+                    if ui.button("＋ Nodo").clicked() {
+                        global_to_node = Some(name.clone());
+                    }
+                });
+            });
+        }
+
+        let mut global_add = false;
+        let kind_idx = self.bb_new_global_kind.min(BB_GLOBAL_KINDS.len() - 1);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bb_new_global_name)
+                    .hint_text("Nombre…")
+                    .desired_width(90.0),
+            );
+            egui::ComboBox::from_id_salt("bb_global_kind")
+                .selected_text(global_type_label(BB_GLOBAL_KINDS[kind_idx]))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for (i, k) in BB_GLOBAL_KINDS.iter().enumerate() {
+                        ui.selectable_value(&mut self.bb_new_global_kind, i, global_type_label(*k));
+                    }
+                });
+            if ui.button("＋").clicked() {
+                global_add = true;
+            }
+        });
+
+        // Borrado primero: así el índice del global nuevo no queda desfasado.
+        if let Some(i) = global_delete {
+            self.hist_push();
+            if let Some(g) = self.graph_mut() {
+                if i < g.globals.len() {
+                    g.globals.remove(i);
+                }
+            }
+            // Sin esto, un global nuevo en el mismo índice heredaría
+            // el nombre tecleado del borrado.
+            ui.ctx().data_mut(|d| {
+                let _ = d.remove_temp::<String>(egui::Id::new(("bb_global_name", i)));
+            });
+            self.bb_sel_global = match self.bb_sel_global {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                other => other,
+            };
+        }
+
+        if global_add {
+            let name = self.bb_new_global_name.trim().to_string();
+            let dup = self.graphs[self.current]
+                .globals
+                .iter()
+                .any(|d| d.name == name);
+            if validate_user_global_name(&name).is_ok() && !dup {
+                self.hist_push();
+                let mut new_index = None;
+                if let Some(g) = self.graph_mut() {
+                    g.globals.push(GlobalDecl {
+                        name: name.clone(),
+                        ty: BB_GLOBAL_KINDS[kind_idx],
+                    });
+                    new_index = Some(g.globals.len() - 1);
+                }
+                self.bb_new_global_name.clear();
+                self.bb_sel_global = new_index;
+                self.bb_sel_prop = None;
+                self.bb_sel_kw = None;
+            } else {
+                self.status = Some("❌ Nombre de global no válido, reservado o duplicado".to_string());
+            }
+        }
+
+        if let Some(name) = global_to_node.take() {
+            self.add_global_node(&name);
+        }
+
         // ---------- Keywords ----------
         ui.add_space(8.0);
         ui.label(
@@ -1893,6 +2077,7 @@ impl ShaderGraphEditorPanel {
                 {
                     self.bb_sel_kw = Some(i);
                     self.bb_sel_prop = None;
+                    self.bb_sel_global = None;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("🗑").clicked() {
@@ -2000,6 +2185,9 @@ impl ShaderGraphEditorPanel {
         }
         if self.bb_sel_kw.is_some() {
             self.render_keyword_editor(ui);
+        }
+        if self.bb_sel_global.is_some() {
+            self.render_global_editor(ui);
         }
     }
 
@@ -2182,6 +2370,81 @@ impl ShaderGraphEditorPanel {
             }
         } else {
             self.edicion_valor_prop_activa = false;
+        }
+    }
+
+    /// Editor del global seleccionado en el blackboard.
+    fn render_global_editor(&mut self, ui: &mut Ui) {
+        let Some(idx) = self.bb_sel_global else { return };
+        let Some(decl) = self
+            .graphs
+            .get(self.current)
+            .and_then(|g| g.globals.get(idx).cloned())
+        else {
+            self.bb_sel_global = None;
+            return;
+        };
+
+        ui.label(egui::RichText::new("Global").size(12.0).strong());
+
+        // ---- nombre ----
+        let buf_id = egui::Id::new(("bb_global_name", idx));
+        let mut name_buf: String = ui.ctx().data(|d| d.get_temp(buf_id))
+            .unwrap_or_else(|| decl.name.clone());
+        let mut commit = false;
+        ui.horizontal(|ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(150.0));
+            // El búfer vive en el temp de egui y se recrea en cada frame:
+            // sin guardarlo en cada cambio, lo tecleado se pierde en el
+            // frame siguiente (defecto cazado por el test físico de R5-B).
+            if resp.changed() {
+                let stash = name_buf.clone();
+                ui.ctx().data_mut(|d| d.insert_temp(buf_id, stash));
+            }
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            commit = ui.button("Renombrar").clicked() || enter;
+        });
+        if commit {
+            let new_name = name_buf.trim().to_string();
+            let old_name = decl.name.clone();
+            let duplicated = self.graphs.get(self.current).is_some_and(|g| {
+                g.globals
+                    .iter()
+                    .enumerate()
+                    .any(|(j, d)| j != idx && d.name == new_name)
+            });
+            if validate_user_global_name(&new_name).is_ok() && !duplicated {
+                if new_name != old_name {
+                    self.hist_push();
+                    if let Some(g) = self.graph_mut() {
+                        rename_global(g, &old_name, &new_name);
+                    }
+                }
+                name_buf = new_name;
+            } else {
+                self.status = Some("❌ Nombre de global no válido, reservado o duplicado".into());
+                name_buf = old_name;
+            }
+            let stash = name_buf.clone();
+            ui.ctx().data_mut(|d| d.insert_temp(buf_id, stash));
+        }
+
+        // ---- tipo ----
+        let mut ty = decl.ty;
+        egui::ComboBox::from_id_salt(("bb_global_kind", idx))
+            .selected_text(global_type_label(ty))
+            .show_ui(ui, |ui| {
+                for k in BB_GLOBAL_KINDS {
+                    ui.selectable_value(&mut ty, k, global_type_label(k));
+                }
+            });
+        if ty != decl.ty {
+            self.hist_push();
+            if let Some(g) = self.graph_mut() {
+                if let Some(d) = g.globals.get_mut(idx) {
+                    d.ty = ty;
+                }
+            }
         }
     }
 
@@ -2517,6 +2780,43 @@ impl ShaderGraphEditorPanel {
                     prop_edit = Some(NodeKind::Float { value: v });
                 }
             }
+            NodeKind::Global { name } => {
+                // Selector con los globales declarados (R6-B): la
+                // declaración se crea en el blackboard; aquí solo se elige.
+                let declared: Vec<String> = graph
+                    .globals
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .collect();
+                let mut current = name.clone();
+                egui::ComboBox::from_id_salt("inspector_global_name")
+                    .selected_text(if current.is_empty() { "Elige un global…" } else { current.as_str() })
+                    .show_ui(ui, |ui| {
+                        for d in &declared {
+                            ui.selectable_value(&mut current, d.clone(), d.as_str());
+                        }
+                    });
+                if current != *name {
+                    prop_edit = Some(NodeKind::Global { name: current });
+                }
+                // Aviso en línea (el error de compilación ya lo muestra
+                // `compile_current` en el estado; aquí solo se anticipa).
+                let decl = graph.globals.iter().find(|d| d.name == *name);
+                match decl {
+                    None if !name.is_empty() => {
+                        ui.label(RichText::new(format!("⚠ '{name}' no está declarado en Globales: el grafo no compilará.")).color(Color32::from_rgb(255, 180, 80)));
+                    }
+                    Some(d) if d.ty == GlobalType::Texture => {
+                        ui.label(RichText::new("⚠ Las texturas globales aún no tienen amarre (R6-A2).").color(Color32::from_rgb(255, 180, 80)));
+                    }
+                    Some(d) => {
+                        ui.label(format!("Tipo: {}", global_type_label(d.ty)));
+                    }
+                    None => {
+                        ui.label("Elige el global que leerá este nodo (se declara en Globales).");
+                    }
+                }
+            }
             NodeKind::Smoothstep { edge0, edge1 } => {
                 let (mut e0, mut e1) = (*edge0, *edge1);
                 let mut changed = false;
@@ -2738,6 +3038,15 @@ impl ShaderGraphEditorPanel {
     fn add_property_node(&mut self, name: &str) {
         self.add_node_at(
             NodeKind::Property { name: name.to_string() },
+            [CANVAS_W / 2.0, CANVAS_H / 2.0],
+        );
+    }
+
+    /// Crea un nodo `Global` que lee el global declarado `name`, en
+    /// el centro del lienzo, y lo selecciona (R6-B, desde el blackboard).
+    fn add_global_node(&mut self, name: &str) {
+        self.add_node_at(
+            NodeKind::Global { name: name.to_string() },
             [CANVAS_W / 2.0, CANVAS_H / 2.0],
         );
     }
@@ -3246,6 +3555,62 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
         assert_eq!(g.properties[0].name, "a2");
         assert_eq!(g.properties[1].name, "b");
         assert_eq!(g.properties[1].default, PropertyValue::Float(1.0));
+    }
+
+    #[test]
+    fn kind_ports_for_resuelve_el_tipo_del_global_declarado() {
+        let mut g = grafo_vacio();
+        g.globals = vec![
+            GlobalDecl { name: "velocidad".into(), ty: GlobalType::Float },
+            GlobalDecl { name: "viento".into(), ty: GlobalType::Vec3 },
+            GlobalDecl { name: "tinte".into(), ty: GlobalType::Color },
+            GlobalDecl { name: "mapa".into(), ty: GlobalType::Texture },
+        ];
+        let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "velocidad".into() });
+        assert_eq!(t, Some(GlslType::Float));
+        let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "viento".into() });
+        assert_eq!(t, Some(GlslType::Vec3));
+        let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "tinte".into() });
+        assert_eq!(t, Some(GlslType::Vec4));
+        let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "mapa".into() });
+        assert_eq!(t, None);
+        let (_, t) = kind_ports_for(&g, &NodeKind::Global { name: "no_existe".into() });
+        assert_eq!(t, None);
+    }
+
+    #[test]
+    fn rename_global_renombra_decl_y_nodos() {
+        let mut g = grafo_vacio();
+        g.globals.push(GlobalDecl { name: "a".into(), ty: GlobalType::Float });
+        g.nodes.push(GraphNode {
+            id: 1,
+            kind: NodeKind::Global { name: "a".into() },
+            position: [0.0, 0.0],
+        });
+        g.nodes.push(GraphNode {
+            id: 2,
+            kind: NodeKind::Global { name: "b".into() },
+            position: [0.0, 0.0],
+        });
+        rename_global(&mut g, "a", "a2");
+        assert_eq!(g.globals[0].name, "a2");
+        assert!(matches!(&g.nodes[0].kind, NodeKind::Global { name } if name == "a2"));
+        assert!(matches!(&g.nodes[1].kind, NodeKind::Global { name } if name == "b"));
+        // Renombrar un nombre inexistente no cambia nada.
+        rename_global(&mut g, "no_existe", "otro");
+        assert_eq!(g.globals[0].name, "a2");
+        assert_eq!(g.globals.len(), 1);
+    }
+
+    #[test]
+    fn el_catalogo_incluye_el_nodo_global() {
+        let found = node_catalog_categories()
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .any(|(label, kind)| {
+                *label == "Global" && matches!(kind, NodeKind::Global { .. })
+            });
+        assert!(found);
     }
 
     // ── R5-D2: historial de deshacer/rehacer del grafo ──────────────────
