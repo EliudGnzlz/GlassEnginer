@@ -268,6 +268,35 @@ struct UiBridgeCallbacks {
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
 
+/// Puente de materiales (M5): entrega a C# los callbacks de
+/// `Material`/`MeshRenderer` (handles generacionales, JSON parcial y
+/// ultimo error). Export NUEVO y separado, como los demas. Un solo
+/// puntero a struct (patron UI): el trait `FnPtr` de netcorehost no
+/// implementa fns `extern "system"` de 9 argumentos, asi que los 9
+/// callbacks viajan dentro de la struct, en el orden exacto que
+/// declara `MaterialBridgeCallbacks` en C#.
+/// CORRECCION LU 2026-11-30: la primera version del lado C# esperaba 9
+/// IntPtr separados mientras Rust pasaba un puntero a struct; el
+/// desalineamiento dejaba los delegados con punteros basura y el
+/// coreclr_test moria con SIGSEGV al inicializar. El lado C# ahora
+/// recibe la struct (ver `RuntimeBridge.InitMaterialBridge`).
+#[repr(C)]
+struct MaterialBridgeCallbacks {
+    material_get_shared: *const c_void,
+    material_get_instance: *const c_void,
+    material_get_shared_name: *const c_void,
+    material_get_json: *const c_void,
+    material_set_shared: *const c_void,
+    material_set_json: *const c_void,
+    material_release_instance: *const c_void,
+    material_range_count: *const c_void,
+    material_last_error: *const c_void,
+}
+
+/// Inicializador managed del puente de materiales (`InitMaterialBridge`).
+type InitMaterialBridgeFn = unsafe extern "system" fn(*const MaterialBridgeCallbacks);
+
+
 /// Puente de consulta de ejes de entrada (Input v2): entrega al
 /// managed los callbacks para contar los ejes configurados y
 /// leer su nombre por índice (su caché nombre → índice). Export
@@ -839,11 +868,40 @@ impl ScriptHost {
             );
         }
 
+        // Puente de materiales (M5): opcional, un managed anterior no lo exporta.
+        if let Ok(init_material_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitMaterialBridgeFn>(
+                bridge_type,
+                pdcstr!("InitMaterialBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Material FFI...");
+            unsafe {
+                init_material_fn(&MaterialBridgeCallbacks {
+                    material_get_shared: crate::bindings::material_get_shared as *const c_void,
+                    material_get_instance: crate::bindings::material_get_instance as *const c_void,
+                    material_get_shared_name: crate::bindings::material_get_shared_name as *const c_void,
+                    material_get_json: crate::bindings::material_get_json as *const c_void,
+                    material_set_shared: crate::bindings::material_set_shared as *const c_void,
+                    material_set_json: crate::bindings::material_set_json as *const c_void,
+                    material_release_instance: crate::bindings::material_release_instance as *const c_void,
+                    material_range_count: crate::bindings::material_range_count as *const c_void,
+                    material_last_error: crate::bindings::material_last_error as *const c_void,
+                });
+            }
+        } else {
+            log::warn!(
+                "Materiales no estarán disponibles: el ensamblado managed \
+                 no exporta InitMaterialBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
         if let Ok(init_light_props_fn) = loader.get_function_with_unmanaged_callers_only::<InitLightPropsBridgeFn>(
             bridge_type,
             pdcstr!("InitLightPropsBridge"),
         ) {
             log::info!("Vinculando callbacks Rust <-> C# LightProps FFI...");
+
             unsafe {
                 init_light_props_fn(
                     crate::bindings::light_set_type as *const c_void,

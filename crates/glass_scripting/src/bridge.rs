@@ -391,6 +391,186 @@ impl SceneBridge for NullBridge {
 
 static SCENE_BRIDGE: OnceLock<RwLock<Box<dyn SceneBridge>>> = OnceLock::new();
 
+/// Empaqueta un handle generacional de material: indice de slot en los 24
+/// bits bajos y generacion en los 8 altos. Si el indice no cabe en 24 bits
+/// devuelve 0, que nunca es un handle valido.
+pub fn empaquetar_handle(indice: u32, generacion: u32) -> u32 {
+    if indice > 0x00FF_FFFF {
+        return 0;
+    }
+    ((generacion & 0xFF) << 24) | indice
+}
+
+/// Desempaqueta un handle generacional: devuelve (indice, generacion).
+pub fn desempaquetar_handle(handle: u32) -> (u32, u32) {
+    (handle & 0x00FF_FFFF, handle >> 24)
+}
+
+/// Puente de materiales (M5): da a C# acceso a los materiales compartidos e
+/// instanciados de los `MeshRenderer`. Los handles son generacionales: uno
+/// obsoleto devuelve error explicito y nunca escribe.
+pub trait MaterialBridge: Send + Sync + 'static {
+    /// Handle del material compartido efectivo del rango, o `None` si la
+    /// entidad no tiene mesh o el rango no existe.
+    fn material_shared_handle(&self, _entity_id: u64, _range: u32) -> Option<u32> {
+        None
+    }
+
+    /// Handle de la instancia del rango, creandola desde el material efectivo
+    /// si no existe. `None` en los mismos casos que el compartido.
+    fn material_instance_handle(&self, _entity_id: u64, _range: u32) -> Option<u32> {
+        None
+    }
+
+    /// Nombre del compartido; `None` si el handle es obsoleto o no es un compartido.
+    fn material_shared_name(&self, _handle: u32) -> Option<String> {
+        None
+    }
+
+    /// `MaterialData` completo como JSON snake_case; `None` si el handle es obsoleto.
+    fn material_get_json(&self, _handle: u32) -> Option<String> {
+        None
+    }
+
+    /// Asigna por nombre el material compartido del rango.
+    fn material_set_shared(&self, _entity_id: u64, _range: u32, _nombre: &str) -> Result<(), String> {
+        Err("puente de materiales no conectado".to_string())
+    }
+
+    /// Fusiona un JSON parcial sobre el material del handle.
+    fn material_set_json(&self, _handle: u32, _json: &str) -> Result<(), String> {
+        Err("puente de materiales no conectado".to_string())
+    }
+
+    /// Libera la instancia; `false` si el handle es obsoleto o es un compartido.
+    fn material_release_instance(&self, _handle: u32) -> bool {
+        false
+    }
+
+    /// Numero de rangos de material; 0 sin mesh o con el modelo sin cargar.
+    fn material_range_count(&self, _entity_id: u64) -> u32 {
+        0
+    }
+
+    /// Ultimo error del puente, "" si no hay.
+    fn material_last_error(&self) -> String {
+        String::new()
+    }
+}
+
+/// Puente de materiales inerte: usa todos los valores por defecto.
+pub struct NullMaterialBridge;
+impl MaterialBridge for NullMaterialBridge {}
+
+static MATERIAL_BRIDGE: OnceLock<RwLock<Box<dyn MaterialBridge>>> = OnceLock::new();
+
+/// Error producido en la capa FFI (p. ej. UTF-8 invalido) antes de llegar al
+/// puente. Tiene prioridad sobre el del puente en `material_last_error`.
+static MATERIAL_FFI_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn get_material_bridge_cell() -> &'static RwLock<Box<dyn MaterialBridge>> {
+    MATERIAL_BRIDGE.get_or_init(|| RwLock::new(Box::new(NullMaterialBridge)))
+}
+
+/// Registra el puente de materiales del motor.
+pub fn register_material_bridge(bridge: Box<dyn MaterialBridge>) {
+    if let Ok(mut cell) = get_material_bridge_cell().write() {
+        *cell = bridge;
+    }
+    material_clear_ffi_error();
+}
+
+pub(crate) fn material_set_ffi_error(msg: String) {
+    if let Ok(mut e) = MATERIAL_FFI_ERROR.lock() {
+        *e = msg;
+    }
+}
+
+pub(crate) fn material_clear_ffi_error() {
+    if let Ok(mut e) = MATERIAL_FFI_ERROR.lock() {
+        e.clear();
+    }
+}
+
+pub(crate) fn material_shared_handle(entity_id: u64, range: u32) -> Option<u32> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_shared_handle(entity_id, range)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn material_instance_handle(entity_id: u64, range: u32) -> Option<u32> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_instance_handle(entity_id, range)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn material_shared_name(handle: u32) -> Option<String> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_shared_name(handle)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn material_get_json(handle: u32) -> Option<String> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_get_json(handle)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn material_set_shared(entity_id: u64, range: u32, nombre: &str) -> Result<(), String> {
+    material_clear_ffi_error();
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_set_shared(entity_id, range, nombre)
+    } else {
+        Err("candado del puente de materiales envenenado".to_string())
+    }
+}
+
+pub(crate) fn material_set_json(handle: u32, json: &str) -> Result<(), String> {
+    material_clear_ffi_error();
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_set_json(handle, json)
+    } else {
+        Err("candado del puente de materiales envenenado".to_string())
+    }
+}
+
+pub(crate) fn material_release_instance(handle: u32) -> bool {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_release_instance(handle)
+    } else {
+        false
+    }
+}
+
+pub(crate) fn material_range_count(entity_id: u64) -> u32 {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_range_count(entity_id)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn material_last_error() -> String {
+    if let Ok(e) = MATERIAL_FFI_ERROR.lock() {
+        if !e.is_empty() {
+            return e.clone();
+        }
+    }
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_last_error()
+    } else {
+        String::new()
+    }
+}
+
 fn get_bridge_cell() -> &'static RwLock<Box<dyn SceneBridge>> {
     SCENE_BRIDGE.get_or_init(|| RwLock::new(Box::new(NullBridge)))
 }
@@ -798,5 +978,22 @@ pub(crate) fn physics_counts() -> Option<(usize, usize)> {
         cell.physics_counts()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod material_handle_tests {
+    use super::*;
+
+    #[test]
+    fn handle_ida_y_vuelta_con_indice_grande_y_generacion_255() {
+        let h = empaquetar_handle(0x00FF_FFFE, 255);
+        assert_ne!(h, 0);
+        assert_eq!(desempaquetar_handle(h), (0x00FF_FFFE, 255));
+    }
+
+    #[test]
+    fn indice_que_no_cabe_en_24_bits_da_cero() {
+        assert_eq!(empaquetar_handle(0x0100_0000, 1), 0);
     }
 }

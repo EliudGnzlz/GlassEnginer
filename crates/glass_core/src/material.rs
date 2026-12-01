@@ -5,6 +5,116 @@
 use crate::scene::MeshData;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use crate::shader_graph::{PropertyDef, PropertyKind, PropertyValue};
+
+/// Definiciones canónicas de las 9 propiedades PBR de un material, con
+/// sus metadatos (etiqueta, rango, HDR, tooltip) al estilo de las
+/// `PropertyDef` de los grafos. Es la única fuente de verdad de nombres,
+/// tipos y defaults: los nombres coinciden exactamente con los campos
+/// (serde) de `MaterialData` y los defaults con `MaterialData::default`.
+pub fn defs_propiedades_pbr() -> Vec<PropertyDef> {
+    vec![
+        PropertyDef {
+            name: "albedo".to_string(),
+            kind: PropertyKind::Color,
+            default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]),
+            label: Some("Albedo".to_string()),
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: Some(
+                "Color base del material; el canal alfa es la opacidad.".to_string(),
+            ),
+        },
+        PropertyDef {
+            name: "texture".to_string(),
+            kind: PropertyKind::Texture2D,
+            default: PropertyValue::Texture(String::new()),
+            label: Some("Textura".to_string()),
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: Some(
+                "Textura base (ruta relativa a assets/; vacío = blanco 1×1).".to_string(),
+            ),
+        },
+        PropertyDef {
+            name: "metallic".to_string(),
+            kind: PropertyKind::Float,
+            default: PropertyValue::Float(0.0),
+            label: Some("Metálico".to_string()),
+            min: Some(0.0),
+            max: Some(1.0),
+            hdr: false,
+            tooltip: Some("Grado de metalicidad de la superficie (0..1).".to_string()),
+        },
+        PropertyDef {
+            name: "roughness".to_string(),
+            kind: PropertyKind::Float,
+            default: PropertyValue::Float(0.45),
+            label: Some("Rugosidad".to_string()),
+            min: Some(0.0),
+            max: Some(1.0),
+            hdr: false,
+            tooltip: Some("Rugosidad de la superficie (0..1).".to_string()),
+        },
+        PropertyDef {
+            name: "emissive".to_string(),
+            kind: PropertyKind::Vec3,
+            default: PropertyValue::Vec3([0.0, 0.0, 0.0]),
+            label: Some("Emisivo".to_string()),
+            min: Some(0.0),
+            max: None,
+            hdr: true,
+            tooltip: Some(
+                "Color emisivo (HDR): se suma × intensidad y alimenta el bloom.".to_string(),
+            ),
+        },
+        PropertyDef {
+            name: "emissive_intensity".to_string(),
+            kind: PropertyKind::Float,
+            default: PropertyValue::Float(0.0),
+            label: Some("Intensidad emisiva".to_string()),
+            min: Some(0.0),
+            max: None,
+            hdr: false,
+            tooltip: Some("Multiplicador del color emisivo (sin máximo).".to_string()),
+        },
+        PropertyDef {
+            name: "tiling".to_string(),
+            kind: PropertyKind::Vec2,
+            default: PropertyValue::Vec2([1.0, 1.0]),
+            label: Some("Repetición".to_string()),
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: Some("Repeticiones de la UV por eje.".to_string()),
+        },
+        PropertyDef {
+            name: "offset".to_string(),
+            kind: PropertyKind::Vec2,
+            default: PropertyValue::Vec2([0.0, 0.0]),
+            label: Some("Desplazamiento".to_string()),
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: Some("Desplazamiento de la UV por eje.".to_string()),
+        },
+        PropertyDef {
+            name: "transparent".to_string(),
+            kind: PropertyKind::Bool,
+            default: PropertyValue::Bool(false),
+            label: Some("Transparente".to_string()),
+            min: None,
+            max: None,
+            hdr: false,
+            tooltip: Some(
+                "Activa el pipeline transparente (mezcla por alfa, sin escritura de profundidad)."
+                    .to_string(),
+            ),
+        },
+    ]
+}
 
 /// Activo de material estilo Unity (Canvas no: materiales 3D,
 /// bloque «Materiales v1/v2»): vive en

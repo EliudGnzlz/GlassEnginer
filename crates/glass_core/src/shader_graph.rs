@@ -1512,6 +1512,15 @@ pub enum PropertyKind {
     Vec3,
     Vec4,
     Texture2D,
+    /// Booleano de grafo. Si algún día una plantilla declara una
+    /// propiedad `Bool`, ocupa igualmente un slot `vec4` completo del UBO
+    /// `GraphProperties`, codificada como `0.0` (false) / `1.0` (true):
+    /// la regla de `properties_ubo_size`/`property_index` es que toda
+    /// propiedad no-textura cuenta un `vec4`, y `Bool` es no-textura.
+    /// En M6 ningún grafo declara `Bool` y la propiedad `transparent` de
+    /// material es solo PBR (no viaja al UBO), así que esta variante
+    /// existe únicamente como tipo declarable, sin uso en plantillas.
+    Bool,
 }
 
 /// Valor concreto de una propiedad (su `default` en `PropertyDef`, o el
@@ -1529,6 +1538,10 @@ pub enum PropertyValue {
     Vec3([f32; 3]),
     Vec4([f32; 4]),
     Texture(String),
+    /// Valor de una propiedad `PropertyKind::Bool`. En el UBO se codifica
+    /// como `0.0`/`1.0` dentro de un slot `vec4` completo (ver
+    /// `PropertyKind::Bool`).
+    Bool(bool),
 }
 
 /// Declaración de una propiedad del grafo: una entrada editable desde
@@ -1543,6 +1556,22 @@ pub struct PropertyDef {
     pub name: String,
     pub kind: PropertyKind,
     pub default: PropertyValue,
+    /// Etiqueta legible para la UI (p. ej. "Rugosidad"). `None` = usar
+    /// `name` como etiqueta.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Valor mínimo sugerido/validable (inclusive). `None` = sin mínimo.
+    #[serde(default)]
+    pub min: Option<f32>,
+    /// Valor máximo sugerido/validable (inclusive). `None` = sin máximo.
+    #[serde(default)]
+    pub max: Option<f32>,
+    /// true = el valor puede exceder 1.0 y alimentar el bloom (HDR).
+    #[serde(default)]
+    pub hdr: bool,
+    /// Texto de ayuda corto para la UI.
+    #[serde(default)]
+    pub tooltip: Option<String>,
 }
 
 /// Qué lee un nodo `InteractionPoint` de los vec4 globales.
@@ -2651,6 +2680,7 @@ impl<'a> Compiler<'a> {
                 let base = format!("u_props.p{}", vec4_index);
                 return Ok(match p.kind {
                     PropertyKind::Float => Emitted { expr: format!("{}.x", base), ty: GlslType::Float },
+                    PropertyKind::Bool => Emitted { expr: format!("{}.x", base), ty: GlslType::Float },
                     PropertyKind::Vec2 => Emitted { expr: format!("{}.xy", base), ty: GlslType::Vec2 },
                     PropertyKind::Vec3 => Emitted { expr: format!("{}.xyz", base), ty: GlslType::Vec3 },
                     PropertyKind::Color | PropertyKind::Vec4 => Emitted { expr: base, ty: GlslType::Vec4 },
@@ -6151,6 +6181,7 @@ fn pack_override(kind: PropertyKind, value: &serde_json::Value) -> Option<[f32; 
             Some([x, y, 0.0, 0.0])
         }
         PropertyKind::Texture2D => None,
+        PropertyKind::Bool => value.as_bool().map(|b| [if b { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]),
     }
 }
 
@@ -6162,6 +6193,7 @@ fn pack_default(default: &PropertyValue) -> [f32; 4] {
         PropertyValue::Vec3([x, y, z]) => [x, y, z, 0.0],
         PropertyValue::Vec2([x, y]) => [x, y, 0.0, 0.0],
         PropertyValue::Texture(_) => [0.0, 0.0, 0.0, 0.0],
+        PropertyValue::Bool(b) => [if b { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
     }
 }
 
@@ -8722,8 +8754,8 @@ fn property_no_textura_compila_y_declara_ubo() {
         edges: vec![arista(1, 2, "color")],
         transparent: false,
         properties: vec![
-            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5) },
-            PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]) },
+            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "tinte".into(), kind: PropertyKind::Color, default: PropertyValue::Color([1.0, 1.0, 1.0, 1.0]), label: None, min: None, max: None, hdr: false, tooltip: None },
         ],
     
         passes: vec![PassKind::Forward],
@@ -8757,7 +8789,7 @@ fn property_float_usa_sufijo_x() {
         edges: vec![arista(1, 2, "color")],
         transparent: false,
         properties: vec![
-            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5) },
+            PropertyDef { name: "brillo".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.5), label: None, min: None, max: None, hdr: false, tooltip: None },
         ],
     
         passes: vec![PassKind::Forward],
@@ -8817,7 +8849,7 @@ fn property_sobre_textura_es_error() {
         edges: vec![arista(1, 2, "color")],
         transparent: false,
         properties: vec![
-            PropertyDef { name: "albedo".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
+            PropertyDef { name: "albedo".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()), label: None, min: None, max: None, hdr: false, tooltip: None },
         ],
     
         passes: vec![PassKind::Forward],
@@ -8846,9 +8878,9 @@ fn properties_ubo_size_cuenta_solo_no_textura() {
         edges: vec![],
         transparent: false,
         properties: vec![
-            PropertyDef { name: "a".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.0) },
-            PropertyDef { name: "b".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.0; 4]) },
-            PropertyDef { name: "tex".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()) },
+            PropertyDef { name: "a".into(), kind: PropertyKind::Float, default: PropertyValue::Float(0.0), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "b".into(), kind: PropertyKind::Color, default: PropertyValue::Color([0.0; 4]), label: None, min: None, max: None, hdr: false, tooltip: None },
+            PropertyDef { name: "tex".into(), kind: PropertyKind::Texture2D, default: PropertyValue::Texture(String::new()), label: None, min: None, max: None, hdr: false, tooltip: None },
         ],
     
         passes: vec![PassKind::Forward],
@@ -8913,6 +8945,11 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 name: "mascara".into(),
                 kind: PropertyKind::Texture2D,
                 default: PropertyValue::Texture("checker".into()),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             }],
         
             passes: vec![PassKind::Forward],
@@ -9095,6 +9132,11 @@ fn grafo_sin_propiedades_no_declara_ubo() {
                 name: "mascara".into(),
                 kind: PropertyKind::Texture2D,
                 default: PropertyValue::Texture("checker".into()),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             }],
             passes: vec![PassKind::Forward],
             format_version: 1,
@@ -10201,26 +10243,51 @@ mod pack_property_values_tests {
                 name: "albedo".into(),
                 kind: PropertyKind::Color,
                 default: PropertyValue::Color([1.0, 0.0, 0.0, 1.0]),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             },
             PropertyDef {
                 name: "tex".into(),
                 kind: PropertyKind::Texture2D,
                 default: PropertyValue::Texture(String::new()),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             },
             PropertyDef {
                 name: "roughness".into(),
                 kind: PropertyKind::Float,
                 default: PropertyValue::Float(0.5),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             },
             PropertyDef {
                 name: "offset".into(),
                 kind: PropertyKind::Vec2,
                 default: PropertyValue::Vec2([0.0, 0.0]),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             },
             PropertyDef {
                 name: "normal_scale".into(),
                 kind: PropertyKind::Vec3,
                 default: PropertyValue::Vec3([1.0, 1.0, 1.0]),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             },
         ]
     }
@@ -10316,6 +10383,11 @@ mod pack_property_values_tests {
                 name: "altura".into(),
                 kind: PropertyKind::Float,
                 default: PropertyValue::Float(0.5),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             }],
             passes: vec![PassKind::Forward],
             format_version: 1,
@@ -10341,6 +10413,11 @@ mod pack_property_values_tests {
                 name: format!("p{i}"),
                 kind: PropertyKind::Float,
                 default: PropertyValue::Float(0.0),
+                label: None,
+                min: None,
+                max: None,
+                hdr: false,
+                tooltip: None,
             })
             .collect();
         let g = ShaderGraph {

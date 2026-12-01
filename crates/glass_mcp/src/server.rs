@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 8] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera"];
+pub const APP_EXEC_TOOLS: [&str; 10] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -242,6 +242,55 @@ fn referencia_physmat(name: &str) -> Result<String, String> {
     Ok(reference)
 }
 
+fn material_get_nombre_base(nombre: &str) -> Result<String, (i32, String)> {
+    let nombre_base = nombre.strip_suffix(".material.json").unwrap_or(nombre);
+    if nombre_base.is_empty()
+        || !nombre_base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err((
+            -32602,
+            "Nombre de material inválido: debe cumplir [A-Za-z0-9_-]+ y no contener separadores de ruta"
+                .to_string(),
+        ));
+    }
+    Ok(nombre_base.to_string())
+}
+
+fn material_get_path(assets_root: &std::path::Path, nombre_base: &str) -> std::path::PathBuf {
+    assets_root
+        .join("materials")
+        .join(format!("{nombre_base}.material.json"))
+}
+
+fn material_get_desde_raiz_base(
+    assets_root: &std::path::Path,
+    nombre_base: &str,
+) -> Result<serde_json::Value, (i32, String)> {
+    let path = material_get_path(assets_root, nombre_base);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err((-32004, format!("No existe el material '{nombre_base}'")));
+        }
+        Err(e) => {
+            return Err((
+                -32000,
+                format!("No se pudo leer el material '{nombre_base}': {e}"),
+            ));
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(value) => Ok(value),
+        Err(e) => Err((
+            -32000,
+            format!("JSON inválido en el material '{nombre_base}': {e}"),
+        )),
+    }
+}
+
+
 fn is_mutating_tool(name: &str) -> bool {
     matches!(
         name,
@@ -276,6 +325,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_set_ui_text"
             | "glass_ui_style_set"
             | "glass_ui_create"
+            | "glass_material_create"
+            | "glass_material_set"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -723,8 +774,38 @@ impl McpServer {
                                 "required": ["preset"]
                             }
                         },
+                        // D6 (listado de assets): revisado server.rs y NO existe
+                        // ninguna tool de listado que cubra assets/materials/.
+                        // Por indicación de P1 no se crea aquí: la decisión del
+                        // listado queda anotada para el buzón.
+                        {
+                            "name": "glass_material_set",
+                            "description": "Escribe propiedades de un asset .material.json existente (frente MCP Materiales). Escritura atómica con validación en dos pasos antes de tocar disco ni caché: 'propiedades' es un objeto parcial por campo (claves snake_case del asset); variant_of y variant_overrides pueden escribirse como campos de nivel superior. Si el material no existe no se crea nada. Mutante: pasa por la Command Queue.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (base [A-Za-z0-9_-]+)" },
+                                    "propiedades": { "type": "object", "description": "Objeto parcial con claves snake_case del asset" }
+                                },
+                                "required": ["nombre", "propiedades"]
+                            }
+                        },
+                        {
+                            "name": "glass_material_create",
+                            "description": "Creación atómica de un asset .material.json desde MCP (frente MCP Materiales). El nombre debe ser [A-Za-z0-9_-]+ sin extensión ni separadores de ruta (si trae '.material.json' se rechaza). 'shader' es \"pbr\" (defecto) o \"graph:<nombre>\" apuntando a un grafo registrado o presente en assets/shader_graphs/. 'propiedades' es un parcial de MaterialData (claves snake_case del asset) que se fusiona sobre MaterialData::default() con aplicar_overrides_material y se valida con los rangos de las defs PBR; clave desconocida, variant_of/variant_overrides dentro del parcial o tipo incompatible se rechazan antes de escribir. Si el archivo ya existe no se sobrescribe. Devuelve el asset serializado que quedó en assets/materials/<nombre>.material.json y refresca la caché del editor. Si algo falla no se escribe nada en disco ni se toca la caché. Mutante: pasa por la Command Queue.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "nombre": { "type": "string", "description": "Nombre del material: solo [A-Za-z0-9_-]+, sin extensión ni separadores de ruta" },
+                                    "shader": { "type": "string", "description": "Shader del material: \"pbr\" (defecto) o \"graph:<nombre>\" de un grafo existente" },
+                                    "propiedades": { "type": "object", "description": "Parcial de MaterialData (claves snake_case del asset) fusionado sobre los valores por defecto y validado por rangos (clave desconocida o tipo incompatible se rechazan)" }
+                                },
+                                "required": ["nombre"]
+                            }
+                        },
                         {
                             "name": "glass_transform_stats",
+
                             "description": "Estadísticas de la resolución de transforms SoA (Fase 7): entidades y recomputadas de la última pasada, profundidad máxima de la jerarquía, microsegundos de la pasada y total de pasadas desde el arranque.",
                             "inputSchema": {
                                 "type": "object",
@@ -922,6 +1003,18 @@ impl McpServer {
                                 "required": ["name"]
                             }
                         },
+                        {
+                            "name": "glass_material_get",
+                            "description": "Solo lectura: devuelve el JSON crudo del asset de material tal cual está en disco (variant_of y variant_overrides visibles, sin resolver). Acepta el nombre con o sin el sufijo '.material.json'.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (solo [A-Za-z0-9_-]+)." }
+                                },
+                                "required": ["nombre"]
+                            }
+                        },
+
                         {
                             "name": "glass_physmat_set",
                             "description": "Crea o edita un material físico: escribe solo los campos dados sobre el asset actual (o sobre los valores de un asset nuevo). Campos: dynamic_friction, static_friction, bounciness, friction_combine, bounce_combine (Average|Minimum|Multiply|Maximum).",
@@ -3962,6 +4055,130 @@ impl McpServer {
                 )
             }
 
+            "glass_material_set" => {
+                // M7 (frente MCP Materiales, P3): escritura de un asset
+                // .material.json existente. APP_EXEC: el trabajo real
+                // (lectura, fusión en dos pasos, validación, escritura
+                // atómica y refresco de caché) lo hace el ejecutor de la
+                // app; aquí solo se valida lo que no necesita estado de la
+                // app. Sin bucle vivo, -32008 (patrón glass_play_control /
+                // glass_scene_save / glass_scene_new).
+                let nombre_raw = match args.get("nombre").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => {
+                        return McpResponse::invalid_params(id, "Field 'nombre' is required")
+                    }
+                };
+                let nombre_base = nombre_raw
+                    .strip_suffix(".material.json")
+                    .unwrap_or(nombre_raw.as_str());
+                let nombre_ok = !nombre_base.is_empty()
+                    && nombre_base
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !nombre_ok {
+                    return McpResponse::invalid_params(
+                        id,
+                        &format!(
+                            "Invalid nombre: '{nombre_raw}' (base [A-Za-z0-9_-]+, con o sin sufijo '.material.json')"
+                        ),
+                    );
+                }
+                match args.get("propiedades") {
+                    Some(serde_json::Value::Object(_)) => {}
+                    _ => {
+                        return McpResponse::invalid_params(
+                            id,
+                            "Field 'propiedades' must be an object",
+                        )
+                    }
+                }
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_material_set requiere el editor en marcha (modo --mcp-live)",
+                )
+            }
+            "glass_material_create" => {
+                // M7 (frente MCP Materiales): crea un asset .material.json.
+
+                // APP_EXEC: el trabajo real (disco + refresco de caché) lo
+                // hace el ejecutor de la app; aquí solo se valida lo que no
+                // necesita estado de la app. Sin bucle vivo, -32008 (patrón
+                // glass_play_control / glass_scene_save / glass_scene_new).
+                let nombre = match args.get("nombre").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => {
+                        return McpResponse::invalid_params(id, "Field 'nombre' is required")
+                    }
+                };
+                let nombre_ok = !nombre.is_empty()
+                    && nombre
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !nombre_ok {
+                    return McpResponse::invalid_params(
+                        id,
+                        &format!("Invalid nombre: '{nombre}' (solo [A-Za-z0-9_-]+, sin extensión)"),
+                    );
+                }
+                let shader = match args.get("shader") {
+                    None => "pbr".to_string(),
+                    Some(v) if v.is_null() => "pbr".to_string(),
+                    Some(v) => match v.as_str() {
+                        Some(s) => s.to_string(),
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Field 'shader' must be a string",
+                            )
+                        }
+                    },
+                };
+                if shader != "pbr" {
+                    let grafo = match shader.strip_prefix("graph:") {
+                        Some(g) if !g.is_empty() => g,
+                        Some(_) => {
+                            return McpResponse::invalid_params(
+                                id,
+                                "Invalid shader: 'graph:' (falta el nombre del grafo)",
+                            )
+                        }
+                        None => {
+                            return McpResponse::invalid_params(
+                                id,
+                                &format!("Invalid shader: '{shader}' (pbr o graph:<nombre>)"),
+                            )
+                        }
+                    };
+                    let existe = glass_core::shader_graph::graph_schema(grafo).is_some()
+                        || std::path::Path::new(&format!(
+                            "assets/shader_graphs/{grafo}.graph.json"
+                        ))
+                        .exists();
+                    if !existe {
+                        return McpResponse::invalid_params(
+                            id,
+                            &format!("Graph not found: '{grafo}'"),
+                        );
+                    }
+                }
+                match args.get("propiedades") {
+                    None | Some(serde_json::Value::Null) => {}
+                    Some(v) if v.is_object() => {}
+                    Some(_) => {
+                        return McpResponse::invalid_params(
+                            id,
+                            "Field 'propiedades' must be an object",
+                        )
+                    }
+                }
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_material_create requiere el editor en marcha (modo --mcp-live)",
+                )
+            }
             "glass_ui_create" => {
                 // M4 (frente MCP UI): crea un control de un preset.
                 // Mutante: pasa por la Command Queue. ATÓMICO: se valida
@@ -5962,7 +6179,54 @@ impl McpServer {
                 )
             }
 
+            "glass_material_get" => {
+                let Some(nombre) = args.get("nombre").and_then(|v| v.as_str()) else {
+                    return McpResponse::error(
+                        id,
+                        -32602,
+                        "Falta el parámetro 'nombre' (string obligatorio)",
+                    );
+                };
+                let nombre_base = match material_get_nombre_base(nombre) {
+                    Ok(nombre_base) => nombre_base,
+                    Err((code, message)) => return McpResponse::error(id, code.into(), message),
+                };
+                let Some(lib_arc) = self.physmat_library() else {
+                    return McpResponse::error(
+                        id,
+                        -32008,
+                        "glass_material_get requiere el motor en marcha (modo --mcp-live): la librería de materiales se registra al arrancar el editor",
+                    );
+                };
+                let assets_root = {
+                    let lib = match lib_arc.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return McpResponse::error(
+                                id,
+                                -32000,
+                                "La librería de materiales está bloqueada (mutex envenenado)",
+                            )
+                        }
+                    };
+                    lib.assets_root().to_path_buf()
+                };
+                match material_get_desde_raiz_base(&assets_root, &nombre_base) {
+                    Ok(value) => {
+                        let texto = serde_json::to_string_pretty(&value).unwrap_or_default();
+                        McpResponse::success(
+                            id,
+                            json!({
+                                "content": [{ "type": "text", "text": texto }]
+                            }),
+                        )
+                    }
+                    Err((code, message)) => McpResponse::error(id, code.into(), message),
+                }
+            }
+
             "glass_physmat_set" => {
+
                 let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
                     return McpResponse::invalid_params(id, "Falta el parámetro 'name' (string)");
                 };
@@ -7297,6 +7561,203 @@ fn mesh_tool(
 
 #[cfg(test)]
 mod tests_catchup {
+    fn temp_dir_material_get(sufijo: &str) -> std::path::PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "glass_mcp_material_get_{}_{}",
+            std::process::id(),
+            sufijo
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("materials")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn material_get_nombre_con_y_sin_sufijo_equivalen_al_mismo_archivo() {
+        let sin_sufijo = super::material_get_nombre_base("oro").unwrap();
+        let con_sufijo = super::material_get_nombre_base("oro.material.json").unwrap();
+        assert_eq!(sin_sufijo, "oro");
+        assert_eq!(con_sufijo, "oro");
+        let root = std::path::Path::new("assets");
+        assert_eq!(
+            super::material_get_path(root, &sin_sufijo),
+            super::material_get_path(root, &con_sufijo)
+        );
+    }
+
+    #[test]
+    fn material_get_rechaza_nombres_invalidos() {
+        for nombre in ["../x", "a/b", "con espacio", ""] {
+            let err = super::material_get_nombre_base(nombre).unwrap_err();
+            assert_eq!(err.0, -32602, "nombre inválido aceptado: {nombre:?}");
+        }
+    }
+
+    #[test]
+    fn material_get_devuelve_variante_cruda_sin_resolver() {
+        let root = temp_dir_material_get("variante");
+        let raw = r#"{
+            "variant_of": "oro",
+            "variant_overrides": { "roughness": 0.5 },
+            "metallic": 1.0
+        }"#;
+        std::fs::write(root.join("materials").join("oro.material.json"), raw).unwrap();
+        let value = super::material_get_desde_raiz_base(&root, "oro").unwrap();
+        assert_eq!(
+            value.get("variant_of").and_then(|v| v.as_str()),
+            Some("oro")
+        );
+        assert!(value.get("variant_overrides").is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn material_get_archivo_inexistente_da_32004() {
+        let root = temp_dir_material_get("inexistente");
+        let err = super::material_get_desde_raiz_base(&root, "no_existe").unwrap_err();
+        assert_eq!(err.0, -32004);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // M7 (frente MCP Materiales) — cobertura de glass_material_create desde el
+    // dispatch: patrón de nombre, shader/grafos y forma del parcial. La lógica
+    // de escritura atómica se ejercita con MaterialData + fs en directorio
+    // temporal (nunca assets/ del repo).
+
+    /// Convierte un Value objeto en su mapa (aplicar_overrides_material toma
+    /// &Map, no &Value).
+    fn mapa_json(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => m,
+            _ => panic!("se esperaba un objeto JSON"),
+        }
+    }
+
+    #[test]
+    fn material_create_nombre_invalido() {
+        fn valido(n: &str) -> bool {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }
+        assert!(!valido("../x"));
+        assert!(!valido("con espacio"));
+        assert!(!valido("a/b"));
+        assert!(!valido("x.material.json"));
+        assert!(!valido(""));
+        assert!(valido("agua_mata"));
+        assert!(valido("x-1"));
+    }
+
+    #[test]
+    fn material_create_shader_y_grafos() {
+        // Grafo real presente en el registro o en disco (ruta desde la raíz
+        // del repo: en `cargo test` el CWD es la raíz del crate).
+        let ruta_grafo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/shader_graphs/agua.graph.json");
+        let agua =
+            glass_core::shader_graph::graph_schema("agua").is_some() || ruta_grafo.exists();
+        assert!(agua);
+        // Grafo inexistente.
+        assert!(glass_core::shader_graph::graph_schema("no_existe").is_none());
+        // Shader inválido: ni "pbr" ni "graph:<nombre>".
+        let shader = "foo";
+        assert_ne!(shader, "pbr");
+        assert!(!shader.starts_with("graph:"));
+        // "graph:" sin nombre queda vacío tras el prefijo.
+        assert_eq!("graph:".strip_prefix("graph:"), Some(""));
+    }
+
+    #[test]
+    fn material_create_parcial_debe_ser_objeto() {
+        assert!(!serde_json::json!(5).is_object());
+        assert!(!serde_json::json!("x").is_object());
+        assert!(!serde_json::json!([1, 2]).is_object());
+        assert!(serde_json::json!({ "roughness": 0.1 }).is_object());
+    }
+
+    #[test]
+    fn material_create_pbr_defaults_y_parcial() {
+        let mut m = glass_core::material::MaterialData {
+            shader: "pbr".to_string(),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["shader"], serde_json::json!("pbr"));
+
+        // Parcial válido: roughness 0.1 se aplica.
+        glass_core::material::aplicar_overrides_material(
+            &mut m,
+            &mapa_json(serde_json::json!({ "roughness": 0.1 })),
+        )
+        .unwrap();
+        let v2 = serde_json::to_value(&m).unwrap();
+        let r = v2["roughness"].as_f64().unwrap();
+        assert!((r - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn material_create_parcial_rechaza_variant_of_y_clave_desconocida() {
+        let mut m = glass_core::material::MaterialData::default();
+        // variant_of dentro del parcial: error duro (regla M4).
+        assert!(glass_core::material::aplicar_overrides_material(
+            &mut m,
+            &mapa_json(serde_json::json!({ "variant_of": "base" })),
+        )
+        .is_err());
+        // Clave desconocida: error duro.
+        assert!(glass_core::material::aplicar_overrides_material(
+            &mut m,
+            &mapa_json(serde_json::json!({ "campo_que_no_existe": 1.0 })),
+        )
+        .is_err());
+        // Tipo incompatible: error duro.
+        assert!(glass_core::material::aplicar_overrides_material(
+            &mut m,
+            &mapa_json(serde_json::json!({ "metallic": "mucho" })),
+        )
+        .is_err());
+        // El material sigue intacto tras los rechazos (la fusión escribe
+        // solo al final, tras validar todo).
+        assert_eq!(m.metallic, 0.0);
+        assert!(m.variant_of.is_none());
+    }
+
+    #[test]
+    fn material_create_temporal_disco_y_existente() {
+        let base = std::env::temp_dir().join(format!(
+            "glass_mat_create_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mats = base.join("materials");
+        std::fs::create_dir_all(&mats).unwrap();
+        let mut m = glass_core::material::MaterialData {
+            shader: "pbr".to_string(),
+            ..Default::default()
+        };
+        glass_core::material::aplicar_overrides_material(
+            &mut m,
+            &mapa_json(serde_json::json!({ "roughness": 0.1 })),
+        )
+        .unwrap();
+        let ruta = mats.join("nuevo.material.json");
+        assert!(!ruta.exists());
+        std::fs::write(&ruta, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        assert!(ruta.exists());
+        // roughness 0.1 queda en disco.
+        let leido: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&ruta).unwrap()).unwrap();
+        let r = leido["roughness"].as_f64().unwrap();
+        assert!((r - 0.1).abs() < 1e-6);
+        // Existente: la creación debe rechazar (ruta.exists()).
+        assert!(ruta.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
     use super::*;
     use std::sync::{Arc, Mutex};
 

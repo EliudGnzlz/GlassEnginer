@@ -2048,22 +2048,56 @@ impl InspectorPanel {
                 // --- Superficie ---
                 ui.separator();
                 ui.strong("Superficie");
+
+                fn def_pbr<'a>(
+                    defs: &'a [glass_core::shader_graph::PropertyDef],
+                    nombre: &str,
+                ) -> &'a glass_core::shader_graph::PropertyDef {
+                    defs.iter()
+                        .find(|def| def.name.as_str() == nombre)
+                        .unwrap_or_else(|| panic!("definicion PBR faltante: {nombre}"))
+                }
+
+                let defs_pbr = glass_core::material::defs_propiedades_pbr();
+                let def_albedo = def_pbr(defs_pbr.as_slice(), "albedo");
+                let def_texture = def_pbr(defs_pbr.as_slice(), "texture");
+                let def_metallic = def_pbr(defs_pbr.as_slice(), "metallic");
+                let def_roughness = def_pbr(defs_pbr.as_slice(), "roughness");
+                let def_emissive = def_pbr(defs_pbr.as_slice(), "emissive");
+                let def_emissive_intensity = def_pbr(defs_pbr.as_slice(), "emissive_intensity");
+                let def_tiling = def_pbr(defs_pbr.as_slice(), "tiling");
+                let def_offset = def_pbr(defs_pbr.as_slice(), "offset");
+                let def_transparent = def_pbr(defs_pbr.as_slice(), "transparent");
+                let metallic_min = def_metallic.min.unwrap_or(0.0);
+                let metallic_max = def_metallic.max.unwrap_or(1.0);
+                let roughness_min = def_roughness.min.unwrap_or(0.0);
+                let roughness_max = def_roughness.max.unwrap_or(1.0);
+                let emissive_intensity_min = def_emissive_intensity.min.unwrap_or(0.0) as f64;
+
                 ui.horizontal(|ui| {
-                    ui.label("Albedo:");
+                    ui.label(format!(
+                        "{}:",
+                        def_albedo.label.as_deref().unwrap_or("Albedo")
+                    ));
                     let r = ui.color_edit_button_rgba_unmultiplied(&mut valor.albedo);
                     consolidar |= control_consolidado(&r);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Textura:");
+                    ui.label(format!(
+                        "{}:",
+                        def_texture.label.as_deref().unwrap_or("Textura")
+                    ));
                     let r = ui.text_edit_singleline(&mut valor.texture);
                     consolidar |= control_consolidado(&r);
                 });
                 let r = ui.add(
-                    egui::Slider::new(&mut valor.metallic, 0.0..=1.0).text("Metallic"),
+                    egui::Slider::new(&mut valor.metallic, metallic_min..=metallic_max)
+                        .text(def_metallic.label.as_deref().unwrap_or("Metallic")),
                 );
                 consolidar |= control_consolidado(&r);
                 let r = ui.add(
-                    egui::Slider::new(&mut valor.roughness, 0.0..=1.0).text("Roughness"),
+                    egui::Slider::new(&mut valor.roughness, roughness_min..=roughness_max)
+                        .text(def_roughness.label.as_deref().unwrap_or("Roughness")),
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
@@ -2096,7 +2130,10 @@ impl InspectorPanel {
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
-                    ui.label("Emisivo:");
+                    ui.label(format!(
+                        "{}:",
+                        def_emissive.label.as_deref().unwrap_or("Emisivo")
+                    ));
                     let mut emisivo_rgba = [
                         valor.emissive[0],
                         valor.emissive[1],
@@ -2112,9 +2149,15 @@ impl InspectorPanel {
                 });
                 let r = ui.add(
                     egui::DragValue::new(&mut valor.emissive_intensity)
-                        .range(0.0..=10.0)
+                        .range(emissive_intensity_min..=f32::MAX as f64) // sin maximo en la def
                         .speed(0.01)
-                        .prefix("Intensidad emisiva: "),
+                        .prefix(format!(
+                            "{}: ",
+                            def_emissive_intensity
+                                .label
+                                .as_deref()
+                                .unwrap_or("Intensidad emisiva")
+                        )),
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
@@ -2123,14 +2166,20 @@ impl InspectorPanel {
                     consolidar |= control_consolidado(&r);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Tiling:");
+                    ui.label(format!(
+                        "{}:",
+                        def_tiling.label.as_deref().unwrap_or("Tiling")
+                    ));
                     let r0 = ui.add(egui::DragValue::new(&mut valor.tiling[0]).speed(0.01));
                     consolidar |= control_consolidado(&r0);
                     let r1 = ui.add(egui::DragValue::new(&mut valor.tiling[1]).speed(0.01));
                     consolidar |= control_consolidado(&r1);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Offset:");
+                    ui.label(format!(
+                        "{}:",
+                        def_offset.label.as_deref().unwrap_or("Offset")
+                    ));
                     let r0 = ui.add(egui::DragValue::new(&mut valor.offset[0]).speed(0.01));
                     consolidar |= control_consolidado(&r0);
                     let r1 = ui.add(egui::DragValue::new(&mut valor.offset[1]).speed(0.01));
@@ -2140,7 +2189,10 @@ impl InspectorPanel {
                 // --- Opciones ---
                 ui.separator();
                 ui.strong("Opciones");
-                let r = ui.checkbox(&mut valor.transparent, "Transparente");
+                let r = ui.checkbox(
+                    &mut valor.transparent,
+                    def_transparent.label.as_deref().unwrap_or("Transparente"),
+                );
                 consolidar |= control_consolidado(&r);
                 let r = ui.checkbox(&mut valor.alpha_clip, "Recorte alfa");
                 consolidar |= control_consolidado(&r);

@@ -18,6 +18,261 @@ pub const BRIDGE_ERR_NULL_PTR: i32 = -2;
 pub const BRIDGE_ERR_BUFFER_TOO_SMALL: i32 = -3;
 pub const BRIDGE_ERR_BRIDGE: i32 = -4;
 
+/// Lee una string de entrada (ptr, len) como UTF-8 validado.
+///
+/// # Safety
+/// `ptr` debe ser no nulo y apuntar a `len` bytes legibles.
+unsafe fn leer_str_entrada(ptr: *const c_char, len: usize) -> Result<String, String> {
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    String::from_utf8(bytes.to_vec()).map_err(|e| format!("cadena de entrada no es UTF-8 valido: {e}"))
+}
+
+/// Handle empaquetado del material compartido efectivo del rango, o 0.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn material_get_shared(entity_id: u64, range: u32) -> i32 {
+    std::panic::catch_unwind(|| crate::bridge::material_shared_handle(entity_id, range).unwrap_or(0) as i32)
+        .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Handle empaquetado de la instancia del rango (creandola si hace falta), o 0.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn material_get_instance(entity_id: u64, range: u32) -> i32 {
+    std::panic::catch_unwind(|| crate::bridge::material_instance_handle(entity_id, range).unwrap_or(0) as i32)
+        .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Nombre del material compartido del handle (negociacion en dos pasos).
+#[no_mangle]
+/// # Safety
+/// `out` debe ser null (consulta de tamano) o apuntar a `cap` bytes escribibles.
+pub unsafe extern "C" fn material_get_shared_name(handle: u32, out: *mut c_char, cap: usize) -> i32 {
+    let out_addr = out as usize;
+    std::panic::catch_unwind(move || {
+        if handle == 0 {
+            return BRIDGE_ERR_NOT_FOUND;
+        }
+        match crate::bridge::material_shared_name(handle) {
+            Some(n) => unsafe { copy_str_to_buf(&n, out_addr as *mut c_char, cap) },
+            None => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// JSON completo del material del handle (negociacion en dos pasos).
+#[no_mangle]
+/// # Safety
+/// `out` debe ser null (consulta de tamano) o apuntar a `cap` bytes escribibles.
+pub unsafe extern "C" fn material_get_json(handle: u32, out: *mut c_char, cap: usize) -> i32 {
+    let out_addr = out as usize;
+    std::panic::catch_unwind(move || {
+        if handle == 0 {
+            return BRIDGE_ERR_NOT_FOUND;
+        }
+        match crate::bridge::material_get_json(handle) {
+            Some(j) => unsafe { copy_str_to_buf(&j, out_addr as *mut c_char, cap) },
+            None => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Asigna por nombre el material compartido del rango.
+#[no_mangle]
+/// # Safety
+/// `ptr` debe ser null o apuntar a `len` bytes legibles durante la llamada.
+pub unsafe extern "C" fn material_set_shared(entity_id: u64, range: u32, ptr: *const c_char, len: usize) -> i32 {
+    let addr = ptr as usize;
+    std::panic::catch_unwind(move || {
+        if addr == 0 {
+            return BRIDGE_ERR_NULL_PTR;
+        }
+        let nombre = match unsafe { leer_str_entrada(addr as *const c_char, len) } {
+            Ok(s) => s,
+            Err(e) => {
+                crate::bridge::material_set_ffi_error(e);
+                return BRIDGE_ERR_NOT_FOUND;
+            }
+        };
+        match crate::bridge::material_set_shared(entity_id, range, &nombre) {
+            Ok(()) => BRIDGE_OK,
+            Err(_) => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Fusiona un JSON parcial sobre el material del handle.
+#[no_mangle]
+/// # Safety
+/// `ptr` debe ser null o apuntar a `len` bytes legibles durante la llamada.
+pub unsafe extern "C" fn material_set_json(handle: u32, ptr: *const c_char, len: usize) -> i32 {
+    let addr = ptr as usize;
+    std::panic::catch_unwind(move || {
+        if addr == 0 {
+            return BRIDGE_ERR_NULL_PTR;
+        }
+        let json = match unsafe { leer_str_entrada(addr as *const c_char, len) } {
+            Ok(s) => s,
+            Err(e) => {
+                crate::bridge::material_set_ffi_error(e);
+                return BRIDGE_ERR_NOT_FOUND;
+            }
+        };
+        if handle == 0 {
+            crate::bridge::material_set_ffi_error("handle de material invalido (0)".to_string());
+            return BRIDGE_ERR_NOT_FOUND;
+        }
+        match crate::bridge::material_set_json(handle, &json) {
+            Ok(()) => BRIDGE_OK,
+            Err(_) => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Libera la instancia de material del handle.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn material_release_instance(handle: u32) -> i32 {
+    std::panic::catch_unwind(|| {
+        if handle != 0 && crate::bridge::material_release_instance(handle) {
+            BRIDGE_OK
+        } else {
+            BRIDGE_ERR_NOT_FOUND
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Numero de rangos de material de la entidad (0 sin mesh).
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn material_range_count(entity_id: u64) -> i32 {
+    std::panic::catch_unwind(|| crate::bridge::material_range_count(entity_id).min(i32::MAX as u32) as i32)
+        .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Ultimo error del puente de materiales ("" si no hay).
+#[no_mangle]
+/// # Safety
+/// `out` debe ser null (consulta de tamano) o apuntar a `cap` bytes escribibles.
+pub unsafe extern "C" fn material_last_error(out: *mut c_char, cap: usize) -> i32 {
+    let out_addr = out as usize;
+    std::panic::catch_unwind(move || {
+        let e = crate::bridge::material_last_error();
+        unsafe { copy_str_to_buf(&e, out_addr as *mut c_char, cap) }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, MutexGuard};
+
+    static MATERIAL_FFI_LOCK: Mutex<()> = Mutex::new(());
+
+    struct FakeMaterialBridge {
+        jsons: Mutex<HashMap<u32, String>>,
+        last_error: Mutex<String>,
+        handle: u32,
+    }
+
+    impl crate::bridge::MaterialBridge for FakeMaterialBridge {
+        fn material_shared_handle(&self, entity_id: u64, range: u32) -> Option<u32> {
+            (entity_id == 1 && range == 0).then_some(self.handle)
+        }
+        fn material_get_json(&self, handle: u32) -> Option<String> {
+            self.jsons.lock().ok()?.get(&handle).cloned()
+        }
+        fn material_set_json(&self, handle: u32, json: &str) -> Result<(), String> {
+            let r = if handle != self.handle {
+                Err("handle obsoleto".to_string())
+            } else if !json.trim_start().starts_with('{') {
+                Err("json invalido".to_string())
+            } else {
+                self.jsons.lock().map_err(|e| e.to_string())?.insert(handle, json.to_string());
+                Ok(())
+            };
+            if let (Err(e), Ok(mut le)) = (&r, self.last_error.lock()) {
+                *le = e.clone();
+            }
+            r
+        }
+        fn material_last_error(&self) -> String {
+            self.last_error.lock().map(|e| e.clone()).unwrap_or_default()
+        }
+    }
+
+    fn handle_fijo() -> u32 {
+        crate::bridge::empaquetar_handle(1, 1)
+    }
+
+    fn install_fake_material() -> MutexGuard<'static, ()> {
+        let guard = MATERIAL_FFI_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut m = HashMap::new();
+        m.insert(handle_fijo(), "{\"albedo\":[1,1,1,1]}".to_string());
+        crate::bridge::register_material_bridge(Box::new(FakeMaterialBridge {
+            jsons: Mutex::new(m),
+            last_error: Mutex::new(String::new()),
+            handle: handle_fijo(),
+        }));
+        guard
+    }
+
+    fn restore_material() {
+        crate::bridge::register_material_bridge(Box::new(crate::bridge::NullMaterialBridge));
+    }
+
+    #[test]
+    fn material_get_json_negocia_el_tamano_del_buffer() {
+        let _g = install_fake_material();
+        let h = handle_fijo();
+        let esperado = "{\"albedo\":[1,1,1,1]}";
+        let n = unsafe { material_get_json(h, std::ptr::null_mut(), 0) };
+        assert_eq!(n, esperado.len() as i32);
+        let mut chico = vec![0 as c_char; 4];
+        let r = unsafe { material_get_json(h, chico.as_mut_ptr(), chico.len()) };
+        assert_eq!(r, BRIDGE_ERR_BUFFER_TOO_SMALL);
+        let mut exacto = vec![0 as c_char; esperado.len() + 1];
+        let r = unsafe { material_get_json(h, exacto.as_mut_ptr(), exacto.len()) };
+        assert_eq!(r, esperado.len() as i32);
+        let s = unsafe { CStr::from_ptr(exacto.as_ptr()) }.to_str().unwrap();
+        assert_eq!(s, esperado);
+        restore_material();
+    }
+
+    #[test]
+    fn material_set_json_con_utf8_invalido_falla_y_deja_error() {
+        let _g = install_fake_material();
+        let bytes: [u8; 3] = [0xff, 0xfe, 0xfd];
+        let r = unsafe { material_set_json(handle_fijo(), bytes.as_ptr() as *const c_char, bytes.len()) };
+        assert_eq!(r, BRIDGE_ERR_NOT_FOUND);
+        let n = unsafe { material_last_error(std::ptr::null_mut(), 0) };
+        assert!(n > 0);
+        restore_material();
+    }
+
+    #[test]
+    fn material_get_json_con_handle_cero_no_encuentra() {
+        let _g = install_fake_material();
+        let h = unsafe { material_get_shared(99, 0) };
+        assert_eq!(h, 0);
+        let r = unsafe { material_get_json(h as u32, std::ptr::null_mut(), 0) };
+        assert_eq!(r, BRIDGE_ERR_NOT_FOUND);
+        restore_material();
+    }
+}
+
+
 /// Copia `text` en el buffer C de `cap` bytes **incluyendo el terminador NUL**.
 ///
 /// Devuelve la longitud escrita sin el NUL, o un código de error negativo. El
