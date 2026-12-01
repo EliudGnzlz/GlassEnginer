@@ -1544,6 +1544,19 @@ pub enum PropertyValue {
     Bool(bool),
 }
 
+/// R9: FNV-1a 64 sobre los bytes del JSON del grafo. Es estable entre
+/// versiones de Rust (`DefaultHasher` no lo garantiza). Se usa como sello
+/// `.spv` ↔ `.graph.json` (G2) y para no reintentar compilar un grafo que
+/// ya falló (G4).
+pub fn graph_json_fingerprint(json: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in json.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// Declaración de una propiedad del grafo: una entrada editable desde
 /// fuera (material/UBO) en vez de una constante horneada en un nodo
 /// `Float`/`Color`. Las no-textura viajan en el UBO `GraphProperties`
@@ -13672,5 +13685,40 @@ mod tests_r8_subgrafos_disco {
             otro => panic!("esperaba SubGraphNotFound, obtuve {:?}", otro),
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod r9_color_roundtrip_tests {
+    use super::{graph_json_fingerprint, PropertyValue};
+
+    #[test]
+    fn color_default_editar_guardar_recargar_mismo_valor() {
+        let path = std::env::temp_dir()
+            .join(format!("glass_r9_color_{}.json", std::process::id()));
+        let casos = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.2, 0.4, 0.6, 0.5],
+            [0.0, 128.0 / 255.0, 0.0, 1.0],
+        ];
+        for v in casos {
+            let json = serde_json::to_string(&PropertyValue::Color(v)).unwrap();
+            std::fs::write(&path, &json).unwrap();
+            let leido = std::fs::read_to_string(&path).unwrap();
+            let back: PropertyValue = serde_json::from_str(&leido).unwrap();
+            match back {
+                PropertyValue::Color(c) => assert_eq!(c, v, "json: {}", leido),
+                _ => panic!("variante distinta: {}", leido),
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn huella_estable_y_sensible() {
+        assert_eq!(graph_json_fingerprint(""), 0xcbf2_9ce4_8422_2325);
+        assert_ne!(graph_json_fingerprint("{\"a\":1}"), graph_json_fingerprint("{\"a\":2}"));
     }
 }

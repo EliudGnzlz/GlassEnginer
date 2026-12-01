@@ -97,10 +97,14 @@ fn casos_de_assets() -> Vec<Caso> {
     casos.sort_by(|a, b| a.nombre.cmp(&b.nombre));
     // Ojo: en R0 se contaron 17 por error; el archivo 17 es
     // `toon_demo.suave.preset.json`, que no es un `.graph.json`.
+    // `r9test` queda fuera de la dorada: es el grafo de verificación del
+    // hot reload de R9 (lo usa `MuestraR9.scene.json`), no un activo
+    // heredado, y se edita durante la verificación.
+    casos.retain(|c| c.nombre != "r9test");
     assert_eq!(
         casos.len(),
         16,
-        "se esperaban 16 .graph.json en assets/shader_graphs, se encontraron {}",
+        "se esperaban 16 .graph.json heredados en assets/shader_graphs, se encontraron {}",
         casos.len()
     );
     casos

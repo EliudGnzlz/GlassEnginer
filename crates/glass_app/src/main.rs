@@ -5726,6 +5726,40 @@ fn lanzar_hub_al_salir() {
                                     }
                                 }
                             }
+                            // R9 (G2): si el `.spv` en disco no corresponde
+                            // al `.graph.json` actual (edición en vivo sin
+                            // guardar), recompilar ahora para que esquema y
+                            // shader arranquen coherentes. Sin `.spv` no se
+                            // compila en arranque (material magenta, como
+                            // antes). Solo en el editor: en la build de juego
+                            // el `.spv` que se distribuye es el que manda.
+                            #[cfg(feature = "editor")]
+                            {
+                                let shaders_dir = self.raiz_motor.join("assets/shaders");
+                                let spv_path = shaders_dir
+                                    .join(nombre_spv(&graph.name, EtapaSpv::Fragment));
+                                if graph_spv_needs_rebuild(&graph.to_json(), &spv_path) {
+                                    match compile_graph_spv(
+                                        &graph,
+                                        &graph.name,
+                                        &self.raiz_motor,
+                                        &shaders_dir,
+                                    ) {
+                                        RegenSpv::Regenerado => log::info!(
+                                            "R9 (G2): .spv de '{}' recompilado en arranque (el .graph.json era más nuevo)",
+                                            graph.name
+                                        ),
+                                        RegenSpv::Fallido(e) => log::warn!(
+                                            "R9 (G2): no se pudo recompilar '{}' en arranque ({}); se conserva el .spv existente",
+                                            graph.name, e
+                                        ),
+                                        RegenSpv::SinCompilador => log::warn!(
+                                            "R9 (G2): sin glslangValidator para recompilar '{}' en arranque",
+                                            graph.name
+                                        ),
+                                    }
+                                }
+                            }
                         }
                         Err(e) => {
                             log::warn!(
@@ -14050,12 +14084,47 @@ fn glsl_por_etapa(
     Ok(etapas)
 }
 
+/// R9 (G2): ruta del sello de un `.spv`: `<nombre>.frag.graphstamp`,
+/// junto al `.spv`. El `AssetWatcher` no lo ve porque no acaba en `.spv`.
+#[cfg(feature = "editor")]
+fn graph_stamp_path(spv_path: &std::path::Path) -> std::path::PathBuf {
+    spv_path.with_extension("graphstamp")
+}
+
+/// R9 (G2): escribe el sello DESPUÉS de publicar el `.spv`.
+/// `graph_json` debe ser el `to_json()` del grafo SIN expandir subgrafos,
+/// que es exactamente lo que escribe `save_current`.
+#[cfg(feature = "editor")]
+fn write_graph_stamp(spv_path: &std::path::Path, graph_json: &str) -> std::io::Result<()> {
+    let h = glass_core::shader_graph::graph_json_fingerprint(graph_json);
+    std::fs::write(graph_stamp_path(spv_path), format!("{:016x}\n", h))
+}
+
+/// R9 (G2): true si el `.spv` existe pero su sello no corresponde al grafo
+/// dado. `graph_json` es el `to_json()` canónico del grafo (resuelto si
+/// tiene vínculo), el mismo que se sella al compilar. Si no hay `.spv`,
+/// devuelve false y se conserva el comportamiento actual (material
+/// magenta, sin compilar en arranque).
+#[cfg(feature = "editor")]
+fn graph_spv_needs_rebuild(graph_json: &str, spv_path: &std::path::Path) -> bool {
+    if !spv_path.is_file() {
+        return false;
+    }
+    let stamp = match std::fs::read_to_string(graph_stamp_path(spv_path)) {
+        Ok(s) => s,
+        Err(_) => return true, // proyecto anterior a R9: recompila una sola vez
+    };
+    match u64::from_str_radix(stamp.trim(), 16) {
+        Ok(h) => h != glass_core::shader_graph::graph_json_fingerprint(graph_json),
+        Err(_) => true,
+    }
+}
+
 /// Compila a GLSL, pasa por `glslangValidator` y publica los `.spv` en
 /// `shaders_dir`. Si algo falla antes de mover nada, el último .spv bueno
 /// sigue intacto en disco.
 #[cfg(feature = "editor")]
-fn regenerate_graph_spv(
-    renderer: &mut glass_renderer::GlassRenderer,
+fn compile_graph_spv(
     graph: &glass_core::shader_graph::ShaderGraph,
     nombre: &str,
     raiz_motor: &std::path::Path,
@@ -14136,9 +14205,35 @@ fn regenerate_graph_spv(
         }
     }
 
-    // Una sola recarga; el `AssetWatcher` puede disparar otra (idempotente).
-    renderer.reload_graph_materials(shaders_dir);
+    // R9 (G2): sellar el `.spv` con la huella del grafo que lo generó.
+    // Si falla el sello, avisar y seguir: no debe hacer fallar la
+    // regeneración.
+    if let Err(e) = write_graph_stamp(
+        &shaders_dir.join(nombre_spv(nombre, EtapaSpv::Fragment)),
+        &graph.to_json(),
+    ) {
+        log::warn!("R9 (G2): no se pudo escribir el sello del .spv de '{}': {}", nombre, e);
+    }
     RegenSpv::Regenerado
+}
+
+/// R5-C: compila y recarga en caliente los materiales de grafo.
+#[cfg(feature = "editor")]
+fn regenerate_graph_spv(
+    renderer: &mut glass_renderer::GlassRenderer,
+    graph: &glass_core::shader_graph::ShaderGraph,
+    nombre: &str,
+    raiz_motor: &std::path::Path,
+    shaders_dir: &std::path::Path,
+) -> RegenSpv {
+    match compile_graph_spv(graph, nombre, raiz_motor, shaders_dir) {
+        RegenSpv::Regenerado => {
+            // Una sola recarga; el `AssetWatcher` puede disparar otra (idempotente).
+            renderer.reload_graph_materials(shaders_dir);
+            RegenSpv::Regenerado
+        }
+        otro => otro,
+    }
 }
 
 /// Vista 3/4 fija del preview (az −35°, el 22°), la de la miniatura
@@ -16780,5 +16875,45 @@ mod tests_material_set {
         assert_eq!(m.roughness, antes_roughness);
         assert_eq!(m.variant_of, antes_variant_of);
         assert_eq!(m.variant_overrides, antes_overrides);
+    }
+}
+
+#[cfg(all(test, feature = "editor"))]
+mod r9_graph_stamp_tests {
+    use super::{graph_spv_needs_rebuild, graph_stamp_path, write_graph_stamp};
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("glass_r9_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn sello_coincide_no_recompila() {
+        let d = tmp_dir("ok");
+        let s = d.join("m.frag.spv");
+        std::fs::write(&s, [3u8, 2, 35, 7]).unwrap();
+        write_graph_stamp(&s, "{\"a\":1}").unwrap();
+        assert!(!graph_spv_needs_rebuild("{\"a\":1}", &s));
+    }
+
+    #[test]
+    fn spv_de_edicion_sin_guardar_recompila() {
+        let d = tmp_dir("stale");
+        let s = d.join("m.frag.spv");
+        std::fs::write(&s, [3u8, 2, 35, 7]).unwrap();
+        write_graph_stamp(&s, "{\"a\":2}").unwrap(); // .spv de la edición en vivo
+        assert!(graph_spv_needs_rebuild("{\"a\":1}", &s)); // JSON guardado (viejo)
+    }
+
+    #[test]
+    fn sin_sello_recompila_sin_spv_no() {
+        let d = tmp_dir("nostamp");
+        let s = d.join("m.frag.spv");
+        assert!(!graph_spv_needs_rebuild("{}", &s));
+        std::fs::write(&s, [0u8]).unwrap();
+        assert!(!graph_stamp_path(&s).exists());
+        assert!(graph_spv_needs_rebuild("{}", &s));
     }
 }

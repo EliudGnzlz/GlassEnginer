@@ -1,0 +1,56 @@
+{
+ "name": "r9test",
+ "nodes": [
+  {
+   "id": 1,
+   "kind": {
+    "kind": "Property",
+    "name": "color"
+   },
+   "position": [
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "id": 2,
+   "kind": {
+    "kind": "Output"
+   },
+   "position": [
+    320.0,
+    0.0
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "from_node": 1,
+   "to_node": 2,
+   "to_input": "color"
+  }
+ ],
+ "transparent": false,
+ "properties": [
+  {
+   "name": "color",
+   "kind": "Color",
+   "default": {
+    "Color": [
+     1.0,
+     0.2,
+     0.2,
+     1.0
+    ]
+   },
+   "label": null,
+   "min": null,
+   "max": null,
+   "hdr": false,
+   "tooltip": null
+  }
+ ],
+ "passes": [
+  "Forward"
+ ]
+}

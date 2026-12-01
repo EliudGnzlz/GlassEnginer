@@ -206,6 +206,12 @@ pub struct ShaderGraphEditorPanel {
     preview_last_hash: u64,
     /// Vista previa (R5-C): estado mostrado bajo la imagen.
     preview_status: PreviewStatus,
+    /// Vista previa (R9, G4): último error de compilación del debounce,
+    /// para mostrarlo bajo el estado en vez de descartarlo.
+    preview_last_error: Option<String>,
+    /// Vista previa (R9, G4): guarda contra recompilar en bucle un grafo
+    /// que ya falló (solo se reintenta si cambia su huella).
+    regen_gate: RegenGate,
     /// Historial propio del grafo (R5-D2). No depende de ningún campo del modelo.
     historial: GraphUndoHistory,
     /// `true` mientras hay un arrastre de nodo en curso con su paso ya
@@ -1010,6 +1016,70 @@ fn node_catalog() -> Vec<(&'static str, NodeKind)> {
     node_catalog_categories().into_iter().flat_map(|(_, items)| items).collect()
 }
 
+/// R9 (G4): evita recompilar en bucle un grafo que ya falló. Se reintenta
+/// solo cuando cambia la huella del grafo. «Compilar» manual debe ignorar
+/// esta guarda.
+#[derive(Default)]
+pub(crate) struct RegenGate {
+    last_failed: Option<u64>,
+}
+
+impl RegenGate {
+    pub(crate) fn should_try(&self, fingerprint: u64) -> bool {
+        self.last_failed != Some(fingerprint)
+    }
+    pub(crate) fn record(&mut self, fingerprint: u64, compiled: bool) {
+        self.last_failed = if compiled { None } else { Some(fingerprint) };
+    }
+}
+
+/// R9 (G6): convierte un default Color [f32; 4] en bytes sRGBA.
+fn color_gamma_f32_to_srgba_u8(c: [f32; 4]) -> [u8; 4] {
+    fn q(v: f32, fallback: u8) -> u8 {
+        if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            fallback
+        }
+    }
+    [q(c[0], 0), q(c[1], 0), q(c[2], 0), q(c[3], 255)]
+}
+
+fn color_srgba_u8_to_gamma_f32(c: [u8; 4]) -> [f32; 4] {
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        c[3] as f32 / 255.0,
+    ]
+}
+
+/// R9 (G6): editor del default Color. Usa el picker sRGBA con
+/// `Alpha::OnlyBlend` (sin modo «Additive»: en egui 0.36 el modo aditivo se
+/// guarda como alfa negativa y al convertir a `Color32` da alfa = 0 con RGB
+/// intacto; el brazo reconstruía el `Color32` con
+/// `from_rgba_unmultiplied` cada frame y premultiplicaba el RGB por ese
+/// alfa 0, dejando el valor en `[0,0,0,0]`). Trabaja con bytes sRGBA sin
+/// premultiplicar y devuelve true solo si el usuario cambió el color, así
+/// que un valor sin tocar no se reescribe.
+fn edit_color_default(ui: &mut egui::Ui, value: &mut [f32; 4]) -> bool {
+    let before = color_gamma_f32_to_srgba_u8(*value);
+    let mut col =
+        egui::Color32::from_rgba_unmultiplied(before[0], before[1], before[2], before[3]);
+    egui::widgets::color_picker::color_edit_button_srgba(
+        ui,
+        &mut col,
+        egui::widgets::color_picker::Alpha::OnlyBlend,
+    );
+    let after = col.to_srgba_unmultiplied();
+    if after != before {
+        *value = color_srgba_u8_to_gamma_f32(after);
+        true
+    } else {
+        false
+    }
+}
+
 impl ShaderGraphEditorPanel {
     pub fn new() -> Self {
         Self {
@@ -1037,6 +1107,8 @@ impl ShaderGraphEditorPanel {
             preview_last_edit: None,
             preview_last_hash: 0,
             preview_status: PreviewStatus::SinGrafo,
+            preview_last_error: None,
+            regen_gate: RegenGate::default(),
             historial: GraphUndoHistory::default(),
             arrastre_con_historial: false,
             edicion_valor_prop_activa: false,
@@ -2304,14 +2376,9 @@ impl ShaderGraphEditorPanel {
                     PropertyValue::Color(c) => c,
                     _ => [0.0, 0.0, 0.0, 1.0],
                 };
-                let mut col = egui::Color32::from_rgba_unmultiplied(
-                    (c[0] * 255.0) as u8,
-                    (c[1] * 255.0) as u8,
-                    (c[2] * 255.0) as u8,
-                    (c[3] * 255.0) as u8,
-                );
-                if ui.color_edit_button_srgba(&mut col).changed() {
-                    new_default = Some(PropertyValue::Color(col.to_normalized_gamma_f32()));
+                let mut v = c;
+                if edit_color_default(ui, &mut v) {
+                    new_default = Some(PropertyValue::Color(v));
                 }
             }
             PropertyKind::Vec2 => {
@@ -2792,15 +2859,12 @@ impl ShaderGraphEditorPanel {
         let mut prop_edit: Option<NodeKind> = None;
         match &node_snapshot.kind {
             NodeKind::Color { rgba } => {
-                let mut c = Color32::from_rgba_unmultiplied(
-                    (rgba[0] * 255.0) as u8,
-                    (rgba[1] * 255.0) as u8,
-                    (rgba[2] * 255.0) as u8,
-                    (rgba[3] * 255.0) as u8,
-                );
-                if ui.color_edit_button_srgba(&mut c).changed() {
-                    let f = c.to_normalized_gamma_f32();
-                    prop_edit = Some(NodeKind::Color { rgba: f });
+                // R9 (G6): mismo picker sin premultiplicar que el default
+                // de propiedad (el modo «Additive» ponía el alfa a 0 y el
+                // RGB se perdía al reconstruir el Color32 cada frame).
+                let mut v = *rgba;
+                if edit_color_default(ui, &mut v) {
+                    prop_edit = Some(NodeKind::Color { rgba: v });
                 }
             }
             NodeKind::Float { value } => {
@@ -3153,6 +3217,15 @@ impl ShaderGraphEditorPanel {
             PreviewStatus::SinCompilador => "sin compilador SPIR-V".to_owned(),
         };
         ui.label(estado);
+        // R9 (G4): el error del debounce, si lo hay, se muestra para que
+        // el usuario sepa por qué no recompila.
+        if let Some(err) = &self.preview_last_error {
+            ui.label(
+                RichText::new(err)
+                    .color(Color32::from_rgb(255, 120, 120))
+                    .small(),
+            );
+        }
         if ui.button("Regenerar .spv").clicked() {
             self.preview_regen_requested = true;
             self.preview_status = PreviewStatus::Desactualizado;
@@ -3193,15 +3266,30 @@ impl ShaderGraphEditorPanel {
             self.preview_status = PreviewStatus::SinGrafo;
             return;
         };
+        // R9 (G4): si este grafo ya falló, no recompilar en bucle: solo se
+        // reintenta cuando cambia su huella (la próxima edición rearma el
+        // debounce desde `actualizar_estado_preview`).
+        let fp = Self::preview_graph_hash(self.graphs.get(self.current).unwrap_or(&graph));
+        if !self.regen_gate.should_try(fp) {
+            self.preview_last_hash = fp;
+            self.preview_last_edit = None;
+            return;
+        }
         // R8: si el grafo usa subgrafos, el que se compila es el expandido.
         let compilable = Self::expandir_para_compilar(&graph)
             .and_then(|g| g.compile_fragment().map(|_| ()).map_err(|e| e.to_string()));
-        if compilable.is_err() {
+        if let Err(e) = compilable {
             self.preview_status = PreviewStatus::Desactualizado;
-            // Se reintenta tras el debounce mientras siga pendiente.
-            self.preview_last_edit = Some(std::time::Instant::now());
+            self.preview_last_error = Some(e);
+            self.regen_gate.record(fp, false);
+            // Sin rearmar: la próxima edición rearma el debounce y la
+            // guarda deja pasar el reintento porque la huella cambió.
+            self.preview_last_hash = fp;
+            self.preview_last_edit = None;
             return;
         }
+        self.preview_last_error = None;
+        self.regen_gate.record(fp, true);
         self.reregister_current_schema();
         self.preview_regen_requested = true;
         self.preview_last_hash = self
@@ -3410,6 +3498,12 @@ impl ShaderGraphEditorPanel {
         self.status = Some(format!("✓ El grafo compila. Para usarlo como material, su .spv debe existir en assets/shaders/ y la entidad debe llevar shader = \"graph:<nombre>\".{nota_vert}{nota_sombra}{nota_contorno}"));
         self.glsl_preview = glsl;
         self.reregister_current_schema();
+        // R9 (G4): la compilación manual ignora la guarda y, si tiene
+        // éxito, la despeja para el camino automático.
+        if let Some(g) = self.graphs.get(self.current) {
+            self.regen_gate.record(Self::preview_graph_hash(g), true);
+        }
+        self.preview_last_error = None;
     }}
 
 #[cfg(test)]
@@ -3933,5 +4027,40 @@ fn bb_prop_kinds_son_seis_y_en_orden() {
         validar_seleccion_presentacion(&mut grupo_malo, &mut nota_mala, &g);
         assert_eq!(grupo_malo, None);
         assert_eq!(nota_mala, None);
+    }
+}
+
+#[cfg(test)]
+mod r9_color_default_tests {
+    use super::{color_gamma_f32_to_srgba_u8, color_srgba_u8_to_gamma_f32};
+
+    #[test]
+    fn u8_ida_y_vuelta_exacta_incluido_alfa() {
+        for k in 0..=255u8 {
+            let c = [k, 255 - k, k, k];
+            assert_eq!(color_gamma_f32_to_srgba_u8(color_srgba_u8_to_gamma_f32(c)), c);
+        }
+    }
+
+    #[test]
+    fn valor_guardado_sin_tocar_no_cambia() {
+        // Un default ya cuantizado vuelve idéntico, así que el editor no lo reescribe.
+        let v = color_srgba_u8_to_gamma_f32([0, 128, 0, 255]);
+        assert_eq!(color_srgba_u8_to_gamma_f32(color_gamma_f32_to_srgba_u8(v)), v);
+    }
+
+    #[test]
+    fn secuencia_del_fisico_conserva_alfa() {
+        // R 255→0, un 255 cae en B, luego B=0. El alfa nunca se toca.
+        let mut u = color_gamma_f32_to_srgba_u8([1.0, 0.0, 0.0, 1.0]);
+        u[0] = 0;
+        u[2] = 255;
+        u[2] = 0;
+        assert_eq!(color_srgba_u8_to_gamma_f32(u), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn no_finitos_saneados() {
+        assert_eq!(color_gamma_f32_to_srgba_u8([f32::NAN, 0.0, 0.0, f32::NAN]), [0, 0, 0, 255]);
     }
 }

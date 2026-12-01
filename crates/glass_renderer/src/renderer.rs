@@ -907,6 +907,9 @@ impl IblCubeTexture {
 /// Una entrada viva del `graph_props_pool`: el set asignado, el buffer
 /// CpuToGpu que respalda su binding 1 y el puntero mapeado para que
 /// `update_graph_props_set` pueda volcar datos sin reabrir el mapeo.
+/// R9 (G1): `packed_len` es la longitud LÓGICA del último empaquetado
+/// subido y `last_uploaded` sus bytes; con ellos `update_graph_props_set`
+/// decide entre mantener, subir o recrear el set.
 pub struct GraphPropsEntry {
     pub set: vk::DescriptorSet,
     pub buffer: vk::Buffer,
@@ -914,6 +917,8 @@ pub struct GraphPropsEntry {
     pub allocation: Option<Allocation>,
     pub mapped: *mut u8,
     pub size: u64,
+    pub packed_len: usize,
+    pub last_uploaded: Vec<u8>,
 }
 
 /// Una cascada ya calculada por la app (`glass_core::math::CascadeVp`):
@@ -1558,6 +1563,43 @@ pub fn plan_instancing(meshes: &[MeshDrawItem], canon: &[u32]) -> Option<ViewIns
     })
 }
 
+/// R9 (G1): acción sobre el set de propiedades de un grafo ante un
+/// empaquetado nuevo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphPropsSetAction {
+    /// Bytes idénticos a lo último subido: no tocar nada (caso de cada frame).
+    Keep,
+    /// Misma longitud y bytes distintos: cambio de valor o reordenación sin
+    /// cambio de tamaño. Basta con copiar en el buffer existente.
+    Upload,
+    /// Longitud distinta (se añade o quita una propiedad, o una reordenación
+    /// cambia el padding std140) o el set aún no existe: recrear buffer y set.
+    Recreate,
+}
+
+/// R9 (G1): `current_packed_len` es la longitud LÓGICA del último
+/// empaquetado subido (no el tamaño reservado, que va redondeado). `None`
+/// si el set no existe.
+pub fn graph_props_set_action(
+    current_packed_len: Option<usize>,
+    last_uploaded: &[u8],
+    packed: &[u8],
+) -> GraphPropsSetAction {
+    match current_packed_len {
+        None => GraphPropsSetAction::Recreate,
+        Some(len) if len != packed.len() => GraphPropsSetAction::Recreate,
+        Some(_) if last_uploaded == packed => GraphPropsSetAction::Keep,
+        Some(_) => GraphPropsSetAction::Upload,
+    }
+}
+
+/// R9 (G1): tamaño a reservar para el UBO de propiedades. Es como mínimo
+/// 16 bytes, porque Vulkan no admite buffers de tamaño 0 (caso de un grafo
+/// sin propiedades), y va redondeado a 16 (std140).
+pub fn graph_props_alloc_size(packed_len: usize) -> u64 {
+    let len = packed_len.max(16);
+    ((len + 15) & !15) as u64
+}
 
 impl GlassRenderer {
     pub fn new(context: &VulkanContext, width: u32, height: u32) -> Result<Self, RendererError> {
@@ -3977,8 +4019,10 @@ impl GlassRenderer {
         }
     }
 
-    pub fn create_graph_props_set(&mut self, data: &[u8]) -> Option<vk::DescriptorSet> {
-        let size = (data.len() as u64).max(16);
+    /// R9 (G1): crea y mapea el buffer CpuToGpu de un set de propiedades.
+    /// Devuelve (buffer, allocation, puntero mapeado). Lo usan
+    /// `create_graph_props_set` y la recreación de `update_graph_props_set`.
+    fn alloc_graph_props_buffer(&mut self, size: u64) -> Option<(vk::Buffer, Allocation, *mut u8)> {
         unsafe {
             let buffer_info = vk::BufferCreateInfo::default()
                 .size(size)
@@ -4022,6 +4066,14 @@ impl GlassRenderer {
                     return None;
                 }
             };
+            Some((buffer, allocation, mapped))
+        }
+    }
+
+    pub fn create_graph_props_set(&mut self, data: &[u8]) -> Option<vk::DescriptorSet> {
+        let size = graph_props_alloc_size(data.len());
+        let (buffer, allocation, mapped) = self.alloc_graph_props_buffer(size)?;
+        unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), mapped, data.len());
 
             let layouts = [self.graph_globals_layout];
@@ -4071,23 +4123,91 @@ impl GlassRenderer {
                 allocation: Some(allocation),
                 mapped,
                 size,
+                packed_len: data.len(),
+                last_uploaded: data.to_vec(),
             });
             Some(set)
         }
     }
 
     /// Actualiza los datos de un set creado por `create_graph_props_set`.
-    /// Copia hasta `size` bytes de `data` (los que sobren se descartan);
-    /// no hace nada si `set` no corresponde a ninguna entrada viva.
+    /// R9 (G1): si los bytes son idénticos a lo último subido no toca nada;
+    /// si cambia solo el valor, copia en el buffer existente; si cambia la
+    /// longitud empaquetada (se añade/quita una propiedad o cambia el
+    /// padding), recrea el buffer y reescribe el descriptor del MISMO set
+    /// (el handle no cambia, así que quien lo guarda no tiene que
+    /// enterarse). No hace nada si `set` no corresponde a ninguna entrada.
     pub fn update_graph_props_set(&mut self, set: vk::DescriptorSet, data: &[u8]) {
-        if let Some(entry) = self.graph_props_sets.iter().find(|e| e.set == set) {
-            let len = data.len().min(entry.size as usize);
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), entry.mapped, len);
-            }
-        } else {
+        let Some(idx) = self.graph_props_sets.iter().position(|e| e.set == set) else {
             log::warn!("graph_props: update sobre un set desconocido");
+            return;
+        };
+        let action = {
+            let entry = &self.graph_props_sets[idx];
+            graph_props_set_action(Some(entry.packed_len), &entry.last_uploaded, data)
+        };
+        match action {
+            GraphPropsSetAction::Keep => {}
+            GraphPropsSetAction::Upload => {
+                let entry = &self.graph_props_sets[idx];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), entry.mapped, data.len());
+                }
+                let entry = &mut self.graph_props_sets[idx];
+                entry.last_uploaded = data.to_vec();
+            }
+            GraphPropsSetAction::Recreate => {
+                self.recreate_graph_props_buffer(idx, data);
+            }
         }
+    }
+
+    /// R9 (G1): recrea el buffer de la entrada `idx` con el tamaño del
+    /// nuevo empaquetado y reescribe el binding 1 del MISMO set. El set
+    /// sobrevive: solo cambia el buffer que lo respalda. Solo ocurre al
+    /// cambiar el esquema, así que el `device_wait_idle` es aceptable.
+    fn recreate_graph_props_buffer(&mut self, idx: usize, data: &[u8]) {
+        let size = graph_props_alloc_size(data.len());
+        unsafe {
+            let _ = self.device.device_wait_idle();
+        }
+        let (old_buffer, old_allocation) = {
+            let entry = &mut self.graph_props_sets[idx];
+            (entry.buffer, entry.allocation.take())
+        };
+        unsafe {
+            self.device.destroy_buffer(old_buffer, None);
+        }
+        // La allocation se libera al soltarla, tras destruir el buffer
+        // (mismo orden que los caminos de error de `create_…`).
+        drop(old_allocation);
+        let Some((buffer, allocation, mapped)) = self.alloc_graph_props_buffer(size) else {
+            log::error!("graph_props: no se pudo recrear el buffer de propiedades");
+            return;
+        };
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), mapped, data.len());
+        }
+        let set = self.graph_props_sets[idx].set;
+        let props_desc = [vk::DescriptorBufferInfo::default()
+            .buffer(buffer)
+            .offset(0)
+            .range(size)];
+        let writes = [vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+            .buffer_info(&props_desc)];
+        unsafe {
+            self.device.update_descriptor_sets(&writes, &[]);
+        }
+        let entry = &mut self.graph_props_sets[idx];
+        entry.buffer = buffer;
+        entry.allocation = Some(allocation);
+        entry.mapped = mapped;
+        entry.size = size;
+        entry.packed_len = data.len();
+        entry.last_uploaded = data.to_vec();
     }
 
     /// El pipeline de un lote: el del grafo si lo pide y existe; si
@@ -7167,5 +7287,82 @@ mod instancing_tests {
         assert_eq!(pc.material_params, push.material_params);
         assert_eq!(std::mem::size_of::<InstanceData>(), 96);
         assert_eq!(std::mem::size_of::<InstancedPushConstants>(), 160);
+    }
+}
+
+#[cfg(test)]
+mod r9_graph_props_set_tests {
+    use super::{graph_props_alloc_size, graph_props_set_action, GraphPropsSetAction};
+
+    // Empaquetado sintético std140: Color = vec4 (16 B), Float = 4 B.
+    fn color(r: f32, g: f32, b: f32, a: f32) -> Vec<u8> {
+        [r, g, b, a].iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+    fn float(v: f32) -> Vec<u8> {
+        v.to_le_bytes().to_vec()
+    }
+
+    #[test]
+    fn sin_cambios_no_recrea_cada_frame() {
+        let a = [color(1.0, 0.0, 0.0, 1.0), float(0.5)].concat();
+        for _ in 0..1000 {
+            assert_eq!(graph_props_set_action(Some(a.len()), &a, &a), GraphPropsSetAction::Keep);
+        }
+    }
+
+    #[test]
+    fn cambio_de_valor_solo_sube() {
+        let a = [color(1.0, 0.0, 0.0, 1.0), float(0.5)].concat();
+        let b = [color(0.0, 0.0, 1.0, 1.0), float(0.5)].concat();
+        assert_eq!(graph_props_set_action(Some(a.len()), &a, &b), GraphPropsSetAction::Upload);
+    }
+
+    #[test]
+    fn propiedad_anadida_en_medio_recrea_y_no_trunca() {
+        // Antes: [Color, Rough]. Después: [Color, Metal (nueva), Rough].
+        let antes = [color(1.0, 0.0, 0.0, 1.0), float(0.25)].concat();
+        let despues = [color(1.0, 0.0, 0.0, 1.0), float(0.9), float(0.25)].concat();
+        // Con el comportamiento antiguo (copia min) se perdían bytes y Rough
+        // quedaba desplazada.
+        assert!(antes.len().min(despues.len()) < despues.len());
+        assert_eq!(
+            graph_props_set_action(Some(antes.len()), &antes, &despues),
+            GraphPropsSetAction::Recreate
+        );
+        assert!(graph_props_alloc_size(despues.len()) as usize >= despues.len());
+        // Tras recrear, el frame siguiente es Keep.
+        assert_eq!(
+            graph_props_set_action(Some(despues.len()), &despues, &despues),
+            GraphPropsSetAction::Keep
+        );
+    }
+
+    #[test]
+    fn propiedad_quitada_recrea() {
+        let antes = [color(1.0, 0.0, 0.0, 1.0), float(0.9), float(0.25)].concat();
+        let despues = [color(1.0, 0.0, 0.0, 1.0), float(0.25)].concat();
+        assert_eq!(
+            graph_props_set_action(Some(antes.len()), &antes, &despues),
+            GraphPropsSetAction::Recreate
+        );
+    }
+
+    #[test]
+    fn reordenar() {
+        // Mismo tamaño: basta con subir.
+        let a = [float(0.1), float(0.2)].concat();
+        let b = [float(0.2), float(0.1)].concat();
+        assert_eq!(graph_props_set_action(Some(a.len()), &a, &b), GraphPropsSetAction::Upload);
+        // El padding std140 cambia el tamaño: recrear.
+        let c = [float(0.1), vec![0u8; 12], color(0.0, 0.0, 0.0, 1.0)].concat();
+        let d = [color(0.0, 0.0, 0.0, 1.0), float(0.1)].concat();
+        assert_eq!(graph_props_set_action(Some(c.len()), &c, &d), GraphPropsSetAction::Recreate);
+    }
+
+    #[test]
+    fn set_inexistente_o_vacio() {
+        assert_eq!(graph_props_set_action(None, &[], &[]), GraphPropsSetAction::Recreate);
+        assert_eq!(graph_props_alloc_size(0), 16);
+        assert_eq!(graph_props_alloc_size(20), 32);
     }
 }
