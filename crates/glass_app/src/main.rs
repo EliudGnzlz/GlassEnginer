@@ -13198,7 +13198,16 @@ fn regenerate_graph_spv(
     raiz_motor: &std::path::Path,
     shaders_dir: &std::path::Path,
 ) -> RegenSpv {
-    let etapas = match glsl_por_etapa(graph) {
+    // R8: un grafo con nodos SubGraph se expande contra la librería en
+    // disco (proyecto y motor) antes de compilar; el documento del editor
+    // conserva sus nodos SubGraph.
+    let dir_proyecto = shaders_dir.join("../shader_graphs");
+    let dir_libreria = shaders_dir.join("../engine/shader_graphs");
+    let expandido = match graph.expandir_con_libreria(&[&dir_proyecto, &dir_libreria]) {
+        Ok(g) => g,
+        Err(e) => return RegenSpv::Fallido(format!("expandir subgrafos: {}", e)),
+    };
+    let etapas = match glsl_por_etapa(&expandido) {
         Ok(e) => e,
         Err(e) => return RegenSpv::Fallido(e),
     };

@@ -2536,6 +2536,29 @@ impl McpServer {
                             "error": format!("JSON inválido: {}", e)
                         }),
                         Ok(shader_graph) => {
+                            // R8: expandir los subgrafos contra la librería
+                            // (proyecto y motor) antes de compilar.
+                            let shader_graph = match shader_graph.expandir_con_libreria(&[
+                                std::path::Path::new("assets/shader_graphs"),
+                                std::path::Path::new("assets/engine/shader_graphs"),
+                            ]) {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    return McpResponse::success(
+                                        id,
+                                        json!({
+                                            "content": [{
+                                                "type": "text",
+                                                "text": serde_json::to_string_pretty(&json!({
+                                                    "graph": graph,
+                                                    "valid": false,
+                                                    "error": format!("{}", e)
+                                                })).unwrap()
+                                            }]
+                                        }),
+                                    );
+                                }
+                            };
                             let fragment = shader_graph.compile_fragment();
                             let vertex = shader_graph.compile_vertex();
                             let compile_error = match (&fragment, &vertex) {
@@ -2665,15 +2688,21 @@ impl McpServer {
                 let mut error: Option<String> = None;
                 match std::fs::read_to_string(&path) {
                     Ok(src) => match serde_json::from_str::<glass_core::shader_graph::ShaderGraph>(&src) {
-                        Ok(sg) => {
-                            if let Err(e) = sg.compile_fragment() {
-                                error = Some(format!("{}", e));
-                            } else if let Err(e) = sg.compile_vertex() {
-                                error = Some(format!("{}", e));
-                            } else {
-                                compiles = true;
+                        Ok(sg) => match sg.expandir_con_libreria(&[
+                            std::path::Path::new("assets/shader_graphs"),
+                            std::path::Path::new("assets/engine/shader_graphs"),
+                        ]) {
+                            Ok(sg) => {
+                                if let Err(e) = sg.compile_fragment() {
+                                    error = Some(format!("{}", e));
+                                } else if let Err(e) = sg.compile_vertex() {
+                                    error = Some(format!("{}", e));
+                                } else {
+                                    compiles = true;
+                                }
                             }
-                        }
+                            Err(e) => error = Some(format!("{}", e)),
+                        },
                         Err(e) => error = Some(format!("no se pudo parsear el archivo: {}", e)),
                     },
                     Err(e) => error = Some(format!("no se pudo leer el archivo: {}", e)),

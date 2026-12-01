@@ -3889,6 +3889,26 @@ impl ShaderGraph {
         Ok((nodes, inputs))
     }
 
+    /// Expande los nodos `SubGraph` del grafo cargando la librería de
+    /// subgrafos desde disco (ver [`cargar_subgrafos`]). Si el grafo no
+    /// contiene ningún nodo `SubGraph` no se toca el disco en absoluto. La
+    /// expansión es solo para compilar: el documento original conserva sus
+    /// nodos `SubGraph` sin modificar.
+    pub fn expandir_con_libreria(&self, dirs: &[&std::path::Path]) -> Result<ShaderGraph, GraphLoadError> {
+        let hay_subgrafos = self
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::SubGraph { .. }));
+
+        if !hay_subgrafos {
+            return Ok(self.clone());
+        }
+
+        let mapa = cargar_subgrafos(dirs)?;
+        let expandido = self.expand_subgraphs(&mapa)?;
+        Ok(expandido)
+    }
+
     /// R1c-b: pre-paso público que sustituye en línea, recursivamente, cada
     /// nodo `SubGraph` por los nodos internos de su documento. El resultado no
     /// contiene nodos `SubGraph`, `SubGraphInput` ni `SubGraphOutput` (salvo
@@ -5871,6 +5891,44 @@ where
     fn resolve(&self, name: &str) -> Result<SubGraph, GraphError> {
         self(name)
     }
+}
+
+/// Carga subgrafos desde una lista de directorios, en orden de precedencia:
+/// el primer directorio de `dirs` que defina un subgrafo con un nombre dado
+/// gana sobre los siguientes (típicamente se pasa `[proyecto, libreria]`).
+/// Un directorio ausente no es un error (un proyecto puede no tener carpeta
+/// de subgrafos), pero un archivo `.subgraph.json` con contenido inválido sí
+/// lo es: un subgrafo roto en disco debe fallar de forma visible.
+pub fn cargar_subgrafos(
+    dirs: &[&std::path::Path],
+) -> Result<std::collections::HashMap<String, SubGraph>, GraphLoadError> {
+    let mut mapa = std::collections::HashMap::new();
+
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+
+        let mut rutas: Vec<std::path::PathBuf> = std::fs::read_dir(dir)?
+            .filter_map(|entrada| entrada.ok())
+            .map(|entrada| entrada.path())
+            .filter(|ruta| {
+                ruta.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(".subgraph.json"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        rutas.sort();
+
+        for ruta in rutas {
+            let contenido = std::fs::read_to_string(&ruta)?;
+            let sg = SubGraph::from_json(&contenido)?;
+            mapa.entry(sg.name.clone()).or_insert(sg);
+        }
+    }
+
+    Ok(mapa)
 }
 
 /// La librería de prefabricados: grafos abiertos y editables, pensados para
@@ -13336,5 +13394,169 @@ mod r6a2_tests {
         );
         let glsl2 = g2.compile_fragment().expect("compila");
         assert!(!glsl2.contains("u_global_textures"));
+    }
+}
+
+#[cfg(test)]
+mod tests_r8_subgrafos_disco {
+    use super::*;
+
+    fn nodo(id: u32, kind: NodeKind) -> GraphNode {
+        GraphNode { id, kind, position: [0.0, 0.0] }
+    }
+
+    fn arista(from_node: u32, to_node: u32, to_input: &str) -> GraphEdge {
+        GraphEdge { from_node, to_node, to_input: to_input.into(), from_output: String::new() }
+    }
+
+    fn puerto(id: &str, ty: SubGraphPortType, default: Option<serde_json::Value>) -> SubGraphPort {
+        SubGraphPort { id: id.into(), name: id.into(), ty, default }
+    }
+
+    fn grafo_base(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> ShaderGraph {
+        ShaderGraph {
+            name: "padre".into(),
+            nodes,
+            edges,
+            transparent: false,
+            properties: vec![],
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: default_graph_kind(),
+            link: None,
+            detached_from: None,
+            groups: Vec::new(),
+            notes: Vec::new(),
+            globals: Vec::new(),
+        }
+    }
+
+    /// Subgrafo "doble" con el factor como parámetro: y = x * factor.
+    fn subgrafo_doble(factor: f32) -> SubGraph {
+        SubGraph {
+            format_version: 2,
+            kind: "subgraph".into(),
+            name: "doble".into(),
+            inputs: vec![puerto("x", SubGraphPortType::Float, Some(serde_json::json!(1.0)))],
+            outputs: vec![puerto("y", SubGraphPortType::Float, None)],
+            nodes: vec![
+                nodo(1, NodeKind::SubGraphInput { port: "x".into() }),
+                nodo(2, NodeKind::Float { value: factor }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::SubGraphOutput),
+            ],
+            edges: vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "y")],
+        }
+    }
+
+    fn dir_temporal(nombre: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("glass_r8_{}_{}", nombre, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("crear dir temporal");
+        dir
+    }
+
+    fn escribir_subgrafo(dir: &std::path::Path, sg: &SubGraph) {
+        let ruta = dir.join(format!("{}.subgraph.json", sg.name));
+        std::fs::write(ruta, sg.to_json()).expect("escribir subgrafo");
+    }
+
+    /// Padre: Output = Color negro + doble(3.0) sumados (la misma forma
+    /// que el test de expansión simple de R1c: expande y compila).
+    fn padre_con_subgrafo(nombre_sg: &str) -> ShaderGraph {
+        grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::SubGraph { subgraph: nombre_sg.into() }),
+                nodo(3, NodeKind::Color { rgba: [0.0, 0.0, 0.0, 1.0] }),
+                nodo(4, NodeKind::Add),
+                nodo(5, NodeKind::Output),
+            ],
+            vec![
+                arista(1, 2, "x"),
+                arista(2, 4, "a"),
+                arista(3, 4, "b"),
+                arista(4, 5, "color"),
+            ],
+        )
+    }
+
+    #[test]
+    fn cargar_subgrafos_respeta_precedencia_y_salta_dirs_ausentes() {
+        let dir_proyecto = dir_temporal("precedencia_proyecto");
+        let dir_libreria = dir_temporal("precedencia_libreria");
+        let dir_ausente = std::env::temp_dir().join(format!("glass_r8_ausente_{}", std::process::id()));
+        escribir_subgrafo(&dir_proyecto, &subgrafo_doble(3.0));
+        escribir_subgrafo(&dir_libreria, &subgrafo_doble(2.0));
+        let dirs: Vec<&std::path::Path> = vec![&dir_proyecto, &dir_libreria, &dir_ausente];
+        let mapa = cargar_subgrafos(&dirs).expect("cargar subgrafos");
+        let sg = mapa.get("doble").expect("doble presente");
+        let mut factor = None;
+        for n in &sg.nodes {
+            if let NodeKind::Float { value } = n.kind {
+                factor = Some(value);
+            }
+        }
+        assert_eq!(factor, Some(3.0), "gana el primer dir (proyecto, factor 3)");
+        std::fs::remove_dir_all(&dir_proyecto).ok();
+        std::fs::remove_dir_all(&dir_libreria).ok();
+    }
+
+    #[test]
+    fn cargar_subgrafos_archivo_roto_es_error() {
+        let dir = dir_temporal("archivo_roto");
+        std::fs::write(dir.join("roto.subgraph.json"), "{ no es json").expect("escribir roto");
+        let dirs: Vec<&std::path::Path> = vec![&dir];
+        assert!(cargar_subgrafos(&dirs).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn expandir_con_libreria_expande_desde_disco() {
+        let dir = dir_temporal("expande_disco");
+        escribir_subgrafo(&dir, &subgrafo_doble(2.0));
+        let padre = padre_con_subgrafo("doble");
+        let dirs: Vec<&std::path::Path> = vec![&dir];
+        let expandido = padre.expandir_con_libreria(&dirs).expect("expandir");
+        assert!(!expandido.nodes.iter().any(|n| matches!(
+            n.kind,
+            NodeKind::SubGraph { .. } | NodeKind::SubGraphInput { .. } | NodeKind::SubGraphOutput
+        )));
+        expandido.compile_fragment().expect("el expandido compila");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn expandir_con_libreria_sin_subgrafos_no_toca_disco() {
+        let padre = grafo_base(
+            vec![
+                nodo(1, NodeKind::Float { value: 3.0 }),
+                nodo(2, NodeKind::Float { value: 2.0 }),
+                nodo(3, NodeKind::Multiply),
+                nodo(4, NodeKind::Output),
+            ],
+            vec![arista(1, 3, "a"), arista(2, 3, "b"), arista(3, 4, "color")],
+        );
+        let dir_ausente = std::env::temp_dir().join(format!("glass_r8_sin_sg_{}", std::process::id()));
+        let dirs: Vec<&std::path::Path> = vec![&dir_ausente];
+        let resultado = padre.expandir_con_libreria(&dirs).expect("sin subgrafos no falla");
+        assert_eq!(resultado, padre);
+    }
+
+    #[test]
+    fn expandir_con_libreria_subgrafo_ausente_es_error() {
+        let dir = dir_temporal("sg_ausente");
+        let padre = padre_con_subgrafo("fantasma");
+        let dirs: Vec<&std::path::Path> = vec![&dir];
+        match padre.expandir_con_libreria(&dirs) {
+            Err(GraphLoadError::Graph(GraphError::SubGraphNotFound(nombre))) => {
+                assert_eq!(nombre, "fantasma");
+            }
+            otro => panic!("esperaba SubGraphNotFound, obtuve {:?}", otro),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

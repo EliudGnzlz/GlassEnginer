@@ -1059,7 +1059,11 @@ impl ShaderGraphEditorPanel {
             let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
             paths.sort();
             for path in paths {
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                // R8: los documentos `.subgraph.json` no son grafos: no
+                // deben entrar en la lista (se cargan con cargar_subgrafos).
+                if path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && !path.to_string_lossy().ends_with(".subgraph.json")
+                {
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         if let Ok(g) = ShaderGraph::from_json(&text) {
                             // R4-B: un vínculo se edita resuelto; el
@@ -1081,7 +1085,11 @@ impl ShaderGraphEditorPanel {
                 let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
                 paths.sort();
                 for path in paths {
-                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    // R8: igual que en el bucle de proyecto, los
+                    // `.subgraph.json` no son grafos.
+                    if path.extension().and_then(|e| e.to_str()) == Some("json")
+                        && !path.to_string_lossy().ends_with(".subgraph.json")
+                    {
                         if let Ok(text) = std::fs::read_to_string(&path) {
                             if let Ok(g) = ShaderGraph::from_json(&text) {
                                 loaded.push(g);
@@ -3168,7 +3176,10 @@ impl ShaderGraphEditorPanel {
             self.preview_status = PreviewStatus::SinGrafo;
             return;
         };
-        if graph.compile_fragment().is_err() {
+        // R8: si el grafo usa subgrafos, el que se compila es el expandido.
+        let compilable = Self::expandir_para_compilar(&graph)
+            .and_then(|g| g.compile_fragment().map(|_| ()).map_err(|e| e.to_string()));
+        if compilable.is_err() {
             self.preview_status = PreviewStatus::Desactualizado;
             // Se reintenta tras el debounce mientras siga pendiente.
             self.preview_last_edit = Some(std::time::Instant::now());
@@ -3305,8 +3316,28 @@ impl ShaderGraphEditorPanel {
         });
     }
 
+    /// R8: expande los nodos `SubGraph` de `g` contra la librería en disco
+    /// (proyecto y motor, las rutas que ya usa este panel) para compilarlo;
+    /// el grafo guardado conserva sus nodos `SubGraph`.
+    fn expandir_para_compilar(g: &ShaderGraph) -> Result<ShaderGraph, String> {
+        let proyecto = std::path::Path::new("assets/shader_graphs");
+        let libreria = std::path::Path::new("assets/engine/shader_graphs");
+        g.expandir_con_libreria(&[proyecto, libreria])
+            .map_err(|e| e.to_string())
+    }
+
     fn compile_current(&mut self) {
         let Some(g) = self.graphs.get(self.current) else { return };
+        // R8: si el grafo usa subgrafos, se compila el expandido.
+        let expandido = match Self::expandir_para_compilar(g) {
+            Ok(x) => x,
+            Err(e) => {
+                self.status = Some(format!("❌ Error de compilación: {e}"));
+                self.glsl_preview.clear();
+                return;
+            }
+        };
+        let g = &expandido;
         // Se validan las dos etapas: un error en la sub-red de vértices
         // (p. ej. un Fresnel, no soportado ahí en v1) debe verse aquí y
         // no al generar el .spv.
