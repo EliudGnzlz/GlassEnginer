@@ -384,11 +384,7 @@ impl EditorDockingLayout {
         };
         sc.entities = snap.entities;
         sc.next_entity_id = snap.next_entity_id;
-        if let Some(sel) = self.hierarchy.selected_entity {
-            if !sc.entities.iter().any(|e| e.id == sel) {
-                self.hierarchy.selected_entity = None;
-            }
-        }
+                self.hierarchy.podar_seleccion(&sc);
         self.status_message = Some((
             if redo { "↪ Rehecho".into() } else { "↩ Deshecho".into() },
             std::time::Instant::now(),
@@ -965,16 +961,32 @@ impl EditorDockingLayout {
                         self.project.eliminar_seleccion();
                     }
                     SuprDestino::Entidad => {
-                        if let Some(id) = selected_id {
-                            let borrado = scene_state
+                        if selected_id.is_some() {
+                            let ids = if self.hierarchy.selected_entities.is_empty() {
+                                vec![selected_id.unwrap()]
+                            } else {
+                                self.hierarchy.selected_entities.clone()
+                            };
+                            let (borrado, primera) = scene_state
                                 .lock()
-                                .map(|mut sc| sc.delete_entity(id))
-                                .unwrap_or(false);
+                                .map(|mut sc| {
+                                    let mut alguno = false;
+                                    for borrar in &ids {
+                                        if sc.delete_entity(*borrar) {
+                                            alguno = true;
+                                        }
+                                    }
+                                    (alguno, sc.entities.first().map(|e| e.id))
+                                })
+                                .unwrap_or((false, None));
                             if borrado {
-                                self.hierarchy.selected_entity = None;
-                                selected_id = None;
+                                // La primaria pasa a ser la primera entidad restante.
+                                self.hierarchy.selected_entities = primera.into_iter().collect();
+                                self.hierarchy.selected_entity = primera;
+                                self.hierarchy.selection_anchor = primera;
+                                selected_id = primera;
                                 self.status_message = Some((
-                                    "🗑 Objeto eliminado".into(),
+                                    "🗑 Objetos eliminados".into(),
                                     std::time::Instant::now(),
                                 ));
                             }
@@ -1127,11 +1139,19 @@ impl EditorDockingLayout {
                     ui.close();
                 }
                 if ui.button("🗑 Delete\tDel").clicked() {
-                    if let Some(id) = self.hierarchy.selected_entity {
-                        if let Ok(mut sc) = scene_state.lock() {
-                            sc.delete_entity(id);
+                    let ids = if self.hierarchy.selected_entities.is_empty() {
+                        self.hierarchy.selected_entity.into_iter().collect()
+                    } else {
+                        self.hierarchy.selected_entities.clone()
+                    };
+                    if let Ok(mut sc) = scene_state.lock() {
+                        for borrar in ids {
+                            sc.delete_entity(borrar);
                         }
-                        self.hierarchy.selected_entity = None;
+                        let primera = sc.entities.first().map(|e| e.id);
+                        self.hierarchy.selected_entities = primera.into_iter().collect();
+                        self.hierarchy.selected_entity = primera;
+                        self.hierarchy.selection_anchor = primera;
                     }
                     ui.close();
                 }

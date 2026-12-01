@@ -37,8 +37,14 @@ pub enum DropPosition {
     After,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModoSeleccion {
+    Single,
+    Toggle,
+    Range,
+}
+
 enum HierarchyAction {
-    Select(u64),
     Delete(u64),
     Duplicate(u64),
     Create(EntityPreset),
@@ -46,14 +52,117 @@ enum HierarchyAction {
     MoveUp(u64),
     MoveDown(u64),
     Reparent(u64, Option<u64>),
-    InsertRelative(u64, u64, bool),
     Group(Vec<u64>),
+    ReparentarSeleccion(Vec<u64>, Option<u64>),
+    InsertarRelativoSeleccion(Vec<u64>, u64, bool),
     DesempaquetarPrefab(u64),
     DesempaquetarCompletoPrefab(u64),
 }
 
+impl HierarchyPanel {
+    pub fn seleccion_primaria(&self) -> Option<u64> {
+        self.selected_entities.last().copied()
+    }
+
+    pub fn seleccion_contiene(&self, id: u64) -> bool {
+        self.selected_entities.contains(&id)
+    }
+
+    pub fn aplicar_seleccion(&mut self, id: u64, modo: ModoSeleccion) {
+        match modo {
+            ModoSeleccion::Single => {
+                self.selected_entities.clear();
+                self.selected_entities.push(id);
+                self.selected_entity = Some(id);
+                self.selection_anchor = Some(id);
+            }
+            ModoSeleccion::Toggle => {
+                if let Some(pos) = self.selected_entities.iter().position(|x| *x == id) {
+                    self.selected_entities.remove(pos);
+                    if self.selected_entities.is_empty() {
+                        self.selected_entity = None;
+                        self.selection_anchor = None;
+                    } else {
+                        self.selected_entity = self.selected_entities.last().copied();
+                        if self.selection_anchor == Some(id) {
+                            self.selection_anchor = self.selected_entity;
+                        }
+                    }
+                } else {
+                    self.selected_entities.push(id);
+                    self.selected_entity = Some(id);
+                    self.selection_anchor = Some(id);
+                }
+            }
+            ModoSeleccion::Range => {
+                // El rango real se calcula en el bucle de filas, donde se conoce `flat_tree`.
+                // Si se invoca sin orden visible, se comporta como selección simple.
+                self.selected_entities.clear();
+                self.selected_entities.push(id);
+                self.selected_entity = Some(id);
+            }
+        }
+    }
+
+    fn aplicar_rango_visible(&mut self, ids: Vec<u64>, primaria: u64) {
+        self.selected_entities = ids;
+        self.selected_entities.retain(|id| *id != primaria);
+        self.selected_entities.push(primaria);
+        self.selected_entity = Some(primaria);
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = self.selected_entities.first().copied();
+        }
+    }
+
+    pub fn podar_seleccion(&mut self, scene: &SceneState) {
+        // Mantener la invariante: `selected_entity` siempre refleja la primaria.
+        if let Some(sel) = self.selected_entity {
+            if self.seleccion_primaria() != Some(sel) {
+                self.selected_entities.clear();
+                self.selected_entities.push(sel);
+            }
+        } else {
+            self.selected_entities.clear();
+        }
+
+        self.selected_entities
+            .retain(|id| scene.entities.iter().any(|e| e.id == *id));
+        self.selected_entity = self.selected_entities.last().copied();
+
+        if self.selected_entities.is_empty() {
+            self.selection_anchor = None;
+        } else if self.selection_anchor.is_none()
+            || self
+                .selection_anchor
+                .is_some_and(|id| !scene.entities.iter().any(|e| e.id == id))
+        {
+            self.selection_anchor = self.selected_entity;
+        }
+    }
+
+    pub fn borrar_seleccion(&mut self, scene: &mut SceneState) {
+        if self.selected_entities.is_empty() {
+            return;
+        }
+
+        let ids = self.selected_entities.clone();
+        for id in ids {
+            scene.delete_entity(id);
+        }
+
+        self.podar_seleccion(scene);
+        let primera = scene.entities.first().map(|e| e.id);
+        self.selected_entities = primera.into_iter().collect();
+        self.selected_entity = primera;
+        self.selection_anchor = primera;
+    }
+}
+
+
 pub struct HierarchyPanel {
     pub selected_entity: Option<u64>,
+    pub selected_entities: Vec<u64>,
+    pub selection_anchor: Option<u64>,
     pub search_filter: String,
     pub collapsed_nodes: HashSet<u64>,
     pub dragging_entity: Option<u64>,
@@ -84,6 +193,8 @@ impl Default for HierarchyPanel {
     fn default() -> Self {
         Self {
             selected_entity: Some(3), // Por defecto el objeto principal
+            selected_entities: vec![3],
+            selection_anchor: Some(3),
             search_filter: String::new(),
             collapsed_nodes: HashSet::new(),
             dragging_entity: None,
@@ -279,10 +390,10 @@ impl HierarchyPanel {
                     Self::render_creation_menu(ui, &mut pending_action);
                 });
 
-                if let Some(sel_id) = self.selected_entity {
-                    if ui.button("📁 Group").on_hover_text("Agrupar objeto seleccionado en un nuevo padre").clicked() {
-                        pending_action = Some(HierarchyAction::Group(vec![sel_id]));
-                    }
+                                if !self.selected_entities.is_empty()
+                    && ui.button("📁 Group").on_hover_text("Agrupar objetos seleccionados en un nuevo padre").clicked()
+                {
+                    pending_action = Some(HierarchyAction::Group(self.selected_entities.clone()));
                 }
             });
         });
@@ -304,15 +415,16 @@ impl HierarchyPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let flat_tree = Self::flatten_tree(&scene.entities, &self.collapsed_nodes, &search_term);
+                                let flat_tree = Self::flatten_tree(&scene.entities, &self.collapsed_nodes, &search_term);
+                self.podar_seleccion(&scene);
 
-                for (entity_id, depth, has_children) in flat_tree {
+                for (flat_index, (entity_id, depth, has_children)) in flat_tree.iter().cloned().enumerate() {
                     let entity = match scene.entities.iter().find(|e| e.id == entity_id) {
                         Some(e) => e,
                         None => continue,
                     };
 
-                    let is_selected = self.selected_entity == Some(entity.id);
+                    let is_selected = self.seleccion_contiene(entity.id);
                     let is_collapsed = self.collapsed_nodes.contains(&entity.id);
 
                     // Iconos simples y minimalistas estilo Unity
@@ -340,6 +452,9 @@ impl HierarchyPanel {
 
                     // Inicio del arrastre de la fila
                     if row_resp.drag_started() {
+                        if !self.seleccion_contiene(entity.id) {
+                            self.aplicar_seleccion(entity.id, ModoSeleccion::Single);
+                        }
                         self.dragging_entity = Some(entity.id);
                         if let Some(mp) = mouse_pos {
                             self.drag_grab_offset = mp - row_rect.min;
@@ -491,9 +606,31 @@ impl HierarchyPanel {
                         );
                     }
 
-                    // Clic en la fila selecciona el objeto
+                                        // Clic en la fila: Single, Toggle con Ctrl/Cmd o Range con Shift.
                     if row_resp.clicked() {
-                        pending_action = Some(HierarchyAction::Select(entity.id));
+                        let command = ui.input(|i| i.modifiers.command);
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            let ancla = self.selection_anchor.unwrap_or(entity.id);
+                            let ancla_idx = flat_tree
+                                .iter()
+                                .position(|(id, _, _)| *id == ancla)
+                                .unwrap_or(flat_index);
+                            let (desde, hasta) = if ancla_idx <= flat_index {
+                                (ancla_idx, flat_index)
+                            } else {
+                                (flat_index, ancla_idx)
+                            };
+                            let ids: Vec<u64> = flat_tree[desde..=hasta]
+                                .iter()
+                                .map(|(id, _, _)| *id)
+                                .collect();
+                            self.aplicar_rango_visible(ids, entity.id);
+                        } else if command {
+                            self.aplicar_seleccion(entity.id, ModoSeleccion::Toggle);
+                        } else {
+                            self.aplicar_seleccion(entity.id, ModoSeleccion::Single);
+                        }
                     }
 
                     // Clic derecho abre el menú contextual
@@ -511,8 +648,13 @@ impl HierarchyPanel {
                         }
                         ui.separator();
 
-                        if ui.button("📁 Agrupar Selección").clicked() {
-                            pending_action = Some(HierarchyAction::Group(vec![entity.id]));
+                                                if ui.button("📁 Agrupar Selección").clicked() {
+                            let ids = if self.selected_entities.is_empty() {
+                                vec![entity.id]
+                            } else {
+                                self.selected_entities.clone()
+                            };
+                            pending_action = Some(HierarchyAction::Group(ids));
                             ui.close();
                         }
 
@@ -582,7 +724,12 @@ impl HierarchyPanel {
                     // Si soltamos el arrastre en el fondo vacío, desemparentar el objeto a la raíz
                     if is_pointer_released && bg_resp.hovered() {
                         if let Some(drag_id) = self.dragging_entity.take() {
-                            pending_action = Some(HierarchyAction::Reparent(drag_id, None));
+                            let ids = if self.seleccion_contiene(drag_id) && !self.selected_entities.is_empty() {
+                                self.selected_entities.clone()
+                            } else {
+                                vec![drag_id]
+                            };
+                            pending_action = Some(HierarchyAction::ReparentarSeleccion(ids, None));
                         }
                     }
 
@@ -646,19 +793,31 @@ impl HierarchyPanel {
                 }
             }
 
-            // Al soltar el botón del ratón, aplicar la acción de Drag & Drop
+            // Al soltar el botón del ratón, aplicar la acción de Drag & Drop.
+            // Si la arrastrada está en la selección, se mueve el conjunto entero;
+            // el destino no puede ser una de las seleccionadas ni descendiente
+            // de ninguna de ellas (si lo es, el soltado no hace nada).
             if is_pointer_released {
                 if let Some(drag_id) = self.dragging_entity.take() {
                     if let Some((target_id, dpos)) = current_frame_drop {
-                        match dpos {
-                            DropPosition::Inside => {
-                                pending_action = Some(HierarchyAction::Reparent(drag_id, Some(target_id)));
-                            }
-                            DropPosition::Before => {
-                                pending_action = Some(HierarchyAction::InsertRelative(drag_id, target_id, true));
-                            }
-                            DropPosition::After => {
-                                pending_action = Some(HierarchyAction::InsertRelative(drag_id, target_id, false));
+                        let ids = if self.seleccion_contiene(drag_id) && !self.selected_entities.is_empty() {
+                            self.selected_entities.clone()
+                        } else {
+                            vec![drag_id]
+                        };
+                        let destino_valido = !ids.contains(&target_id)
+                            && ids.iter().all(|sel| !scene.is_descendant_of(target_id, *sel));
+                        if destino_valido {
+                            match dpos {
+                                DropPosition::Inside => {
+                                    pending_action = Some(HierarchyAction::ReparentarSeleccion(ids, Some(target_id)));
+                                }
+                                DropPosition::Before => {
+                                    pending_action = Some(HierarchyAction::InsertarRelativoSeleccion(ids, target_id, true));
+                                }
+                                DropPosition::After => {
+                                    pending_action = Some(HierarchyAction::InsertarRelativoSeleccion(ids, target_id, false));
+                                }
                             }
                         }
                     }
@@ -669,60 +828,90 @@ impl HierarchyPanel {
         // Ejecución limpia de acciones sin colisiones de préstamos mutables
         if let Some(action) = pending_action {
             match action {
-                HierarchyAction::Select(id) => {
-                    self.selected_entity = Some(id);
-                }
                 HierarchyAction::MoveUp(id) => {
                     scene.move_entity_up(id);
                 }
                 HierarchyAction::MoveDown(id) => {
                     scene.move_entity_down(id);
                 }
-                HierarchyAction::InsertRelative(source_id, target_id, before) => {
-                    scene.insert_relative(source_id, target_id, before);
-                }
                 HierarchyAction::Reparent(child_id, new_parent) => {
                     scene.reparent(child_id, new_parent);
                 }
-                HierarchyAction::Group(ids) => {
-                    let gid = scene.group_entities(&ids, "GameObject Group");
-                    self.selected_entity = Some(gid);
+                HierarchyAction::ReparentarSeleccion(ids, nuevo_padre) => {
+                    for id in ids {
+                        scene.reparent(id, nuevo_padre);
+                    }
+                }
+                HierarchyAction::InsertarRelativoSeleccion(ids, objetivo, antes) => {
+                    for id in ids {
+                        scene.insert_relative(id, objetivo, antes);
+                    }
+                }
+                                HierarchyAction::Group(ids) => {
+                    if !ids.is_empty() {
+                        let gid = scene.group_entities(&ids, "GameObject Group");
+                        self.selected_entities = vec![gid];
+                        self.selected_entity = Some(gid);
+                        self.selection_anchor = Some(gid);
+                    }
                 }
                 HierarchyAction::CreateChild(parent_id, preset) => {
                     let new_id = Self::instantiate_preset(&mut scene, preset);
                     scene.reparent(new_id, Some(parent_id));
                     self.nota_creacion(preset, new_id);
                 }
-                HierarchyAction::Delete(id) => {
-                    scene.delete_entity(id);
-                    if self.selected_entity == Some(id) {
-                        self.selected_entity = scene.entities.first().map(|e| e.id);
+                                HierarchyAction::Delete(id) => {
+                    let ids = if self.selected_entities.is_empty() {
+                        vec![id]
+                    } else {
+                        self.selected_entities.clone()
+                    };
+                    for borrar in ids {
+                        scene.delete_entity(borrar);
                     }
+                    self.podar_seleccion(&scene);
+                    let primera = scene.entities.first().map(|e| e.id);
+                    self.selected_entities = primera.into_iter().collect();
+                    self.selected_entity = primera;
+                    self.selection_anchor = primera;
                 }
-                HierarchyAction::Duplicate(id) => {
-                    if let Some(orig) = scene.get_entity(id).cloned() {
-                        let new_id = scene.create_entity(
-                            format!("{} (Clone)", orig.name),
-                            orig.components.clone(),
-                        );
-                        if let Some(new_ent) = scene.get_entity_mut(new_id) {
-                            new_ent.transform = orig.transform.clone();
-                            new_ent.transform.position[0] += 1.0;
-                            new_ent.mesh = orig.mesh.clone();
-                            new_ent.script = orig.script.clone();
-                            new_ent.script_data = orig.script_data.clone();
-                            new_ent.physics = orig.physics.clone();
-                            new_ent.audio = orig.audio.clone();
-                            new_ent.camera = orig.camera.clone();
-                            new_ent.light = orig.light.clone();
-                            new_ent.parent = orig.parent;
-                        }
-                        if let Some(pid) = orig.parent {
-                            if let Some(p) = scene.get_entity_mut(pid) {
-                                p.children.push(new_id);
+                                HierarchyAction::Duplicate(id) => {
+                    let ids = if self.selected_entities.is_empty() {
+                        vec![id]
+                    } else {
+                        self.selected_entities.clone()
+                    };
+                    let mut nuevas = Vec::new();
+                    for orig_id in ids {
+                        if let Some(orig) = scene.get_entity(orig_id).cloned() {
+                            let new_id = scene.create_entity(
+                                format!("{} (Clone)", orig.name),
+                                orig.components.clone(),
+                            );
+                            if let Some(new_ent) = scene.get_entity_mut(new_id) {
+                                new_ent.transform = orig.transform.clone();
+                                new_ent.transform.position[0] += 1.0;
+                                new_ent.mesh = orig.mesh.clone();
+                                new_ent.script = orig.script.clone();
+                                new_ent.script_data = orig.script_data.clone();
+                                new_ent.physics = orig.physics.clone();
+                                new_ent.audio = orig.audio.clone();
+                                new_ent.camera = orig.camera.clone();
+                                new_ent.light = orig.light.clone();
+                                new_ent.parent = orig.parent;
                             }
+                            if let Some(pid) = orig.parent {
+                                if let Some(p) = scene.get_entity_mut(pid) {
+                                    p.children.push(new_id);
+                                }
+                            }
+                            nuevas.push(new_id);
                         }
-                        self.selected_entity = Some(new_id);
+                    }
+                    if !nuevas.is_empty() {
+                        self.selected_entities = nuevas;
+                        self.selected_entity = self.selected_entities.last().copied();
+                        self.selection_anchor = self.selected_entity;
                     }
                 }
                 HierarchyAction::Create(preset) => {
@@ -1136,4 +1325,61 @@ mod preset_physics_tests {
         assert_eq!(panel.selected_entity, Some(7));
         assert!(!panel.abrir_panel_canvas);
     }
+
+
+    #[test]
+    fn single_deja_seleccion_unica() {
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(7, ModoSeleccion::Single);
+        assert_eq!(panel.selected_entities, vec![7]);
+        assert_eq!(panel.selected_entity, Some(7));
+        assert_eq!(panel.seleccion_primaria(), Some(7));
+        assert_eq!(panel.selection_anchor, Some(7));
+    }
+
+    #[test]
+    fn toggle_agrega_y_quita() {
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(1, ModoSeleccion::Single);
+        panel.aplicar_seleccion(2, ModoSeleccion::Toggle);
+        assert_eq!(panel.selected_entities, vec![1, 2]);
+        assert_eq!(panel.selected_entity, Some(2));
+
+        panel.aplicar_seleccion(1, ModoSeleccion::Toggle);
+        assert_eq!(panel.selected_entities, vec![2]);
+        assert_eq!(panel.selected_entity, Some(2));
+
+        panel.aplicar_seleccion(2, ModoSeleccion::Toggle);
+        assert!(panel.selected_entities.is_empty());
+        assert_eq!(panel.selected_entity, None);
+        assert_eq!(panel.selection_anchor, None);
+    }
+
+    #[test]
+    fn range_cubre_intervalo_en_orden_visible() {
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(10, ModoSeleccion::Single);
+        panel.aplicar_rango_visible(vec![10, 20, 30], 30);
+        assert_eq!(panel.selected_entities, vec![10, 20, 30]);
+        assert_eq!(panel.selected_entity, Some(30));
+        assert_eq!(panel.selection_anchor, Some(10));
+    }
+
+    #[test]
+    fn borrar_poda_la_seleccion() {
+        let mut scene = glass_core::SceneState::default();
+        let a = scene.create_entity("A".to_string(), Vec::new());
+        let b = scene.create_entity("B".to_string(), Vec::new());
+
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(a, ModoSeleccion::Single);
+        panel.aplicar_seleccion(b, ModoSeleccion::Toggle);
+
+        scene.delete_entity(a);
+        panel.podar_seleccion(&scene);
+
+        assert_eq!(panel.selected_entities, vec![b]);
+        assert_eq!(panel.selected_entity, Some(b));
+    }
 }
+
