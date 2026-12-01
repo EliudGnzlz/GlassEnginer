@@ -109,6 +109,8 @@ Solo M2 y M5, según el contrato. M2: Opus APTO CON CAMBIOS (10 hallazgos), Deep
 
 **DeepSeek flash: 17 llamadas** (10 con contenido, 7 muertas con razonamiento y 0 contenido, todas reintentadas según la norma cerrada). Razonamiento 203.249 tokens donde se declaró en tokens (M1 24.916 + peces M2 28.712 + M3 intento 2 44.068 + M4 intento 3 38.703 + peces M5 34.244 + M6 A2 25.597 + A3 7.009); 1.182.411 caracteres de razonamiento donde se declaró en caracteres (M3 intento 1 64.000 + M4 intentos 1–2 51.489 + 247.631 + M6 paquete A 11.248 + 215.150 + 109.427 + A1 94.570 + M7 P1 182.754 + P2 76.444 + P3 129.698); contenido 174.265 caracteres en las 10 llamadas con contenido. Las unidades no se mezclan: lo declarado en tokens suma en tokens y lo declarado en caracteres suma en caracteres.
 
+**Convención de conteo único (aclaración H-2 de la verificación):** cada llamada se suma UNA sola vez, en la unidad en que se declaró su razonamiento. M6 A2 y A3 se declararon en tokens y en caracteres y se suman solo en tokens; las 64.000 de M3 intento 1 se suman solo en caracteres. Un lector que sume todo lo que diga «caracteres» obtendría otra cifra; la aritmética de arriba es exacta bajo esta convención.
+
 **Kimi: 0** (sin saldo durante todo el frente; no se usó).
 
 **M8: 0 llamadas** (medición, sin peces).
@@ -129,4 +131,25 @@ El frente consumió sobre todo en los dos módulos con peces (M2 y M5) y en la s
 
 ## 10. Estado
 
-Frente de MATERIALES CERRADO 2026-12-01: M1–M8 con sus CIERRE en el buzón (`01cfe73`, `3117e6b`, `65b2818`, `93889fd`, `53ea1ed`, `8f7de91`, `97dadc6`, DUDA M8 `204cf71` + DECISIÓN de Rayo `1894d1f`), suite final 1.657/0, CI en verde en la punta `097a1a1`, barridos 22/0/1 por módulo, consumo total en §8. M1–M4 integrados a `main`; M5–M8 fuera de `main` hasta el APTO de Análisis. **Nada se integra a `main` hasta su veredicto APTO.** Frente siguiente: INTERFAZ GRÁFICA DEL EDITOR (orden de D3m3tr10 del 2026-11-30); Rayo pasa el análisis de la interfaz de Unity antes de que empiece la auditoría.
+Frente de MATERIALES CERRADO 2026-12-01: M1–M8 con sus CIERRE en el buzón (`01cfe73`, `3117e6b`, `65b2818`, `93889fd`, `53ea1ed`, `8f7de91`, `97dadc6`, DUDA M8 `204cf71` + DECISIÓN de Rayo `1894d1f`), suite final 1.657/0, CI en verde en la punta `097a1a1`, barridos 22/0/1 por módulo, consumo total en §8. M1–M4 integrados a `main`; M5–M8 fuera de `main` hasta el APTO de Análisis. Verificación del frente (§11): **APTO** por ambos brazos; queda la confirmación de Rayo. **Nada se integra a `main` hasta su APTO.** Frente siguiente: INTERFAZ GRÁFICA DEL EDITOR (orden de D3m3tr10 del 2026-11-30); Rayo pasa el análisis de la interfaz de Unity antes de que empiece la auditoría.
+
+## 11. Verificación del frente (agente de Análisis independiente, orden de D3m3tr10 del 2026-12-01)
+
+**Veredicto global: APTO** — sin hallazgos bloqueantes ni mayores. Dos brazos independientes, familias distintas de cada implementador.
+
+**Brazo Claude (contexto fresco, solo lectura; veredicto en `hidden_files/verificacion_materiales/VEREDICTO.md`):** verificó ejecutando, no de declaraciones: cadena de padres continua `f229c03 → … → 13b2792`; los stats de los 14 commits coinciden al archivo y a la línea con lo declarado en los CIERRE del buzón y en este informe; CI de GitHub en verde en los 13 commits de módulo salvo H-1, y dos runs en verde en `13b2792`; suite re-medida por él en un worktree scratch sobre `13b2792` con el pipeline exacto del CI (`RUSTFLAGS="-D warnings"`): build, clippy, build puro y dotnet en verde, tests **1.657 pasados / 0 fallos** (61 binarios), exacto al declarado; los 7 barridos existen, cubren S1–S23 y declaran 22 VERDE / 0 ROJO / 1 N/A (S18); medianas de M8 recalculadas desde el CSV (31 filas, las 11 celdas coinciden; la decisión (a) NO y (b) NO es la correcta con esos números); consumo re-sumado desde las líneas CIERRE del buzón, exacto al de la §8; este informe en la punta es byte-idéntico a su copia en `buzon/harness/`.
+
+Hallazgos del brazo Claude (menores, documentales):
+- **H-1:** `5febc5c` (primer commit del script M8) no tiene check-run propio; el verde de M8 lo sostiene el run en verde de su hijo `097a1a1`. Nadie afirmó un run independiente para él, así que no hay afirmación falsa.
+- **H-2:** la §8 no explicitaba su convención de conteo único (M6 A2/A3, declarado en tokens y caracteres, se suma solo en tokens; las 64.000 de M3 intento 1 van a caracteres). Aclarada arriba, en la §8, con esta frase.
+
+**Brazo DeepSeek (paquetes implementados por Opus: M2, M5, M6-A1; diff contra las afirmaciones de sus CIERRE):**
+- **M2: APTO** — las 10 afirmaciones OK (set 7 con 4 bindings en PBR + piel, push sin crecer, canales MR G=rugosidad/B=metálico, `ensure_flat_normal_texture` conectado, emisivo glTF en el push, salto de perturbación ≤0,0004, variantes perezosas por cull + `render_queue` en la clave de orden, pipeline de recorte de profundidad para sombras de sol, sets 1/2/3 y `ShadowUbo` intactos, 10 archivos). Menor: la fuente interna de `depth_clip.frag` no viaja en el diff; solo se verifica el pipeline, su uso y el push del umbral.
+- **M5: APTO** — las 9 afirmaciones OK (12 archivos, la fachada nunca escribe `SceneState`, prioridad instancia → override → `materials[i]` → `material` → glTF → defecto, `unwrap_or(1)`, clears dentro del brazo de carga real de escena, handles generacionales, 9 funciones FFI con `catch_unwind` e `InitMaterialBridge` por puntero a struct, el setter de compartido libera primero la instancia y escribe solo en caché, validación de rangos en Rust). Menor: el CIERRE dice «clears solo en cambio de escena real», pero el diff también añade clears al salir de Play; el «solo» es impreciso y no afecta al arreglo. La suite, el CI, el barrido, los físicos F1–F6 y los consumos no son comprobables con el diff y quedan cubiertos por el brazo Claude.
+- **M6-A1: APTO** — las 7 afirmaciones OK (5 campos nuevos con `#[serde(default)]`, `Bool` en kind y valor con hueco UBO, `defs_propiedades_pbr()` con exactamente 9 defs y defaults de paridad, etiquetas y rangos, 35 literales completados, archivo de test nuevo con 3 tests, 3 archivos). Menor: la corrección de etiquetas a «Metálico»/«Repetición» NO está en el diff A1 (ahí siguen sin acento); llegó en el commit A3 `8e94414`, como declara el CIERRE de M6.
+
+Consumo del brazo DeepSeek: 3 llamadas, las tres finish=stop (M2 119 s, M5 92 s, M6-A1 66 s); razonamiento 40.290 tokens (150.339 caracteres); contenido 5.704 caracteres; completion 42.119 tokens.
+
+Límites declarados por la verificación: los físicos históricos de M1–M7 no se re-ejecutaron (se verificó su consistencia documental, no los píxeles); la revisión de código en profundidad de M2/M5/M6-A1 queda en manos de DeepSeek, por la regla de familias; de esos módulos el brazo Claude verificó commit, stats y CI, que cuadran.
+
+**La integración de M5–M8 a `main` queda en manos de Rayo, con este veredicto APTO como base; su APTO es la confirmación.**
