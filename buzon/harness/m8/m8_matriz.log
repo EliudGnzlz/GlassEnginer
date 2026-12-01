@@ -1,0 +1,14 @@
+lu M8-misma-0.scene.json legacy=False: completa (3/3), se salta
+lu M8-misma-100.scene.json legacy=False: completa (3/3), se salta
+lu M8-misma-500.scene.json legacy=False: completa (3/3), se salta
+lu M8-misma-1000.scene.json legacy=False: completa (3/3), se salta
+lu M8-mixta-500.scene.json legacy=False: completa (3/3), se salta
+main M8-misma-100.scene.json legacy=False: completa (3/3), se salta
+main M8-misma-500.scene.json legacy=False: completa (3/3), se salta
+main M8-misma-1000.scene.json legacy=False: completa (3/3), se salta
+main M8-mixta-500.scene.json legacy=False: completa (3/3), se salta
+lu M8-misma-1000.scene.json legacy=True: completa (2/2), se salta
+13:48 main M8-misma-1000.scene.json legacy=True rep 2/2 ...
+aviso: sin captura ([Errno 2] No such file or directory: 'import')
+  -> 2.73972602739726 73.0s 200f, píxeles dorados -1/0
+MATRIZ_FIN

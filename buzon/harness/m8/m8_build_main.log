@@ -1,0 +1,318 @@
+   Compiling vello_cpu v0.1.0
+   Compiling pxfm v0.1.30
+   Compiling gif v0.14.2
+   Compiling rustls v0.23.46
+   Compiling winit v0.30.13
+   Compiling moxcms v0.8.1
+   Compiling epaint v0.36.2
+   Compiling enumflags2 v0.7.12
+   Compiling png v0.18.1
+   Compiling encoding_rs v0.8.44
+   Compiling zvariant_derive v5.15.1
+   Compiling idna v1.1.0
+   Compiling serde_json v1.0.154
+   Compiling inotify-sys v0.1.8
+   Compiling proc-macro2 v1.0.107
+   Compiling ureq-proto v0.6.5
+   Compiling zopfli v0.8.4
+   Compiling getrandom v0.4.3
+   Compiling symphonia-core v0.5.5
+   Compiling accesskit v0.24.1
+   Compiling itertools v0.15.0
+   Compiling form_urlencoded v1.2.2
+   Compiling zcheapstr v1.2.0
+   Compiling safe_arch v0.7.4
+   Compiling async-io v2.6.0
+   Compiling matrixmultiply v0.3.11
+   Compiling cmake v0.1.58
+   Compiling alsa-sys v0.3.1
+   Compiling multiversion_no_op v1.0.0
+   Compiling endi v1.1.1
+   Compiling async-task v4.7.1
+   Compiling simdutf8 v0.1.5
+   Compiling byteorder-lite v0.1.0
+   Compiling ash v0.38.0+1.3.281
+   Compiling core_detect v1.0.0
+   Compiling heapless v0.8.0
+   Compiling image v0.25.10
+   Compiling manifold-csg-sys v3.5.106
+   Compiling egui v0.36.2
+   Compiling wide v0.7.33
+   Compiling url v2.5.8
+   Compiling ureq v3.5.0
+   Compiling zip v8.6.0
+   Compiling quote v1.0.47
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling async-channel v2.5.0
+   Compiling rustc_version v0.4.1
+   Compiling hash32 v0.3.1
+   Compiling num-complex v0.4.6
+   Compiling approx v0.5.1
+   Compiling num-integer v0.1.47
+   Compiling atomic-waker v1.1.2
+   Compiling inflections v1.1.1
+   Compiling cty v0.2.2
+   Compiling rawpointer v0.2.1
+   Compiling typewit v1.15.2
+   Compiling allocator-api2 v0.2.21
+   Compiling const_panic v0.2.17
+   Compiling hashbrown v0.16.1
+   Compiling gltf-derive v1.4.1
+   Compiling coreclr-hosting-shared v0.1.4
+   Compiling piper v0.2.5
+   Compiling num-rational v0.4.2
+   Compiling simba v0.9.1
+   Compiling nethost-sys v0.8.0
+   Compiling fn-ptr v0.9.3
+   Compiling digest v0.10.7
+   Compiling syn v3.0.9
+   Compiling symphonia-metadata v0.5.5
+   Compiling glass_core v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_core)
+   Compiling convert_case v0.10.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling nalgebra-macros v0.2.2
+   Compiling ufbx v0.7.2
+   Compiling enum-map-derive v1.0.1
+   Compiling dlopen2_derive v0.5.0
+   Compiling errno v0.3.14
+   Compiling num_cpus v1.17.0
+   Compiling cpufeatures v0.2.17
+   Compiling cpal v0.15.3
+   Compiling unicode-xid v0.2.6
+   Compiling extended v0.1.0
+   Compiling robust v1.2.0
+   Compiling urlencoding v2.1.3
+   Compiling spade v2.15.1
+   Compiling symphonia-format-riff v0.5.5
+   Compiling derive_more-impl v2.1.1
+   Compiling sha2 v0.10.9
+   Compiling ispc_rt v2.0.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling dlopen2 v0.9.0
+   Compiling enum-map v3.1.0
+   Compiling nalgebra v0.33.3
+   Compiling alsa v0.9.1
+   Compiling zvariant_utils v4.2.0
+   Compiling rstar v0.12.2
+   Compiling blocking v1.7.0
+   Compiling gltf-json v1.4.1
+   Compiling konst v0.4.3
+   Compiling zvariant v5.15.1
+   Compiling symphonia-codec-pcm v0.5.5
+   Compiling async-lock v3.5.0
+   Compiling indexmap v2.14.2
+   Compiling ordered-float v4.6.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling num-derive v0.4.2
+   Compiling num_enum_derive v0.7.6
+   Compiling destruct-drop-derive v0.2.0
+   Compiling cfg-tt v0.4.0
+   Compiling getrandom v0.2.17
+   Compiling ena v0.14.4
+   Compiling base64 v0.13.1
+   Compiling filetime v0.2.30
+   Compiling same-file v1.0.6
+   Compiling presser v0.3.1
+   Compiling manifold-csg v0.4.2
+   Compiling mint v0.5.9
+   Compiling dasp_sample v0.11.0
+   Compiling ffi-opaque v2.0.1
+   Compiling rustc-hash v2.1.3
+   Compiling parry3d v0.18.0
+   Compiling glam v0.30.10
+   Compiling gpu-allocator v0.28.0
+   Compiling walkdir v2.5.0
+   Compiling gltf v1.4.1
+   Compiling ring v0.17.14
+   Compiling num_enum v0.7.6
+   Compiling destruct-drop v0.2.0
+   Compiling crossbeam v0.8.5
+   Compiling zbus_names v4.3.5
+   Compiling symphonia v0.5.5
+   Compiling hostfxr-sys v0.15.0
+   Compiling async-signal v0.2.14
+   Compiling intel_tex_2 v0.5.0
+   Compiling derive_more v2.1.1
+   Compiling inotify v0.11.5
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.9.5
+   Compiling proc-macro2-diagnostics v0.10.1
+   Compiling triple_buffer v8.1.1
+   Compiling notify-types v2.2.0
+   Compiling mio v1.2.4
+   Compiling cstr v0.2.12
+   Compiling rtrb v0.3.6
+   Compiling bit-vec v0.7.0
+   Compiling atomic-arena v0.1.2
+   Compiling kira v0.10.8
+   Compiling rapier3d v0.23.1
+   Compiling netcorehost v0.22.0
+   Compiling notify v8.2.1
+   Compiling rand_chacha v0.9.0
+   Compiling glass_fbx v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_fbx)
+   Compiling async-process v2.5.0
+   Compiling zbus_macros v5.19.0
+   Compiling rustls-webpki v0.103.16
+   Compiling egui-ash-renderer v0.13.0
+   Compiling ash-window v0.13.0
+   Compiling async-executor v1.14.1
+   Compiling async-broadcast v0.7.2
+   Compiling ordered-stream v0.2.0
+   Compiling nix v0.29.0
+   Compiling calloop v0.14.5
+   Compiling texpresso v2.0.2
+   Compiling xattr v1.7.0
+   Compiling aho-corasick v1.1.5
+   Compiling ktx2 v0.5.0
+   Compiling libudev-sys v0.1.4
+   Compiling async-recursion v1.2.0
+   Compiling serde_repr v0.1.21
+   Compiling futures-macro v0.3.34
+   Compiling async-trait v0.1.92
+   Compiling regex-syntax v0.8.11
+   Compiling unsafe-libyaml v0.2.11
+   Compiling smithay-client-toolkit v0.20.0
+   Compiling hex v0.4.3
+   Compiling base64 v0.22.1
+   Compiling futures-task v0.3.34
+   Compiling ryu v1.0.23
+   Compiling glass_ripper v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_ripper)
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling glass_renderer v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_renderer)
+   Compiling futures-util v0.3.34
+   Compiling zbus v5.19.0
+   Compiling regex-automata v0.4.18
+   Compiling calloop-wayland-source v0.4.1
+   Compiling tar v0.4.46
+   Compiling glass_physics v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_physics)
+   Compiling rand v0.9.5
+   Compiling glass_audio v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_audio)
+   Compiling async-fs v2.2.0
+   Compiling async-net v2.0.0
+   Compiling glass_particles v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_particles)
+   Compiling futures-channel v0.3.34
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling wayland-protocols-experimental v20250721.0.1
+   Compiling utf8parse v0.2.2
+   Compiling rfd v0.15.4
+   Compiling heck v0.5.0
+   Compiling duplicate v2.0.1
+   Compiling anstyle-parse v1.0.0
+   Compiling ashpd v0.11.1
+   Compiling glass_scripting v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_scripting)
+   Compiling regex v1.13.1
+   Compiling glass_ui v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_ui)
+   Compiling inotify v0.10.2
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling gilrs v0.10.10
+   Compiling vec_map v0.8.2
+   Compiling jiff-core v0.1.1
+   Compiling pollster v0.4.0
+   Compiling anstyle v1.0.14
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstream v1.0.0
+   Compiling jiff v0.2.38
+   Compiling gilrs-core v0.5.15
+   Compiling env_filter v2.0.0
+   Compiling glass_launcher v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_launcher)
+   Compiling smithay-clipboard v0.7.3
+   Compiling egui_dock v0.21.1
+   Compiling arboard v3.7.0
+   Compiling webbrowser v1.2.6
+   Compiling web-time v1.1.0
+   Compiling fnv v1.0.7
+   Compiling egui-winit v0.36.2
+   Compiling env_logger v0.11.11
+   Compiling manifold3d v0.4.2
+   Compiling glass_mesh_edit v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_mesh_edit)
+   Compiling glass_mcp v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_mcp)
+   Compiling glass_editor v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_editor)
+   Compiling glass_app v0.1.0 (/home/hatch/workspace/GlassEnginer-main-med/crates/glass_app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10m 37s
+main rust build rc=0
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabPeakTest.cs(140,25): warning CS0108: 'PrefabPeakTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabPhysicsTest.cs(139,25): warning CS0108: 'PrefabPhysicsTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabSpawnTest.cs(139,25): warning CS0108: 'PrefabSpawnTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PhysicsMaterialBounceTest.cs(18,23): warning CS8618: Non-nullable field '_ball' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PhysicsMaterialBounceTest.cs(19,22): warning CS8618: Non-nullable field '_ballCollider' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/SondaTiro.cs(15,25): warning CS8618: Non-nullable field '_pistola' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/SolDiaNoche.cs(22,15): warning CS8618: Non-nullable field '_light' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PruebaIntegralControl.cs(125,49): warning CS8600: Converting null literal or possible null value to non-nullable type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/ProyectilRpg.cs(21,27): warning CS8618: Non-nullable field 'cuerpo' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/ProyectilF10.cs(15,27): warning CS8618: Non-nullable field '_body' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/MicroAnimTest.cs(18,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(76,86): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(61,86): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/HudArmas.cs(11,39): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/HudArmas.cs(10,22): warning CS8618: Non-nullable field '_texto' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/Diana.cs(10,59): warning CS8618: Non-nullable event 'AlImpactar' must contain a non-null value when exiting constructor. Consider declaring the event as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/AudioPrueba2D.cs(8,21): warning CS8618: Non-nullable field '_audio' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/AudioPrueba3D.cs(13,21): warning CS8618: Non-nullable field '_audio' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(131,48): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(99,48): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/EnemigoSimple.cs(12,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/EnemigoSimple.cs(8,37): warning CS8618: Non-nullable field 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/ControllerColliderHit.cs(19,27): warning CS8618: Non-nullable field 'gameObject' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(36,35): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(37,24): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/PhysicsMaterial.cs(150,20): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(25,37): warning CS8618: Non-nullable field '_cc' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(26,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(11,40): warning CS8618: Non-nullable property 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the property as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(66,33): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(95,24): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(99,20): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(15,29): warning CS8618: Non-nullable field '_sharedMaterial' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(16,29): warning CS8618: Non-nullable field '_instanceMaterial' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(12,34): warning CS8618: Non-nullable property 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the property as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/RigidBody.cs(395,61): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/RuntimeBridge.cs(3395,28): warning CS8600: Converting null literal or possible null value to non-nullable type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+
+Build succeeded.
+
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabPeakTest.cs(140,25): warning CS0108: 'PrefabPeakTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabPhysicsTest.cs(139,25): warning CS0108: 'PrefabPhysicsTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PrefabSpawnTest.cs(139,25): warning CS0108: 'PrefabSpawnTest.Log(string)' hides inherited member 'GlassBehaviour.Log(string)'. Use the new keyword if hiding was intended. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PhysicsMaterialBounceTest.cs(18,23): warning CS8618: Non-nullable field '_ball' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PhysicsMaterialBounceTest.cs(19,22): warning CS8618: Non-nullable field '_ballCollider' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/SondaTiro.cs(15,25): warning CS8618: Non-nullable field '_pistola' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/SolDiaNoche.cs(22,15): warning CS8618: Non-nullable field '_light' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/PruebaIntegralControl.cs(125,49): warning CS8600: Converting null literal or possible null value to non-nullable type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/ProyectilRpg.cs(21,27): warning CS8618: Non-nullable field 'cuerpo' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/ProyectilF10.cs(15,27): warning CS8618: Non-nullable field '_body' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/MicroAnimTest.cs(18,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(76,86): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(61,86): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/HudArmas.cs(11,39): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/HudArmas.cs(10,22): warning CS8618: Non-nullable field '_texto' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/Diana.cs(10,59): warning CS8618: Non-nullable event 'AlImpactar' must contain a non-null value when exiting constructor. Consider declaring the event as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/AudioPrueba2D.cs(8,21): warning CS8618: Non-nullable field '_audio' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/AudioPrueba3D.cs(13,21): warning CS8618: Non-nullable field '_audio' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(131,48): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(99,48): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/EnemigoSimple.cs(12,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/EnemigoSimple.cs(8,37): warning CS8618: Non-nullable field 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/ControllerColliderHit.cs(19,27): warning CS8618: Non-nullable field 'gameObject' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(36,35): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(37,24): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/PhysicsMaterial.cs(150,20): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(25,37): warning CS8618: Non-nullable field '_cc' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(26,26): warning CS8618: Non-nullable field '_anim' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorPersonaje.cs(11,40): warning CS8618: Non-nullable property 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the property as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(66,33): warning CS8625: Cannot convert null literal to non-nullable reference type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(95,24): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(99,20): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(15,29): warning CS8618: Non-nullable field '_sharedMaterial' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/Collider.cs(16,29): warning CS8618: Non-nullable field '_instanceMaterial' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Scripts/JugadorFps.cs(12,34): warning CS8618: Non-nullable property 'Instancia' must contain a non-null value when exiting constructor. Consider declaring the property as nullable. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/Physics/RigidBody.cs(395,61): warning CS8603: Possible null reference return. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/RuntimeBridge.cs(3395,28): warning CS8600: Converting null literal or possible null value to non-nullable type. [/home/hatch/workspace/GlassEnginer-main-med/managed/GlassEngine.Core/GlassEngine.Core.csproj]
+    37 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:12.32
+main dotnet rc=0
+-rwxrwx--- 2 root nogroup 578615064 Nov 30 18:37 target/debug/glass_app
+BUILD_MAIN_FIN
