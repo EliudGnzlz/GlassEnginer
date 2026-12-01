@@ -140,6 +140,84 @@ float graph_fbm_noise(vec2 uv, float scale, int octaves, float lacunarity, float
 }
 "#;
 
+/// Funciones de ayuda para hex-tiling (muestreo estocástico de
+/// texturas, R6-C). Se insertan solo cuando algún `TextureSample`
+/// alcanzable desde el Output tiene `hex_tiling: true` (ver
+/// `hex_tiling_glsl`). Requiere `graph_hash21`, declarada en
+/// `NOISE_GLSL` (siempre presente en el prelude).
+const HEX_TILING_GLSL: &str = r#"
+// Matriz de rotación 2D a partir de un ángulo en radianes.
+mat2 graph_hex_rot(float a) {
+    float s = sin(a);
+    float c = cos(a);
+    return mat2(c, -s, s, c);
+}
+
+// Centro y UV local de la celda de una rejilla triangular (de lado 1)
+// que contiene al punto p. Usa coordenadas baricéntricas simplex para
+// cubrir el plano con triángulos sin huecos ni solapes.
+void graph_hex_triangle_grid(
+    vec2 p,
+    out float w1, out float w2, out float w3,
+    out vec2 v1, out vec2 v2, out vec2 v3
+) {
+    mat2 gridToSkewed = mat2(1.0, 0.0, -0.57735027, 1.15470054);
+    vec2 skewed = gridToSkewed * p;
+    vec2 base = floor(skewed);
+    vec2 frac = skewed - base;
+
+    if (frac.x + frac.y <= 1.0) {
+        w1 = 1.0 - frac.x - frac.y;
+        w2 = frac.x;
+        w3 = frac.y;
+        v1 = base;
+        v2 = base + vec2(1.0, 0.0);
+        v3 = base + vec2(0.0, 1.0);
+    } else {
+        w1 = frac.x + frac.y - 1.0;
+        w2 = 1.0 - frac.y;
+        w3 = 1.0 - frac.x;
+        v1 = base + vec2(1.0, 1.0);
+        v2 = base + vec2(0.0, 1.0);
+        v3 = base + vec2(1.0, 0.0);
+    }
+
+    mat2 skewedToGrid = mat2(1.0, 0.0, 0.5, 0.8660254);
+    v1 = skewedToGrid * v1;
+    v2 = skewedToGrid * v2;
+    v3 = skewedToGrid * v3;
+}
+
+// Muestrea `tex` en `uv` con rotación y desplazamiento estocásticos por
+// triángulo de rejilla: rompe la periodicidad visible al tilear sin
+// perder mipmaps/anisotropía (se usa texture(), no textureGrad manual).
+vec4 graph_hex_sample(sampler2D tex, vec2 uv) {
+    float w1, w2, w3;
+    vec2 v1, v2, v3;
+    graph_hex_triangle_grid(uv, w1, w2, w3, v1, v2, v3);
+
+    float a1 = graph_hash21(v1) * 6.2831853;
+    float a2 = graph_hash21(v2) * 6.2831853;
+    float a3 = graph_hash21(v3) * 6.2831853;
+
+    vec2 c1 = vec2(graph_hash21(v1 + 0.37), graph_hash21(v1 + 0.71));
+    vec2 c2 = vec2(graph_hash21(v2 + 0.37), graph_hash21(v2 + 0.71));
+    vec2 c3 = vec2(graph_hash21(v3 + 0.37), graph_hash21(v3 + 0.71));
+
+    vec2 uv1 = graph_hex_rot(a1) * (uv - v1) + c1;
+    vec2 uv2 = graph_hex_rot(a2) * (uv - v2) + c2;
+    vec2 uv3 = graph_hex_rot(a3) * (uv - v3) + c3;
+
+    vec4 s1 = texture(tex, uv1);
+    vec4 s2 = texture(tex, uv2);
+    vec4 s3 = texture(tex, uv3);
+
+    // Pesos ya suman 1 (coordenadas baricéntricas del triángulo),
+    // así que no hay discontinuidades al cruzar un borde.
+    return s1 * w1 + s2 * w2 + s3 * w3;
+}
+"#;
+
 
 /// Función GLSL `ge_lit` generada por el compilador (R2-A).
 ///
@@ -1090,7 +1168,15 @@ pub enum NodeKind {
     /// fragmento si no se conecta). slot 0 = la textura base del material
     /// (base_color_tex, set 0 binding 0); slot k (1..=3) = la k-ésima
     /// propiedad Texture2D declarada en el grafo (set 0 binding k).
-    TextureSample { slot: u32 },
+    /// `hex_tiling`: si está activo, muestrea con hex-tiling (3 muestras
+    /// con rotación por triángulo, rompe la repetición visible al tilear);
+    /// apagado por defecto. Los JSON viejos sin el campo cargan con
+    /// `hex_tiling: false` (serde default).
+    TextureSample {
+        slot: u32,
+        #[serde(default)]
+        hex_tiling: bool,
+    },
     /// Dirección de la luz principal (el sol), leída de los push constants
     /// (u_push.light_dir). Sin entradas; salida vec3.
     MainLightDirection,
@@ -2566,7 +2652,7 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    fn emit_texture_sample(&mut self, id: u32, slot: u32) -> Result<Emitted, GraphError> {
+    fn emit_texture_sample(&mut self, id: u32, slot: u32, hex_tiling: bool) -> Result<Emitted, GraphError> {
         if self.stage == Stage::Vertex {
             return Err(GraphError::FragmentOnlyNode(id));
         }
@@ -2594,7 +2680,15 @@ impl<'a> Compiler<'a> {
             },
         )?;
         let uv_expr = coerce(&uv.expr.clone(), uv.ty, GlslType::Vec2);
-        Ok(Emitted { expr: format!("texture({}, {})", sampler, uv_expr), ty: GlslType::Vec4 })
+        // Con hex apagado la expresión es EXACTAMENTE la de siempre (el
+        // golden R0 lo vigila byte a byte); con hex, la ayuda de
+        // `HEX_TILING_GLSL` (que `hex_tiling_glsl` ya declaró arriba).
+        let expr = if hex_tiling {
+            format!("graph_hex_sample({}, {})", sampler, uv_expr)
+        } else {
+            format!("texture({}, {})", sampler, uv_expr)
+        };
+        Ok(Emitted { expr, ty: GlslType::Vec4 })
     }
 
     fn emit(&mut self, id: u32) -> Result<&Emitted, GraphError> {
@@ -2672,7 +2766,9 @@ impl<'a> Compiler<'a> {
                 }
                 self.emit_property(name)
             }
-            NodeKind::TextureSample { slot } => self.emit_texture_sample(id, *slot),
+            NodeKind::TextureSample { slot, hex_tiling } => {
+                self.emit_texture_sample(id, *slot, *hex_tiling)
+            }
             NodeKind::ViewDirection => match self.stage {
                 Stage::Fragment => Ok(Emitted {
                     expr: "normalize(u_push.camera_pos.xyz - v_world_pos)".into(),
@@ -4124,7 +4220,7 @@ impl ShaderGraph {
             .iter()
             .filter(|n| alcanzables.contains(&n.id))
             .filter_map(|n| match &n.kind {
-                NodeKind::TextureSample { slot } if (1..=3).contains(slot) => Some(*slot),
+                NodeKind::TextureSample { slot, .. } if (1..=3).contains(slot) => Some(*slot),
                 _ => None,
             })
             .collect();
@@ -4138,6 +4234,22 @@ impl ShaderGraph {
             ));
         }
         out
+    }
+
+    /// Devuelve `HEX_TILING_GLSL` si algún nodo alcanzable es un
+    /// `TextureSample` con `hex_tiling: true`; si no, cadena vacía.
+    /// Mismo patrón de poda que `scene_inputs_glsl`: un nodo huérfano
+    /// no declara nada, así que con hex apagado el GLSL no cambia.
+    fn hex_tiling_glsl(&self, alcanzables: &std::collections::HashSet<u32>) -> String {
+        let usa_hex = self.nodes.iter().any(|n| {
+            alcanzables.contains(&n.id)
+                && matches!(n.kind, NodeKind::TextureSample { hex_tiling: true, .. })
+        });
+        if usa_hex {
+            HEX_TILING_GLSL.to_string()
+        } else {
+            String::new()
+        }
     }
 
     /// Entradas de escena y de vértice que usa el grafo, declaradas en el
@@ -4309,7 +4421,7 @@ impl ShaderGraph {
              {globals}\
              {props_ubo}\
              {point_lights}\
-             {noise}\
+             {noise}{hex_tiling}\
              {custom_fns}\
              void main() {{\n{body}\
              \x20   out_color = {final_expr};\n\
@@ -4319,6 +4431,7 @@ impl ShaderGraph {
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
+            hex_tiling = self.hex_tiling_glsl(&alcanzables),
             body = compiler.body,
             final_expr = final_expr
         ))
@@ -4658,7 +4771,7 @@ impl ShaderGraph {
                  {set2_glsl}\
                  {ibl_glsl}\
                  {spec_glsl}\
-                 {noise}\
+                 {noise}{hex_tiling}\
                  {custom_fns}\
                  {ge_lit_txt}\
                  void main() {{\n{body}{decl_alpha}{linea_clip}\
@@ -4682,6 +4795,7 @@ impl ShaderGraph {
                 ibl_glsl = ibl_glsl(),
                 spec_glsl = spec_glsl,
                 noise = NOISE_GLSL,
+                hex_tiling = self.hex_tiling_glsl(&alcanzables),
                 ge_lit_txt = ge_lit_txt,
                 body = compiler.body,
                 decl_alpha = decl_alpha,
@@ -4781,7 +4895,7 @@ impl ShaderGraph {
              {globals}\
              {props_ubo}\
              {point_lights}\
-             {noise}\
+             {noise}{hex_tiling}\
              {custom_fns}\
              void main() {{\n{body}{decl_alpha}{linea_clip}\
              \x20   out_color = vec4({base_color}, {alpha_salida});\n\
@@ -4793,6 +4907,7 @@ impl ShaderGraph {
             props_ubo = props_ubo,
             point_lights = point_lights,
             noise = NOISE_GLSL,
+            hex_tiling = self.hex_tiling_glsl(&alcanzables),
             body = compiler.body,
             decl_alpha = decl_alpha,
             linea_clip = linea_clip,
@@ -4994,7 +5109,7 @@ impl ShaderGraph {
              {globals}\
              {props_ubo}\
              {point_ubo}\
-             {noise}\
+             {noise}{hex_tiling}\
              {custom_fns}\
              void main() {{\n{body}\
              \x20   float alpha = {alpha};\n\
@@ -5003,6 +5118,7 @@ impl ShaderGraph {
             name = self.name,
             globals = graph_globals_block(needs_extended_globals(self.nodes.iter().map(|n| &n.kind))),
             noise = NOISE_GLSL,
+            hex_tiling = self.hex_tiling_glsl(&alcanzables),
             body = compiler.body,
             samplers = samplers,
             props_ubo = props_ubo,
@@ -8663,7 +8779,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         let g = ShaderGraph {
             name: "muestra_mascara".into(),
             nodes: vec![
-                nodo(1, NodeKind::TextureSample { slot: 1 }),
+                nodo(1, NodeKind::TextureSample { slot: 1, hex_tiling: false }),
                 nodo(2, NodeKind::Output),
             ],
             edges: vec![arista(1, 2, "color")],
@@ -8697,7 +8813,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         let g = ShaderGraph {
             name: "muestra_base".into(),
             nodes: vec![
-                nodo(1, NodeKind::TextureSample { slot: 0 }),
+                nodo(1, NodeKind::TextureSample { slot: 0, hex_tiling: false }),
                 nodo(2, NodeKind::Output),
             ],
             edges: vec![arista(1, 2, "color")],
@@ -8722,13 +8838,129 @@ fn grafo_sin_propiedades_no_declara_ubo() {
     }
 
     #[test]
+    fn texture_sample_sin_hex_emite_igual_que_antes() {
+        let g = ShaderGraph {
+            name: "muestra_base".into(),
+            nodes: vec![
+                nodo(1, NodeKind::TextureSample { slot: 0, hex_tiling: false }),
+                nodo(2, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "color")],
+            transparent: false,
+            properties: vec![],
+        
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+                    link: None,
+            detached_from: None,
+    groups: Vec::new(),
+    notes: Vec::new(),
+    globals: Vec::new(),
+};
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("texture(base_color_tex, v_uv)"), "{glsl}");
+        assert!(!glsl.contains("graph_hex"), "{glsl}");
+    }
+
+    #[test]
+    fn texture_sample_con_hex_emite_tres_muestras() {
+        let g = ShaderGraph {
+            name: "muestra_base".into(),
+            nodes: vec![
+                nodo(1, NodeKind::TextureSample { slot: 0, hex_tiling: true }),
+                nodo(2, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "color")],
+            transparent: false,
+            properties: vec![],
+        
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+                    link: None,
+            detached_from: None,
+    groups: Vec::new(),
+    notes: Vec::new(),
+    globals: Vec::new(),
+};
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("graph_hex_sample("), "{glsl}");
+        assert!(
+            glsl.contains("vec4 graph_hex_sample(sampler2D tex, vec2 uv)"),
+            "{glsl}"
+        );
+        // Las 3 muestras reales (`texture(tex, uv1/2/3)`); el comentario
+        // de la ayuda también menciona `texture()`, por eso se cuenta
+        // con el prefijo completo y no solo `texture(`.
+        assert_eq!(glsl.matches("texture(tex, uv").count(), 3, "{glsl}");
+    }
+
+    #[test]
+    fn texture_sample_hex_slot_1_usa_tex_prop_0() {
+        let g = ShaderGraph {
+            name: "muestra_mascara".into(),
+            nodes: vec![
+                nodo(1, NodeKind::TextureSample { slot: 1, hex_tiling: true }),
+                nodo(2, NodeKind::Output),
+            ],
+            edges: vec![arista(1, 2, "color")],
+            transparent: false,
+            properties: vec![PropertyDef {
+                name: "mascara".into(),
+                kind: PropertyKind::Texture2D,
+                default: PropertyValue::Texture("checker".into()),
+            }],
+        
+            passes: vec![PassKind::Forward],
+            format_version: 1,
+            output_kind: OutputKind::Legacy,
+            graph_settings: GraphSettings::default(),
+            keywords: Vec::new(),
+            kind: "graph".to_string(),
+                    link: None,
+            detached_from: None,
+    groups: Vec::new(),
+    notes: Vec::new(),
+    globals: Vec::new(),
+};
+        let glsl = g.compile_fragment().expect("compila");
+        assert!(glsl.contains("graph_hex_sample(tex_prop_0,"), "{glsl}");
+    }
+
+    #[test]
+    fn texture_sample_json_viejo_carga_sin_hex() {
+        let ruta = format!(
+            "{}/../../assets/shader_graphs/muestra_damero.graph.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let texto = std::fs::read_to_string(&ruta).expect("muestra_damero legible");
+        let g = ShaderGraph::from_json(&texto).expect("el JSON viejo debe parsear");
+        let encontrado = g.nodes.iter().find_map(|n| match &n.kind {
+            NodeKind::TextureSample { slot: 1, hex_tiling } => Some(*hex_tiling),
+            _ => None,
+        });
+        assert_eq!(
+            encontrado,
+            Some(false),
+            "TextureSample slot 1 debe cargar con hex_tiling = false"
+        );
+    }
+
+    #[test]
     fn texture_sample_huerfano_no_declara_sampler() {
         // Pasada de medios (menor): un TextureSample sin conectar al
         // Output no declara su sampler en la cabecera.
         let g = ShaderGraph {
             name: "huerfano".into(),
             nodes: vec![
-                nodo(1, NodeKind::TextureSample { slot: 2 }),
+                nodo(1, NodeKind::TextureSample { slot: 2, hex_tiling: false }),
                 nodo(2, NodeKind::Color { rgba: [1.0, 0.0, 0.0, 1.0] }),
                 nodo(3, NodeKind::Output),
             ],
@@ -8760,7 +8992,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         let g = ShaderGraph {
             name: "muestra_huerfana".into(),
             nodes: vec![
-                nodo(1, NodeKind::TextureSample { slot: 1 }),
+                nodo(1, NodeKind::TextureSample { slot: 1, hex_tiling: false }),
                 nodo(2, NodeKind::Output),
             ],
             edges: vec![arista(1, 2, "color")],
@@ -8790,7 +9022,7 @@ fn grafo_sin_propiedades_no_declara_ubo() {
         let g = ShaderGraph {
             name: "muestra_vertices".into(),
             nodes: vec![
-                nodo(1, NodeKind::TextureSample { slot: 0 }),
+                nodo(1, NodeKind::TextureSample { slot: 0, hex_tiling: false }),
                 nodo(2, NodeKind::VertexOutput),
                 nodo(3, NodeKind::Color { rgba: [1.0, 1.0, 1.0, 1.0] }),
                 nodo(4, NodeKind::Output),
@@ -11839,7 +12071,7 @@ mod tests_r1c_a_subgraph {
     fn poda_no_declara_sampler_de_textura_muerta() {
         let mut g = grafo_con_muerto();
         // TextureSample muerta en el slot 1 (declararía tex_prop_1 si viviera).
-        g.nodes.push(nodo(5, NodeKind::TextureSample { slot: 1 }));
+        g.nodes.push(nodo(5, NodeKind::TextureSample { slot: 1, hex_tiling: false }));
         g.nodes.push(nodo(6, NodeKind::Uv));
         g.edges.push(arista(6, 5, "uv"));
         let glsl = g.compile_fragment().expect("compila");

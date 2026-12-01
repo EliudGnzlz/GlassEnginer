@@ -2466,7 +2466,7 @@ struct GlassEngineApp {
     /// Sets de texturas de grafo (set 0 con 4 bindings) por entidad
     /// (Fase 2S): el set creado y los nombres de textura (base + hasta
     /// 3 de propiedades Texture2D) que lo produjeron.
-    graph_tex_state: std::collections::HashMap<u64, (vk::DescriptorSet, [String; 4])>,
+    graph_tex_state: std::collections::HashMap<u64, (vk::DescriptorSet, String, [String; 4])>,
     /// Grafos cuyo material de error ya se avisó en el log (Fase 2S,
     /// S4): el aviso de grafo no disponible se emite una sola vez
     /// por grafo y sesión.
@@ -8745,6 +8745,27 @@ let resueltos = if body.has_collider {
                         Vec::new()
                     }
                 };
+                // R6-C: trabajo sintético para el preview del grafo
+                // (R5-C): el preview dibuja el grafo actual sobre una
+                // esfera y su set 0 debe llevar los bindings del layout
+                // de ESE grafo. Antes usaba el fallback de 1 binding y
+                // cualquier grafo con TextureSample tumbaba el editor
+                // (VUID-vkCmdBindDescriptorSets-00358 + segfault en
+                // llvmpipe). La entidad del preview no está en la escena:
+                // modelo "sphere", sin overrides (usa los valores por
+                // defecto de las propiedades). Solo editor: en la build
+                // de juego no existe `editor_layout` (RC2 lo exige); el
+                // `let` con sombra evita el `mut` sin uso en esa build.
+                #[cfg(feature = "editor")]
+                let trabajos = {
+                    let mut trabajos = trabajos;
+                    if !self.is_standalone {
+                        if let Some(nombre) = self.editor_layout.shader_graph.current_graph_name() {
+                            trabajos.push((GRAPH_PREVIEW_ENTITY_ID, "sphere".to_string(), nombre, std::collections::HashMap::new()));
+                        }
+                    }
+                    trabajos
+                };
                 for (ent_id, modelo, gname, overrides) in trabajos {
                     let Some(schema) = glass_core::shader_graph::graph_schema(&gname) else { continue };
                     let tex_props: Vec<&glass_core::shader_graph::PropertyDef> = schema
@@ -8769,7 +8790,12 @@ let resueltos = if body.has_collider {
                             })
                             .unwrap_or_default();
                     }
-                    if self.graph_tex_state.get(&ent_id).map(|(_, n)| n) == Some(&names) {
+                    // El set se aloja con el layout de un grafo concreto:
+                    // si cambia el grafo hay que reconstruirlo aunque las
+                    // texturas se llamen igual (R6-C: el preview cambia
+                    // de grafo a menudo y dos grafos pueden compartir los
+                    // mismos nombres de textura con layouts distintos).
+                    if self.graph_tex_state.get(&ent_id).map(|(_, g, n)| (g, n)) == Some((&gname, &names)) {
                         continue;
                     }
                     let layout = renderer
@@ -8795,7 +8821,7 @@ let resueltos = if body.has_collider {
                         }
                     }
                     if let Some(set) = cache.graph_texture_set(&renderer.device, layout, views) {
-                        self.graph_tex_state.insert(ent_id, (set, names));
+                        self.graph_tex_state.insert(ent_id, (set, gname, names));
                     } else {
                         self.graph_tex_state.remove(&ent_id);
                     }
@@ -9901,7 +9927,7 @@ for name in wanted {
                                         let tex = self
                                             .graph_tex_state
                                             .get(&ent.id)
-                                            .map(|(s, _)| *s)
+                                            .map(|(s, _, _)| *s)
                                             .unwrap_or(tex_set);
                                         if visible_shadow { shadow_graph_statics.push((
                                             ent_mesh,
@@ -10049,7 +10075,7 @@ for name in wanted {
                             // solo en esta entidad/item; si no hay uno, cada
                             // push usa el tex_set normal.
                             let tex_set_grafo: Option<vk::DescriptorSet> =
-                                self.graph_tex_state.get(&ent.id).map(|(set, _)| *set);
+                                self.graph_tex_state.get(&ent.id).map(|(set, _, _)| *set);
                             // Set 0 de textura (V7 P2b, hallazgo H-P2b-1):
                             // pbr.frag muestrea `base_color_tex` en el set 0
                             // SIEMPRE; si el lote no trae textura y el blanco
@@ -10920,11 +10946,17 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             &nombre,
                             &serde_json::Map::new(),
                         );
-                        // TODO R5-C: set 0 real del grafo para el id de
-                        // preview (réplica del pre-pase de 8722-8780 sobre
-                        // `graph_tex_state`). Hasta entonces `TextureSample`
-                        // en preview lee el fallback.
-                        let tex_set = renderer.fallback_set;
+                        // R6-C: set 0 real del grafo, construido por el
+                        // pre-pase para GRAPH_PREVIEW_ENTITY_ID. Sin
+                        // TextureSample no hay set y se usa el fallback de
+                        // 1 binding (compatible con esos grafos); con
+                        // TextureSample el set lleva los bindings del
+                        // layout del grafo.
+                        let tex_set = self
+                            .graph_tex_state
+                            .get(&GRAPH_PREVIEW_ENTITY_ID)
+                            .map(|(s, _, _)| *s)
+                            .unwrap_or(renderer.fallback_set);
 
                         // La caché ya está tomada en lectura por `cache`
                         // más arriba; una segunda lectura compartida no

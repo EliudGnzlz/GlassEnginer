@@ -960,7 +960,7 @@ fn node_catalog_categories() -> Vec<(&'static str, Vec<(&'static str, NodeKind)>
                         edge1: 1.0,
                     },
                 ),
-                ("Textura", NodeKind::TextureSample { slot: 0 }),
+                ("Textura", NodeKind::TextureSample { slot: 0, hex_tiling: false }),
             ],
         ),
         (
@@ -2778,6 +2778,35 @@ impl ShaderGraphEditorPanel {
                 let mut v = *value;
                 if ui.add(egui::DragValue::new(&mut v).speed(0.01).prefix("valor: ")).changed() {
                     prop_edit = Some(NodeKind::Float { value: v });
+                }
+            }
+            NodeKind::TextureSample { slot, hex_tiling } => {
+                // Selector de slot + hex-tiling (R6-C). La validación del
+                // slot (propiedad Texture2D existente) la hace el core al
+                // compilar; aquí solo se elige.
+                let mut nuevo_slot = *slot;
+                let mut nuevo_hex = *hex_tiling;
+                let etiqueta_slot = |s: u32| -> String {
+                    if s == 0 {
+                        "0 = base".to_string()
+                    } else {
+                        format!("{s} = prop. Texture2D nº {}", s - 1)
+                    }
+                };
+                egui::ComboBox::from_id_salt(("texture_sample_slot", sel_id))
+                    .selected_text(etiqueta_slot(nuevo_slot))
+                    .show_ui(ui, |ui| {
+                        for s in 0..=3u32 {
+                            ui.selectable_value(&mut nuevo_slot, s, etiqueta_slot(s));
+                        }
+                    });
+                ui.checkbox(&mut nuevo_hex, "Hex-tiling (muestreo estocástico)");
+                ui.small("Rompe la repetición al tilear; 3 muestras por píxel.");
+                if nuevo_slot != *slot || nuevo_hex != *hex_tiling {
+                    prop_edit = Some(NodeKind::TextureSample {
+                        slot: nuevo_slot,
+                        hex_tiling: nuevo_hex,
+                    });
                 }
             }
             NodeKind::Global { name } => {
