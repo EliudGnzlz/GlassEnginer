@@ -1,5 +1,7 @@
 //! Cadena de post-procesado (bloque de gráficos: sombras + post):
-//! bright-pass → blur separable → pasada final con ACES y viñeta.
+//! bright-pass con bajada a 1/4 → copia a 1/4 (identidad; el blur vive en
+//! el prefiltro y en la subida B-spline) → pasada final única (uber) con
+//! subida B-spline del bloom, ACES, viñeta y grano.
 //!
 //! La escena 3D se dibuja LINEAL en un objetivo HDR
 //! (`R16G16B16A16_SFLOAT`); esta cadena produce el objetivo LDR
@@ -11,8 +13,9 @@
 //!
 //! Ajuste en caliente por entorno (leído una vez al crear el renderer):
 //! `GLASS_POST=0` apaga la cadena entera, `GLASS_SHADOWS=0` las
-//! sombras, `GLASS_BLOOM=<f>` la intensidad del bloom y
-//! `GLASS_VIGNETTE=<f>` la de la viñeta.
+//! sombras, `GLASS_BLOOM=<f>` la intensidad del bloom,
+//! `GLASS_VIGNETTE=<f>` la de la viñeta y `GLASS_GRAIN=<f>` la del
+//! grano (0..1, 0 = sin grano).
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
@@ -24,8 +27,12 @@ use crate::pipeline::{GraphicsPipeline, PipelineError};
 
 const POST_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/post.vert.spv");
 const POST_BRIGHT_SPV: &[u8] = include_bytes!("../../../assets/shaders/post_bright.frag.spv");
-const POST_BLUR_SPV: &[u8] = include_bytes!("../../../assets/shaders/post_blur.frag.spv");
+const POST_COPY_QUARTER_SPV: &[u8] =
+    include_bytes!("../../../assets/shaders/post_copy_quarter.frag.spv");
 const POST_FINAL_SPV: &[u8] = include_bytes!("../../../assets/shaders/post_final.frag.spv");
+
+/// Periodo de la semilla del grano animado (cabe exacto en un f32).
+const GRAIN_SEED_PERIOD: u32 = 4096;
 
 /// Parámetros de la cadena. Los valores por defecto son conservadores:
 /// el bloom se nota en los brillos (fuego, especulares) sin lavar la
@@ -42,6 +49,9 @@ pub struct PostSettings {
     pub vignette: f32,
     /// Exposición previa al ACES (la histórica del PBR: 1,5).
     pub exposure: f32,
+    /// Intensidad del grano (0 = sin grano, 1 = máximo). No viene de la
+    /// escena: solo del valor por defecto y de `GLASS_GRAIN`.
+    pub grain: f32,
 }
 
 impl Default for PostSettings {
@@ -52,6 +62,7 @@ impl Default for PostSettings {
             intensity: 0.3,
             vignette: 0.22,
             exposure: 1.5,
+            grain: 0.0,
         }
     }
 }
@@ -69,6 +80,7 @@ impl PostSettings {
             intensity,
             vignette,
             exposure,
+            grain: 0.0,
         };
         Self::apply_env_overrides(&mut s);
         s
@@ -92,25 +104,38 @@ impl PostSettings {
         if let Ok(v) = std::env::var("GLASS_VIGNETTE") {
             if let Ok(f) = v.parse::<f32>() { s.vignette = f.clamp(0.0, 1.0); }
         }
+        if let Ok(v) = std::env::var("GLASS_GRAIN") {
+            if let Ok(f) = v.parse::<f32>() {
+                if f.is_finite() { s.grain = f.clamp(0.0, 1.0); }
+            }
+        }
     }
 
-    fn push_bytes(&self, blur_dir: [f32; 2]) -> [u8; 32] {
+    /// Mapa de los 8 floats (32 B):
+    /// `params0 = [threshold, knee, intensity, vignette]`,
+    /// `params1 = [grain_seed, 0 (reservado), exposure, grain]`.
+    fn push_bytes(&self, grain_seed: f32) -> [u8; 32] {
         let params: [f32; 8] = [
             self.threshold,
             self.knee,
             self.intensity,
             self.vignette,
-            blur_dir[0],
-            blur_dir[1],
+            grain_seed,
+            0.0,
             self.exposure,
-            1.0,
+            self.grain,
         ];
         bytemuck::bytes_of(&params).try_into().unwrap()
     }
 }
 
+/// Resolución de trabajo del bloom: un cuarto por eje de la de escena.
+fn quarter_extent(scene_width: u32, scene_height: u32) -> (u32, u32) {
+    ((scene_width / 4).max(1), (scene_height / 4).max(1))
+}
+
 /// Un objetivo intermedio de la cadena (color SFLOAT muestreable, sin
-/// profundidad): bright-pass y los dos lados del ping-pong del blur.
+/// profundidad): bright-pass a 1/4 y bloom desenfocado a 1/4.
 struct PostTarget {
     image: vk::Image,
     allocation: Option<Allocation>,
@@ -221,18 +246,20 @@ pub struct PostChain {
     set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     render_pass_small: vk::RenderPass,
-    /// 0 = bright, 1 y 2 = ping-pong del blur; tras el blur vertical el
-    /// resultado vuelve a estar en el 0.
-    targets: [PostTarget; 3],
+    /// 0 = bright-pass a 1/4, 1 = bloom desenfocado a 1/4 (lo que lee
+    /// la pasada final).
+    targets: [PostTarget; 2],
     bright_pipeline: GraphicsPipeline,
-    blur_pipeline: GraphicsPipeline,
+    copy_pipeline: GraphicsPipeline,
     final_pipeline: GraphicsPipeline,
     sets: Vec<(vk::ImageView, vk::ImageView, vk::DescriptorSet)>,
+    /// Contador de grabaciones; alimenta la semilla del grano animado.
+    frame: u32,
 }
 
 impl PostChain {
     /// `scene_width/height`: la resolución de los objetivos de escena;
-    /// los intermedios trabajan a la mitad. `final_render_pass`: el del
+    /// los intermedios trabajan a un cuarto. `final_render_pass`: el del
     /// objetivo LDR de presentación, contra el que se crea el pipeline
     /// de la pasada final.
     pub fn new(
@@ -242,8 +269,7 @@ impl PostChain {
         scene_height: u32,
         final_render_pass: vk::RenderPass,
     ) -> Result<Self, OffscreenError> {
-        let half_w = (scene_width / 2).max(1);
-        let half_h = (scene_height / 2).max(1);
+        let (quarter_w, quarter_h) = quarter_extent(scene_width, scene_height);
         unsafe {
             // Set 0 del post: dos texturas muestreadas (escena y aux).
             let bindings = [
@@ -309,9 +335,22 @@ impl PostChain {
             let render_pass_small = device.create_render_pass(&pass_info, None)?;
 
             let targets = [
-                PostTarget::new(&device, allocator, render_pass_small, half_w, half_h, "post_bright")?,
-                PostTarget::new(&device, allocator, render_pass_small, half_w, half_h, "post_blur_a")?,
-                PostTarget::new(&device, allocator, render_pass_small, half_w, half_h, "post_blur_b")?,
+                PostTarget::new(
+                    &device,
+                    allocator,
+                    render_pass_small,
+                    quarter_w,
+                    quarter_h,
+                    "post_bright_quarter",
+                )?,
+                PostTarget::new(
+                    &device,
+                    allocator,
+                    render_pass_small,
+                    quarter_w,
+                    quarter_h,
+                    "post_bloom_quarter",
+                )?,
             ];
 
             let bright_pipeline = GraphicsPipeline::new_post_pipeline(
@@ -322,11 +361,11 @@ impl PostChain {
                 set_layout,
             )
             .map_err(pipe_err)?;
-            let blur_pipeline = GraphicsPipeline::new_post_pipeline(
+            let copy_pipeline = GraphicsPipeline::new_post_pipeline(
                 device.clone(),
                 render_pass_small,
                 POST_VERT_SPV,
-                POST_BLUR_SPV,
+                POST_COPY_QUARTER_SPV,
                 set_layout,
             )
             .map_err(pipe_err)?;
@@ -345,9 +384,10 @@ impl PostChain {
                 render_pass_small,
                 targets,
                 bright_pipeline,
-                blur_pipeline,
+                copy_pipeline,
                 final_pipeline,
                 sets: Vec::new(),
+                frame: 0,
             })
         }
     }
@@ -400,11 +440,12 @@ impl PostChain {
         Ok(set)
     }
 
-    /// Graba la cadena entera en `cmd` (ya comenzado): bright-pass y
-    /// blur sobre los intermedios y la pasada final sobre `dst`. `src`
-    /// debe estar en SHADER_READ_ONLY_OPTIMAL (el layout final del pase
-    /// 3D) y `dst` es un objetivo LDR cuyo render pass deja el mismo
-    /// layout al salir.
+    /// Graba la cadena entera en `cmd` (ya comenzado): bright-pass con
+    /// bajada a 1/4 y blur a 1/4 sobre los intermedios, y la pasada
+    /// final (uber) sobre `dst`. `src` debe estar en
+    /// SHADER_READ_ONLY_OPTIMAL (el layout final del pase 3D) y `dst`
+    /// es un objetivo LDR cuyo render pass deja el mismo layout al
+    /// salir.
     pub fn record(
         &mut self,
         device: &ash::Device,
@@ -414,15 +455,18 @@ impl PostChain {
         settings: &PostSettings,
     ) -> Result<(), OffscreenError> {
         let src_pair = (src.color_view, src.sampler);
-        let t0 = (self.targets[0].view, self.targets[0].sampler);
-        let t1 = (self.targets[1].view, self.targets[1].sampler);
+        let bright = (self.targets[0].view, self.targets[0].sampler);
+        let bloom = (self.targets[1].view, self.targets[1].sampler);
         let set_bright = self.set_for(device, src_pair, src_pair)?;
-        let set_blur_h = self.set_for(device, t0, t0)?;
-        let set_blur_v = self.set_for(device, t1, t1)?;
-        let set_final = self.set_for(device, src_pair, t0)?;
+        let set_copy = self.set_for(device, bright, bright)?;
+        let set_final = self.set_for(device, src_pair, bloom)?;
+
+        self.frame = self.frame.wrapping_add(1);
+        let chain_push = settings.push_bytes(0.0);
+        let final_push = settings.push_bytes((self.frame % GRAIN_SEED_PERIOD) as f32);
 
         unsafe {
-            // 1) Bright-pass: escena HDR → intermedio 0.
+            // 1) Bright-pass + bajada: escena HDR → intermedio 0 (1/4).
             self.pass(
                 device,
                 cmd,
@@ -431,31 +475,23 @@ impl PostChain {
                 self.targets[0].extent,
                 &self.bright_pipeline,
                 set_bright,
-                &settings.push_bytes([0.0, 0.0]),
+                &chain_push,
             );
-            // 2) Blur horizontal: intermedio 0 → intermedio 1.
+            // 2) Copia (identidad): intermedio 0 → intermedio 1 (1/4).
+            //    El desenfoque vive en el prefiltro del pase 1 y en la
+            //    subida B-spline del pase 3; este pase solo traslada.
             self.pass(
                 device,
                 cmd,
                 self.render_pass_small,
                 self.targets[1].framebuffer,
                 self.targets[1].extent,
-                &self.blur_pipeline,
-                set_blur_h,
-                &settings.push_bytes([1.0, 0.0]),
+                &self.copy_pipeline,
+                set_copy,
+                &chain_push,
             );
-            // 3) Blur vertical: intermedio 1 → intermedio 0.
-            self.pass(
-                device,
-                cmd,
-                self.render_pass_small,
-                self.targets[0].framebuffer,
-                self.targets[0].extent,
-                &self.blur_pipeline,
-                set_blur_v,
-                &settings.push_bytes([0.0, 1.0]),
-            );
-            // 4) Final: escena + bloom → ACES + viñeta → objetivo LDR.
+            // 3) Uber: escena + bloom (subida B-spline) → ACES + viñeta
+            //    + grano → objetivo LDR.
             self.pass(
                 device,
                 cmd,
@@ -464,7 +500,7 @@ impl PostChain {
                 dst.extent,
                 &self.final_pipeline,
                 set_final,
-                &settings.push_bytes([0.0, 0.0]),
+                &final_push,
             );
         }
         Ok(())
@@ -537,5 +573,123 @@ impl PostChain {
             device.destroy_descriptor_pool(self.pool, None);
             device.destroy_descriptor_set_layout(self.set_layout, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod r7_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Serializa los tests que tocan variables GLASS_* del proceso.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    const VARS: [&str; 4] = [
+        "GLASS_BLOOM",
+        "GLASS_BLOOM_THRESHOLD",
+        "GLASS_VIGNETTE",
+        "GLASS_GRAIN",
+    ];
+
+    fn clear_env() {
+        for v in VARS {
+            std::env::remove_var(v);
+        }
+    }
+
+    #[test]
+    fn glass_renderer_r7_defaults_match_history_and_grain_zero() {
+        let s = PostSettings::default();
+        assert_eq!(s.threshold, 1.0);
+        assert_eq!(s.knee, 0.5);
+        assert_eq!(s.intensity, 0.3);
+        assert_eq!(s.vignette, 0.22);
+        assert_eq!(s.exposure, 1.5);
+        assert_eq!(s.grain, 0.0);
+    }
+
+    #[test]
+    fn glass_renderer_r7_from_scene_values_without_env_has_no_grain() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        let s = PostSettings::from_scene_values(2.0, 0.7, 0.1);
+        assert_eq!(s.threshold, 1.0);
+        assert_eq!(s.knee, 0.5);
+        assert_eq!(s.exposure, 2.0);
+        assert_eq!(s.intensity, 0.7);
+        assert_eq!(s.vignette, 0.1);
+        assert_eq!(s.grain, 0.0);
+    }
+
+    #[test]
+    fn glass_renderer_r7_from_scene_values_keeps_env_grain() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        std::env::set_var("GLASS_GRAIN", "0.4");
+        let s = PostSettings::from_scene_values(2.0, 0.7, 0.1);
+        clear_env();
+        assert_eq!(s.grain, 0.4);
+        assert_eq!(s.exposure, 2.0);
+        assert_eq!(s.intensity, 0.7);
+        assert_eq!(s.vignette, 0.1);
+    }
+
+    #[test]
+    fn glass_renderer_r7_env_grain_is_clamped() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        std::env::set_var("GLASS_GRAIN", "5");
+        let high = PostSettings::from_env();
+        std::env::set_var("GLASS_GRAIN", "-2");
+        let low = PostSettings::from_env();
+        clear_env();
+        assert_eq!(high.grain, 1.0);
+        assert_eq!(low.grain, 0.0);
+    }
+
+    #[test]
+    fn glass_renderer_r7_invalid_grain_is_ignored() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        std::env::set_var("GLASS_BLOOM", "0.6");
+        std::env::set_var("GLASS_GRAIN", "abc");
+        let garbage = PostSettings::from_env();
+        std::env::set_var("GLASS_GRAIN", "NaN");
+        let nan = PostSettings::from_scene_values(1.5, 0.3, 0.22);
+        clear_env();
+        assert_eq!(garbage.grain, 0.0);
+        assert_eq!(garbage.intensity, 0.6);
+        assert_eq!(garbage.vignette, 0.22);
+        assert_eq!(garbage.exposure, 1.5);
+        assert_eq!(nan.grain, 0.0);
+        assert_eq!(nan.intensity, 0.6);
+    }
+
+    #[test]
+    fn glass_renderer_r7_push_bytes_layout() {
+        let s = PostSettings {
+            threshold: 1.25,
+            knee: 0.4,
+            intensity: 0.6,
+            vignette: 0.3,
+            exposure: 1.7,
+            grain: 0.35,
+        };
+        let f: [f32; 8] = bytemuck::cast(s.push_bytes(7.0));
+        assert_eq!(f[0], 1.25); // params0.x = threshold
+        assert_eq!(f[1], 0.4); // params0.y = knee
+        assert_eq!(f[2], 0.6); // params0.z = intensity
+        assert_eq!(f[3], 0.3); // params0.w = vignette
+        assert_eq!(f[4], 7.0); // params1.x = semilla de grano
+        assert_eq!(f[5], 0.0); // params1.y = reservado
+        assert_eq!(f[6], 1.7); // params1.z = exposure
+        assert_eq!(f[7], 0.35); // params1.w = grain
+    }
+
+    #[test]
+    fn glass_renderer_r7_quarter_extent() {
+        assert_eq!(quarter_extent(1280, 720), (320, 180));
+        assert_eq!(quarter_extent(1281, 719), (320, 179));
+        assert_eq!(quarter_extent(3, 2), (1, 1));
     }
 }
