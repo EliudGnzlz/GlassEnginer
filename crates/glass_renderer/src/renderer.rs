@@ -1,7 +1,7 @@
 use crate::context::VulkanContext;
 use crate::mesh::GpuMesh;
 use crate::offscreen::{OffscreenTarget, SceneTextures};
-use crate::pipeline::{GraphBlend, GraphPipelineState, GraphSpecConstants, GraphicsPipeline, MeshPipelineLayouts, PipelineError};
+use crate::pipeline::{GraphBlend, GraphPipelineSpv, GraphPipelineState, GraphSpecConstants, GraphicsPipeline, MeshPipelineLayouts, PipelineError};
 
 use crate::swapchain::SwapchainContext;
 use crate::sdf_atlas::SdfAtlas;
@@ -2867,7 +2867,7 @@ impl GlassRenderer {
     /// Registra un pipeline de fragmento personalizado (material de grafo)
     /// bajo `name`. Mismo vertex shader y mismo layout que el PBR.
     pub fn register_fragment_pipeline(&mut self, name: &str, frag_spv: &[u8]) -> Result<(), RendererError> {
-        self.register_graph_pipeline(name, None, frag_spv, GraphPipelineState::legacy(false), None, None, None, false)
+        self.register_graph_pipeline(name, GraphPipelineSpv { vert: None, frag: frag_spv, shadow_frag: None, outline_vert: None }, GraphPipelineState::legacy(false), None, false)
     }
 
     /// Fija el canal global que leerán los grafos desde el frame
@@ -3381,12 +3381,9 @@ impl GlassRenderer {
     pub fn register_graph_pipeline(
         &mut self,
         name: &str,
-        vert_spv: Option<&[u8]>,
-        frag_spv: &[u8],
+        spvs: GraphPipelineSpv<'_>,
         state: GraphPipelineState,
         sidecar: Option<&glass_core::shader_graph::GraphPipelineSidecar>,
-        shadow_frag_spv: Option<&[u8]>,
-        outline_vert_spv: Option<&[u8]>,
         // (c2): el grafo usa SceneColor/SceneDepth → el pipeline lleva
         // el set 4 con las texturas de escena; si no, layout sin set 4.
         uses_scene_textures: bool,
@@ -3405,8 +3402,8 @@ impl GlassRenderer {
         let pipeline = GraphicsPipeline::new_graph_pipeline(
             self.device.clone(),
             self.offscreen.render_pass,
-            vert_spv.unwrap_or(PBR_VERT_SPV),
-            frag_spv,
+            spvs.vert.unwrap_or(PBR_VERT_SPV),
+            spvs.frag,
             self.graph_globals_layout,
             state,
             MeshPipelineLayouts {
@@ -3429,8 +3426,8 @@ impl GlassRenderer {
         let pipeline_legacy = GraphicsPipeline::new_graph_pipeline(
             self.device.clone(),
             self.final_offscreen.render_pass,
-            vert_spv.unwrap_or(PBR_VERT_SPV),
-            frag_spv,
+            spvs.vert.unwrap_or(PBR_VERT_SPV),
+            spvs.frag,
             self.graph_globals_layout,
             state,
             MeshPipelineLayouts {
@@ -3468,7 +3465,7 @@ impl GlassRenderer {
         // propiedad especial `alpha_clip` (Float). El cull es el efectivo
         // del material (B1-R8): NONE para legacy, sin regresión.
         {
-            let vert = vert_spv.unwrap_or(PBR_VERT_SPV);
+            let vert = spvs.vert.unwrap_or(PBR_VERT_SPV);
             let pases = glass_core::shader_graph::graph_passes(name)
                 .unwrap_or_else(|| vec![glass_core::shader_graph::PassKind::Forward]);
             if pases.contains(&glass_core::shader_graph::PassKind::Shadow) {
@@ -3477,7 +3474,7 @@ impl GlassRenderer {
                 // proyector no traiga el umbral `alpha_clip` legacy. Si el
                 // pipeline no llega a crearse, el bucle de proyectores lo
                 // salta igual (no hay entrada en `graph_depth_pipelines`).
-                if shadow_frag_spv.is_some() {
+                if spvs.shadow_frag.is_some() {
                     self.graph_shadow_sintetizado.insert(name.to_string());
                 } else {
                     // Pez R2-C/D: sin fragmento sintetizado el nombre no
@@ -3485,7 +3482,7 @@ impl GlassRenderer {
                     self.graph_shadow_sintetizado.remove(name);
                 }
                 if let Some(set0) = graph_set0 {
-                    match shadow_frag_spv {
+                    match spvs.shadow_frag {
                         // Master con fragmento de sombra sintetizado: él
                         // mismo recorta, no se crea la variante legacy.
                         Some(spv) => {
@@ -3566,7 +3563,7 @@ impl GlassRenderer {
         // (`graph_<n>.outline.vert.spv`); si no, el estándar. El fragmento
         // es siempre el del casco invertido (cull FRONT fijo).
         {
-            let outline_vert = outline_vert_spv.unwrap_or(OUTLINE_VERT_SPV);
+            let outline_vert = spvs.outline_vert.unwrap_or(OUTLINE_VERT_SPV);
             let pases_o = glass_core::shader_graph::graph_passes(name)
                 .unwrap_or_else(|| vec![glass_core::shader_graph::PassKind::Forward]);
             if pases_o.contains(&glass_core::shader_graph::PassKind::Outline) {
@@ -3604,7 +3601,7 @@ impl GlassRenderer {
         log::info!(
             "Renderer: material de grafo '{}' registrado{}{}",
             name,
-            if vert_spv.is_some() { " (con desplazamiento de vértices)" } else { "" },
+            if spvs.vert.is_some() { " (con desplazamiento de vértices)" } else { "" },
             if state.blend != GraphBlend::Opaque { " (transparente)" } else { "" }
         );
         Ok(())
@@ -3821,12 +3818,14 @@ impl GlassRenderer {
                                 .unwrap_or_else(|| GraphPipelineState::legacy(transparent));
                             if let Err(e) = self.register_graph_pipeline(
                                 &name,
-                                vert_bytes.as_deref(),
-                                &bytes,
+                                GraphPipelineSpv {
+                                    vert: vert_bytes.as_deref(),
+                                    frag: &bytes,
+                                    shadow_frag: shadow_bytes.as_deref(),
+                                    outline_vert: outline_bytes.as_deref(),
+                                },
                                 state,
                                 sidecar_ok.as_ref(),
-                                shadow_bytes.as_deref(),
-                                outline_bytes.as_deref(),
                                 usa_texturas_escena,
                             ) {
                                 log::error!("Renderer: fallo registrando material de grafo '{}': {}", name, e);
@@ -5018,6 +5017,11 @@ impl GlassRenderer {
         }
     }
 
+    // Los parámetros son las listas de dibujo del frame de UNA vista y se
+    // conservan sueltos a propósito: la firma incluye parámetros muertos
+    // mantenidos para no tocar a los llamadores en esta fase, y agruparlos
+    // sería un refactor aparte del bucle de render, no un arreglo de lint.
+    #[allow(clippy::too_many_arguments)]
     fn record_view_pass(
         &self,
         cmd: vk::CommandBuffer,

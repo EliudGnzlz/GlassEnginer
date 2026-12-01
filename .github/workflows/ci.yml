@@ -4,9 +4,10 @@ on:
   push:
   pull_request:
 
-# Los warnings de rustc son error en build y tests (Fase 0). Clippy completo
-# como bloqueante queda pendiente de limpiar los ~175 lints preexistentes
-# (deuda registrada en la Fase 0); su paso abajo es informativo.
+# Los warnings de rustc son error en build y tests (Fase 0). Los lints de
+# Clippy se limpiaron el 2026-12-01 (23 sitios en todo el workspace:
+# `cargo clippy --workspace --all-targets` con RUSTFLAGS="-D warnings"
+# sale en 0); su paso abajo sigue como informativo por ahora.
 env:
   RUSTFLAGS: "-D warnings"
 

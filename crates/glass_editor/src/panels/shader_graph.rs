@@ -1578,7 +1578,7 @@ impl ShaderGraphEditorPanel {
                 };
 
                 let (dst_inputs, _) = kind_ports_for(&graph, &dst.kind);
-                let end = match dst_inputs.iter().position(|(n, _)| n.to_string() == e.to_input.to_string()) {
+                let end = match dst_inputs.iter().position(|(n, _)| *n == e.to_input) {
                     Some(i) => Pos2::new(b.x, b.y + 30.0 + 16.0 * i as f32),
                     None => Pos2::new(b.x, b.y + node_height(&dst.kind) * 0.5),
                 };
@@ -1621,7 +1621,7 @@ impl ShaderGraphEditorPanel {
                     let connected = graph
                         .edges
                         .iter()
-                        .any(|e| e.to_node == node.id && e.to_input.to_string() == name.to_string());
+                        .any(|e| e.to_node == node.id && e.to_input == *name);
                     let color = tipo_color(*tipo);
                     painter.circle(port, 5.0, if connected { color } else { fill }, Stroke::new(1.5, color));
                     painter.text(
@@ -2617,7 +2617,7 @@ impl ShaderGraphEditorPanel {
             return;
         };
         let cur = self.current;
-        if self.graphs.get(cur).map_or(true, |g| gi >= g.groups.len()) {
+        if self.graphs.get(cur).is_none_or(|g| gi >= g.groups.len()) {
             self.selected_group = None;
             ui.label("El grupo seleccionado ya no existe.");
             return;
@@ -2699,7 +2699,7 @@ impl ShaderGraphEditorPanel {
             return;
         };
         let cur = self.current;
-        if self.graphs.get(cur).map_or(true, |g| ni >= g.notes.len()) {
+        if self.graphs.get(cur).is_none_or(|g| ni >= g.notes.len()) {
             self.selected_note = None;
             ui.label("La nota seleccionada ya no existe.");
             return;
@@ -3101,7 +3101,7 @@ impl ShaderGraphEditorPanel {
     /// dibuja C2, su estado y el botón de regeneración manual.
     fn render_preview(&mut self, ui: &mut Ui, preview_texture_id: Option<egui::TextureId>) {
         ui.heading("Vista previa");
-        let ancho = ui.available_width().min(250.0).max(1.0);
+        let ancho = ui.available_width().clamp(1.0, 250.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, 190.0), egui::Sense::hover());
         if let Some(id) = preview_texture_id {
             let textura = egui::load::SizedTexture::new(id, rect.size());

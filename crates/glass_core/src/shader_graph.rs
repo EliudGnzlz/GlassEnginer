@@ -1447,8 +1447,9 @@ pub enum NodeKind {
 }
 
 /// Modo de mezcla artística de `Blend`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ArtisticBlendMode {
+    #[default]
     Multiply,
     Screen,
     Overlay,
@@ -1456,12 +1457,6 @@ pub enum ArtisticBlendMode {
     Subtract,
     Darken,
     Lighten,
-}
-
-impl Default for ArtisticBlendMode {
-    fn default() -> Self {
-        ArtisticBlendMode::Multiply
-    }
 }
 
 fn bool_true() -> bool {
@@ -1489,20 +1484,15 @@ fn parallax_default_scale() -> f32 {
 }
 
 /// Operador de comparación para el nodo `Comparison`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ComparisonOp {
+    #[default]
     Equal,
     NotEqual,
     Less,
     LessEqual,
     Greater,
     GreaterEqual,
-}
-
-impl Default for ComparisonOp {
-    fn default() -> Self {
-        ComparisonOp::Equal
-    }
 }
 
 /// Puerto de entrada declarado por el autor de un nodo `CustomFunction`.
@@ -1706,7 +1696,7 @@ pub struct DetachedFrom {
 /// No intervienen en la compilación ni en el codegen: el compilador los
 /// ignora igual que ignora `position`. Viven en el JSON del grafo para
 /// que la disposición del lienzo viaje con el asset.
-
+///
 /// Rectángulo con título que agrupa visualmente nodos del lienzo.
 /// La pertenencia es EXPLÍCITA (`nodes`), no por contención geométrica:
 /// sacar un nodo del rect no lo saca del grupo, y meterlo tampoco lo
@@ -2630,7 +2620,7 @@ impl<'a> Compiler<'a> {
 
     /// Puertos de entrada de un nodo concreto: los de `valid_inputs`, salvo
     /// en `CustomFunction`, cuyos puertos son los declarados en `inputs`.
-    fn inputs_for<'b>(kind: &'b NodeKind) -> Vec<&'b str> {
+    fn inputs_for(kind: &NodeKind) -> Vec<&str> {
         match kind {
             NodeKind::CustomFunction { inputs, .. } => inputs.iter().map(|p| p.name.as_str()).collect(),
             _ => Self::valid_inputs(kind).to_vec(),
@@ -5582,7 +5572,7 @@ impl ShaderGraph {
                     value
                         .get(campo)
                         .and_then(|v| v.as_array())
-                        .map_or(false, |a| !a.is_empty())
+                        .is_some_and(|a| !a.is_empty())
                 };
                 if trae("nodes") || trae("edges") || trae("properties") {
                     return Err(GraphLoadError::Graph(GraphError::LinkConContenido));
@@ -5889,12 +5879,14 @@ where
 // R4-A: el módulo `presets` se eliminó. La librería de grafos vive ahora
 // en `assets/engine/shader_graphs/` (ARQUITECTURA_SHADERS_R0 §7); el motor
 // y el editor la resuelven como proyecto→librería.
-
 /// Rutas resueltas para un grafo (`.graph.json` + `.frag.spv`), según si
 /// viene de proyecto o de librería del motor. Función pura para poder
 /// probar la resolución proyecto→librería sin un `Renderer` real.
 /// Devuelve (json, spv, tapa_a_libreria): el tercer valor es `true` cuando
 /// el nombre existe en proyecto Y en librería (gana el proyecto).
+// Deuda: el error es `()` porque los llamadores solo distinguen ok/fallo;
+// un tipo de error propio para la resolución de rutas queda pendiente.
+#[allow(clippy::result_unit_err)]
 pub fn resolver_rutas_graph(
     shaders_dir: &std::path::Path,
     nombre_crudo: &str,
@@ -13042,9 +13034,11 @@ mod tests_r1c_revision {
 
     #[test]
     fn effective_passes_master_ignora_la_declaracion_v1() {
-        let mut settings = GraphSettings::default();
-        settings.cast_shadows = true;
-        settings.outline = true;
+        let settings = GraphSettings {
+            cast_shadows: true,
+            outline: true,
+            ..Default::default()
+        };
         let mut g = grafo_master_r2b(settings);
         // La declaración v1 dice otra cosa: en Master Stack se ignora.
         g.passes = vec![PassKind::Forward];
@@ -13070,8 +13064,10 @@ mod tests_r1c_revision {
 
     #[test]
     fn shadow_con_recorte_evalua_alfa_y_descarta() {
-        let mut settings = GraphSettings::default();
-        settings.alpha_clipping = true;
+        let settings = GraphSettings {
+            alpha_clipping: true,
+            ..Default::default()
+        };
         let mut g = grafo_master_r2b(settings);
         g.nodes.push(GraphNode {
             id: 3,
@@ -13100,8 +13096,10 @@ mod tests_r1c_revision {
 
     #[test]
     fn shadow_sin_puerto_alfa_usa_el_literal_uno() {
-        let mut settings = GraphSettings::default();
-        settings.alpha_clipping = true;
+        let settings = GraphSettings {
+            alpha_clipping: true,
+            ..Default::default()
+        };
         let g = grafo_master_r2b(settings);
 
         let glsl = g.compile_fragment_shadow().unwrap().unwrap();
@@ -13126,8 +13124,10 @@ mod tests_r1c_revision {
 
     #[test]
     fn outline_extruye_por_normal_en_objeto_y_no_interpola_tangente() {
-        let mut settings = GraphSettings::default();
-        settings.outline = true;
+        let settings = GraphSettings {
+            outline: true,
+            ..Default::default()
+        };
         let g = grafo_master_r2b(settings);
 
         let glsl = g
@@ -13149,14 +13149,16 @@ mod tests_r1c_revision {
 
     #[test]
     fn sidecar_copia_los_settings_nuevos() {
-        let mut settings = GraphSettings::default();
-        settings.material = MaterialMode::Lit;
-        settings.cast_shadows = true;
-        settings.receive_shadows = false;
-        settings.outline = true;
-        settings.alpha_clipping = true;
-        settings.alpha_clip_threshold = 0.3;
-        settings.allow_material_override = true;
+        let settings = GraphSettings {
+            material: MaterialMode::Lit,
+            cast_shadows: true,
+            receive_shadows: false,
+            outline: true,
+            alpha_clipping: true,
+            alpha_clip_threshold: 0.3,
+            allow_material_override: true,
+            ..Default::default()
+        };
         let g = grafo_master_r2b(settings);
 
         let s = g.pipeline_sidecar().expect("Master Stack tiene sidecar");

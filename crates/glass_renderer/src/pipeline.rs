@@ -100,6 +100,17 @@ pub struct GraphPipelineState {
     pub cull: vk::CullModeFlags,
 }
 
+/// Las etapas SPIR-V de un material de grafo al registrar su pipeline:
+/// el fragmento es obligatorio; vértice, fragmento de sombra y vértice
+/// de contorno son opcionales (sin etapa propia se usa la estándar).
+#[derive(Debug, Clone, Copy)]
+pub struct GraphPipelineSpv<'a> {
+    pub vert: Option<&'a [u8]>,
+    pub frag: &'a [u8],
+    pub shadow_frag: Option<&'a [u8]>,
+    pub outline_vert: Option<&'a [u8]>,
+}
+
 impl GraphPipelineState {
     /// Estado de los grafos legacy: opaco → {Opaque, escribe, sin
     /// culling}; transparente → {Alpha, no escribe, sin culling}. Es,

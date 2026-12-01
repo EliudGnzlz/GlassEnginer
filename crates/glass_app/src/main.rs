@@ -13079,7 +13079,6 @@ fn raiz_motor_actual() -> std::path::PathBuf {
 /// Devuelve `None` si el grafo no tiene esquema registrado, o si su esquema
 /// no declara ninguna propiedad no-textura (no hay UBO que subir).
 // ── R5-C: preview y regeneración del .spv del shader graph ─────────────
-
 /// Etapas SPIR-V que puede producir un grafo.
 #[cfg(any(feature = "editor", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13266,7 +13265,7 @@ fn regenerate_graph_spv(
     }
 
     // Una sola recarga; el `AssetWatcher` puede disparar otra (idempotente).
-    let _ = renderer.reload_graph_materials(shaders_dir);
+    renderer.reload_graph_materials(shaders_dir);
     RegenSpv::Regenerado
 }
 
