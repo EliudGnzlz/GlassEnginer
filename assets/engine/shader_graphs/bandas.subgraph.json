@@ -1,0 +1,66 @@
+{
+  "format_version": 2,
+  "kind": "subgraph",
+  "name": "bandas",
+  "inputs": [
+    {
+      "id": "valor",
+      "name": "valor",
+      "ty": "float",
+      "default": 0.0
+    }
+  ],
+  "outputs": [
+    {
+      "id": "cuantizado",
+      "name": "valor",
+      "ty": "float"
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "kind": {
+        "kind": "SubGraphInput",
+        "port": "valor"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": {
+        "kind": "ToonBands",
+        "bands": 3
+      },
+      "position": [
+        160.0,
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": {
+        "kind": "SubGraphOutput"
+      },
+      "position": [
+        320.0,
+        0.0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from_node": 1,
+      "to_node": 2,
+      "to_input": "x"
+    },
+    {
+      "from_node": 2,
+      "to_node": 3,
+      "to_input": "cuantizado"
+    }
+  ]
+}

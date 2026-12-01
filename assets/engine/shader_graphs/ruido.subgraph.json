@@ -1,0 +1,109 @@
+{
+  "format_version": 2,
+  "kind": "subgraph",
+  "name": "ruido",
+  "inputs": [
+    {
+      "id": "uv",
+      "name": "uv",
+      "ty": "vec2",
+      "default": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "escala",
+      "name": "escala",
+      "ty": "float",
+      "default": 3.0
+    }
+  ],
+  "outputs": [
+    {
+      "id": "valor",
+      "name": "valor",
+      "ty": "float"
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "kind": {
+        "kind": "SubGraphInput",
+        "port": "uv"
+      },
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": {
+        "kind": "SubGraphInput",
+        "port": "escala"
+      },
+      "position": [
+        0.0,
+        160.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": {
+        "kind": "Multiply"
+      },
+      "position": [
+        160.0,
+        0.0
+      ]
+    },
+    {
+      "id": 4,
+      "kind": {
+        "kind": "FbmNoise",
+        "scale": 1.0,
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5
+      },
+      "position": [
+        320.0,
+        0.0
+      ]
+    },
+    {
+      "id": 5,
+      "kind": {
+        "kind": "SubGraphOutput"
+      },
+      "position": [
+        480.0,
+        0.0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from_node": 1,
+      "to_node": 3,
+      "to_input": "a"
+    },
+    {
+      "from_node": 2,
+      "to_node": 3,
+      "to_input": "b"
+    },
+    {
+      "from_node": 3,
+      "to_node": 4,
+      "to_input": "uv"
+    },
+    {
+      "from_node": 4,
+      "to_node": 5,
+      "to_input": "valor"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "name": "cristal",
+  "nodes": [
+    { "id": 1, "kind": { "kind": "Normal" }, "position": [0.0, 0.0] },
+    { "id": 2, "kind": { "kind": "ViewDirection" }, "position": [0.0, 160.0] },
+    { "id": 3, "kind": { "kind": "SubGraph", "subgraph": "fresnel" }, "position": [160.0, 0.0] },
+    { "id": 4, "kind": { "kind": "Property", "name": "tinte" }, "position": [0.0, 320.0] },
+    { "id": 5, "kind": { "kind": "Color", "rgba": [1.0, 1.0, 1.0, 1.0] }, "position": [0.0, 480.0] },
+    { "id": 6, "kind": { "kind": "Mix" }, "position": [320.0, 320.0] },
+    { "id": 7, "kind": { "kind": "Float", "value": 0.18 }, "position": [160.0, 480.0] },
+    { "id": 8, "kind": { "kind": "Float", "value": 0.92 }, "position": [160.0, 640.0] },
+    { "id": 9, "kind": { "kind": "Mix" }, "position": [320.0, 560.0] },
+    { "id": 10, "kind": { "kind": "ChannelR" }, "position": [480.0, 320.0] },
+    { "id": 11, "kind": { "kind": "ChannelG" }, "position": [480.0, 400.0] },
+    { "id": 12, "kind": { "kind": "ChannelB" }, "position": [480.0, 480.0] },
+    { "id": 13, "kind": { "kind": "Combine" }, "position": [640.0, 400.0] },
+    { "id": 14, "kind": { "kind": "Output" }, "position": [800.0, 400.0] }
+  ],
+  "edges": [
+    { "from_node": 1, "to_node": 3, "to_input": "normal" },
+    { "from_node": 2, "to_node": 3, "to_input": "vista" },
+    { "from_node": 4, "to_node": 6, "to_input": "a" },
+    { "from_node": 5, "to_node": 6, "to_input": "b" },
+    { "from_node": 3, "to_node": 6, "to_input": "t" },
+    { "from_node": 7, "to_node": 9, "to_input": "a" },
+    { "from_node": 8, "to_node": 9, "to_input": "b" },
+    { "from_node": 3, "to_node": 9, "to_input": "t" },
+    { "from_node": 6, "to_node": 10, "to_input": "x" },
+    { "from_node": 6, "to_node": 11, "to_input": "x" },
+    { "from_node": 6, "to_node": 12, "to_input": "x" },
+    { "from_node": 10, "to_node": 13, "to_input": "r" },
+    { "from_node": 11, "to_node": 13, "to_input": "g" },
+    { "from_node": 12, "to_node": 13, "to_input": "b" },
+    { "from_node": 9, "to_node": 13, "to_input": "a" },
+    { "from_node": 13, "to_node": 14, "to_input": "color" }
+  ],
+  "transparent": true,
+  "properties": [
+    { "name": "tinte", "kind": "Color", "default": { "Color": [0.65, 0.85, 1.0, 1.0] } }
+  ],
+  "passes": ["Forward"]
+}
