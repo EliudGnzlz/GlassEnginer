@@ -4919,7 +4919,169 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         }
 
-                        if phys.mesh_collider != glass_core::MeshColliderMode::None {
+                                                if es_multi {
+                            // Modo común de mesh collider entre todas las seleccionadas.
+                            let mut modo_comun = Some(phys.mesh_collider);
+                            let mut trigger_comun = Some(phys.mesh_collider_is_trigger);
+                            let mut material_comun = Some(phys.mesh_collider_material.clone());
+                            let mut has_rigidbody_comun = Some(phys.has_rigidbody);
+                            let mut body_type_comun = Some(phys.body_type.clone());
+                            let mut modelos_iguales = true;
+                            if let Some(otros) = multi_entities.as_ref() {
+                                for e in otros.iter() {
+                                    if let Some(p) = e.physics.as_ref() {
+                                        if modo_comun != Some(p.mesh_collider) {
+                                            modo_comun = None;
+                                        }
+                                        if trigger_comun != Some(p.mesh_collider_is_trigger) {
+                                            trigger_comun = None;
+                                        }
+                                        if material_comun.as_ref() != Some(&p.mesh_collider_material) {
+                                            material_comun = None;
+                                        }
+                                        if has_rigidbody_comun != Some(p.has_rigidbody) {
+                                            has_rigidbody_comun = None;
+                                        }
+                                        if body_type_comun.as_ref() != Some(&p.body_type) {
+                                            body_type_comun = None;
+                                        }
+                                    } else {
+                                        modo_comun = None;
+                                        trigger_comun = None;
+                                        material_comun = None;
+                                        has_rigidbody_comun = None;
+                                        body_type_comun = None;
+                                    }
+                                    if e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default()
+                                        != modelo_entidad {
+                                        modelos_iguales = false;
+                                    }
+                                }
+                            }
+                            match modo_comun {
+                                Some(glass_core::MeshColliderMode::None) => {}
+                                Some(modo) => {
+                                    // Spec de relleno: con menu_completo = false no se copia ni pega.
+                                    let relleno = glass_core::spec_por_defecto("Box");
+                                    let mut accion: Option<AccionCollider> = None;
+                                    let resultado = seccion_collider_spec(
+                                        ui,
+                                        "mesh_collider",
+                                        "🧊 Mesh Collider",
+                                        &relleno,
+                                        0,
+                                        false,
+                                        false,
+                                        &mut accion,
+                                        |ui| {
+                                            // Is Trigger común o mixto.
+                                            let etiqueta_trigger = if trigger_comun.is_some() {
+                                                "Is Trigger"
+                                            } else {
+                                                "Is Trigger (mixto)"
+                                            };
+                                            let mut trigger = trigger_comun
+                                                .unwrap_or(phys.mesh_collider_is_trigger);
+                                            if ui.checkbox(&mut trigger, etiqueta_trigger).changed() {
+                                                phys.mesh_collider_is_trigger = trigger;
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider_is_trigger = trigger;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Material del Mesh Collider (E4): el
+                                            // mismo object field que el de los specs.
+                                            let mut material = material_comun
+                                                .clone()
+                                                .unwrap_or_else(|| phys.mesh_collider_material.clone());
+                                            let material_antes = material.clone();
+                                            let _ = campo_material_physmat(
+                                                ui,
+                                                "mesh_collider_material",
+                                                &mut material,
+                                                &disponibles,
+                                                assets_root,
+                                            );
+                                            if material != material_antes {
+                                                phys.mesh_collider_material = material.clone();
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider_material = material.clone();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Convex derivado del modo común.
+                                            let mut convex =
+                                                modo == glass_core::MeshColliderMode::Convex;
+                                            if ui.checkbox(&mut convex, "Convex").changed() {
+                                                let nuevo_modo = if convex {
+                                                    glass_core::MeshColliderMode::Convex
+                                                } else {
+                                                    glass_core::MeshColliderMode::TriMesh
+                                                };
+                                                phys.mesh_collider = nuevo_modo;
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider = nuevo_modo;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Advertencia de TriMesh dinámico usando valores comunes.
+                                            let has_rb = has_rigidbody_comun
+                                                .unwrap_or(phys.has_rigidbody);
+                                            let body_type = body_type_comun
+                                                .clone()
+                                                .unwrap_or_else(|| phys.body_type.clone());
+                                            if phys.mesh_collider
+                                                == glass_core::MeshColliderMode::TriMesh
+                                                && has_rb
+                                                && body_type != "Static"
+                                            {
+                                                ui.label(
+                                                    RichText::new("En cuerpos dinámicos TriMesh se degrada a Convex al simular.")
+                                                        .color(Color32::from_rgb(255, 190, 80)),
+                                                );
+                                            }
+                                            // Mesh de solo lectura.
+                                            if !modelos_iguales {
+                                                ui.label("Mesh: —");
+                                            } else if modelo_entidad.is_empty() {
+                                                ui.label("Mesh: Ninguna");
+                                                ui.label(
+                                                    RichText::new("Sin malla usable: el collider de malla no se creará y se usarán los primitivos.")
+                                                        .color(Color32::from_rgb(255, 190, 80)),
+                                                );
+                                            } else {
+                                                ui.label(format!("Mesh: {modelo_entidad}"));
+                                                ui.label(
+                                                    RichText::new("Se adapta a la malla real del objeto.")
+                                                        .weak(),
+                                                );
+                                            }
+                                        },
+                                    );
+                                    if resultado.is_some() {
+                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Malla);
+                                    }
+                                    if let Some(AccionCollider::Quitar(_)) = accion {
+                                        acciones.push(AccionCollider::QuitarMesh);
+                                    }
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new("Los colliders de malla difieren entre las seleccionadas.")
+                                            .color(Color32::from_rgb(128, 128, 128)),
+                                    );
+                                }
+                            }
+                        } else if phys.mesh_collider != glass_core::MeshColliderMode::None {
                             // Spec de relleno: con menu_completo = false no se copia ni pega.
                             let relleno = glass_core::spec_por_defecto("Box");
                             let mut accion: Option<AccionCollider> = None;
