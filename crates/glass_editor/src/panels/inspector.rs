@@ -4568,7 +4568,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         });
                     }
 
-                    if phys.has_collider {
+                                        let mostrar_collider = phys.has_collider
+                        && multi_entities.as_ref().is_none_or(|otras| {
+                            otras.iter().all(|e| {
+                                e.physics.as_ref().is_some_and(|p| p.has_collider)
+                            })
+                        });
+                    if mostrar_collider {
                         /// Campos comunes de un spec. Edita sobre copias locales de
                         /// center/size y solo escribe si cambian. Devuelve true si
                         /// cambió cualquier campo (trigger incluido).
@@ -4733,84 +4739,183 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             let titulo = format!("🧊 {} Collider", spec_mostrado.shape);
                             let mut editado = spec_mostrado.clone();
                             let mut accion: Option<AccionCollider> = None;
-                            let resultado = seccion_collider_spec(
-                                ui,
-                                "collider_spec_0",
-                                &titulo,
-                                &spec_mostrado,
-                                0,
-                                hay_portapapeles,
-                                true,
-                                &mut accion,
-                                |ui| {
-                                    editar_spec(
-                                        ui,
-                                        &mut editado,
-                                        &modelo_entidad,
-                                        cotas_entidad,
-                                        "collider_spec_0",
-                                        &disponibles,
-                                        assets_root,
-                                    )
-                                },
-                            );
-                            if let Some(cambiado) = resultado {
-                                activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0));
-                                if cambiado {
-                                    // Materialización: desde aquí es un spec real.
-                                    phys.colliders.push(editado);
+                            let mut mostrar_editor_virtual = true;
+                            if es_multi {
+                                let json_principal = serde_json::to_string(&spec_mostrado).ok();
+                                let mut todas_virtuales = true;
+                                let mut specs_iguales = true;
+                                if let Some(otras) = multi_entities.as_ref() {
+                                    for otra in otras.iter() {
+                                        let p = match otra.physics.as_ref() {
+                                            Some(p) => p,
+                                            None => {
+                                                todas_virtuales = false;
+                                                specs_iguales = false;
+                                                break;
+                                            }
+                                        };
+                                        if !p.colliders.is_empty()
+                                            || p.mesh_collider != glass_core::MeshColliderMode::None
+                                        {
+                                            todas_virtuales = false;
+                                            specs_iguales = false;
+                                            break;
+                                        }
+                                        let spec_otra = spec_virtual(p, &modelo_entidad);
+                                        let json_otra = serde_json::to_string(&spec_otra).ok();
+                                        if json_principal != json_otra {
+                                            specs_iguales = false;
+                                            break;
+                                        }
+                                    }
                                 }
+                                mostrar_editor_virtual = todas_virtuales && specs_iguales;
                             }
-                            match accion {
-                                // No hay spec que borrar: se quita el componente.
-                                Some(AccionCollider::Quitar(_)) => remove_collider = true,
-                                Some(a) => acciones.push(a),
-                                None => {}
-                            }
-                        } else {
-                            for i in 0..phys.colliders.len() {
-                                let spec_actual = phys.colliders[i].clone();
-                                let titulo = format!("🧊 {} Collider", spec_actual.shape);
-                                let id_salt = format!("collider_spec_{i}");
-                                let mut accion: Option<AccionCollider> = None;
-                                let spec = &mut phys.colliders[i];
+                            if mostrar_editor_virtual {
                                 let resultado = seccion_collider_spec(
                                     ui,
-                                    &id_salt,
+                                    "collider_spec_0",
                                     &titulo,
-                                    &spec_actual,
-                                    i,
+                                    &spec_mostrado,
+                                    0,
                                     hay_portapapeles,
                                     true,
                                     &mut accion,
                                     |ui| {
                                         editar_spec(
                                             ui,
-                                            spec,
+                                            &mut editado,
                                             &modelo_entidad,
                                             cotas_entidad,
-                                            &format!("collider_spec_{i}"),
+                                            "collider_spec_0",
                                             &disponibles,
                                             assets_root,
-                                        );
-                                        let mut duplicar = false;
-                                        ui.horizontal(|ui| {
-                                            if ui.small_button("⧉ Duplicar").clicked() {
-                                                duplicar = true;
-                                            }
-                                        });
-                                        duplicar
+                                        )
                                     },
                                 );
-                                if let Some(duplicar) = resultado {
-                                    activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i));
-                                    if duplicar {
-                                        acciones.push(AccionCollider::Duplicar(i));
+                                if let Some(cambiado) = resultado {
+                                    activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0));
+                                    if cambiado {
+                                        // Materialización en todas las seleccionadas.
+                                        if es_multi {
+                                            if let Some(otras) = multi_entities.as_mut() {
+                                                for otra in otras.iter_mut() {
+                                                    if let Some(ref mut phys_otra) = otra.physics {
+                                                        phys_otra.colliders.push(editado.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        phys.colliders.push(editado);
                                     }
                                 }
-                                if let Some(a) = accion {
-                                    acciones.push(a);
+                                match accion {
+                                    // No hay spec que borrar: se quita el componente.
+                                    Some(AccionCollider::Quitar(_)) => remove_collider = true,
+                                    Some(a) => acciones.push(a),
+                                    None => {}
                                 }
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::GRAY,
+                                    "Los colliders difieren entre las seleccionadas.",
+                                );
+                            }
+                        } else {
+                            let mut mostrar_editores = true;
+                            if es_multi {
+                                let n = phys.colliders.len();
+                                if let Some(otras) = multi_entities.as_ref() {
+                                    for otra in otras.iter() {
+                                        let p = match otra.physics.as_ref() {
+                                            Some(p) => p,
+                                            None => {
+                                                mostrar_editores = false;
+                                                break;
+                                            }
+                                        };
+                                        if p.colliders.len() != n {
+                                            mostrar_editores = false;
+                                            break;
+                                        }
+                                        for (spec_principal, spec_otra) in
+                                            phys.colliders.iter().zip(p.colliders.iter())
+                                        {
+                                            if spec_principal.shape != spec_otra.shape {
+                                                mostrar_editores = false;
+                                                break;
+                                            }
+                                        }
+                                        if !mostrar_editores {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if mostrar_editores {
+                                for i in 0..phys.colliders.len() {
+                                    let spec_actual = phys.colliders[i].clone();
+                                    let titulo = format!("🧊 {} Collider", spec_actual.shape);
+                                    let id_salt = format!("collider_spec_{i}");
+                                    let mut accion: Option<AccionCollider> = None;
+                                    let spec = &mut phys.colliders[i];
+                                    let resultado = seccion_collider_spec(
+                                        ui,
+                                        &id_salt,
+                                        &titulo,
+                                        &spec_actual,
+                                        i,
+                                        hay_portapapeles,
+                                        true,
+                                        &mut accion,
+                                        |ui| {
+                                            editar_spec(
+                                                ui,
+                                                spec,
+                                                &modelo_entidad,
+                                                cotas_entidad,
+                                                &format!("collider_spec_{i}"),
+                                                &disponibles,
+                                                assets_root,
+                                            );
+                                            let mut duplicar = false;
+                                            ui.horizontal(|ui| {
+                                                if ui.small_button("⧉ Duplicar").clicked() {
+                                                    duplicar = true;
+                                                }
+                                            });
+                                            duplicar
+                                        },
+                                    );
+                                    if let Some(duplicar) = resultado {
+                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i));
+                                        if duplicar {
+                                            acciones.push(AccionCollider::Duplicar(i));
+                                        }
+                                    }
+                                    if let Some(a) = accion {
+                                        acciones.push(a);
+                                    }
+                                    if es_multi {
+                                        let spec_copiado = phys.colliders[i].clone();
+                                        if let Some(otras) = multi_entities.as_mut() {
+                                            for otra in otras.iter_mut() {
+                                                if let Some(ref mut phys_otra) = otra.physics {
+                                                    if let Some(destino) =
+                                                        phys_otra.colliders.get_mut(i)
+                                                    {
+                                                        *destino = spec_copiado.clone();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::GRAY,
+                                    "Los colliders difieren entre las seleccionadas.",
+                                );
                             }
                         }
 
@@ -4893,19 +4998,34 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.portapapeles_collider = Some(spec);
                         }
 
-                        // Solo se aplica si hay acciones estructurales. Con la lista
+                                                // Solo se aplica si hay acciones estructurales. Con la lista
                         // vacía (sección virtual) aplicar devolvería true y quitaría
                         // el collider cada frame.
                         let hay_estructurales = acciones
                             .iter()
                             .any(|a| !matches!(a, AccionCollider::CopiarSpec(_)));
-                        if hay_estructurales
-                            && aplicar_acciones_colliders(
+                        let mut quitar_por_acciones = false;
+                        if hay_estructurales {
+                            quitar_por_acciones |= aplicar_acciones_colliders(
                                 phys,
                                 &acciones,
                                 self.portapapeles_collider.as_ref(),
-                            )
-                        {
+                            );
+                            if es_multi {
+                                if let Some(otras) = multi_entities.as_mut() {
+                                    for otra in otras.iter_mut() {
+                                        if let Some(ref mut phys_otra) = otra.physics {
+                                            quitar_por_acciones |= aplicar_acciones_colliders(
+                                                phys_otra,
+                                                &acciones,
+                                                self.portapapeles_collider.as_ref(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if quitar_por_acciones {
                             remove_collider = true;
                         }
                     }
@@ -4940,7 +5060,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         }
                     }
                 }
-                if remove_collider {
+                                if remove_collider {
                     if let Some(ref mut phys) = entity.physics {
                         phys.has_collider = false;
                     }
@@ -4952,6 +5072,24 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if sin_componentes {
                         entity.physics = None;
                         entity.components.retain(|c| c != "StaticCollider");
+                    }
+                    if es_multi {
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for otra in otras.iter_mut() {
+                                if let Some(ref mut phys) = otra.physics {
+                                    phys.has_collider = false;
+                                }
+                                otra.components.retain(|c| c != "Collider");
+                                let sin_componentes = otra
+                                    .physics
+                                    .as_ref()
+                                    .is_some_and(|p| !p.has_rigidbody && !p.has_collider);
+                                if sin_componentes {
+                                    otra.physics = None;
+                                    otra.components.retain(|c| c != "StaticCollider");
+                                }
+                            }
+                        }
                     }
                 }
 
