@@ -6876,10 +6876,192 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
-                let mut accion_text = AccionCabecera::Nada;
+                                let mut accion_text = AccionCabecera::Nada;
 
                 let mut remove_text = false;
-                if let Some(ref mut txt) = entity.ui_text {
+
+                if es_multi {
+                    let todas_tienen_text = entity.ui_text.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_text.is_some()));
+                    if todas_tienen_text {
+                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, style_prim) = {
+                            let p = entity
+                                .ui_text
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Text");
+                            (
+                                p.text.clone(),
+                                p.font_size,
+                                p.color,
+                                p.font.clone(),
+                                p.align.clone(),
+                                p.style_extra.clone(),
+                            )
+                        };
+
+                        let mut texto_comun = true;
+                        let mut tamano_comun = true;
+                        let mut color_comun = true;
+                        let mut fuente_comun = true;
+                        let mut align_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref t) = me.ui_text {
+                                    if t.text != texto_prim {
+                                        texto_comun = false;
+                                    }
+                                    if t.font_size != tamano_prim {
+                                        tamano_comun = false;
+                                    }
+                                    if t.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if t.font != fuente_prim {
+                                        fuente_comun = false;
+                                    }
+                                    if t.align != align_prim {
+                                        align_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut texto_local = texto_prim.clone();
+                        let mut tamano_local = tamano_prim;
+                        let mut color_local = color_prim;
+                        let mut fuente_local = fuente_prim.clone();
+                        let mut align_local = align_prim.clone();
+                        let mut style_local = style_prim.clone();
+                        let mut align_editado = false;
+
+                        seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Texto:");
+                                if texto_comun {
+                                    ui.text_edit_singleline(&mut texto_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño:");
+                                if tamano_comun {
+                                    ui.add_enabled(
+                                        estilos_efectivos.font_size.is_none(),
+                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                if color_comun {
+                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    });
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Fuente:");
+                                if fuente_comun {
+                                    ui.text_edit_singleline(&mut fuente_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
+                            ui.horizontal(|ui| {
+                                ui.label("Alineación:");
+                                for (valor, etiqueta) in
+                                    [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
+                                {
+                                    if ui
+                                        .selectable_label(align_comun && align_local == valor, etiqueta)
+                                        .clicked()
+                                    {
+                                        align_local = valor.to_string();
+                                        align_editado = true;
+                                    }
+                                }
+                            });
+                            if dueno_estilo == "Text" {
+                                bloque_estilo_css(ui, &mut style_local);
+                            } else if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_texto = texto_comun && texto_local != texto_prim;
+                        let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_fuente = fuente_comun && fuente_local != fuente_prim;
+                        let cambio_align = align_editado;
+                        let cambio_style = dueno_estilo == "Text" && style_local != style_prim;
+
+                        if let Some(t) = entity.ui_text.as_mut() {
+                            if cambio_texto {
+                                t.text = texto_local.clone();
+                            }
+                            if cambio_tamano {
+                                t.font_size = tamano_local;
+                            }
+                            if cambio_color {
+                                t.color = color_local;
+                            }
+                            if cambio_fuente {
+                                t.font = fuente_local.clone();
+                            }
+                            if cambio_align {
+                                t.align = align_local.clone();
+                            }
+                            if cambio_style {
+                                t.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(t) = me.ui_text.as_mut() {
+                                    if cambio_texto {
+                                        t.text = texto_local.clone();
+                                    }
+                                    if cambio_tamano {
+                                        t.font_size = tamano_local;
+                                    }
+                                    if cambio_color {
+                                        t.color = color_local;
+                                    }
+                                    if cambio_fuente {
+                                        t.font = fuente_local.clone();
+                                    }
+                                    if cambio_align {
+                                        t.align = align_local.clone();
+                                    }
+                                    if cambio_style {
+                                        t.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut txt) = entity.ui_text {
                     seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Texto:");
@@ -6944,12 +7126,137 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_text {
                     entity.ui_text = None;
                     entity.components.retain(|c| c != "Text");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_text = None;
+                                me.components.retain(|c| c != "Text");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_btn = AccionCabecera::Nada;
+                                let mut accion_btn = AccionCabecera::Nada;
 
                 let mut remove_btn = false;
-                if let Some(ref mut btn) = entity.ui_button {
+
+                if es_multi {
+                    let todas_tienen_btn = entity.ui_button.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_button.is_some()));
+                    if todas_tienen_btn {
+                        let (inter_prim, color_prim, click_prim, style_prim) = {
+                            let p = entity
+                                .ui_button
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Button");
+                            (
+                                p.interactable,
+                                p.target_graphic_color,
+                                p.on_click_action.clone(),
+                                p.style_extra.clone(),
+                            )
+                        };
+
+                        let mut inter_comun = true;
+                        let mut color_comun = true;
+                        let mut click_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref b) = me.ui_button {
+                                    if b.interactable != inter_prim {
+                                        inter_comun = false;
+                                    }
+                                    if b.target_graphic_color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if b.on_click_action != click_prim {
+                                        click_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut inter_local = inter_prim;
+                        let mut color_local = color_prim;
+                        let mut click_local = click_prim.clone();
+                        let mut style_local = style_prim.clone();
+
+                        seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
+                            ui.checkbox(&mut inter_local, "Interactable (Habilitado)");
+                            if !inter_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Color Botón:");
+                                if color_comun {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Click Event:");
+                                if click_comun {
+                                    ui.text_edit_singleline(&mut click_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            if dueno_estilo == "Button" {
+                                bloque_estilo_css(ui, &mut style_local);
+                            } else if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_inter = inter_local != inter_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_click = click_comun && click_local != click_prim;
+                        let cambio_style = dueno_estilo == "Button" && style_local != style_prim;
+
+                        if let Some(b) = entity.ui_button.as_mut() {
+                            if cambio_inter {
+                                b.interactable = inter_local;
+                            }
+                            if cambio_color {
+                                b.target_graphic_color = color_local;
+                            }
+                            if cambio_click {
+                                b.on_click_action = click_local.clone();
+                            }
+                            if cambio_style {
+                                b.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(b) = me.ui_button.as_mut() {
+                                    if cambio_inter {
+                                        b.interactable = inter_local;
+                                    }
+                                    if cambio_color {
+                                        b.target_graphic_color = color_local;
+                                    }
+                                    if cambio_click {
+                                        b.on_click_action = click_local.clone();
+                                    }
+                                    if cambio_style {
+                                        b.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut btn) = entity.ui_button {
                     seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
                         ui.horizontal(|ui| {
@@ -6982,12 +7289,123 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_btn {
                     entity.ui_button = None;
                     entity.components.retain(|c| c != "Button");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_button = None;
+                                me.components.retain(|c| c != "Button");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_img = AccionCabecera::Nada;
+                                let mut accion_img = AccionCabecera::Nada;
 
                 let mut remove_img = false;
-                if let Some(ref mut img) = entity.ui_image {
+
+                if es_multi {
+                    let todas_tienen_img = entity.ui_image.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_image.is_some()));
+                    if todas_tienen_img {
+                        let (sprite_prim, color_prim, aspecto_prim, style_prim) = {
+                            let p = entity
+                                .ui_image
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Image");
+                            (p.sprite.clone(), p.color, p.preserve_aspect, p.style_extra.clone())
+                        };
+
+                        let mut sprite_comun = true;
+                        let mut color_comun = true;
+                        let mut aspecto_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref img) = me.ui_image {
+                                    if img.sprite != sprite_prim {
+                                        sprite_comun = false;
+                                    }
+                                    if img.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if img.preserve_aspect != aspecto_prim {
+                                        aspecto_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut sprite_local = sprite_prim.clone();
+                        let mut color_local = color_prim;
+                        let mut aspecto_local = aspecto_prim;
+                        let mut style_local = style_prim.clone();
+
+                        seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Sprite:");
+                                if sprite_comun {
+                                    ui.text_edit_singleline(&mut sprite_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
+                            ui.horizontal(|ui| {
+                                ui.label("Tinte:");
+                                if color_comun {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
+                            if !aspecto_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            bloque_estilo_css(ui, &mut style_local);
+                        });
+                        ui.separator();
+
+                        let cambio_sprite = sprite_comun && sprite_local != sprite_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_aspecto = aspecto_local != aspecto_prim;
+                        let cambio_style = style_local != style_prim;
+
+                        if let Some(img) = entity.ui_image.as_mut() {
+                            if cambio_sprite {
+                                img.sprite = sprite_local.clone();
+                            }
+                            if cambio_color {
+                                img.color = color_local;
+                            }
+                            if cambio_aspecto {
+                                img.preserve_aspect = aspecto_local;
+                            }
+                            if cambio_style {
+                                img.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(img) = me.ui_image.as_mut() {
+                                    if cambio_sprite {
+                                        img.sprite = sprite_local.clone();
+                                    }
+                                    if cambio_color {
+                                        img.color = color_local;
+                                    }
+                                    if cambio_aspecto {
+                                        img.preserve_aspect = aspecto_local;
+                                    }
+                                    if cambio_style {
+                                        img.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut img) = entity.ui_image {
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Sprite:");
@@ -7011,12 +7429,158 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_img {
                     entity.ui_image = None;
                     entity.components.retain(|c| c != "Image");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_image = None;
+                                me.components.retain(|c| c != "Image");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_input = AccionCabecera::Nada;
+                                let mut accion_input = AccionCabecera::Nada;
 
                 let mut remove_input = false;
-                if let Some(ref mut campo) = entity.ui_input_field {
+
+                if es_multi {
+                    let todas_tienen_input = entity.ui_input_field.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_input_field.is_some()));
+                    if todas_tienen_input {
+                        let (texto_prim, placeholder_prim, tamano_prim, color_prim) = {
+                            let p = entity
+                                .ui_input_field
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene InputField");
+                            (p.text.clone(), p.placeholder.clone(), p.font_size, p.color)
+                        };
+
+                        let mut texto_comun = true;
+                        let mut placeholder_comun = true;
+                        let mut tamano_comun = true;
+                        let mut color_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref c) = me.ui_input_field {
+                                    if c.text != texto_prim {
+                                        texto_comun = false;
+                                    }
+                                    if c.placeholder != placeholder_prim {
+                                        placeholder_comun = false;
+                                    }
+                                    if c.font_size != tamano_prim {
+                                        tamano_comun = false;
+                                    }
+                                    if c.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut texto_local = texto_prim.clone();
+                        let mut placeholder_local = placeholder_prim.clone();
+                        let mut tamano_local = tamano_prim;
+                        let mut color_local = color_prim;
+
+                        seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Texto:");
+                                if texto_comun {
+                                    ui.text_edit_singleline(&mut texto_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Placeholder:");
+                                if placeholder_comun {
+                                    ui.text_edit_singleline(&mut placeholder_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño:");
+                                if tamano_comun {
+                                    ui.add_enabled(
+                                        estilos_efectivos.font_size.is_none(),
+                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                if color_comun {
+                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    });
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
+                            if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_texto = texto_comun && texto_local != texto_prim;
+                        let cambio_placeholder = placeholder_comun && placeholder_local != placeholder_prim;
+                        let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+
+                        if let Some(c) = entity.ui_input_field.as_mut() {
+                            if cambio_texto {
+                                c.text = texto_local.clone();
+                            }
+                            if cambio_placeholder {
+                                c.placeholder = placeholder_local.clone();
+                            }
+                            if cambio_tamano {
+                                c.font_size = tamano_local;
+                            }
+                            if cambio_color {
+                                c.color = color_local;
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(c) = me.ui_input_field.as_mut() {
+                                    if cambio_texto {
+                                        c.text = texto_local.clone();
+                                    }
+                                    if cambio_placeholder {
+                                        c.placeholder = placeholder_local.clone();
+                                    }
+                                    if cambio_tamano {
+                                        c.font_size = tamano_local;
+                                    }
+                                    if cambio_color {
+                                        c.color = color_local;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut campo) = entity.ui_input_field {
                     seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Texto:");
@@ -7066,12 +7630,156 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_input {
                     entity.ui_input_field = None;
                     entity.components.retain(|c| c != "InputField");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_input_field = None;
+                                me.components.retain(|c| c != "InputField");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_drag = AccionCabecera::Nada;
+                                let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
-                if let Some(ref mut drag) = entity.ui_drag {
+
+                if es_multi {
+                    let todas_tienen_drag = entity.ui_drag.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_drag.is_some()));
+                    if todas_tienen_drag {
+                        let (drag_prim, drop_prim, begin_prim, end_prim, dropact_prim) = {
+                            let p = entity
+                                .ui_drag
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene DragDrop");
+                            (
+                                p.draggable,
+                                p.accepts_drop,
+                                p.on_begin_drag.clone(),
+                                p.on_drag_end.clone(),
+                                p.on_drop.clone(),
+                            )
+                        };
+
+                        let mut drag_comun = true;
+                        let mut drop_comun = true;
+                        let mut begin_comun = true;
+                        let mut end_comun = true;
+                        let mut dropact_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref d) = me.ui_drag {
+                                    if d.draggable != drag_prim {
+                                        drag_comun = false;
+                                    }
+                                    if d.accepts_drop != drop_prim {
+                                        drop_comun = false;
+                                    }
+                                    if d.on_begin_drag != begin_prim {
+                                        begin_comun = false;
+                                    }
+                                    if d.on_drag_end != end_prim {
+                                        end_comun = false;
+                                    }
+                                    if d.on_drop != dropact_prim {
+                                        dropact_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut drag_local = drag_prim;
+                        let mut drop_local = drop_prim;
+                        let mut begin_local = begin_prim.clone();
+                        let mut end_local = end_prim.clone();
+                        let mut dropact_local = dropact_prim.clone();
+
+                        seccion_componente(ui, "drag", "✋ Drag & Drop (UI)", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
+                            ui.checkbox(&mut drag_local, "Draggable (se puede arrastrar)");
+                            if !drag_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.checkbox(&mut drop_local, "Accepts Drop (recibe sueltas)");
+                            if !drop_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("On Begin Drag:");
+                                if begin_comun {
+                                    ui.text_edit_singleline(&mut begin_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Drag End:");
+                                if end_comun {
+                                    ui.text_edit_singleline(&mut end_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Drop:");
+                                if dropact_comun {
+                                    ui.text_edit_singleline(&mut dropact_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Métodos del script de esta entidad; DragDrop.DraggedEntityId / DropTargetEntityId dan la pareja del gesto.");
+                        });
+                        ui.separator();
+
+                        let cambio_drag = drag_local != drag_prim;
+                        let cambio_drop = drop_local != drop_prim;
+                        let cambio_begin = begin_comun && begin_local != begin_prim;
+                        let cambio_end = end_comun && end_local != end_prim;
+                        let cambio_dropact = dropact_comun && dropact_local != dropact_prim;
+
+                        if let Some(d) = entity.ui_drag.as_mut() {
+                            if cambio_drag {
+                                d.draggable = drag_local;
+                            }
+                            if cambio_drop {
+                                d.accepts_drop = drop_local;
+                            }
+                            if cambio_begin {
+                                d.on_begin_drag = begin_local.clone();
+                            }
+                            if cambio_end {
+                                d.on_drag_end = end_local.clone();
+                            }
+                            if cambio_dropact {
+                                d.on_drop = dropact_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(d) = me.ui_drag.as_mut() {
+                                    if cambio_drag {
+                                        d.draggable = drag_local;
+                                    }
+                                    if cambio_drop {
+                                        d.accepts_drop = drop_local;
+                                    }
+                                    if cambio_begin {
+                                        d.on_begin_drag = begin_local.clone();
+                                    }
+                                    if cambio_end {
+                                        d.on_drag_end = end_local.clone();
+                                    }
+                                    if cambio_dropact {
+                                        d.on_drop = dropact_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut drag) = entity.ui_drag {
                     seccion_componente(ui, "drag", "✋ Drag & Drop (UI)", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
                         ui.checkbox(&mut drag.draggable, "Draggable (se puede arrastrar)");
                         ui.checkbox(&mut drag.accepts_drop, "Accepts Drop (recibe sueltas)");
@@ -7099,6 +7807,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_drag {
                     entity.ui_drag = None;
                     entity.components.retain(|c| c != "DragDrop");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_drag = None;
+                                me.components.retain(|c| c != "DragDrop");
+                            }
+                        }
+                    }
                 }
 
                 // Sección LayoutGroup (V5a): dirección, espaciado, padding y
