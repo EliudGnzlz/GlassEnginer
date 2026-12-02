@@ -234,6 +234,10 @@ impl EditorDockingLayout {
     }
 
     pub fn new() -> Self {
+        // El preset guardado se lee UNA vez y se usa tanto en el literal
+        // como en apply_preset: así el arranque no reescribe el archivo
+        // (apply_preset solo guarda si el preset cambia).
+        let preset_guardado = crate::layout_prefs::cargar_preset();
         let mut slf = Self {
             hierarchy: HierarchyPanel::new(),
             viewport: ViewportPanel::default(),
@@ -250,7 +254,7 @@ impl EditorDockingLayout {
             mesh_tool: MeshToolPanel::new(),
             canvas_ui: CanvasPanel::new(),
             dock_state: DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]),
-            current_preset: LayoutPreset::Default,
+            current_preset: preset_guardado,
             espacio: EspacioTrabajo::Editor,
             herramienta_activa: "meshforge".to_string(),
             request_launcher: false,
@@ -286,7 +290,7 @@ impl EditorDockingLayout {
             supr_sel_asset_prev: None,
             supr_ultimo_toque: ToqueSupr::Ninguno,
         };
-        slf.apply_preset(crate::layout_prefs::cargar_preset());
+        slf.apply_preset(preset_guardado);
         slf
     }
 
@@ -300,8 +304,14 @@ impl EditorDockingLayout {
     }
 
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
-        self.current_preset = preset;
-        let _ = crate::layout_prefs::guardar_preset(preset);
+        // Guardar solo si el preset CAMBIA: sin el guarda, cada construcción
+        // (incluidos los tests) reescribía el archivo aunque el valor fuera
+        // el mismo que ya estaba guardado. El match siempre se ejecuta (un
+        // «Restablecer» debe reconstruir el layout aunque el preset no cambie).
+        if preset != self.current_preset {
+            self.current_preset = preset;
+            let _ = crate::layout_prefs::guardar_preset(preset);
+        }
         match preset {
             LayoutPreset::Default => {
                 let mut state = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
