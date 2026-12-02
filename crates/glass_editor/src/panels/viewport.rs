@@ -626,6 +626,8 @@ impl ViewportPanel {
             egui::Area::new(egui::Id::new("ortho_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-330.0, 6.0))
                 .show(ui.ctx(), |ui| {
+                    // Sin esto, egui parte el texto en dos líneas.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let texto = if self.ortho { "Orto" } else { "Persp" };
                     let hover = if self.ortho {
                         "Vista ortográfica: clic para pasar a perspectiva"
@@ -635,8 +637,7 @@ impl ViewportPanel {
                     if ui.button(texto).on_hover_text(hover).clicked() {
                         self.ortho = !self.ortho;
                         ui.ctx().request_repaint();
-                    }
-                });
+                    }                });
             egui::Area::new(egui::Id::new("frame_stats_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-226.0, 6.0))
                 .show(ui.ctx(), |ui| {
@@ -746,7 +747,7 @@ impl ViewportPanel {
                 egui::Area::new(egui::Id::new("tool_settings_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
                     .show(ui.ctx(), |ui| {
-                        ui.set_min_width(36.0);
+                        ui.set_min_width(96.0);
                         ui.add_space(4.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
 
@@ -755,7 +756,7 @@ impl ViewportPanel {
                             PivotMode::Center => "🌐 Center",
                         };
                         let pivot_resp = ui.add_sized(
-                            egui::vec2(28.0, 24.0),
+                            egui::vec2(88.0, 24.0),
                             egui::Button::new(pivot_label),
                         );
                         if pivot_resp.on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
@@ -770,7 +771,7 @@ impl ViewportPanel {
                             CoordSpace::Local => "🧭 Local",
                         };
                         let space_resp = ui.add_sized(
-                            egui::vec2(28.0, 24.0),
+                            egui::vec2(88.0, 24.0),
                             egui::Button::new(space_label),
                         );
                         if space_resp.on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
@@ -784,8 +785,7 @@ impl ViewportPanel {
 
                 let rejilla_antes = self.gizmos.clone();
                 egui::Area::new(egui::Id::new("grid_snap_escena"))
-                    .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))
-                    .show(ui.ctx(), |ui| {
+                    .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))                    .show(ui.ctx(), |ui| {
                         ui.vertical(|ui| {
                             ui.add_sized(
                                 egui::vec2(150.0, 24.0),
@@ -2917,6 +2917,7 @@ impl ViewportPanel {
                     // D1: sin `ui_text` propio no hay etiqueta (la lleva
                     // el hijo); nunca se inventa «Button».
                     let label = ent.ui_text.as_ref().map(|t| t.text.as_str()).unwrap_or("");
+                    let color_texto = color_texto_sobre(col_relleno);
                     if playing {
                         // En Play el clic lo despacha la ruta runtime del Canvas;
                         // aquí solo se pinta para no consumir el evento en egui.
@@ -2928,17 +2929,16 @@ impl ViewportPanel {
                                 egui::Align2::CENTER_CENTER,
                                 label,
                                 egui::FontId::proportional(16.0),
-                                Color32::WHITE,
+                                color_texto,
                             );
                         }
                     } else {
-                        let b = egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                        let b = egui::Button::new(RichText::new(label).color(color_texto))
                             .fill(col);
                         if ui.put(elem_rect, b).clicked() {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
-                    }
-                } else if let Some(img) = &ent.ui_image {
+                    }                } else if let Some(img) = &ent.ui_image {
                     let col_img = Color32::from_rgba_unmultiplied(
                         (img.color[0] * 255.0) as u8,
                         (img.color[1] * 255.0) as u8,
@@ -3003,6 +3003,16 @@ fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] 
     imagen.unwrap_or(boton)
 }
 
+/// Color de la etiqueta sobre un fondo: texto oscuro sobre fondos claros,
+/// blanco sobre fondos oscuros (luminancia rec. 601, umbral 0.6).
+fn color_texto_sobre(fondo: [f32; 4]) -> egui::Color32 {
+    let lum = 0.299 * fondo[0] + 0.587 * fondo[1] + 0.114 * fondo[2];
+    if lum > 0.6 {
+        egui::Color32::from_rgb(20, 20, 20)
+    } else {
+        egui::Color32::WHITE
+    }
+}
 /// Redondea un valor a múltiplos de `paso`. Con paso no positivo devuelve el
 /// valor tal cual.
 fn snap_valor(v: f32, paso: f32) -> f32 {
@@ -3178,7 +3188,38 @@ mod tests {
     }
 
     #[test]
-    fn posiciones_overlays_scene_dentro_rect_normal() {
+    fn color_texto_sobre_fondo_blanco_oscuro() {
+        assert_eq!(
+            super::color_texto_sobre([1.0, 1.0, 1.0, 1.0]),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_fondo_negro_blanco() {
+        assert_eq!(
+            super::color_texto_sobre([0.0, 0.0, 0.0, 1.0]),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_boton_azul_blanco() {
+        assert_eq!(
+            super::color_texto_sobre([61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0]),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_gris_claro_oscuro() {
+        assert_eq!(
+            super::color_texto_sobre([0.8, 0.8, 0.8, 1.0]),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]    fn posiciones_overlays_scene_dentro_rect_normal() {
         let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
 
         assert!(herramientas[0] >= 0.0);
