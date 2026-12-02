@@ -10887,6 +10887,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     let verts = glass_editor::panels::gizmo_3d::vertices_rejilla(
                         viewport.editor_cam_center,
                         viewport.editor_cam_dist,
+                        viewport.gizmos.grid_size,
                     );
                     renderer.set_editor_grid_lines(vp_scene, &verts);
                 } else {

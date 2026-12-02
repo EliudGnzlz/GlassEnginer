@@ -908,20 +908,24 @@ pub enum ClaseLineaRejilla {
 pub fn lineas_rejilla(
     centro: [f32; 3],
     radio: f32,
+    paso: f32,
 ) -> Vec<([f32; 3], [f32; 3], ClaseLineaRejilla)> {
+    // Paso no positivo (JSON editado a mano): se vuelve al 1.0 de siempre.
+    let paso = if paso > 0.0 { paso } else { 1.0 };
     let (x_lo, x_hi) = (centro[0] - radio, centro[0] + radio);
     let (z_lo, z_hi) = (centro[2] - radio, centro[2] + radio);
     let (x_min, x_max) = (x_lo.floor(), x_hi.ceil());
     let (z_min, z_max) = (z_lo.floor(), z_hi.ceil());
 
-    let (kx0, kx1) = (x_lo.ceil() as i32, x_hi.floor() as i32);
-    let (kz0, kz1) = (z_lo.ceil() as i32, z_hi.floor() as i32);
+    let (kx0, kx1) = ((x_lo / paso).ceil() as i32, (x_hi / paso).floor() as i32);
+    let (kz0, kz1) = ((z_lo / paso).ceil() as i32, (z_hi / paso).floor() as i32);
 
     let n_x = (kx1 - kx0 + 1).max(0) as usize;
     let n_z = (kz1 - kz0 + 1).max(0) as usize;
     let mut lineas = Vec::with_capacity(n_x + n_z);
 
     // Líneas de x constante: corren a lo largo de Z. La de x = 0 es el eje Z.
+    // Menor cada `paso`, mayor cada `paso * 10` (k múltiplo de 10).
     for k in kx0..=kx1 {
         let clase = if k == 0 {
             ClaseLineaRejilla::EjeZ
@@ -930,7 +934,7 @@ pub fn lineas_rejilla(
         } else {
             ClaseLineaRejilla::Menor
         };
-        let kf = k as f32;
+        let kf = k as f32 * paso;
         lineas.push(([kf, 0.0, z_min], [kf, 0.0, z_max], clase));
     }
 
@@ -943,7 +947,7 @@ pub fn lineas_rejilla(
         } else {
             ClaseLineaRejilla::Menor
         };
-        let kf = k as f32;
+        let kf = k as f32 * paso;
         lineas.push(([x_min, 0.0, kf], [x_max, 0.0, kf], clase));
     }
 
@@ -961,6 +965,7 @@ pub fn lineas_rejilla(
 pub fn vertices_rejilla(
     centro: [f32; 3],
     distancia_cam: f32,
+    paso: f32,
 ) -> Vec<glass_renderer::EditorLineVertex> {
     // Un tramo se descarta solo si ambos extremos caen por debajo de 1/255.
     const ALFA_MINIMO: f32 = 1.0 / 255.0;
@@ -974,7 +979,7 @@ pub fn vertices_rejilla(
         (1.0 - (dx * dx + dz * dz).sqrt() / radio).clamp(0.0, 1.0)
     };
     let mut vertices = Vec::new();
-    for (a, b, clase) in lineas_rejilla(centro, radio) {
+    for (a, b, clase) in lineas_rejilla(centro, radio, paso) {
         // `base` en escala 0-255; sin grosor: las líneas 3D son de 1 px.
         let (base, (r, g, bl)) = match clase {
             ClaseLineaRejilla::Menor => (60.0 * factor_menor, (200, 205, 215)),
@@ -2813,7 +2818,7 @@ mod tests_picking {
 
     #[test]
     fn vertices_rejilla_pares_sobre_el_suelo() {
-        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0);
+        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0, 1.0);
         assert!(!v.is_empty());
         assert_eq!(v.len() % 2, 0);
         assert!(v.iter().all(|vert| vert.position[1] == 0.0));
@@ -2821,7 +2826,7 @@ mod tests_picking {
 
     #[test]
     fn vertices_rejilla_colores_de_los_ejes() {
-        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0);
+        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0, 1.0);
         assert!(v.iter().any(|vert| es_color(vert.color, 225, 90, 90)));
         assert!(v.iter().any(|vert| es_color(vert.color, 90, 130, 235)));
     }
@@ -2831,7 +2836,7 @@ mod tests_picking {
         // La línea x = 1 es solo menor (no es múltiplo de 10 ni eje):
         // sus tramos son pares de vértices con x == 1 en ambos extremos.
         let tiene_linea_x1 = |dist: f32| {
-            let v = super::vertices_rejilla([0.0, 0.0, 0.0], dist);
+            let v = super::vertices_rejilla([0.0, 0.0, 0.0], dist, 1.0);
             v.as_chunks::<2>()
                 .0
                 .iter()
@@ -2843,7 +2848,7 @@ mod tests_picking {
 
     #[test]
     fn vertices_rejilla_alfa_cae_con_la_distancia_en_el_eje_x() {
-        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0);
+        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0, 1.0);
         let rojos: Vec<_> = v
             .iter()
             .filter(|vert| es_color(vert.color, 225, 90, 90))
@@ -2865,7 +2870,7 @@ mod tests_picking {
     #[test]
     fn rejilla_centrada_radio_10_clases_y_conteo() {
         use super::ClaseLineaRejilla as C;
-        let lineas = super::lineas_rejilla([0.0, 0.0, 0.0], 10.0);
+        let lineas = super::lineas_rejilla([0.0, 0.0, 0.0], 10.0, 1.0);
         assert_eq!(lineas.len(), 42, "21 líneas por dirección");
 
         let n_x = lineas.iter().filter(|l| es_x_constante(l)).count();
@@ -2903,7 +2908,7 @@ mod tests_picking {
 
     #[test]
     fn rejilla_descentrada_constantes_enteras_en_rango() {
-        let lineas = super::lineas_rejilla([3.4, 0.0, -2.2], 5.0);
+        let lineas = super::lineas_rejilla([3.4, 0.0, -2.2], 5.0, 1.0);
 
         let mut ks_x: Vec<i32> = Vec::new();
         let mut ks_z: Vec<i32> = Vec::new();
@@ -2932,7 +2937,7 @@ mod tests_picking {
             ([-57.3, 4.0, 81.9], 37.5),
         ];
         for (centro, radio) in casos {
-            for l in super::lineas_rejilla(centro, radio) {
+            for l in super::lineas_rejilla(centro, radio, 1.0) {
                 assert_eq!(l.0[1], 0.0, "extremo a fuera de y = 0: {l:?}");
                 assert_eq!(l.1[1], 0.0, "extremo b fuera de y = 0: {l:?}");
                 let x_igual = l.0[0] == l.1[0];
@@ -2943,6 +2948,44 @@ mod tests_picking {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rejilla_paso_dos_menor_cada_dos_y_mayor_cada_veinte() {
+        use super::ClaseLineaRejilla as C;
+        // Centro 0, radio 25, paso 2: k de -12 a 12 -> 25 lineas por
+        // direccion; mayor en k = +-10 (posicion +-20); eje en k = 0.
+        let lineas = super::lineas_rejilla([0.0, 0.0, 0.0], 25.0, 2.0);
+        assert_eq!(lineas.len(), 50, "25 líneas por dirección");
+        let contar = |c: C| lineas.iter().filter(|l| l.2 == c).count();
+        assert_eq!(contar(C::EjeX), 1);
+        assert_eq!(contar(C::EjeZ), 1);
+        assert_eq!(contar(C::Mayor), 4);
+        assert_eq!(contar(C::Menor), 44);
+        for l in &lineas {
+            let k = if es_x_constante(l) { l.0[0] } else { l.0[2] };
+            assert_eq!(k % 2.0, 0.0, "constante no múltiplo de 2: {k}");
+            match l.2 {
+                C::Mayor => assert_eq!(k.abs(), 20.0, "mayor fuera de ±20: {k}"),
+                C::Menor => assert!(k != 0.0 && k.abs() != 20.0, "menor con k = {k}"),
+                _ => assert_eq!(k, 0.0),
+            }
+        }
+    }
+
+    #[test]
+    fn vertices_rejilla_paso_dos_no_hay_linea_x_uno() {
+        // Con paso 2.0 la linea x = 1 no existe y la x = 2 si.
+        let v = super::vertices_rejilla([0.0, 0.0, 0.0], 10.0, 2.0);
+        assert!(!v.is_empty());
+        let tiene_linea_x = |x: f32| {
+            v.as_chunks::<2>()
+                .0
+                .iter()
+                .any(|par| par[0].position[0] == x && par[1].position[0] == x)
+        };
+        assert!(!tiene_linea_x(1.0));
+        assert!(tiene_linea_x(2.0));
     }
 }
 
