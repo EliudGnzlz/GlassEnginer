@@ -7097,10 +7097,14 @@ for stem in &referenciados {
         let now = self.editor_layout.viewport.play_state;
         match play_transition(self.prev_play_state, now) {
             PlayTransition::EnterPlay => {
+                // Clear on Play (U7-B): la consola se limpia al entrar en
+                // Play (la reanudación desde Pausa no limpia).
+                if self.editor_layout.console.clear_on_play {
+                    self.editor_layout.console.logs.clear();
+                }
                 if let Ok(scene) = self.scene_state.lock() {
                     self.play_snapshot = Some((*scene).clone());
-                }
-                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
+                }                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
                 // El mundo de Play nace de la escena autorada TAL COMO ESTÁ

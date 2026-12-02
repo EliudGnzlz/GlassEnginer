@@ -711,8 +711,15 @@ impl EditorDockingLayout {
             let sobra = logs.len() - TOPE;
             logs.drain(0..sobra);
         }
+        // Error Pause (U7-B): un ERROR mientras se juega pausa la simulación.
+        if crate::panels::console::debe_pausar_por_error(
+            nivel,
+            self.console.error_pause,
+            self.viewport.play_state == PlayState::Playing,
+        ) {
+            self.viewport.play_state = PlayState::Paused;
+        }
     }
-
     /// Pinta la banda roja con el aviso de .NET si hay uno y no está oculto.
     /// Se dibuja sobre una franja de altura exacta reservada con
     /// `allocate_exact_size`: un `Frame::show` a este nivel se expandía a
