@@ -2615,6 +2615,14 @@ impl InspectorPanel {
             self.rescan_for_model = Some(modelo_actual);
         }
 
+        // Foto del estado de la primaria para replicar componentes
+        // añadidos en multi (a nivel de render: el espejo vive fuera
+        // del ScrollArea, así que la foto también debe vivir aquí).
+        let entidad_antes = if es_multi { Some((*entity).clone()) } else { None };
+        let fisica_antes = if es_multi { entity.physics.clone() } else { None };
+        let modelo_antes =
+            entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.push_id(entity.id, |ui| {
                 // ==========================================
@@ -7819,259 +7827,1235 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                 // Sección LayoutGroup (V5a): dirección, espaciado, padding y
                 // alineación de 9 posiciones (+ alias legados).
-                let mut accion_layout = AccionCabecera::Nada;
-
-                let mut remove_layout = false;
-                if let Some(ref mut grupo) = entity.layout_group {
-                    seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
-                        // Dirección.
-                        egui::ComboBox::from_id_salt("layout_dir")
-                            .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
-                                    grupo.direction = "horizontal".into();
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.layout_group.is_some()),
+                        None => true,
+                    };
+                    if entity.layout_group.is_some() && todos_tienen {
+                        // Valores comunes entre la primaria y las demás seleccionadas.
+                        let mut dir_comun = entity.layout_group.as_ref().map(|g| g.direction.clone());
+                        let mut spacing_comun = entity.layout_group.as_ref().map(|g| g.spacing);
+                        let mut padding_comun = {
+                            let p = entity.layout_group.as_ref().unwrap().padding;
+                            [Some(p[0]), Some(p[1]), Some(p[2]), Some(p[3])]
+                        };
+                        let mut align_comun = entity.layout_group.as_ref().map(|g| g.alignment.clone());
+                        let mut bool_comun = [
+                            entity.layout_group.as_ref().map(|g| g.child_control_width),
+                            entity.layout_group.as_ref().map(|g| g.child_control_height),
+                            entity.layout_group.as_ref().map(|g| g.child_force_expand_width),
+                            entity.layout_group.as_ref().map(|g| g.child_force_expand_height),
+                        ];
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(g) = e.layout_group.as_ref() {
+                                    if dir_comun.as_deref() != Some(g.direction.as_str()) {
+                                        dir_comun = None;
+                                    }
+                                    if spacing_comun.is_some() && spacing_comun != Some(g.spacing) {
+                                        spacing_comun = None;
+                                    }
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(g.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if align_comun.as_deref() != Some(g.alignment.as_str()) {
+                                        align_comun = None;
+                                    }
+                                    if bool_comun[0].is_some() && bool_comun[0] != Some(g.child_control_width) {
+                                        bool_comun[0] = None;
+                                    }
+                                    if bool_comun[1].is_some() && bool_comun[1] != Some(g.child_control_height) {
+                                        bool_comun[1] = None;
+                                    }
+                                    if bool_comun[2].is_some() && bool_comun[2] != Some(g.child_force_expand_width) {
+                                        bool_comun[2] = None;
+                                    }
+                                    if bool_comun[3].is_some() && bool_comun[3] != Some(g.child_force_expand_height) {
+                                        bool_comun[3] = None;
+                                    }
                                 }
-                                if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
-                                    grupo.direction = "vertical".into();
+                            }
+                        }
+
+                        let mut accion_layout = AccionCabecera::Nada;
+                        let mut remove_layout = false;
+                        let mut nuevo_dir: Option<String> = None;
+                        let mut nuevo_spacing: Option<f32> = None;
+                        let mut nuevo_padding: [Option<f32>; 4] = [None; 4];
+                        let mut nuevo_align: Option<String> = None;
+                        let mut nuevo_bool: [Option<bool>; 4] = [None; 4];
+
+                        seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
+                            // Dirección.
+                            let etiqueta_dir = dir_comun.clone().unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt("layout_dir_multi")
+                                .selected_text(etiqueta_dir)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(dir_comun.as_deref() == Some("horizontal"), "Horizontal").clicked() {
+                                        nuevo_dir = Some("horizontal".into());
+                                    }
+                                    if ui.selectable_label(dir_comun.as_deref() == Some("vertical"), "Vertical").clicked() {
+                                        nuevo_dir = Some("vertical".into());
+                                    }
+                                });
+
+                            // Espaciado.
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                if let Some(v) = spacing_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        nuevo_spacing = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
                                 }
                             });
 
-                        // Espaciado.
-                        ui.horizontal(|ui| {
-                            ui.label("Espaciado");
-                            ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
-                        });
-
-                        // Padding [izq, arriba, der, abajo].
-                        ui.label("Padding [izq, arriba, der, abajo]");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
-                        });
-
-                        // Alineación: 9 posiciones + alias legados start/end
-                        // ("center" ya es una de las 9). Se muestra el valor
-                        // guardado tal cual, incluido un alias legado.
-                        let opciones = [
-                            "upper_left", "upper_center", "upper_right",
-                            "middle_left", "center", "middle_right",
-                            "lower_left", "lower_center", "lower_right",
-                            "start", "end",
-                        ];
-                        let etiqueta = grupo.alignment.clone();
-                        egui::ComboBox::from_id_salt("layout_align")
-                            .selected_text(etiqueta)
-                            .show_ui(ui, |ui| {
-                                for v in opciones.iter() {
-                                    if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
-                                        grupo.alignment = (*v).to_string();
+                            // Padding [izq, arriba, der, abajo].
+                            ui.label("Padding [izq, arriba, der, abajo]");
+                            ui.horizontal(|ui| {
+                                for (i, comun) in padding_comun.iter().enumerate() {
+                                    if let Some(v) = comun {
+                                        let mut v_mut = *v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
                                     }
                                 }
                             });
 
-                        // Control Size y Force Expand (V5b-1): con control
-                        // el grupo toma el preferido del hijo; con expand
-                        // reparte el sobrante a partes iguales.
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut grupo.child_control_width, "Controlar ancho");
-                            ui.checkbox(&mut grupo.child_control_height, "Controlar alto");
+                            // Alineación.
+                            let opciones = [
+                                "upper_left", "upper_center", "upper_right",
+                                "middle_left", "center", "middle_right",
+                                "lower_left", "lower_center", "lower_right",
+                                "start", "end",
+                            ];
+                            let etiqueta_align = align_comun.clone().unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt("layout_align_multi")
+                                .selected_text(etiqueta_align)
+                                .show_ui(ui, |ui| {
+                                    for v in opciones.iter() {
+                                        if ui.selectable_label(align_comun.as_deref() == Some(*v), *v).clicked() {
+                                            nuevo_align = Some((*v).to_string());
+                                        }
+                                    }
+                                });
+
+                            // Control Size y Force Expand.
+                            ui.horizontal(|ui| {
+                                let mut valor = bool_comun[0].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Controlar ancho").changed() {
+                                    nuevo_bool[0] = Some(valor);
+                                }
+                                if bool_comun[0].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                                let mut valor = bool_comun[1].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Controlar alto").changed() {
+                                    nuevo_bool[1] = Some(valor);
+                                }
+                                if bool_comun[1].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut valor = bool_comun[2].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Expandir ancho").changed() {
+                                    nuevo_bool[2] = Some(valor);
+                                }
+                                if bool_comun[2].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                                let mut valor = bool_comun[3].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Expandir alto").changed() {
+                                    nuevo_bool[3] = Some(valor);
+                                }
+                                if bool_comun[3].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut grupo.child_force_expand_width, "Expandir ancho");
-                            ui.checkbox(&mut grupo.child_force_expand_height, "Expandir alto");
-                        });
-                    });
-                    ui.separator();
-                }
-                if accion_layout == AccionCabecera::Quitar {
-                    remove_layout = true;
+                        ui.separator();
+
+                        if accion_layout == AccionCabecera::Quitar {
+                            remove_layout = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        if let Some(v) = nuevo_dir {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.direction = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.direction = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = nuevo_spacing {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.spacing = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.spacing = v;
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..4 {
+                            if let Some(v) = nuevo_padding[i] {
+                                if let Some(ref mut g) = entity.layout_group {
+                                    g.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.layout_group {
+                                            g.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = nuevo_align {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.alignment = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.alignment = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        for (i, nuevo) in nuevo_bool.iter().enumerate() {
+                            if let Some(v) = *nuevo {
+                                if let Some(ref mut g) = entity.layout_group {
+                                    match i {
+                                        0 => g.child_control_width = v,
+                                        1 => g.child_control_height = v,
+                                        2 => g.child_force_expand_width = v,
+                                        3 => g.child_force_expand_height = v,
+                                        _ => {}
+                                    }
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.layout_group {
+                                            match i {
+                                                0 => g.child_control_width = v,
+                                                1 => g.child_control_height = v,
+                                                2 => g.child_force_expand_width = v,
+                                                3 => g.child_force_expand_height = v,
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_layout {
+                            entity.layout_group = None;
+                            entity.components.retain(|c| c != "LayoutGroup");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.layout_group = None;
+                                    e.components.retain(|c| c != "LayoutGroup");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
-                }
-                if remove_layout {
-                    entity.layout_group = None;
-                    entity.components.retain(|c| c != "LayoutGroup");
+                    let mut accion_layout = AccionCabecera::Nada;
+
+                    let mut remove_layout = false;
+                    if let Some(ref mut grupo) = entity.layout_group {
+                        seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
+                            // Dirección.
+                            egui::ComboBox::from_id_salt("layout_dir")
+                                .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
+                                        grupo.direction = "horizontal".into();
+                                    }
+                                    if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
+                                        grupo.direction = "vertical".into();
+                                    }
+                                });
+
+                            // Espaciado.
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
+                            });
+
+                            // Padding [izq, arriba, der, abajo].
+                            ui.label("Padding [izq, arriba, der, abajo]");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
+                            });
+
+                            // Alineación: 9 posiciones + alias legados start/end
+                            // ("center" ya es una de las 9). Se muestra el valor
+                            // guardado tal cual, incluido un alias legado.
+                            let opciones = [
+                                "upper_left", "upper_center", "upper_right",
+                                "middle_left", "center", "middle_right",
+                                "lower_left", "lower_center", "lower_right",
+                                "start", "end",
+                            ];
+                            let etiqueta = grupo.alignment.clone();
+                            egui::ComboBox::from_id_salt("layout_align")
+                                .selected_text(etiqueta)
+                                .show_ui(ui, |ui| {
+                                    for v in opciones.iter() {
+                                        if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
+                                            grupo.alignment = (*v).to_string();
+                                        }
+                                    }
+                                });
+
+                            // Control Size y Force Expand (V5b-1): con control
+                            // el grupo toma el preferido del hijo; con expand
+                            // reparte el sobrante a partes iguales.
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut grupo.child_control_width, "Controlar ancho");
+                                ui.checkbox(&mut grupo.child_control_height, "Controlar alto");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut grupo.child_force_expand_width, "Expandir ancho");
+                                ui.checkbox(&mut grupo.child_force_expand_height, "Expandir alto");
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_layout == AccionCabecera::Quitar {
+                        remove_layout = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
+                    }
+                    if remove_layout {
+                        entity.layout_group = None;
+                        entity.components.retain(|c| c != "LayoutGroup");
+                    }
                 }
 
                 // Sección LayoutElement (V5b-1): tamaños de layout del hijo.
                 // Cada tamaño opcional lleva su casilla (sin marcar = None:
                 // mínimo 0, preferido medido).
-                let mut accion_element = AccionCabecera::Nada;
-                let mut remove_element = false;
-                if let Some(ref mut el) = entity.layout_element {
-                    seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
-                        let fila_opcional = |ui: &mut Ui, etiqueta: &str, valor: &mut Option<f32>| {
-                            ui.horizontal(|ui| {
-                                let mut usar = valor.is_some();
-                                ui.label(etiqueta);
-                                if ui.checkbox(&mut usar, "").changed() {
-                                    *valor = if usar { Some(0.0) } else { None };
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.layout_element.is_some()),
+                        None => true,
+                    };
+                    if entity.layout_element.is_some() && todos_tienen {
+                        let el_primaria = entity.layout_element.as_ref().unwrap();
+                        let mut min_width_comun = Some(el_primaria.min_width);
+                        let mut min_height_comun = Some(el_primaria.min_height);
+                        let mut preferred_width_comun = Some(el_primaria.preferred_width);
+                        let mut preferred_height_comun = Some(el_primaria.preferred_height);
+                        let mut flexible_width_comun = Some(el_primaria.flexible_width);
+                        let mut flexible_height_comun = Some(el_primaria.flexible_height);
+                        let mut ignore_layout_comun = Some(el_primaria.ignore_layout);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(el) = e.layout_element.as_ref() {
+                                    if min_width_comun != Some(el.min_width) {
+                                        min_width_comun = None;
+                                    }
+                                    if min_height_comun != Some(el.min_height) {
+                                        min_height_comun = None;
+                                    }
+                                    if preferred_width_comun != Some(el.preferred_width) {
+                                        preferred_width_comun = None;
+                                    }
+                                    if preferred_height_comun != Some(el.preferred_height) {
+                                        preferred_height_comun = None;
+                                    }
+                                    if flexible_width_comun.is_some() && flexible_width_comun != Some(el.flexible_width) {
+                                        flexible_width_comun = None;
+                                    }
+                                    if flexible_height_comun.is_some() && flexible_height_comun != Some(el.flexible_height) {
+                                        flexible_height_comun = None;
+                                    }
+                                    if ignore_layout_comun.is_some() && ignore_layout_comun != Some(el.ignore_layout) {
+                                        ignore_layout_comun = None;
+                                    }
                                 }
-                                if let Some(v) = valor.as_mut() {
-                                    ui.add(egui::DragValue::new(v).speed(0.5));
+                            }
+                        }
+
+                        let mut accion_element = AccionCabecera::Nada;
+                        let mut remove_element = false;
+                        let mut cambio_min_width: Option<Option<f32>> = None;
+                        let mut cambio_min_height: Option<Option<f32>> = None;
+                        let mut cambio_preferred_width: Option<Option<f32>> = None;
+                        let mut cambio_preferred_height: Option<Option<f32>> = None;
+                        let mut cambio_flexible_width: Option<f32> = None;
+                        let mut cambio_flexible_height: Option<f32> = None;
+                        let mut cambio_ignore_layout: Option<bool> = None;
+
+                        seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
+                            let fila_opcional = |ui: &mut Ui, etiqueta: &str, comun: Option<Option<f32>>, cambio: &mut Option<Option<f32>>| {
+                                ui.horizontal(|ui| {
+                                    let mut check = matches!(comun, Some(Some(_)));
+                                    ui.label(etiqueta);
+                                    if ui.checkbox(&mut check, "").changed() {
+                                        if check {
+                                            *cambio = Some(Some(0.0));
+                                        } else {
+                                            *cambio = Some(None);
+                                        }
+                                    }
+                                    if check {
+                                        let mut valor = match comun {
+                                            Some(Some(v)) => v,
+                                            _ => 0.0,
+                                        };
+                                        if ui.add(egui::DragValue::new(&mut valor).speed(0.5)).changed() {
+                                            *cambio = Some(Some(valor));
+                                        }
+                                    } else if comun.is_none() {
+                                        ui.label("(mixto)");
+                                    }
+                                });
+                            };
+                            fila_opcional(ui, "Mín. ancho", min_width_comun, &mut cambio_min_width);
+                            fila_opcional(ui, "Mín. alto", min_height_comun, &mut cambio_min_height);
+                            fila_opcional(ui, "Pref. ancho", preferred_width_comun, &mut cambio_preferred_width);
+                            fila_opcional(ui, "Pref. alto", preferred_height_comun, &mut cambio_preferred_height);
+
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. ancho");
+                                if let Some(v) = flexible_width_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        cambio_flexible_width = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
                                 }
                             });
-                        };
-                        fila_opcional(ui, "Mín. ancho", &mut el.min_width);
-                        fila_opcional(ui, "Mín. alto", &mut el.min_height);
-                        fila_opcional(ui, "Pref. ancho", &mut el.preferred_width);
-                        fila_opcional(ui, "Pref. alto", &mut el.preferred_height);
-                        // Pesos flexibles (V5b-2): con Force Expand en el
-                        // grupo, el sobrante se reparte en proporción a
-                        // estos pesos; 0 = sin peso.
-                        ui.horizontal(|ui| {
-                            ui.label("Flex. ancho");
-                            ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. alto");
+                                if let Some(v) = flexible_height_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        cambio_flexible_height = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
+
+                            let mut valor_ignore = ignore_layout_comun.unwrap_or(false);
+                            if ui.checkbox(&mut valor_ignore, "Ignorar en el layout").changed() {
+                                cambio_ignore_layout = Some(valor_ignore);
+                            }
+                            if ignore_layout_comun.is_none() {
+                                ui.label("(mixto)");
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Flex. alto");
-                            ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
-                        });
-                        ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
-                    });
-                    ui.separator();
-                }
-                if accion_element == AccionCabecera::Quitar {
-                    remove_element = true;
+                        ui.separator();
+
+                        if accion_element == AccionCabecera::Quitar {
+                            remove_element = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        if let Some(v) = cambio_min_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.min_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.min_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_min_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.min_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.min_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_preferred_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.preferred_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.preferred_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_preferred_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.preferred_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.preferred_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_flexible_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.flexible_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.flexible_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_flexible_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.flexible_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.flexible_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_ignore_layout {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.ignore_layout = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.ignore_layout = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_element {
+                            entity.layout_element = None;
+                            entity.components.retain(|c| c != "LayoutElement");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.layout_element = None;
+                                    e.components.retain(|c| c != "LayoutElement");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
-                }
-                if remove_element {
-                    entity.layout_element = None;
-                    entity.components.retain(|c| c != "LayoutElement");
+                    let mut accion_element = AccionCabecera::Nada;
+                    let mut remove_element = false;
+                    if let Some(ref mut el) = entity.layout_element {
+                        seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
+                            let fila_opcional = |ui: &mut Ui, etiqueta: &str, valor: &mut Option<f32>| {
+                                ui.horizontal(|ui| {
+                                    let mut usar = valor.is_some();
+                                    ui.label(etiqueta);
+                                    if ui.checkbox(&mut usar, "").changed() {
+                                        *valor = if usar { Some(0.0) } else { None };
+                                    }
+                                    if let Some(v) = valor.as_mut() {
+                                        ui.add(egui::DragValue::new(v).speed(0.5));
+                                    }
+                                });
+                            };
+                            fila_opcional(ui, "Mín. ancho", &mut el.min_width);
+                            fila_opcional(ui, "Mín. alto", &mut el.min_height);
+                            fila_opcional(ui, "Pref. ancho", &mut el.preferred_width);
+                            fila_opcional(ui, "Pref. alto", &mut el.preferred_height);
+                            // Pesos flexibles (V5b-2): con Force Expand en el
+                            // grupo, el sobrante se reparte en proporción a
+                            // estos pesos; 0 = sin peso.
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. ancho");
+                                ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. alto");
+                                ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
+                            });
+                            ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
+                        });
+                        ui.separator();
+                    }
+                    if accion_element == AccionCabecera::Quitar {
+                        remove_element = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
+                    }
+                    if remove_element {
+                        entity.layout_element = None;
+                        entity.components.retain(|c| c != "LayoutElement");
+                    }
                 }
 
                 // Sección ContentSizeFitter (V5b-2, G6): el grupo se ajusta
                 // a su contenido por eje (none / min / preferred).
-                let mut accion_fitter = AccionCabecera::Nada;
-                let mut remove_fitter = false;
-                if let Some(ref mut fitter) = entity.content_size_fitter {
-                    seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
-                        let opciones = ["none", "min", "preferred"];
-                        for (etiqueta, campo) in [
-                            ("Ajuste ancho", &mut fitter.horizontal_fit),
-                            ("Ajuste alto", &mut fitter.vertical_fit),
-                        ] {
-                            let salt = format!("fitter_{}", etiqueta);
-                            let actual = campo.clone();
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.content_size_fitter.is_some()),
+                        None => true,
+                    };
+                    if entity.content_size_fitter.is_some() && todos_tienen {
+                        let mut horizontal_comun = entity.content_size_fitter.as_ref().map(|f| f.horizontal_fit.clone());
+                        let mut vertical_comun = entity.content_size_fitter.as_ref().map(|f| f.vertical_fit.clone());
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(f) = e.content_size_fitter.as_ref() {
+                                    if horizontal_comun.as_deref() != Some(f.horizontal_fit.as_str()) {
+                                        horizontal_comun = None;
+                                    }
+                                    if vertical_comun.as_deref() != Some(f.vertical_fit.as_str()) {
+                                        vertical_comun = None;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut accion_fitter = AccionCabecera::Nada;
+                        let mut remove_fitter = false;
+                        let mut cambio_horizontal: Option<String> = None;
+                        let mut cambio_vertical: Option<String> = None;
+
+                        seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
+                            let opciones = ["none", "min", "preferred"];
+                            let actual_h = horizontal_comun.clone().unwrap_or_else(|| "—".to_string());
                             ui.horizontal(|ui| {
-                                ui.label(etiqueta);
-                                egui::ComboBox::from_id_salt(salt)
-                                    .selected_text(actual)
+                                ui.label("Ajuste ancho");
+                                egui::ComboBox::from_id_salt("fitter_horizontal_multi")
+                                    .selected_text(actual_h)
                                     .show_ui(ui, |ui| {
                                         for v in opciones.iter() {
-                                            if ui.selectable_label(*campo == *v, *v).clicked() {
-                                                *campo = (*v).to_string();
+                                            if ui.selectable_label(horizontal_comun.as_deref() == Some(*v), *v).clicked() {
+                                                cambio_horizontal = Some((*v).to_string());
                                             }
                                         }
                                     });
                             });
+                            let actual_v = vertical_comun.clone().unwrap_or_else(|| "—".to_string());
+                            ui.horizontal(|ui| {
+                                ui.label("Ajuste alto");
+                                egui::ComboBox::from_id_salt("fitter_vertical_multi")
+                                    .selected_text(actual_v)
+                                    .show_ui(ui, |ui| {
+                                        for v in opciones.iter() {
+                                            if ui.selectable_label(vertical_comun.as_deref() == Some(*v), *v).clicked() {
+                                                cambio_vertical = Some((*v).to_string());
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+                        ui.separator();
+
+                        if accion_fitter == AccionCabecera::Quitar {
+                            remove_fitter = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
                         }
-                    });
-                    ui.separator();
-                }
-                if accion_fitter == AccionCabecera::Quitar {
-                    remove_fitter = true;
+
+                        if let Some(v) = cambio_horizontal {
+                            if let Some(ref mut fitter) = entity.content_size_fitter {
+                                fitter.horizontal_fit = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut fitter) = e.content_size_fitter {
+                                        fitter.horizontal_fit = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_vertical {
+                            if let Some(ref mut fitter) = entity.content_size_fitter {
+                                fitter.vertical_fit = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut fitter) = e.content_size_fitter {
+                                        fitter.vertical_fit = v.clone();
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_fitter {
+                            entity.content_size_fitter = None;
+                            entity.components.retain(|c| c != "ContentSizeFitter");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.content_size_fitter = None;
+                                    e.components.retain(|c| c != "ContentSizeFitter");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
-                }
-                if remove_fitter {
-                    entity.content_size_fitter = None;
-                    entity.components.retain(|c| c != "ContentSizeFitter");
+                    let mut accion_fitter = AccionCabecera::Nada;
+                    let mut remove_fitter = false;
+                    if let Some(ref mut fitter) = entity.content_size_fitter {
+                        seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
+                            let opciones = ["none", "min", "preferred"];
+                            for (etiqueta, campo) in [
+                                ("Ajuste ancho", &mut fitter.horizontal_fit),
+                                ("Ajuste alto", &mut fitter.vertical_fit),
+                            ] {
+                                let salt = format!("fitter_{}", etiqueta);
+                                let actual = campo.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(actual)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(*campo == *v, *v).clicked() {
+                                                    *campo = (*v).to_string();
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if accion_fitter == AccionCabecera::Quitar {
+                        remove_fitter = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
+                    }
+                    if remove_fitter {
+                        entity.content_size_fitter = None;
+                        entity.components.retain(|c| c != "ContentSizeFitter");
+                    }
                 }
 
                 // Sección GridLayoutGroup (V5b-3, G5): rejilla de celdas
                 // de tamaño fijo (cell_size, spacing, padding, esquina y
                 // eje de llenado, alineación del bloque, constraint).
-                let mut accion_grid = AccionCabecera::Nada;
-                let mut remove_grid = false;
-                if let Some(ref mut grid) = entity.grid_layout_group {
-                    seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Tamaño celda");
-                            ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
-                            ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Espaciado");
-                            ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
-                            ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Padding [izq, arr, der, aba]");
-                            for v in grid.padding.iter_mut() {
-                                ui.add(DragValue::new(v).speed(0.5));
-                            }
-                        });
-                        for (etiqueta, campo, opciones) in [
-                            ("Esquina inicio", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
-                            ("Eje llenado", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
-                            ("Alineación", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
-                            ("Constraint", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
-                        ] {
-                            let salt = format!("grid_{}", etiqueta);
-                            let actual = campo.clone();
-                            ui.horizontal(|ui| {
-                                ui.label(etiqueta);
-                                egui::ComboBox::from_id_salt(salt)
-                                    .selected_text(actual)
-                                    .show_ui(ui, |ui| {
-                                        for v in opciones.iter() {
-                                            if ui.selectable_label(*campo == *v, *v).clicked() {
-                                                *campo = (*v).to_string();
-                                            }
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.grid_layout_group.is_some()),
+                        None => true,
+                    };
+                    if entity.grid_layout_group.is_some() && todos_tienen {
+                        let g_primaria = entity.grid_layout_group.as_ref().unwrap();
+                        let mut cell_comun = [Some(g_primaria.cell_size[0]), Some(g_primaria.cell_size[1])];
+                        let mut spacing_comun = [Some(g_primaria.spacing[0]), Some(g_primaria.spacing[1])];
+                        let mut padding_comun = [
+                            Some(g_primaria.padding[0]),
+                            Some(g_primaria.padding[1]),
+                            Some(g_primaria.padding[2]),
+                            Some(g_primaria.padding[3]),
+                        ];
+                        let mut start_corner_comun = Some(g_primaria.start_corner.clone());
+                        let mut start_axis_comun = Some(g_primaria.start_axis.clone());
+                        let mut alignment_comun = Some(g_primaria.alignment.clone());
+                        let mut constraint_comun = Some(g_primaria.constraint.clone());
+                        let mut constraint_count_comun = Some(g_primaria.constraint_count);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(g) = e.grid_layout_group.as_ref() {
+                                    for i in 0..2 {
+                                        if cell_comun[i].is_some() && cell_comun[i] != Some(g.cell_size[i]) {
+                                            cell_comun[i] = None;
                                         }
-                                    });
-                            });
+                                        if spacing_comun[i].is_some() && spacing_comun[i] != Some(g.spacing[i]) {
+                                            spacing_comun[i] = None;
+                                        }
+                                    }
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(g.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if start_corner_comun.as_deref() != Some(g.start_corner.as_str()) {
+                                        start_corner_comun = None;
+                                    }
+                                    if start_axis_comun.as_deref() != Some(g.start_axis.as_str()) {
+                                        start_axis_comun = None;
+                                    }
+                                    if alignment_comun.as_deref() != Some(g.alignment.as_str()) {
+                                        alignment_comun = None;
+                                    }
+                                    if constraint_comun.as_deref() != Some(g.constraint.as_str()) {
+                                        constraint_comun = None;
+                                    }
+                                    if constraint_count_comun.is_some() && constraint_count_comun != Some(g.constraint_count) {
+                                        constraint_count_comun = None;
+                                    }
+                                }
+                            }
                         }
-                        ui.horizontal(|ui| {
-                            ui.label("Nº columnas/filas");
-                            ui.add(DragValue::new(&mut grid.constraint_count));
+
+                        let mut accion_grid = AccionCabecera::Nada;
+                        let mut remove_grid = false;
+                        let mut cambio_cell: [Option<f32>; 2] = [None; 2];
+                        let mut cambio_spacing: [Option<f32>; 2] = [None; 2];
+                        let mut cambio_padding: [Option<f32>; 4] = [None; 4];
+                        let mut cambio_start_corner: Option<String> = None;
+                        let mut cambio_start_axis: Option<String> = None;
+                        let mut cambio_alignment: Option<String> = None;
+                        let mut cambio_constraint: Option<String> = None;
+                        let mut cambio_constraint_count: Option<u32> = None;
+
+                        seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño celda");
+                                for i in 0..2 {
+                                    if let Some(v) = cell_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_cell[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                for i in 0..2 {
+                                    if let Some(v) = spacing_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_spacing[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for i in 0..4 {
+                                    if let Some(v) = padding_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+
+                            let combo_string = |ui: &mut Ui, etiqueta: &str, actual: &Option<String>, salt: &str, opciones: &[&str], cambio: &mut Option<String>| {
+                                let texto = actual.clone().unwrap_or_else(|| "—".to_string());
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(actual.as_deref() == Some(*v), *v).clicked() {
+                                                    *cambio = Some((*v).to_string());
+                                                }
+                                            }
+                                        });
+                                });
+                            };
+                            combo_string(
+                                ui,
+                                "Esquina inicio",
+                                &start_corner_comun,
+                                "grid_start_corner_multi",
+                                &["upper_left", "upper_right", "lower_left", "lower_right"],
+                                &mut cambio_start_corner,
+                            );
+                            combo_string(
+                                ui,
+                                "Eje llenado",
+                                &start_axis_comun,
+                                "grid_start_axis_multi",
+                                &["horizontal", "vertical"],
+                                &mut cambio_start_axis,
+                            );
+                            combo_string(
+                                ui,
+                                "Alineación",
+                                &alignment_comun,
+                                "grid_alignment_multi",
+                                &["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"],
+                                &mut cambio_alignment,
+                            );
+                            combo_string(
+                                ui,
+                                "Constraint",
+                                &constraint_comun,
+                                "grid_constraint_multi",
+                                &["flexible", "fixed_column_count", "fixed_row_count"],
+                                &mut cambio_constraint,
+                            );
+
+                            ui.horizontal(|ui| {
+                                ui.label("Nº columnas/filas");
+                                if let Some(v) = constraint_count_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut)).changed() {
+                                        cambio_constraint_count = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
                         });
-                    });
-                    ui.separator();
-                }
-                if accion_grid == AccionCabecera::Quitar {
-                    remove_grid = true;
+                        ui.separator();
+
+                        if accion_grid == AccionCabecera::Quitar {
+                            remove_grid = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        for i in 0..2 {
+                            if let Some(v) = cambio_cell[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.cell_size[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.cell_size[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..2 {
+                            if let Some(v) = cambio_spacing[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.spacing[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.spacing[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..4 {
+                            if let Some(v) = cambio_padding[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_start_corner {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.start_corner = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.start_corner = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_start_axis {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.start_axis = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.start_axis = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_alignment {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.alignment = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.alignment = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_constraint {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.constraint = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.constraint = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_constraint_count {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.constraint_count = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.constraint_count = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_grid {
+                            entity.grid_layout_group = None;
+                            entity.components.retain(|c| c != "GridLayoutGroup");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.grid_layout_group = None;
+                                    e.components.retain(|c| c != "GridLayoutGroup");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
-                }
-                if remove_grid {
-                    entity.grid_layout_group = None;
-                    entity.components.retain(|c| c != "GridLayoutGroup");
+                    let mut accion_grid = AccionCabecera::Nada;
+                    let mut remove_grid = false;
+                    if let Some(ref mut grid) = entity.grid_layout_group {
+                        seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño celda");
+                                ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
+                                ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
+                                ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for v in grid.padding.iter_mut() {
+                                    ui.add(DragValue::new(v).speed(0.5));
+                                }
+                            });
+                            for (etiqueta, campo, opciones) in [
+                                ("Esquina inicio", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
+                                ("Eje llenado", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
+                                ("Alineación", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
+                                ("Constraint", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
+                            ] {
+                                let salt = format!("grid_{}", etiqueta);
+                                let actual = campo.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(actual)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(*campo == *v, *v).clicked() {
+                                                    *campo = (*v).to_string();
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Nº columnas/filas");
+                                ui.add(DragValue::new(&mut grid.constraint_count));
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_grid == AccionCabecera::Quitar {
+                        remove_grid = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
+                    }
+                    if remove_grid {
+                        entity.grid_layout_group = None;
+                        entity.components.retain(|c| c != "GridLayoutGroup");
+                    }
                 }
 
                 // Sección RectMask2D (V5c, M1+M5): la máscara recorta a
                 // sus descendientes con su rect menos el padding, con
                 // borde suave `softness` (px de pantalla).
-                let mut accion_mask = AccionCabecera::Nada;
-                let mut remove_mask = false;
-                if let Some(ref mut mask) = entity.rect_mask2d {
-                    seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Padding [izq, arr, der, aba]");
-                            for v in mask.padding.iter_mut() {
-                                ui.add(DragValue::new(v).speed(0.5));
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.rect_mask2d.is_some()),
+                        None => true,
+                    };
+                    if entity.rect_mask2d.is_some() && todos_tienen {
+                        let mask_primaria = entity.rect_mask2d.as_ref().unwrap();
+                        let mut padding_comun = [
+                            Some(mask_primaria.padding[0]),
+                            Some(mask_primaria.padding[1]),
+                            Some(mask_primaria.padding[2]),
+                            Some(mask_primaria.padding[3]),
+                        ];
+                        let mut softness_comun = Some(mask_primaria.softness);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(mask) = e.rect_mask2d.as_ref() {
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(mask.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if softness_comun.is_some() && softness_comun != Some(mask.softness) {
+                                        softness_comun = None;
+                                    }
+                                }
                             }
+                        }
+
+                        let mut accion_mask = AccionCabecera::Nada;
+                        let mut remove_mask = false;
+                        let mut cambio_padding: [Option<f32>; 4] = [None; 4];
+                        let mut cambio_softness: Option<f32> = None;
+
+                        seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for i in 0..4 {
+                                    if let Some(v) = padding_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Softness");
+                                if let Some(v) = softness_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.1)).changed() {
+                                        cambio_softness = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Softness");
-                            ui.add(DragValue::new(&mut mask.softness).speed(0.1));
-                        });
-                    });
-                    ui.separator();
-                }
-                if accion_mask == AccionCabecera::Quitar {
-                    remove_mask = true;
+                        ui.separator();
+
+                        if accion_mask == AccionCabecera::Quitar {
+                            remove_mask = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                        }
+
+                        for i in 0..4 {
+                            if let Some(v) = cambio_padding[i] {
+                                if let Some(ref mut mask) = entity.rect_mask2d {
+                                    mask.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut mask) = e.rect_mask2d {
+                                            mask.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_softness {
+                            if let Some(ref mut mask) = entity.rect_mask2d {
+                                mask.softness = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut mask) = e.rect_mask2d {
+                                        mask.softness = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_mask {
+                            entity.rect_mask2d = None;
+                            entity.components.retain(|c| c != "RectMask2D");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.rect_mask2d = None;
+                                    e.components.retain(|c| c != "RectMask2D");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                    let mut accion_mask = AccionCabecera::Nada;
+                    let mut remove_mask = false;
+                    if let Some(ref mut mask) = entity.rect_mask2d {
+                        seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for v in mask.padding.iter_mut() {
+                                    ui.add(DragValue::new(v).speed(0.5));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Softness");
+                                ui.add(DragValue::new(&mut mask.softness).speed(0.1));
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_mask == AccionCabecera::Quitar {
+                        remove_mask = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                    }
+                    if remove_mask {
+                        entity.rect_mask2d = None;
+                        entity.components.retain(|c| c != "RectMask2D");
+                    }
                 }
-                if remove_mask {
-                    entity.rect_mask2d = None;
-                    entity.components.retain(|c| c != "RectMask2D");
-                }
+
 
                 // ==========================================
                 // 7. BOTÓN "AÑADIR COMPONENTE" ESTILO UNITY
@@ -8287,6 +9271,392 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 }
             });
         });
+
+                if es_multi {
+            if let Some(ref entidad_antes) = entidad_antes {
+                let nombres_nuevos: Vec<String> = entity.components.iter()
+                    .filter(|c| !entidad_antes.components.contains(*c))
+                    .cloned()
+                    .collect();
+
+                if entidad_antes.mesh.is_none() && entity.mesh.is_some() {
+                    let nuevo = entity.mesh.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.mesh.is_none() {
+                                e.mesh = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.physics.is_none() && entity.physics.is_some() {
+                    let nuevo = entity.physics.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.physics.is_none() {
+                                e.physics = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.script.is_none() && entity.script.is_some() {
+                    let nuevo = entity.script.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.script.is_none() {
+                                e.script = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.script_data.is_none() && entity.script_data.is_some() {
+                    let nuevo = entity.script_data.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.script_data.is_none() {
+                                e.script_data = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.audio.is_none() && entity.audio.is_some() {
+                    let nuevo = entity.audio.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.audio.is_none() {
+                                e.audio = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.character.is_none() && entity.character.is_some() {
+                    let nuevo = entity.character.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.character.is_none() {
+                                e.character = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.camera.is_none() && entity.camera.is_some() {
+                    let nuevo = entity.camera.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.camera.is_none() {
+                                e.camera = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.light.is_none() && entity.light.is_some() {
+                    let nuevo = entity.light.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.light.is_none() {
+                                e.light = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.canvas.is_none() && entity.canvas.is_some() {
+                    let nuevo = entity.canvas.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.canvas.is_none() {
+                                e.canvas = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.rect_transform.is_none() && entity.rect_transform.is_some() {
+                    let nuevo = entity.rect_transform.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.rect_transform.is_none() {
+                                e.rect_transform = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_text.is_none() && entity.ui_text.is_some() {
+                    let nuevo = entity.ui_text.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_text.is_none() {
+                                e.ui_text = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_button.is_none() && entity.ui_button.is_some() {
+                    let nuevo = entity.ui_button.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_button.is_none() {
+                                e.ui_button = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_image.is_none() && entity.ui_image.is_some() {
+                    let nuevo = entity.ui_image.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_image.is_none() {
+                                e.ui_image = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_input_field.is_none() && entity.ui_input_field.is_some() {
+                    let nuevo = entity.ui_input_field.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_input_field.is_none() {
+                                e.ui_input_field = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_drag.is_none() && entity.ui_drag.is_some() {
+                    let nuevo = entity.ui_drag.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_drag.is_none() {
+                                e.ui_drag = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.layout_group.is_none() && entity.layout_group.is_some() {
+                    let nuevo = entity.layout_group.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.layout_group.is_none() {
+                                e.layout_group = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.layout_element.is_none() && entity.layout_element.is_some() {
+                    let nuevo = entity.layout_element.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.layout_element.is_none() {
+                                e.layout_element = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.content_size_fitter.is_none() && entity.content_size_fitter.is_some() {
+                    let nuevo = entity.content_size_fitter.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.content_size_fitter.is_none() {
+                                e.content_size_fitter = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.grid_layout_group.is_none() && entity.grid_layout_group.is_some() {
+                    let nuevo = entity.grid_layout_group.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.grid_layout_group.is_none() {
+                                e.grid_layout_group = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.rect_mask2d.is_none() && entity.rect_mask2d.is_some() {
+                    let nuevo = entity.rect_mask2d.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.rect_mask2d.is_none() {
+                                e.rect_mask2d = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Rigidbody añadido sobre una física existente.
+                if let Some(fisica_antes) = fisica_antes.as_ref() {
+                    let rigido_ahora = entity.physics.as_ref().map(|p| p.has_rigidbody).unwrap_or(false);
+                    if !fisica_antes.has_rigidbody && rigido_ahora {
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let tiene_fisica = e.physics.is_some();
+                                if let Some(ref mut phys) = e.physics {
+                                    phys.has_rigidbody = true;
+                                    if phys.body_type == "Static" {
+                                        phys.body_type = "Dynamic".to_string();
+                                    }
+                                }
+                                if tiene_fisica {
+                                    let nombre = "RigidBody";
+                                    if !e.components.contains(&nombre.to_string()) {
+                                        e.components.push(nombre.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Colliders añadidos desde el menú de colliders.
+                let colliders_antes = fisica_antes.as_ref().map(|p| p.colliders.len()).unwrap_or(0);
+                if let Some(phys_primaria) = entity.physics.as_ref() {
+                    if phys_primaria.colliders.len() > colliders_antes {
+                        let nuevas_specs: Vec<_> =
+                            phys_primaria.colliders[colliders_antes..].to_vec();
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let mismo_modelo = e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default() == modelo_antes.as_str();
+                                if mismo_modelo {
+                                    let tiene_fisica = e.physics.is_some();
+                                    if let Some(ref mut phys) = e.physics {
+                                        phys.colliders.extend(nuevas_specs.iter().cloned());
+                                        phys.has_collider = true;
+                                    }
+                                    if tiene_fisica {
+                                        let nombre = "Collider";
+                                        if !e.components.contains(&nombre.to_string()) {
+                                            e.components.push(nombre.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Modo de MeshCollider modificado.
+                let mesh_antes = fisica_antes.as_ref().map(|p| p.mesh_collider);
+                let mesh_ahora = entity.physics.as_ref().map(|p| p.mesh_collider);
+                if mesh_antes != mesh_ahora {
+                    if let Some(nuevo_modo) = mesh_ahora {
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let mismo_modelo = e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default() == modelo_antes.as_str();
+                                if mismo_modelo {
+                                    let tiene_fisica = e.physics.is_some();
+                                    if let Some(ref mut phys) = e.physics {
+                                        phys.mesh_collider = nuevo_modo;
+                                    }
+                                    if tiene_fisica {
+                                        let nombre = "MeshCollider";
+                                        if !e.components.contains(&nombre.to_string()) {
+                                            e.components.push(nombre.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Confirmación y aplicación diferida de la reversión de prefab
         // (Fase C): la ventana vive en el panel y la reversión se aplica
