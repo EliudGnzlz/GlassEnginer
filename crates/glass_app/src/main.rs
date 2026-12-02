@@ -2226,6 +2226,9 @@ fn perspective_matrix(fov_rad: f32, aspect: f32, near: f32, far: f32) -> [f32; 1
 
 // NDC z = A * z_ojo + B con NDC(-near) = 0 y NDC(-far) = 1 da A = -1/(far-near), B = -near/(far-near).
 // La Y lleva el mismo signo negativo que la perspectiva.
+// Solo la usa la vista de escena del editor; en el juego puro quedaría muerta
+// y `-D warnings` tumbaría el build.
+#[cfg(feature = "editor")]
 fn ortho_matrix(half_height: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
     [
         1.0 / (half_height * aspect), 0.0, 0.0, 0.0,
