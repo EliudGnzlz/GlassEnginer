@@ -1480,6 +1480,7 @@ public enum LightType
         private float _range = 10.0f;
         private float _spotAngle = 45.0f;
         private float _innerSpotAngle = 35.0f;
+        private bool _castShadow = true;
 
         // El constructor NO llama al puente: la instancia C# puede
         // crearse antes de que la entidad esté viva en la escena (o con
@@ -1564,6 +1565,42 @@ public enum LightType
                 _innerSpotAngle = value;
                 RuntimeBridge.LightSetSpotAngles(EntityId, _spotAngle, _innerSpotAngle);
             }
+        }
+
+        /// <summary>
+        /// Interruptor de sombra de la luz: encendido, la luz proyecta
+        /// sombra (las Point/Spot/Area comparten 4 cubos del atlas, las 4
+        /// más cercanas a la cámara). Las luces nuevas nacen encendidas,
+        /// como en Unity.
+        /// </summary>
+        public bool castShadow
+        {
+            get => _castShadow;
+            set
+            {
+                _castShadow = value;
+                RuntimeBridge.LightSetCastShadow(EntityId, value);
+            }
+        }
+
+        /// <summary>
+        /// Lee el interruptor de sombra del componente de luz REAL de la
+        /// escena a través del puente. El getter <see cref="castShadow"/>
+        /// devuelve el campo local, que es la verdad hasta el primer
+        /// setter; este método existe para que los scripts lean el valor
+        /// autorado al arrancar, antes de escribir nada. Si el puente no
+        /// responde, deja el valor local en <paramref name="value"/> y
+        /// devuelve false.
+        /// </summary>
+        public bool TryGetEngineCastShadow(out bool value)
+        {
+            if (RuntimeBridge.LightGetCastShadow(EntityId, out bool delMotor) == 0)
+            {
+                value = delMotor;
+                return true;
+            }
+            value = _castShadow;
+            return false;
         }
     }
 public class Text : Component

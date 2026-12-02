@@ -906,6 +906,43 @@ pub unsafe extern "C" fn light_set_spot_angles(
     }
 }
 
+/// Fija el interruptor de sombra de la luz de la entidad (`value` != 0
+/// es encendido). Mismos códigos que `light_set_color`.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn light_set_cast_shadow(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::light_set_cast_shadow(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+/// Lee el interruptor de sombra de la luz de la entidad y lo escribe en
+/// `out` (0 = apagado, 1 = encendido). Mismos códigos que
+/// `light_get_intensity`: si `out` es nulo o el puente no tiene valor,
+/// devuelve `BRIDGE_ERR_NOT_FOUND` sin escribir.
+#[no_mangle]
+/// # Safety
+/// Sí desreferencia `out`: solo cuando no es nulo y el puente devolvió
+/// valor, por lo que `out` debe apuntar a un `i32` válido y alineado
+/// donde se pueda escribir. La invoca el host C# con el puente
+/// inicializado.
+pub unsafe extern "C" fn light_get_cast_shadow(entity_id: u64, out: *mut i32) -> i32 {
+    if out.is_null() {
+        return BRIDGE_ERR_NOT_FOUND;
+    }
+    match crate::bridge::light_get_cast_shadow(entity_id) {
+        Some(value) => {
+            unsafe { *out = value as i32 };
+            BRIDGE_OK
+        }
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
 #[no_mangle]
 /// # Safety
 /// `text` debe ser null o apuntar a una cadena C válida

@@ -239,6 +239,13 @@ type InitLightPropsBridgeFn = unsafe extern "system" fn(
     *const c_void, // light_set_range
     *const c_void, // light_set_spot_angles
 );
+
+/// Puente del interruptor de sombra de luz: `Light.castShadow` de C#.
+/// Export NUEVO y separado, como los demás.
+type InitLightShadowBridgeFn = unsafe extern "system" fn(
+    *const c_void, // light_set_cast_shadow
+    *const c_void, // light_get_cast_shadow
+);
 /// Puente de UI dinámica (Canvas v2): entrega a C# los callbacks
 /// para mutar texto, imagen y rect de las entidades con UI
 /// (clases Text, Image y RectTransform). Export NUEVO y separado.
@@ -913,6 +920,28 @@ impl ScriptHost {
             log::warn!(
                 "Propiedades de luz no estarán disponibles: el ensamblado managed \
                  no exporta InitLightPropsBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+        // Puente del interruptor de sombra de luz: opcional como los
+        // demás; los setters devolverán -4 hasta recompilar el managed.
+        if let Ok(init_light_shadow_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitLightShadowBridgeFn>(
+                bridge_type,
+                pdcstr!("InitLightShadowBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# LightShadow FFI...");
+
+            unsafe {
+                init_light_shadow_fn(
+                    crate::bindings::light_set_cast_shadow as *const c_void,
+                    crate::bindings::light_get_cast_shadow as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Interruptor de sombra de luz no estará disponible: el ensamblado managed \
+                 no exporta InitLightShadowBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
         // Puente de UI dinámica: opcional como los demás; los

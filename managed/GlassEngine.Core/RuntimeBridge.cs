@@ -1218,6 +1218,55 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return _lightSetSpotAngles is null ? -4 : _lightSetSpotAngles(entityId, outerDeg, innerDeg);
     }
 
+    // Export NUEVO y separado del puente de luces: el interruptor de
+    // sombra (Light.castShadow). Si el motor no encuentra
+    // InitLightShadowBridge, los delegados quedan nulos y los wrappers
+    // devuelven -4.
+    private static LightSetCastShadowDelegate? _lightSetCastShadow;
+    private static LightGetCastShadowDelegate? _lightGetCastShadow;
+
+    /// <summary>True cuando Rust conectó el puente del interruptor de sombra de luz.</summary>
+    public static bool LightShadowBridgeAvailable => _lightSetCastShadow is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitLightShadowBridge")]
+    public static void InitLightShadowBridge(IntPtr setCastShadowFn, IntPtr getCastShadowFn)
+    {
+        if (setCastShadowFn != IntPtr.Zero)
+            _lightSetCastShadow = Marshal.GetDelegateForFunctionPointer<LightSetCastShadowDelegate>(setCastShadowFn);
+        if (getCastShadowFn != IntPtr.Zero)
+            _lightGetCastShadow = Marshal.GetDelegateForFunctionPointer<LightGetCastShadowDelegate>(getCastShadowFn);
+
+        Log(2, "GlassEngine.Core LightShadowBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Enciende o apaga la proyección de sombra de la luz de la entidad.
+    /// Devuelve 0 si el motor aceptó, -1 si la entidad no existe o no
+    /// tiene luz y -4 si el puente no está conectado.
+    /// </summary>
+    public static int LightSetCastShadow(ulong entityId, bool value)
+    {
+        return _lightSetCastShadow is null ? -4 : _lightSetCastShadow(entityId, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Lee el interruptor de sombra REAL del componente de luz en la
+    /// escena. Devuelve el código del motor: 0 si escribió
+    /// <paramref name="value"/>, -4 si el puente aún no está enlazado
+    /// (deja false).
+    /// </summary>
+    public static int LightGetCastShadow(ulong entityId, out bool value)
+    {
+        if (_lightGetCastShadow is null)
+        {
+            value = false;
+            return -4;
+        }
+        int rc = _lightGetCastShadow(entityId, out int raw);
+        value = raw != 0;
+        return rc;
+    }
+
     // -----------------------------------------------------------------------
     // Puente de materiales (Material / MeshRenderer)
     // -----------------------------------------------------------------------

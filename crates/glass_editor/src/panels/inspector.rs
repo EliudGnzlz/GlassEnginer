@@ -3873,6 +3873,7 @@ impl InspectorPanel {
                         let mut colores: Vec<[f32; 3]> = Vec::new();
                         let mut intensidades: Vec<f32> = Vec::new();
                         let mut rangos: Vec<f32> = Vec::new();
+                        let mut sombras: Vec<bool> = Vec::new();
                         let mut spot_outers: Vec<f32> = Vec::new();
                         let mut spot_inners: Vec<f32> = Vec::new();
                         let mut area_widths: Vec<f32> = Vec::new();
@@ -3882,6 +3883,7 @@ impl InspectorPanel {
                             colores.push(l.color);
                             intensidades.push(l.intensity);
                             rangos.push(l.range);
+                            sombras.push(l.cast_shadow);
                             spot_outers.push(l.spot_outer_deg);
                             spot_inners.push(l.spot_inner_deg);
                             area_widths.push(l.area_width);
@@ -3894,6 +3896,7 @@ impl InspectorPanel {
                                     colores.push(l.color);
                                     intensidades.push(l.intensity);
                                     rangos.push(l.range);
+                                    sombras.push(l.cast_shadow);
                                     spot_outers.push(l.spot_outer_deg);
                                     spot_inners.push(l.spot_inner_deg);
                                     area_widths.push(l.area_width);
@@ -3905,6 +3908,7 @@ impl InspectorPanel {
                         let prim_color = colores[0];
                         let prim_intensidad = intensidades[0];
                         let prim_rango = rangos[0];
+                        let prim_sombra = sombras[0];
                         let prim_spot_outer = spot_outers[0];
                         let prim_spot_inner = spot_inners[0];
                         let prim_area_width = area_widths[0];
@@ -3938,6 +3942,13 @@ impl InspectorPanel {
                         };
                         let rango_mixto = rango_comun.is_none();
                         let mut rango_local = rango_comun.unwrap_or(prim_rango);
+                        let sombra_comun = if sombras.iter().all(|v| *v == sombras[0]) {
+                            Some(sombras[0])
+                        } else {
+                            None
+                        };
+                        let sombra_mixto = sombra_comun.is_none();
+                        let mut sombra_local = sombra_comun.unwrap_or(prim_sombra);
                         let spot_outer_comun = if spot_outers.iter().all(|v| *v == spot_outers[0]) {
                             Some(spot_outers[0])
                         } else {
@@ -3970,6 +3981,7 @@ impl InspectorPanel {
                         let mut cambio_color = false;
                         let mut cambio_intensidad = false;
                         let mut cambio_rango = false;
+                        let mut cambio_sombra = false;
                         let mut cambio_spot_outer = false;
                         let mut cambio_spot_inner = false;
                         let mut cambio_area_width = false;
@@ -4024,6 +4036,15 @@ impl InspectorPanel {
                                         cambio_rango = true;
                                     }
                                     if rango_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Proyecta sombra:");
+                                    if ui.checkbox(&mut sombra_local, "").changed() {
+                                        cambio_sombra = true;
+                                    }
+                                    if sombra_mixto {
                                         ui.label("≠");
                                     }
                                 });
@@ -4089,12 +4110,13 @@ impl InspectorPanel {
                             }
                         });
                         ui.separator();
-                        if cambio_tipo || cambio_color || cambio_intensidad || cambio_rango || cambio_spot_outer || cambio_spot_inner || cambio_area_width || cambio_area_height {
+                        if cambio_tipo || cambio_color || cambio_intensidad || cambio_rango || cambio_sombra || cambio_spot_outer || cambio_spot_inner || cambio_area_width || cambio_area_height {
                             if let Some(l) = entity.light.as_mut() {
                                 if cambio_tipo { l.light_type = tipo_local.clone(); }
                                 if cambio_color { l.color = color_local; }
                                 if cambio_intensidad { l.intensity = intensidad_local; }
                                 if cambio_rango { l.range = rango_local; }
+                                if cambio_sombra { l.cast_shadow = sombra_local; }
                                 if cambio_spot_outer { l.spot_outer_deg = spot_outer_local; }
                                 if cambio_spot_inner { l.spot_inner_deg = spot_inner_local; }
                                 if cambio_area_width { l.area_width = area_width_local; }
@@ -4107,6 +4129,7 @@ impl InspectorPanel {
                                         if cambio_color { l.color = color_local; }
                                         if cambio_intensidad { l.intensity = intensidad_local; }
                                         if cambio_rango { l.range = rango_local; }
+                                        if cambio_sombra { l.cast_shadow = sombra_local; }
                                         if cambio_spot_outer { l.spot_outer_deg = spot_outer_local; }
                                         if cambio_spot_inner { l.spot_inner_deg = spot_inner_local; }
                                         if cambio_area_width { l.area_width = area_width_local; }
@@ -4159,6 +4182,10 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Rango:");
                                 ui.add(DragValue::new(&mut light.range).speed(0.2).range(0.1..=100.0).suffix(" m"));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Proyecta sombra:");
+                                ui.checkbox(&mut light.cast_shadow, "");
                             });
                         }
                         if light.light_type == "Spot" {

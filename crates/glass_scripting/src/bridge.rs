@@ -175,6 +175,20 @@ pub trait SceneBridge: Send + Sync + 'static {
     fn light_set_spot_angles(&self, _entity_id: u64, _outer_deg: f32, _inner_deg: f32) -> bool {
         false
     }
+
+    /// Interruptor de sombra de la luz de la entidad (bloque de luces):
+    /// muta `light.cast_shadow` del componente. Por defecto no hace
+    /// nada, como `animator_set_param`.
+    fn light_set_cast_shadow(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Lee el interruptor de sombra de la luz de la entidad (bloque de
+    /// luces): lectura REAL del componente del motor. Por defecto
+    /// devuelve `None`, como `light_get_intensity`.
+    fn light_get_cast_shadow(&self, _entity_id: u64) -> Option<bool> {
+        None
+    }
     /// Muta el campo `ui_text.text` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_text(&self, _entity_id: u64, _text: &str) -> bool {
@@ -734,6 +748,26 @@ pub(crate) fn light_set_spot_angles(entity_id: u64, outer_deg: f32, inner_deg: f
         cell.light_set_spot_angles(entity_id, outer_deg, inner_deg)
     } else {
         false
+    }
+}
+
+/// Fija el interruptor de sombra de la luz de la entidad a través del
+/// puente activo; sin puente, no hace nada.
+pub(crate) fn light_set_cast_shadow(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.light_set_cast_shadow(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Lee el interruptor de sombra de la luz de la entidad a través del
+/// puente activo; sin puente, devuelve `None`.
+pub(crate) fn light_get_cast_shadow(entity_id: u64) -> Option<bool> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.light_get_cast_shadow(entity_id)
+    } else {
+        None
     }
 }
 

@@ -1058,6 +1058,27 @@ pub struct GlassRenderer {
     shadow_activa: bool,
     /// Dirección de la cámara activa (xyz).
     shadow_cam_dir: [f32; 3],
+    /// Segundo juego de cascadas: el de la vista de Escena del editor,
+    /// ajustado a la cámara del editor. Con un solo ajuste (el de la
+    /// cámara de juego), el shader de la vista Escena elegía cascada
+    /// con SU ojo contra las cajas de la otra cámara: de ahí la cuña
+    /// sobre la losa de Víctor y las sombras que desaparecían en esa
+    /// vista. Recurso perezoso: solo existe si la app publica este
+    /// ajuste (solo el editor lo hace; el player nunca, y sigue con
+    /// el juego único de siempre).
+    shadow_scene: Option<crate::shadow::ShadowResources>,
+    shadow_cascades_scene: [ShadowCascadeFrame; 4],
+    shadow_distancia_scene: f32,
+    shadow_activa_scene: bool,
+    shadow_cam_dir_scene: [f32; 3],
+    /// Resultado del volcado del UBO de escena (tras GLASS_SHADOWS):
+    /// si el pase de sombras de la vista se graba en este frame.
+    sombras_escena_activas: bool,
+    /// Layouts que `ShadowResources::new` pide y que nacen en el
+    /// constructor; se guardan para crear el recurso de escena de
+    /// forma perezosa en `set_shadow_cascades_scene`.
+    shadow_joints_layout: vk::DescriptorSetLayout,
+    shadow_filler_layout: vk::DescriptorSetLayout,
     /// Niebla del frame (Fase 2): viaja en el UBO de frame junto a la
     /// sombra; la publica la app con set_fog antes de render_views.
     fog_color_dist: [f32; 4],
@@ -2599,6 +2620,16 @@ impl GlassRenderer {
 
         log::info!("GlassRenderer inicializado con éxito con soporte de Swapchain, PBR y Viewports Offscreen independientes (Scene & Game).");
 
+        // Layouts que el recurso de sombras de la vista de Escena
+        // necesitará si se crea (es perezoso): se capturan aquí porque
+        // los pipelines se mueven al literal de abajo.
+        let shadow_joints_layout = skinned_pipeline
+            .joints_set_layout
+            .ok_or_else(|| RendererError::Descriptor("pipeline con piel sin layout de articulaciones".into()))?;
+        let shadow_filler_layout = pbr_pipeline
+            .descriptor_set_layout
+            .ok_or_else(|| RendererError::Descriptor("pipeline PBR sin layout de textura".into()))?;
+
         Ok(Self {
             device,
             allocator,
@@ -2667,6 +2698,19 @@ impl GlassRenderer {
             shadow_distancia: 0.0,
             shadow_activa: false,
             shadow_cam_dir: [0.0, 0.0, -1.0],
+            shadow_scene: None,
+            shadow_cascades_scene: [ShadowCascadeFrame {
+                vp: IDENTITY_MAT4,
+                radio: 0.0,
+                fin: 0.0,
+                bias_normal: crate::shadow::bias_normal_mundo(),
+            }; 4],
+            shadow_distancia_scene: 0.0,
+            shadow_activa_scene: false,
+            shadow_cam_dir_scene: [0.0, 0.0, -1.0],
+            sombras_escena_activas: false,
+            shadow_joints_layout,
+            shadow_filler_layout,
             fog_color_dist: [0.0; 4],
             fog_far_mode: [0.0; 4],
             ambient_sky: [
@@ -2814,7 +2858,7 @@ impl GlassRenderer {
     /// los sets 0 (textura) y 1 (articulaciones) en una sola llamada —
     /// dejar el set 0 de un dibujo anterior enlazado sería justo el fallo
     /// que el diseño quiere imposibilitar al ser explícito.
-    unsafe fn draw_skinned(&self, cmd: vk::CommandBuffer, items: &[SkinnedDrawItem<'_>], legacy: bool) {
+    unsafe fn draw_skinned(&self, cmd: vk::CommandBuffer, items: &[SkinnedDrawItem<'_>], legacy: bool, es_escena: bool) {
         let pipe = if legacy { &self.skinned_pipeline_legacy } else { &self.skinned_pipeline };
         self.device.cmd_bind_pipeline(
             cmd,
@@ -2831,13 +2875,14 @@ impl GlassRenderer {
                 &sets,
                 &[],
             );
-            // Set 2: el UBO de sombras (el fragmento es el mismo PBR).
+            // Set 2: el UBO de sombras (el fragmento es el mismo PBR),
+            // el del ajuste de ESTA vista.
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipe.layout,
                 2,
-                &[self.shadow.set],
+                &[self.set_sombra(es_escena)],
                 &[],
             );
             // Set 3: el UBO de luces puntuales (mismo fragmento PBR),
@@ -3001,6 +3046,62 @@ impl GlassRenderer {
         self.shadow_cam_dir = cam_dir;
     }
 
+    /// Publica el ajuste de cascadas de la vista de Escena del editor
+    /// (calculado contra la cámara del editor, no contra la de juego).
+    /// El recurso (atlas + UBO + set propios) se crea la primera vez
+    /// que se publica: es perezoso porque solo el editor llama aquí;
+    /// el player nunca paga el segundo atlas. Si la creación falla,
+    /// se anota y la vista de Escena sigue con el ajuste de juego
+    /// (el comportamiento anterior a este arreglo).
+    pub fn set_shadow_cascades_scene(
+        &mut self,
+        cascades: [ShadowCascadeFrame; 4],
+        distancia: f32,
+        activa: bool,
+        cam_dir: [f32; 3],
+    ) {
+        self.shadow_cascades_scene = cascades;
+        self.shadow_distancia_scene = distancia;
+        self.shadow_activa_scene = activa;
+        self.shadow_cam_dir_scene = cam_dir;
+        if self.shadow_scene.is_none() {
+            let creado = {
+                let mut allocator = self.allocator.lock().unwrap();
+                crate::shadow::ShadowResources::new(
+                    self.device.clone(),
+                    &mut allocator,
+                    self.shadow.size,
+                    self.shadow.set_layout,
+                    self.shadow.dummy_layout,
+                    self.shadow_joints_layout,
+                    self.shadow_filler_layout,
+                    PBR_VERT_SPV,
+                    PBR_SKINNED_VERT_SPV,
+                )
+            };
+            match creado {
+                Ok(res) => {
+                    // El set nace con los bindings 0 (UBO) y 1 (atlas)
+                    // escritos; el 2 (atlas de cubos de las puntuales)
+                    // lo escribe el renderer tras crear el recurso,
+                    // como hace con el de juego en el init: sin esta
+                    // escritura el set queda incompleto y el shader
+                    // no debe ejecutarse con él (en llvmpipe la vista
+                    // salía iluminada pero sin ninguna sombra).
+                    res.write_point_shadow_set(
+                        &self.device,
+                        self.point_shadows.sample_view,
+                        self.point_shadows.sampler,
+                    );
+                    self.shadow_scene = Some(res);
+                }
+                Err(e) => eprintln!(
+                    "[sombra] no se pudo crear el recurso de la vista de escena: {e:?}"
+                ),
+            }
+        }
+    }
+
     /// Recrea el array de sombras del sol con el nuevo TAMAÑO DE CAPA (el
     /// `map_size` resuelto de la escena activa). Espera al device en
     /// reposo y delega en `ShadowResources::resize`, que rehace imagen,
@@ -3016,7 +3117,13 @@ impl GlassRenderer {
                 .map_err(crate::offscreen::OffscreenError::Driver)?;
         }
         let mut allocator = self.allocator.lock().unwrap();
-        self.shadow.resize(&self.device, &mut allocator, size)
+        self.shadow.resize(&self.device, &mut allocator, size)?;
+        // El recurso de la vista de Escena, si existe, sigue al mismo
+        // tamaño de capa: los dos atlas siempre miden lo mismo.
+        if let Some(res) = &mut self.shadow_scene {
+            res.resize(&self.device, &mut allocator, size)?;
+        }
+        Ok(())
     }
 
     /// Enlaza el set 2 (sombras) del frame al pipeline dado. Desde R2
@@ -3026,15 +3133,31 @@ impl GlassRenderer {
     /// por `globals_set_layout`: un grafo Lit puede muestrear sombras. El
     /// set de relleno queda sin uso (se conserva en `ShadowResources` por
     /// compatibilidad de construcción, pero no se enlaza). El pipeline de
-    /// mallas (Lambert) sigue sin declarar set 2 y no entra aquí.
-    unsafe fn bind_shadow_set(&self, cmd: vk::CommandBuffer, pipe: &GraphicsPipeline) {
+    /// mallas (Lambert) sigue sin declarar set 2 y no entra aquí. Desde
+    /// el arreglo de la sombra de Víctor hay DOS sets con el mismo
+    /// layout (el de juego y el de la vista de Escena, cada uno con su
+    /// ajuste de cascadas): `es_escena` elige cuál se enlaza.
+    /// Set 2 que le toca a una vista: el de SU ajuste de cascadas.
+    /// La vista de Escena usa el suyo si el editor lo publicó; si no
+    /// existe (el player nunca lo publica), cae al de juego, que es
+    /// el comportamiento de siempre.
+    fn set_sombra(&self, es_escena: bool) -> vk::DescriptorSet {
+        if es_escena {
+            if let Some(res) = &self.shadow_scene {
+                return res.set;
+            }
+        }
+        self.shadow.set
+    }
+
+    unsafe fn bind_shadow_set(&self, cmd: vk::CommandBuffer, pipe: &GraphicsPipeline, es_escena: bool) {
         if pipe.shadow_set_layout.is_some() {
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipe.layout,
                 2,
-                &[self.shadow.set],
+                &[self.set_sombra(es_escena)],
                 &[],
             );
         }
@@ -4414,28 +4537,64 @@ impl GlassRenderer {
         // por cascada publicados por la app, con el flag de actividad
         // combinado con el del renderer (GLASS_SHADOWS=0 lo apaga aunque
         // la app lo publique activo).
-        let activa = self.shadow_activa && self.shadows_enabled;
-        let light_vp: [[f32; 16]; 4] = std::array::from_fn(|i| self.shadow_cascades[i].vp);
-        let inv_size = 1.0 / self.shadow.size as f32;
+        let activa = self.volcar_ubo_sombra(
+            &self.shadow,
+            &self.shadow_cascades,
+            self.shadow_distancia,
+            self.shadow_activa,
+            self.shadow_cam_dir,
+        );
+        // El juego de la vista de Escena, si el editor lo publicó:
+        // mismo frame, otro ajuste (el de la cámara del editor).
+        let activa_escena = match &self.shadow_scene {
+            Some(res) => self.volcar_ubo_sombra(
+                res,
+                &self.shadow_cascades_scene,
+                self.shadow_distancia_scene,
+                self.shadow_activa_scene,
+                self.shadow_cam_dir_scene,
+            ),
+            None => false,
+        };
+        self.sombras_escena_activas = activa_escena;
+        activa
+        }
+    }
+
+    /// Vuelca el UBO de sombras de UN juego de cascadas en su recurso
+    /// y devuelve si su pase queda activo (la actividad publicada por
+    /// la app combinada con el interruptor del renderer:
+    /// GLASS_SHADOWS=0 lo apaga aunque la app lo publique activo).
+    /// La niebla y el ambiente viajan en el mismo UBO pero son del
+    /// frame, no de la vista: ambos juegos llevan los mismos valores.
+    /// Lo que cambia por vista es el ajuste: VP, cortes, bias por
+    /// cascada y la dirección de la cámara con la que el shader
+    /// selecciona la cascada.
+    fn volcar_ubo_sombra(
+        &self,
+        res: &crate::shadow::ShadowResources,
+        cascadas: &[ShadowCascadeFrame; 4],
+        distancia: f32,
+        activa_pub: bool,
+        cam_dir: [f32; 3],
+    ) -> bool {
+        let activa = activa_pub && self.shadows_enabled;
+        let light_vp: [[f32; 16]; 4] = std::array::from_fn(|i| cascadas[i].vp);
+        let inv_size = 1.0 / res.size as f32;
         let cascade_data: [[f32; 4]; 4] = std::array::from_fn(|i| {
-            let c = self.shadow_cascades[i];
+            let c = cascadas[i];
             [inv_size, c.bias_normal, c.fin, c.radio]
         });
-        self.shadow.write_ubo(&crate::shadow::ShadowUbo {
+        res.write_ubo(&crate::shadow::ShadowUbo {
             light_vp,
             cascade_data,
             misc: [
-                self.shadow_distancia,
-                0.9 * self.shadow_distancia,
+                distancia,
+                0.9 * distancia,
                 if activa { 1.0 } else { 0.0 },
                 crate::shadow::SHADOW_DEPTH_BIAS,
             ],
-            cam_dir: [
-                self.shadow_cam_dir[0],
-                self.shadow_cam_dir[1],
-                self.shadow_cam_dir[2],
-                0.0,
-            ],
+            cam_dir: [cam_dir[0], cam_dir[1], cam_dir[2], 0.0],
             fog_color_dist: self.fog_color_dist,
             fog_far_mode: self.fog_far_mode,
             ambient_sky: self.ambient_sky,
@@ -4443,17 +4602,20 @@ impl GlassRenderer {
             ambient_ground: self.ambient_ground,
         });
         activa
-        }
     }
 
     /// Pase de profundidad del array de sombras: una capa por cascada, con
     /// los proyectores estáticos, con piel y de grafo. La VP de cada capa
-    /// es la publicada por la app (`set_shadow_cascades`).
+    /// es la del juego de cascadas dado (`res` es su atlas y sus
+    /// pipelines; `cascadas`, su ajuste): el de juego para la vista de
+    /// Juego y los portales, el de escena para la vista de Escena.
     fn record_shadow_pass(
         &self,
         cmd: vk::CommandBuffer,
         casters: &ShadowCasters,
         active: bool,
+        res: &crate::shadow::ShadowResources,
+        cascadas: &[ShadowCascadeFrame; 4],
     ) {
         unsafe {
         if active
@@ -4463,13 +4625,13 @@ impl GlassRenderer {
                 || !casters.clipped_statics.is_empty())
         {
             for layer in 0..crate::shadow::SHADOW_CASCADES {
-                let light_vp = self.shadow_cascades[layer].vp;
-                self.shadow.begin_pass_layer(&self.device, cmd, layer);
+                let light_vp = cascadas[layer].vp;
+                res.begin_pass_layer(&self.device, cmd, layer);
                 if !casters.statics.is_empty() {
                     self.device.cmd_bind_pipeline(
                         cmd,
                         vk::PipelineBindPoint::GRAPHICS,
-                        self.shadow.depth_pipeline,
+                        res.depth_pipeline,
                     );
                     for (mesh, model, rangos) in casters.statics {
                         let pc = MeshPushConstants {
@@ -4479,7 +4641,7 @@ impl GlassRenderer {
                         };
                         self.device.cmd_push_constants(
                             cmd,
-                            self.shadow.depth_layout,
+                            res.depth_layout,
                             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
                             bytemuck::bytes_of(&pc),
@@ -4550,13 +4712,13 @@ impl GlassRenderer {
                     self.device.cmd_bind_pipeline(
                         cmd,
                         vk::PipelineBindPoint::GRAPHICS,
-                        self.shadow.depth_skinned_pipeline,
+                        res.depth_skinned_pipeline,
                     );
                     for (mesh, model, joints_set) in casters.skinned {
                         self.device.cmd_bind_descriptor_sets(
                             cmd,
                             vk::PipelineBindPoint::GRAPHICS,
-                            self.shadow.depth_skinned_layout,
+                            res.depth_skinned_layout,
                             1,
                             &[*joints_set],
                             &[],
@@ -4568,7 +4730,7 @@ impl GlassRenderer {
                         };
                         self.device.cmd_push_constants(
                             cmd,
-                            self.shadow.depth_skinned_layout,
+                            res.depth_skinned_layout,
                             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
                             bytemuck::bytes_of(&pc),
@@ -5312,7 +5474,7 @@ impl GlassRenderer {
                         );
                     }
                     self.bind_graph_globals(cmd, pipe, *props_set);
-                    self.bind_shadow_set(cmd, pipe);
+                    self.bind_shadow_set(cmd, pipe, es_escena);
                     self.bind_point_lights_set(cmd, pipe, *light_slot);
                     self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
@@ -5405,7 +5567,7 @@ impl GlassRenderer {
                                 );
                             }
                             self.bind_graph_globals(cmd, pipe, *props_set);
-                            self.bind_shadow_set(cmd, pipe);
+                            self.bind_shadow_set(cmd, pipe, es_escena);
                             self.bind_point_lights_set(cmd, pipe, *light_slot);
                             self.bind_lightmap_sets(cmd, pipe);
                             self.bind_ibl_set(cmd, pipe);
@@ -5513,7 +5675,7 @@ impl GlassRenderer {
                     }
                 }
                 if !skinned.is_empty() {
-                    self.draw_skinned(cmd, skinned, legacy);
+                    self.draw_skinned(cmd, skinned, legacy, es_escena);
                 }
                 // Contorno de selección con piel: tras las pieles, solo
                 // en la vista de Escena.
@@ -5900,7 +6062,14 @@ impl GlassRenderer {
             // con el efecto apagado no se graba.
             // --------------------------------------------------------------------
             if let Some(casters) = shadow_casters {
-                self.record_shadow_pass(cmd, casters, sombras_activas);
+                self.record_shadow_pass(cmd, casters, sombras_activas, &self.shadow, &self.shadow_cascades);
+                // El pase del ajuste de Escena, en su propio atlas:
+                // cada vista muestrea el mapa calculado contra SU
+                // cámara (defecto de la sombra de Víctor).
+                if let Some(res) = &self.shadow_scene {
+                    let activas_escena = self.sombras_escena_activas;
+                    self.record_shadow_pass(cmd, casters, activas_escena, res, &self.shadow_cascades_scene);
+                }
                 self.record_point_shadow_passes(cmd, casters);
             }
 
@@ -6020,7 +6189,7 @@ impl GlassRenderer {
             self.device.begin_command_buffer(cmd, &begin_info)?;
 
             if let Some(casters) = shadow_casters {
-                self.record_shadow_pass(cmd, casters, sombras_activas);
+                self.record_shadow_pass(cmd, casters, sombras_activas, &self.shadow, &self.shadow_cascades);
             }
 
             let clear = [0.06, 0.09, 0.14, 1.0];
@@ -6178,7 +6347,7 @@ impl GlassRenderer {
             }
 
             self.bind_graph_globals(cmd, pipe, props_set);
-            self.bind_shadow_set(cmd, pipe);
+            self.bind_shadow_set(cmd, pipe, false);
             self.bind_point_lights_set(cmd, pipe, light_slot);
             self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
@@ -6938,6 +7107,12 @@ impl Drop for GlassRenderer {
             &self.device,
             &mut self.allocator.lock().unwrap(),
         );
+        if let Some(res) = &mut self.shadow_scene {
+            res.destroy_with_device(
+                &self.device,
+                &mut self.allocator.lock().unwrap(),
+            );
+        }
         self.point_shadows.destroy_with_device(
             &self.device,
             &mut self.allocator.lock().unwrap(),

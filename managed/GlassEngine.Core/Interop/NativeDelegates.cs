@@ -226,6 +226,14 @@ public delegate int LightSetRangeDelegate(ulong entityId, float range);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int LightSetSpotAnglesDelegate(ulong entityId, float outerDeg, float innerDeg);
 
+/// <summary>Establece el interruptor de sombra de la luz (0 = no proyecta, 1 = proyecta). Devuelve 0 si el motor acepto.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightSetCastShadowDelegate(ulong entityId, int value);
+
+/// <summary>Lee el interruptor de sombra de la luz de la entidad. Devuelve 0 si el motor acepto.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightGetCastShadowDelegate(ulong entityId, out int value);
+
 public delegate int UiSetTextDelegate(ulong entityId, IntPtr textUtf8);
 public delegate int UiSetFontSizeDelegate(ulong entityId, float fontSize);
 public delegate int UiSetTextColorDelegate(ulong entityId, float r, float g, float b, float a);

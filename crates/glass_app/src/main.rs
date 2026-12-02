@@ -1577,6 +1577,36 @@ impl SceneBridge for EngineSceneBridge {
         light.spot_inner_deg = inner_deg;
         true
     }
+
+    /// `Light.castShadow` de C#: escribe el interruptor de sombra del
+    /// componente Light de la entidad.
+    fn light_set_cast_shadow(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(light) = ent.light.as_mut() else {
+            return false;
+        };
+        light.cast_shadow = value;
+        true
+    }
+
+    /// `Light.TryGetEngineCastShadow` de C#: lee el interruptor de
+    /// sombra del componente Light de la entidad tal como está en la
+    /// escena. Solo lectura; si la entidad no existe o no tiene luz,
+    /// `None`.
+    fn light_get_cast_shadow(&self, entity_id: u64) -> Option<bool> {
+        let state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        ent.light.as_ref().map(|l| l.cast_shadow)
+    }
     fn spawn_entity(&self, spec: &SpawnSpec) -> Option<u64> {
         // Fase 1, candado de escena: crear y configurar la entidad y
         // capturar su cuerpo. El candado se suelta antes de tocar física.
@@ -9951,6 +9981,29 @@ for name in wanted {
                 None
             };
 
+            // El descarte de proyectores debe cubrir TAMBIÉN la caja
+            // del ajuste de Escena: un proyector fuera de la caja de
+            // juego pero dentro de la de escena sí proyecta en esa
+            // vista. La entidad se conserva si corta cualquiera de
+            // las dos cajas.
+            #[cfg(feature = "editor")]
+            let frustum_shadow_escena = if shadow_active {
+                Some(glass_core::math::Frustum::from_view_proj(
+                    &glass_core::directional_shadow_vp(
+                        [eye_scene[0], eye_scene[1], eye_scene[2]],
+                        [light_dir[0], light_dir[1], light_dir[2]],
+                        1.25 * distancia_sombra,
+                        2048,
+                        glass_renderer::shadow::SHADOW_BACK,
+                        glass_renderer::shadow::SHADOW_FRONT,
+                    ),
+                ))
+            } else {
+                None
+            };
+            #[cfg(not(feature = "editor"))]
+            let frustum_shadow_escena: Option<glass_core::math::Frustum> = None;
+
             // Las cascadas se calculan aquí, ANTES de la recolección, con
             // los mismos datos que el bloque de publicación de más abajo
             // (que las reutiliza tal cual: no pueden desincronizarse).
@@ -9960,6 +10013,13 @@ for name in wanted {
             // (cam_dir) para que el shader seleccione cascada con la
             // misma profundidad de eje con la que se construyeron.
             let mut cam_dir_sombra: [f32; 3] = [0.0, 0.0, -1.0];
+            // Segundo ajuste, el de la vista de Escena (solo editor):
+            // se calcula dentro del mismo bloque, contra la cámara del
+            // editor, y se publica junto al principal más abajo.
+            #[cfg(feature = "editor")]
+            let mut cam_dir_escena: [f32; 3] = [0.0, 0.0, -1.0];
+            #[cfg(feature = "editor")]
+            let mut cascadas_escena_pre: Option<[glass_core::math::CascadeVp; 4]> = None;
             let cascadas_pre: Option<[glass_core::math::CascadeVp; 4]> = if shadow_active {
                 // Cerrojo corto para la cámara de juego: en este punto no
                 // hay ningún cerrojo de escena tomado. Forward y up salen
@@ -9987,6 +10047,30 @@ for name in wanted {
                     })
                 });
 
+                // Parámetros de la cámara del editor (ojo de escena,
+                // forward = centro − ojo, up [0,1,0], 45°, near 0.1,
+                // aspecto de la vista de Escena): son el ajuste
+                // principal cuando no hay cámara de juego y el SEGUNDO
+                // ajuste (el de la vista de Escena) cuando sí la hay.
+                #[cfg(feature = "editor")]
+                let params_editor: ([f32; 3], [f32; 3], [f32; 3], f32, f32, f32) = {
+                    let c = self.editor_layout.viewport.editor_cam_center;
+                    let f = [
+                        c[0] - eye_scene[0],
+                        c[1] - eye_scene[1],
+                        c[2] - eye_scene[2],
+                    ];
+                    let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(0.001);
+                    (
+                        [eye_scene[0], eye_scene[1], eye_scene[2]],
+                        [f[0] / fl, f[1] / fl, f[2] / fl],
+                        [0.0, 1.0, 0.0],
+                        45.0_f32.to_radians(),
+                        0.1,
+                        (self.editor_layout.viewport.scene_width / self.editor_layout.viewport.scene_height).max(0.1),
+                    )
+                };
+
                 // Cámara de las cascadas: la de juego si la hay; si no, la
                 // de escena/editor (45°, near 0.1).
                 #[cfg(feature = "editor")]
@@ -10002,25 +10086,7 @@ for name in wanted {
                             .max(0.1);
                         (p, f, u, fov.to_radians(), near, aspect)
                     }
-                    None => {
-                        // Sin cámara de juego: forward = centro del editor
-                        // − ojo de escena, up = [0,1,0].
-                        let c = self.editor_layout.viewport.editor_cam_center;
-                        let f = [
-                            c[0] - eye_scene[0],
-                            c[1] - eye_scene[1],
-                            c[2] - eye_scene[2],
-                        ];
-                        let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(0.001);
-                        (
-                            [eye_scene[0], eye_scene[1], eye_scene[2]],
-                            [f[0] / fl, f[1] / fl, f[2] / fl],
-                            [0.0, 1.0, 0.0],
-                            45.0_f32.to_radians(),
-                            0.1,
-                            (self.editor_layout.viewport.scene_width / self.editor_layout.viewport.scene_height).max(0.1),
-                        )
-                    }
+                    None => params_editor,
                 };
 
                 #[cfg(not(feature = "editor"))]
@@ -10051,7 +10117,7 @@ for name in wanted {
                 cam_dir_sombra = fwd;
                 // light_dir apunta HACIA el sol: la misma convención que
                 // espera cascade_vps.
-                Some(glass_core::math::cascade_vps(
+                let vps = glass_core::math::cascade_vps(
                     ojo,
                     fwd,
                     up,
@@ -10061,7 +10127,36 @@ for name in wanted {
                     distancia_sombra,
                     [light_dir[0], light_dir[1], light_dir[2]],
                     capa_sombra,
-                ))
+                );
+                #[cfg(feature = "editor")]
+                {
+                    // El ajuste de la vista de Escena: si hay cámara de
+                    // juego, el principal es el suyo y este se calcula
+                    // contra la del editor; si no la hay, el principal
+                    // YA es el del editor y este es el mismo. Sin este
+                    // segundo ajuste, la vista de Escena elegía cascada
+                    // con su ojo contra las cajas de la cámara de juego
+                    // (la cuña y las sombras perdidas de Víctor).
+                    if cam_juego.is_some() {
+                        let (o2, f2, u2, fv2, n2, a2) = params_editor;
+                        cam_dir_escena = f2;
+                        cascadas_escena_pre = Some(glass_core::math::cascade_vps(
+                            o2,
+                            f2,
+                            u2,
+                            fv2,
+                            a2,
+                            n2,
+                            distancia_sombra,
+                            [light_dir[0], light_dir[1], light_dir[2]],
+                            capa_sombra,
+                        ));
+                    } else {
+                        cam_dir_escena = fwd;
+                        cascadas_escena_pre = Some(vps);
+                    }
+                }
+                Some(vps)
             } else {
                 None
             };
@@ -10154,7 +10249,11 @@ for name in wanted {
                         let visible_shadow = frustum_shadow
                             .as_ref()
                             .map(|f| f.intersects_aabb(wmin, wmax))
-                            .unwrap_or(false);
+                            .unwrap_or(false)
+                            || frustum_shadow_escena
+                                .as_ref()
+                                .map(|f| f.intersects_aabb(wmin, wmax))
+                                .unwrap_or(false);
                         // Uso registrado para la expulsión de ociosos (P2).
                         cache.touch(if using_model { model_key.unwrap() } else { "cube" });
 
@@ -11516,6 +11615,39 @@ for name in wanted {
                             bias_normal: 0.0,
                         });
                     renderer.set_shadow_cascades(frames, 0.0, false, cam_dir_sombra);
+                }
+
+                // El segundo ajuste (vista de Escena) se publica con
+                // las mismas reglas: misma distancia y actividad, y el
+                // bias de normal por cascada con SU radio. Es el juego
+                // que esa vista muestrea, calculado contra la cámara
+                // del editor (ver el cálculo en `cascadas_escena_pre`).
+                #[cfg(feature = "editor")]
+                {
+                    if let Some(cascadas_e) = cascadas_escena_pre.as_ref() {
+                        let frames_e: [glass_renderer::ShadowCascadeFrame; 4] =
+                            std::array::from_fn(|i| {
+                                let c = &cascadas_e[i];
+                                glass_renderer::ShadowCascadeFrame {
+                                    vp: c.vp,
+                                    radio: c.radio,
+                                    fin: c.fin,
+                                    bias_normal: glass_renderer::shadow::bias_normal_mundo_para(
+                                        c.radio, capa_sombra,
+                                    ),
+                                }
+                            });
+                        renderer.set_shadow_cascades_scene(frames_e, distancia_sombra, true, cam_dir_escena);
+                    } else {
+                        let frames_e: [glass_renderer::ShadowCascadeFrame; 4] =
+                            std::array::from_fn(|_| glass_renderer::ShadowCascadeFrame {
+                                vp: glass_core::mat4_identity(),
+                                radio: 0.0,
+                                fin: 0.0,
+                                bias_normal: 0.0,
+                            });
+                        renderer.set_shadow_cascades_scene(frames_e, 0.0, false, cam_dir_escena);
+                    }
                 }
             }
             let shadow_casters = glass_renderer::ShadowCasters {

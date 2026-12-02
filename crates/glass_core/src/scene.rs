@@ -778,7 +778,7 @@ impl Default for LightData {
             color: [1.0, 0.98, 0.92],
             intensity: 1.0,
             range: 10.0,
-            cast_shadow: false,
+            cast_shadow: true,
             spot_outer_deg: 45.0,
             spot_inner_deg: 35.0,
             area_width: 5.0,
