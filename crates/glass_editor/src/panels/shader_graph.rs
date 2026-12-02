@@ -1313,6 +1313,10 @@ impl ShaderGraphEditorPanel {
                             self.selected_note = None;
                             self.glsl_preview.clear();
                             self.reset_hist();
+                            // R9 (pez): el error de compilación y la guarda
+                            // son del grafo anterior; no deben seguir al nuevo.
+                            self.preview_last_error = None;
+                            self.regen_gate = RegenGate::default();
                         }
                     }
                 });

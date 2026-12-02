@@ -4171,16 +4171,11 @@ impl GlassRenderer {
         unsafe {
             let _ = self.device.device_wait_idle();
         }
-        let (old_buffer, old_allocation) = {
-            let entry = &mut self.graph_props_sets[idx];
-            (entry.buffer, entry.allocation.take())
-        };
-        unsafe {
-            self.device.destroy_buffer(old_buffer, None);
-        }
-        // La allocation se libera al soltarla, tras destruir el buffer
-        // (mismo orden que los caminos de error de `create_…`).
-        drop(old_allocation);
+        // R9 (pez): reservar el buffer nuevo ANTES de tocar el viejo. Si la
+        // reserva falla, la entrada queda intacta y el material sigue con
+        // el buffer anterior (degradado, pero válido); antes se destruía
+        // primero y un fallo dejaba el handle destruido, el puntero
+        // mapeado colgando y el set apuntando al buffer destruido.
         let Some((buffer, allocation, mapped)) = self.alloc_graph_props_buffer(size) else {
             log::error!("graph_props: no se pudo recrear el buffer de propiedades");
             return;
@@ -4201,13 +4196,23 @@ impl GlassRenderer {
         unsafe {
             self.device.update_descriptor_sets(&writes, &[]);
         }
-        let entry = &mut self.graph_props_sets[idx];
-        entry.buffer = buffer;
-        entry.allocation = Some(allocation);
-        entry.mapped = mapped;
-        entry.size = size;
-        entry.packed_len = data.len();
-        entry.last_uploaded = data.to_vec();
+        let (old_buffer, old_allocation) = {
+            let entry = &mut self.graph_props_sets[idx];
+            let old = (entry.buffer, entry.allocation.take());
+            entry.buffer = buffer;
+            entry.allocation = Some(allocation);
+            entry.mapped = mapped;
+            entry.size = size;
+            entry.packed_len = data.len();
+            entry.last_uploaded = data.to_vec();
+            old
+        };
+        unsafe {
+            self.device.destroy_buffer(old_buffer, None);
+        }
+        // La allocation se libera al soltarla, tras destruir el buffer
+        // (mismo orden que los caminos de error de `create_…`).
+        drop(old_allocation);
     }
 
     /// El pipeline de un lote: el del grafo si lo pide y existe; si
