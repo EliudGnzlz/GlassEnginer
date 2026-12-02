@@ -603,6 +603,20 @@ impl ViewportPanel {
             // a la antigua pestaña Frametime).
             let total_ms_boton =
                 glass_core::profiling::frame_timing_snapshot().total.avg_us / 1000.0;
+            egui::Area::new(egui::Id::new("ortho_escena"))
+                .fixed_pos(rect.right_top() + egui::vec2(-330.0, 6.0))
+                .show(ui.ctx(), |ui| {
+                    let texto = if self.ortho { "Orto" } else { "Persp" };
+                    let hover = if self.ortho {
+                        "Vista ortográfica: clic para pasar a perspectiva"
+                    } else {
+                        "Vista en perspectiva: clic para pasar a ortográfica"
+                    };
+                    if ui.button(texto).on_hover_text(hover).clicked() {
+                        self.ortho = !self.ortho;
+                        ui.ctx().request_repaint();
+                    }
+                });
             egui::Area::new(egui::Id::new("frame_stats_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-226.0, 6.0))
                 .show(ui.ctx(), |ui| {
@@ -1117,33 +1131,44 @@ impl ViewportPanel {
                 self.fly_speed = (self.fly_speed * (1.0 + scroll * 0.002)).clamp(0.5, 200.0);
                 ui.ctx().request_repaint();
             } else if scroll.abs() > 0.0 && response.hovered() {
-                let old_dist = self.editor_cam_dist;
-                let new_dist = (old_dist * (1.0 - scroll * 0.001)).clamp(0.5, 200.0);
-                let is_alt = ui.input(|i| i.modifiers.alt);
-                if let Some(mp) = mouse_pos.filter(|_| is_alt) {
-                    let aspect = (self.scene_width / self.scene_height).max(0.1);
-                    let tan_half = 22.5_f32.to_radians().tan();
-                    let ndc_x = 2.0 * (mp.x - rect.min.x) / rect.width() - 1.0;
-                    let ndc_y = 1.0 - 2.0 * (mp.y - rect.min.y) / rect.height();
-                    let fwd = [-cy * cx, -sy, -cy * cz];
-                    let off_x = ndc_x * tan_half * aspect;
-                    let off_y = ndc_y * tan_half;
-                    let mut ray = [
-                        fwd[0] + cam_right[0] * off_x + cam_up[0] * off_y,
-                        fwd[1] + cam_right[1] * off_x + cam_up[1] * off_y,
-                        fwd[2] + cam_right[2] * off_x + cam_up[2] * off_y,
-                    ];
-                    let len = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt().max(1e-6);
-                    ray = [ray[0] / len, ray[1] / len, ray[2] / len];
-                    let paso = old_dist - new_dist;
-                    self.editor_cam_center[0] += ray[0] * paso;
-                    self.editor_cam_center[1] += ray[1] * paso;
-                    self.editor_cam_center[2] += ray[2] * paso;
+                if self.ortho {
+                    self.ortho_size = (self.ortho_size * (1.0 - scroll * 0.001)).clamp(0.5, 100.0);
+                    ui.ctx().request_repaint();
+                } else {
+                    let old_dist = self.editor_cam_dist;
+                    let new_dist = (old_dist * (1.0 - scroll * 0.001)).clamp(0.5, 200.0);
+                    let is_alt = ui.input(|i| i.modifiers.alt);
+                    if let Some(mp) = mouse_pos.filter(|_| is_alt) {
+                        let aspect = (self.scene_width / self.scene_height).max(0.1);
+                        let tan_half = 22.5_f32.to_radians().tan();
+                        let ndc_x = 2.0 * (mp.x - rect.min.x) / rect.width() - 1.0;
+                        let ndc_y = 1.0 - 2.0 * (mp.y - rect.min.y) / rect.height();
+                        let fwd = [-cy * cx, -sy, -cy * cz];
+                        let off_x = ndc_x * tan_half * aspect;
+                        let off_y = ndc_y * tan_half;
+                        let mut ray = [
+                            fwd[0] + cam_right[0] * off_x + cam_up[0] * off_y,
+                            fwd[1] + cam_right[1] * off_x + cam_up[1] * off_y,
+                            fwd[2] + cam_right[2] * off_x + cam_up[2] * off_y,
+                        ];
+                        let len = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt().max(1e-6);
+                        ray = [ray[0] / len, ray[1] / len, ray[2] / len];
+                        let paso = old_dist - new_dist;
+                        self.editor_cam_center[0] += ray[0] * paso;
+                        self.editor_cam_center[1] += ray[1] * paso;
+                        self.editor_cam_center[2] += ray[2] * paso;
+                    }
+                    self.editor_cam_dist = new_dist;
+                    ui.ctx().request_repaint();
                 }
-                self.editor_cam_dist = new_dist;
-                ui.ctx().request_repaint();
             }
 
+            // Atajo 5: conmuta perspectiva/ortográfica (estilo Numpad 5 de Blender).
+            // Igual que F, solo con la vista de escena bajo el cursor.
+            if response.hovered() && ui.input(|i| i.key_pressed(egui::Key::Num5)) {
+                self.ortho = !self.ortho;
+                ui.ctx().request_repaint();
+            }
             // Entrada de la malla: agarre, gizmo propio y picking local.
             if let (Some((panel, _)), Some((world, inv))) = (&mut mesh, mesh_world_inv) {
                 if panel.session.is_some() {
@@ -1795,7 +1820,7 @@ impl ViewportPanel {
                         // Central en cualquier modo, o izquierdo sin Alt con la herramienta Mano: pan.
                         // Mundo por punto = 2·d·tan(fov/2)/alto, así el plano del
                         // pivote sigue exactamente al cursor. Shift ×4.
-                        let wpp = 2.0 * self.editor_cam_dist * 22.5_f32.to_radians().tan() / rect.height();
+                        let wpp = if self.ortho { 2.0 * self.ortho_size / rect.height() } else { 2.0 * self.editor_cam_dist * 22.5_f32.to_radians().tan() / rect.height() };
                         let pan = wpp * if is_shift { 4.0 } else { 1.0 };
                         self.editor_cam_center[0] += (-cam_right[0] * delta.x + cam_up[0] * delta.y) * pan;
                         self.editor_cam_center[1] += (-cam_right[1] * delta.x + cam_up[1] * delta.y) * pan;
