@@ -1471,9 +1471,15 @@ impl EditorDockingLayout {
         // Solo en el espacio Editor: en «Herramientas» esos controles
         // (gizmo, pivote, reproducción) no tienen vista sobre la que actuar.
         if espacio == EspacioTrabajo::Editor {
+        let tinte_playmode = crate::panels::viewport::color_tinte_playmode(self.viewport.play_state)
+            .unwrap_or(egui::Color32::TRANSPARENT);
+        egui::Frame::new()
+            .fill(tinte_playmode)
+            .inner_margin(egui::Margin::ZERO)
+            .outer_margin(egui::Margin::ZERO)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-
             // 0. Botón de acceso al Hub / Lanzador de Proyectos
             if self.hub_disponible
                 && ui
@@ -1536,6 +1542,15 @@ impl EditorDockingLayout {
                 self.viewport.play_state = PlayState::Edit;
             }
 
+            // Paso único: avanza un frame de simulación estando en pausa.
+            if ui
+                .add_enabled(is_paused, egui::Button::new("⏭ Paso"))
+                .on_hover_text("Avanzar un frame de simulación")
+                .clicked()
+            {
+                self.viewport.step_once_requested = true;
+            }
+
             // 4. Selector de Diseños (Layouts) y Resolución a la derecha
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("📐 Diseño ▾", |ui| {
@@ -1566,8 +1581,8 @@ impl EditorDockingLayout {
                 ui.label(format!("📐 {:.0}x{:.0}", self.viewport.width, self.viewport.height));
             });
         });
+        });
         }
-
         ui.separator();
 
         // --- ÁREA CENTRAL DE DOCKING DINÁMICO ---

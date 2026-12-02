@@ -260,8 +260,10 @@ pub struct ViewportPanel {
     pub game_height: f32,
     pub game_resolution: GameResolution,
     pub play_state: PlayState,
-    pub gizmo_mode: GizmoMode,
-    pub pivot_mode: PivotMode,
+    /// Pedido de avance de un frame (botón Step) estando en pausa; lo
+    /// consume main.rs y se limpia al usarlo.
+    pub step_once_requested: bool,
+    pub gizmo_mode: GizmoMode,    pub pivot_mode: PivotMode,
     pub coord_space: CoordSpace,
     pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
@@ -354,8 +356,8 @@ impl Default for ViewportPanel {
             game_height: 720.0,
             game_resolution: GameResolution::Aspect16_9,
             play_state: PlayState::Edit,
-            gizmo_mode: GizmoMode::Translate,
-            pivot_mode: PivotMode::Pivot,
+            step_once_requested: false,
+            gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
             coord_space: CoordSpace::Global,
             overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
@@ -3057,8 +3059,22 @@ fn snap_con_resto(
     aplicado
 }
 
-fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
-    if posiciones.is_empty() {
+/// El botón Step solo avanza un frame estando en pausa.
+pub fn paso_habilitado(estado: PlayState) -> bool {
+    estado == PlayState::Paused
+}
+
+/// Tinte de la barra superior según el modo de ejecución: ámbar rojizo
+/// oscuro en Play, ámbar apagado en Pausa, sin tinte en Edición.
+pub fn color_tinte_playmode(estado: PlayState) -> Option<egui::Color32> {
+    match estado {
+        PlayState::Playing => Some(egui::Color32::from_rgb(94, 38, 20)),
+        PlayState::Paused => Some(egui::Color32::from_rgb(74, 58, 20)),
+        PlayState::Edit => None,
+    }
+}
+
+fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {    if posiciones.is_empty() {
         return [0.0, 0.0, 0.0];
     }
     match modo {
@@ -3266,7 +3282,30 @@ mod tests {
     }
 
     #[test]
-    fn posiciones_overlays_scene_dentro_rect_pequeno() {
+    fn paso_habilitado_solo_en_pausa() {
+        assert!(super::paso_habilitado(super::PlayState::Paused));
+        assert!(!super::paso_habilitado(super::PlayState::Edit));
+        assert!(!super::paso_habilitado(super::PlayState::Playing));
+    }
+
+    #[test]
+    fn color_tinte_playmode_por_estado() {
+        assert_eq!(super::color_tinte_playmode(super::PlayState::Edit), None);
+        assert_eq!(
+            super::color_tinte_playmode(super::PlayState::Playing),
+            Some(egui::Color32::from_rgb(94, 38, 20))
+        );
+        assert_eq!(
+            super::color_tinte_playmode(super::PlayState::Paused),
+            Some(egui::Color32::from_rgb(74, 58, 20))
+        );
+        assert_ne!(
+            super::color_tinte_playmode(super::PlayState::Playing),
+            super::color_tinte_playmode(super::PlayState::Paused)
+        );
+    }
+
+    #[test]    fn posiciones_overlays_scene_dentro_rect_pequeno() {
         let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(300.0, 200.0);
 
         assert!(herramientas[0] >= 0.0);

@@ -8441,12 +8441,16 @@ let resueltos = if body.has_collider {
         #[cfg(not(feature = "editor"))]
         let simulation_running = true;
 
-        // Paso único pedido por el MCP estando en pausa: este frame
-        // corre un ciclo de simulación y el pedido se consume.
+        // Paso único pedido por el MCP o por el botón Step de la barra
+        // estando en pausa: este frame corre un ciclo de simulación y el
+        // pedido se consume.
         #[cfg(feature = "editor")]
         let simulation_running =
             simulation_running || std::mem::take(&mut self.paso_mcp_pendiente);
-
+        #[cfg(feature = "editor")]
+        let simulation_running = simulation_running
+            || (self.editor_layout.viewport.play_state == glass_editor::PlayState::Paused
+                && std::mem::take(&mut self.editor_layout.viewport.step_once_requested));
         // 1b. Driver de prueba del CC autorado (editor): mueve al personaje seleccionado con WASD antes del paso de física, como haría un script.
         // 2. Ejecutar paso de C# Scripting (.NET CoreCLR) — solo si simulación activa.
         // Antes del Update va la reconciliación de instanciación: crea los
