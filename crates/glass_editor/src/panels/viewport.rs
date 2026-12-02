@@ -3000,12 +3000,7 @@ impl ViewportPanel {
                         ent.ui_image.as_ref().map(|i| i.color),
                         btn.target_graphic_color,
                     );
-                    let col = Color32::from_rgba_unmultiplied(
-                        (col_relleno[0] * 255.0) as u8,
-                        (col_relleno[1] * 255.0) as u8,
-                        (col_relleno[2] * 255.0) as u8,
-                        (col_relleno[3] * 255.0) as u8,
-                    );
+                    let col = color32_lineal(col_relleno);
                     // D1: sin `ui_text` propio no hay etiqueta (la lleva
                     // el hijo); nunca se inventa «Button».
                     let label = ent.ui_text.as_ref().map(|t| t.text.as_str()).unwrap_or("");
@@ -3031,12 +3026,7 @@ impl ViewportPanel {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
                     }                } else if let Some(img) = &ent.ui_image {
-                    let col_img = Color32::from_rgba_unmultiplied(
-                        (img.color[0] * 255.0) as u8,
-                        (img.color[1] * 255.0) as u8,
-                        (img.color[2] * 255.0) as u8,
-                        (img.color[3] * 255.0) as u8,
-                    );
+                    let col_img = color32_lineal(img.color);
                     ui.painter().rect_filled(elem_rect, 0.0, col_img);
                 } else if let Some(txt) = &ent.ui_text {
                     // E2: si este texto es la etiqueta de un botón (su
@@ -3103,6 +3093,21 @@ fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] 
     imagen.unwrap_or(boton)
 }
 
+/// Lineal [f32;4] → `Color32` sRGB: los colores guardados de la UI son
+/// lineales (el popup del Inspector los muestra en sRGB y el runtime los
+/// convierte al pintar); el overlay los volcaba con `* 255` sin convertir
+/// y se veían más oscuros que en Play (C3: morado (128,0,255) → (52,0,255)
+/// en Escena y en la pestaña Juego, mientras Play pintaba (128,0,255)).
+/// El alfa no lleva corrección gamma: pasa tal cual.
+fn color32_lineal(c: [f32; 4]) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        (glass_ui::parser::lineal_a_srgb(c[0].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (glass_ui::parser::lineal_a_srgb(c[1].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (glass_ui::parser::lineal_a_srgb(c[2].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
 /// Color de la etiqueta sobre un fondo: texto oscuro sobre fondos claros,
 /// blanco sobre fondos oscuros (luminancia rec. 601, umbral 0.6).
 fn color_texto_sobre(fondo: [f32; 4]) -> egui::Color32 {
@@ -3124,12 +3129,7 @@ fn color_texto_etiqueta_hijo(
 ) -> egui::Color32 {
     match relleno_padre_boton {
         Some(fondo) => color_texto_sobre(fondo),
-        None => Color32::from_rgba_unmultiplied(
-            (color_propio[0] * 255.0) as u8,
-            (color_propio[1] * 255.0) as u8,
-            (color_propio[2] * 255.0) as u8,
-            (color_propio[3] * 255.0) as u8,
-        ),
+        None => color32_lineal(color_propio),
     }
 }
 /// Redondea un valor a múltiplos de `paso`. Con paso no positivo devuelve el
@@ -3280,6 +3280,36 @@ mod tests {
             resultado.map(f32::to_bits),
             boton.map(f32::to_bits)
         );
+    }
+
+    #[test]
+    fn color32_lineal_morado_c3_igual_que_en_play() {
+        // Físico C3: sRGB (128,0,255) guardado como lineal 0.2158605
+        // debe volver a (128,0,255) en el overlay, como pinta Play.
+        let col = super::color32_lineal([0.2158605, 0.0, 1.0, 1.0]);
+        assert_eq!((col.r(), col.g(), col.b(), col.a()), (128, 0, 255, 255));
+    }
+
+    #[test]
+    fn color32_lineal_boton_por_defecto_igual_que_el_popup() {
+        // El popup del Inspector muestra R111 G118 B129 para el color
+        // por defecto [0.16, 0.18, 0.22]; el overlay debe pintar eso.
+        let col = super::color32_lineal([0.16, 0.18, 0.22, 1.0]);
+        assert_eq!((col.r(), col.g(), col.b(), col.a()), (111, 118, 129, 255));
+    }
+
+    #[test]
+    fn color32_lineal_extremos_y_alfa() {
+        let blanco = super::color32_lineal([1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(
+            (blanco.r(), blanco.g(), blanco.b(), blanco.a()),
+            (255, 255, 255, 255)
+        );
+        let negro = super::color32_lineal([0.0, 0.0, 0.0, 0.0]);
+        assert_eq!((negro.r(), negro.g(), negro.b(), negro.a()), (0, 0, 0, 0));
+        // El alfa no lleva corrección gamma: 0.5 → 128.
+        let medio = super::color32_lineal([1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(medio.a(), 128);
     }
 
     #[test]
