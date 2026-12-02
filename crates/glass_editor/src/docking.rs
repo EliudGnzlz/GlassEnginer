@@ -68,6 +68,18 @@ pub fn destino_supr(toque: ToqueSupr, hay_asset: bool, hay_entidad: bool) -> Sup
     }
 }
 
+// La zona de agarre del divisor pasa de 3 px a 13 px (1.0 de línea + 12.0 de agarre);
+// el ancho visible sigue en 1.0.
+pub const ANCHO_AGARRE_DIVISOR: f32 = 12.0;
+
+// Deriva del tema egui activo (como hacía `show_inside` por defecto) y solo ensancha
+// el agarre del divisor.
+pub fn estilo_dock(estilo_egui: &egui::Style) -> egui_dock::Style {
+    let mut estilo = egui_dock::Style::from_egui(estilo_egui);
+    estilo.separator.extra_interact_width = ANCHO_AGARRE_DIVISOR;
+    estilo
+}
+
 pub fn hoja_bajo_cursor(
     estado: &DockState<EditorTab>,
     pos: egui::Pos2,
@@ -1729,7 +1741,9 @@ impl EditorDockingLayout {
                 self.set_tab_visible(EditorTab::MeshForge, true);
             }
         } else {
+            let estilo = estilo_dock(ui.style().as_ref());
             DockArea::new(&mut self.dock_state)
+                .style(estilo)
                 .show_inside(ui, &mut tab_viewer);
         }
 
@@ -2634,4 +2648,26 @@ mod tests_maximizar {
         assert_eq!(hoja.tabs, vec![EditorTab::Inspector]);
         assert_eq!(hoja.active, TabIndex(0));
     }
+
+#[cfg(test)]
+mod tests_divisores {
+    use super::*;
+
+    #[test]
+    fn estilo_dock_agarrador_ancho() {
+        let estilo = estilo_dock(&egui::Style::default());
+        assert_eq!(estilo.separator.extra_interact_width, ANCHO_AGARRE_DIVISOR);
+        assert_eq!(estilo.separator.width, 1.0);
+    }
+
+    #[test]
+    fn estilo_dock_mas_ancho_que_el_defecto() {
+        assert!(
+            ANCHO_AGARRE_DIVISOR
+                > egui_dock::Style::default()
+                    .separator
+                    .extra_interact_width
+        );
+    }
+}
 }
