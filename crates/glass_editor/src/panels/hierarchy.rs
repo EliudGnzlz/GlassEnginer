@@ -104,13 +104,30 @@ impl HierarchyPanel {
         }
     }
 
-    fn aplicar_rango_visible(&mut self, ids: Vec<u64>, primaria: u64) {
+        fn aplicar_rango_visible(&mut self, ids: Vec<u64>, primaria: u64) {
         self.selected_entities = ids;
         self.selected_entities.retain(|id| *id != primaria);
         self.selected_entities.push(primaria);
         self.selected_entity = Some(primaria);
         if self.selection_anchor.is_none() {
             self.selection_anchor = self.selected_entities.first().copied();
+        }
+    }
+
+    /// Calcula el rango [ancla..id] usando el orden visible guardado
+    /// y aplica la selección resultante. Si alguno de los extremos no
+    /// aparece en el orden guardado, cae a selección simple.
+    pub fn aplicar_rango_desde_ancla(&mut self, id: u64) {
+        let ancla = self.selection_anchor.unwrap_or(id);
+        let inicio = self.ultimo_orden_visible.iter().position(|x| *x == ancla);
+        let fin = self.ultimo_orden_visible.iter().position(|x| *x == id);
+        match (inicio, fin) {
+            (Some(a), Some(b)) => {
+                let (desde, hasta) = if a <= b { (a, b) } else { (b, a) };
+                let ids: Vec<u64> = self.ultimo_orden_visible[desde..=hasta].to_vec();
+                self.aplicar_rango_visible(ids, id);
+            }
+            _ => self.aplicar_seleccion(id, ModoSeleccion::Single),
         }
     }
 
@@ -186,7 +203,9 @@ pub struct HierarchyPanel {
     pub abrir_panel_canvas: bool,
     /// Rect del panel en el último frame renderizado (contexto de
     /// Supr por clic en el docking).
-    pub rect_ultimo: egui::Rect,
+        pub rect_ultimo: egui::Rect,
+    /// Orden visible de entidades en el último frame (para rango Shift).
+    pub ultimo_orden_visible: Vec<u64>,
 }
 
 impl Default for HierarchyPanel {
@@ -204,7 +223,8 @@ impl Default for HierarchyPanel {
             pending_conversion: None,
             pending_carga: None,
             abrir_panel_canvas: false,
-            rect_ultimo: egui::Rect::NOTHING,
+                        rect_ultimo: egui::Rect::NOTHING,
+            ultimo_orden_visible: vec![],
         }
     }
 }
@@ -415,7 +435,8 @@ impl HierarchyPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                                let flat_tree = Self::flatten_tree(&scene.entities, &self.collapsed_nodes, &search_term);
+                                                                let flat_tree = Self::flatten_tree(&scene.entities, &self.collapsed_nodes, &search_term);
+                self.ultimo_orden_visible = flat_tree.iter().map(|(id, _, _)| *id).collect();
                 self.podar_seleccion(&scene);
 
                 for (flat_index, (entity_id, depth, has_children)) in flat_tree.iter().cloned().enumerate() {
@@ -1380,6 +1401,32 @@ mod preset_physics_tests {
 
         assert_eq!(panel.selected_entities, vec![b]);
         assert_eq!(panel.selected_entity, Some(b));
+    }
+
+    #[test]
+    fn rango_desde_ancla_normal() {
+        let mut panel = HierarchyPanel {
+            ultimo_orden_visible: vec![10, 11, 12, 13],
+            selection_anchor: Some(11),
+            ..Default::default()
+        };
+        panel.aplicar_rango_desde_ancla(13);
+        // Primaria 13 al final, rango completo [11, 12, 13]
+        assert_eq!(panel.selected_entities, vec![11, 12, 13]);
+        assert_eq!(panel.selected_entity, Some(13));
+    }
+
+    #[test]
+    fn rango_desde_ancla_ausente() {
+        let mut panel = HierarchyPanel {
+            ultimo_orden_visible: vec![10, 11, 12, 13],
+            selection_anchor: Some(99), // no existe en el orden
+            ..Default::default()
+        };
+        panel.aplicar_rango_desde_ancla(12);
+        // Cae a selección simple
+        assert_eq!(panel.selected_entities, vec![12]);
+        assert_eq!(panel.selected_entity, Some(12));
     }
 }
 
