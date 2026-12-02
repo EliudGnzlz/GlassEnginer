@@ -1413,7 +1413,7 @@ impl ViewportPanel {
                     } else {
                         hierarchy.selected_entities.clone()
                     };
-                    if let Some(target_id) = ids.last().copied() {
+                    if !ids.is_empty() {
                         if let Ok(mut state) = scene_state.lock() {
                             // El gizmo se dibuja en el origen de MUNDO de la
                             // entidad y con los ejes de mundo: el arrastre se
@@ -1457,8 +1457,6 @@ impl ViewportPanel {
                                 ids.len() - 1,
                                 self.pivot_mode,
                             );
-                            let pos_mundo = Some(posiciones_mundo[ids.len() - 1]);
-                            let inv_padre = datos.last().map(|d| d.2).unwrap_or(None);
                             let avance = |dir: [f32; 3]| -> f32 {
                                 gizmo_3d::avance_arrastre_eje(
                                     pivote,
@@ -1468,34 +1466,14 @@ impl ViewportPanel {
                                     delta,
                                 )
                             };
-                            let aplicar = |ent: &mut glass_core::EntityData, dm: [f32; 3]| {
-                                match pos_mundo {
-                                    Some(pm) => {
-                                        let nuevo =
-                                            [pm[0] + dm[0], pm[1] + dm[1], pm[2] + dm[2]];
-                                        ent.transform.position = match inv_padre {
-                                            Some(inv) => {
-                                                glass_core::mat4_transform_point(inv, nuevo)
-                                            }
-                                            None => nuevo,
-                                        };
-                                    }
-                                    None => {
-                                        ent.transform.position[0] += dm[0];
-                                        ent.transform.position[1] += dm[1];
-                                        ent.transform.position[2] += dm[2];
-                                    }
-                                }
-                            };
-                                                        let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                            let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
                                     Some(i) => glass_core::mat4_transform_point(i, nuevo),
                                     None => nuevo,
                                 };
                             };
-                            if let Some(ent) = state.entities.iter_mut().find(|e| e.id == target_id) {
-                                match self.gizmo_mode {
+                            match self.gizmo_mode {
                                                                         GizmoMode::Translate => {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
@@ -1635,47 +1613,159 @@ impl ViewportPanel {
                                             }
                                         }
                                     }
-                                    GizmoMode::Scale => {
+                                                                        GizmoMode::Scale => {
                                         match self.active_drag_axis {
-                                            GizmoAxis::X => ent.transform.scale[0] = (ent.transform.scale[0] + avance([1.0, 0.0, 0.0]) * 0.5).max(0.1),
-                                            GizmoAxis::Y => ent.transform.scale[1] = (ent.transform.scale[1] + avance([0.0, 1.0, 0.0]) * 0.5).max(0.1),
-                                            GizmoAxis::Z => ent.transform.scale[2] = (ent.transform.scale[2] + avance([0.0, 0.0, 1.0]) * 0.5).max(0.1),
+                                            GizmoAxis::X => {
+                                                let a = avance([1.0, 0.0, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let vieja = e.transform.scale[0];
+                                                        let nueva = (vieja + a * 0.5).max(0.1);
+                                                        e.transform.scale[0] = nueva;
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let mut nuevo_offset = offset;
+                                                        nuevo_offset[0] = offset[0] * (nueva / vieja.max(1e-6));
+                                                        let nuevo_mundo = [pivote[0] + nuevo_offset[0], pivote[1] + nuevo_offset[1], pivote[2] + nuevo_offset[2]];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                    }
+                                                }
+                                            }
+                                            GizmoAxis::Y => {
+                                                let a = avance([0.0, 1.0, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let vieja = e.transform.scale[1];
+                                                        let nueva = (vieja + a * 0.5).max(0.1);
+                                                        e.transform.scale[1] = nueva;
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let mut nuevo_offset = offset;
+                                                        nuevo_offset[1] = offset[1] * (nueva / vieja.max(1e-6));
+                                                        let nuevo_mundo = [pivote[0] + nuevo_offset[0], pivote[1] + nuevo_offset[1], pivote[2] + nuevo_offset[2]];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                    }
+                                                }
+                                            }
+                                            GizmoAxis::Z => {
+                                                let a = avance([0.0, 0.0, 1.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let vieja = e.transform.scale[2];
+                                                        let nueva = (vieja + a * 0.5).max(0.1);
+                                                        e.transform.scale[2] = nueva;
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let mut nuevo_offset = offset;
+                                                        nuevo_offset[2] = offset[2] * (nueva / vieja.max(1e-6));
+                                                        let nuevo_mundo = [pivote[0] + nuevo_offset[0], pivote[1] + nuevo_offset[1], pivote[2] + nuevo_offset[2]];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                    }
+                                                }
+                                            }
                                             GizmoAxis::Center => {
-                                                let factor = (delta.x - delta.y) * 0.02;
-                                                ent.transform.scale[0] = (ent.transform.scale[0] + factor).max(0.1);
-                                                ent.transform.scale[1] = (ent.transform.scale[1] + factor).max(0.1);
-                                                ent.transform.scale[2] = (ent.transform.scale[2] + factor).max(0.1);
+                                                let factor = 1.0 + (delta.x - delta.y) * 0.02;
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let nuevo_mundo = [pivote[0] + offset[0] * factor, pivote[1] + offset[1] * factor, pivote[2] + offset[2] * factor];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                        e.transform.scale[0] = (e.transform.scale[0] * factor).max(0.1);
+                                                        e.transform.scale[1] = (e.transform.scale[1] * factor).max(0.1);
+                                                        e.transform.scale[2] = (e.transform.scale[2] * factor).max(0.1);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::None => {}
                                         }
                                     }
-                                    GizmoMode::Rect => {
+                                                                        GizmoMode::Rect => {
                                         match self.active_drag_axis {
-                                            GizmoAxis::X => ent.transform.scale[0] = (ent.transform.scale[0] + delta.x * 0.02).max(0.1),
-                                            GizmoAxis::Y => ent.transform.scale[1] = (ent.transform.scale[1] - delta.y * 0.02).max(0.1),
+                                            GizmoAxis::X => {
+                                                let incremento = delta.x * 0.02;
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let vieja = e.transform.scale[0];
+                                                        let nueva = (vieja + incremento).max(0.1);
+                                                        e.transform.scale[0] = nueva;
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let mut nuevo_offset = offset;
+                                                        nuevo_offset[0] = offset[0] * (nueva / vieja.max(1e-6));
+                                                        let nuevo_mundo = [pivote[0] + nuevo_offset[0], pivote[1] + nuevo_offset[1], pivote[2] + nuevo_offset[2]];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                    }
+                                                }
+                                            }
+                                            GizmoAxis::Y => {
+                                                let incremento = -delta.y * 0.02;
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        let vieja = e.transform.scale[1];
+                                                        let nueva = (vieja + incremento).max(0.1);
+                                                        e.transform.scale[1] = nueva;
+                                                        let offset = [pos[0] - pivote[0], pos[1] - pivote[1], pos[2] - pivote[2]];
+                                                        let mut nuevo_offset = offset;
+                                                        nuevo_offset[1] = offset[1] * (nueva / vieja.max(1e-6));
+                                                        let nuevo_mundo = [pivote[0] + nuevo_offset[0], pivote[1] + nuevo_offset[1], pivote[2] + nuevo_offset[2]];
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                    }
+                                                }
+                                            }
                                             _ => {}
                                         }
                                     }
-                                    GizmoMode::Transform => {
+                                                                        GizmoMode::Transform => {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
-                                                aplicar(ent, [a, 0.0, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
-                                                aplicar(ent, [0.0, a, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
-                                                aplicar(ent, [0.0, 0.0, a]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                    }
+                                                }
                                             }
-                                            _ => ent.transform.add_rotation_euler([0.0, delta.x * 0.5, 0.0]),
+                                            _ => {
+                                                for (id, _pos, _inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        e.transform.add_rotation_euler([0.0, delta.x * 0.5, 0.0]);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     GizmoMode::View => {}
                                 }
-                            }
                         }
                     }
                     ui.ctx().request_repaint();
