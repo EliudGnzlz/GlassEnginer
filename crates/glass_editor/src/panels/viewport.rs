@@ -1487,7 +1487,7 @@ impl ViewportPanel {
                                     }
                                 }
                             };
-                            let _aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                                                        let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
                                     Some(i) => glass_core::mat4_transform_point(i, nuevo),
@@ -1496,35 +1496,47 @@ impl ViewportPanel {
                             };
                             if let Some(ent) = state.entities.iter_mut().find(|e| e.id == target_id) {
                                 match self.gizmo_mode {
-                                    GizmoMode::Translate => {
+                                                                        GizmoMode::Translate => {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
-                                                aplicar(ent, [a, 0.0, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
-                                                aplicar(ent, [0.0, a, 0.0]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
-                                                aplicar(ent, [0.0, 0.0, a]);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::Center => {
                                                 // Libre en el plano de la vista (con
-                                                // Shift, en profundidad), a la escala
-                                                // del objeto y no a la del pivote.
-                                                let dist_obj = pos_mundo
-                                                    .map(|pm| {
-                                                        let d = [
-                                                            pm[0] - eye[0],
-                                                            pm[1] - eye[1],
-                                                            pm[2] - eye[2],
-                                                        ];
-                                                        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-                                                            .sqrt()
-                                                    })
-                                                    .unwrap_or(self.editor_cam_dist);
+                                                // Shift, en profundidad). La distancia
+                                                // se mide desde el pivote del conjunto.
+                                                let d = [
+                                                    pivote[0] - eye[0],
+                                                    pivote[1] - eye[1],
+                                                    pivote[2] - eye[2],
+                                                ];
+                                                let n = (d[0] * d[0]
+                                                    + d[1] * d[1]
+                                                    + d[2] * d[2])
+                                                    .sqrt();
+                                                let dist_obj =
+                                                    if n > 1e-6 { n } else { self.editor_cam_dist };
                                                 let wpp = 2.0
                                                     * dist_obj
                                                     * 22.5_f32.to_radians().tan()
@@ -1552,7 +1564,11 @@ impl ViewportPanel {
                                                         cam_right[2] * kx + cam_up[2] * ky,
                                                     ]
                                                 };
-                                                aplicar(ent, dm);
+                                                for (id, pos, inv) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        aplicar_multi(e, dm, *pos, *inv);
+                                                    }
+                                                }
                                             }
                                             GizmoAxis::None => {}
                                         }
