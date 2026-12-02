@@ -2198,15 +2198,24 @@ impl ProjectPanel {
                                 resp.request_focus();
                                 self.rename_focus = false;
                             }
-                            let tiene_foco = resp.has_focus();
-                            let enter = tiene_foco
+                            // Enter en un TextEdit de una línea hace que
+                            // pierda el foco en el mismo frame (egui:
+                            // surrender_focus al pulsar Enter) y Escape
+                            // limpia el foco (memory: focused_widget = None):
+                            // `has_focus()` es falso justo cuando se pulsa la
+                            // tecla, así que Enter nunca confirmaba y Escape
+                            // nunca cancelaba (físico U7-F). `tenia_foco`
+                            // cubre ambos casos: el campo tenía el foco
+                            // cuando se pulsó la tecla.
+                            let tenia_foco = resp.has_focus() || resp.lost_focus();
+                            let enter = tenia_foco
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let escape = tiene_foco
+                            let escape = tenia_foco
                                 && ui.input(|i| i.key_pressed(egui::Key::Escape));
                             let clic_confirmar = ui.button("✓").clicked();
                             let clic_cancelar = ui.button("✖").clicked();
                             match accion_renombrado(
-                                tiene_foco,
+                                tenia_foco,
                                 enter,
                                 escape,
                                 clic_confirmar,
