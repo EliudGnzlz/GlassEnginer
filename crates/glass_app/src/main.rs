@@ -8312,6 +8312,30 @@ let resueltos = if body.has_collider {
                         if canvas_ok != Some(true) || !entidad_viva {
                             cancelar_suelta = true;
                         }
+                        // U4 (umbral 10 px): si el desplazamiento total desde la pulsación
+                        // es menor que el umbral, es un clic, no un arrastre: se cancela
+                        // la suelta por el camino existente (sin acción de soltar).
+                        if !cancelar_suelta {
+                            let entradas = crate::ui_v2::picking_ordenado(
+                                &scene,
+                                &self.canvas_fallback,
+                                selected_id,
+                                (off_w, off_h),
+                                mouse_render_x,
+                                mouse_render_y,
+                            );
+                            if let Some(primera) = entradas.first() {
+                                let pulsacion = [
+                                    session.origen_inicial[0] + session.agarre[0],
+                                    session.origen_inicial[1] + session.agarre[1],
+                                ];
+                                let dx = pulsacion[0] - primera.punto_px[0];
+                                let dy = pulsacion[1] - primera.punto_px[1];
+                                if dx.hypot(dy) < glass_ui::api::UMBRAL_CLIC_PX {
+                                    cancelar_suelta = true;
+                                }
+                            }
+                        }
                     }
                     if cancelar_suelta {
                         DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
