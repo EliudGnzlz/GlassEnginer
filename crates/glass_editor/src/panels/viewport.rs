@@ -2947,12 +2947,20 @@ impl ViewportPanel {
                     );
                     ui.painter().rect_filled(elem_rect, 0.0, col_img);
                 } else if let Some(txt) = &ent.ui_text {
-                    let col = Color32::from_rgba_unmultiplied(
-                        (txt.color[0] * 255.0) as u8,
-                        (txt.color[1] * 255.0) as u8,
-                        (txt.color[2] * 255.0) as u8,
-                        (txt.color[3] * 255.0) as u8,
-                    );
+                    // E2: si este texto es la etiqueta de un botón (su
+                    // padre lleva ui_button), contrasta con el relleno
+                    // del botón; si no, respeta su color propio.
+                    let relleno_padre_boton = ent.parent.and_then(|id_padre| {
+                        entities.iter().find(|e| e.id == id_padre).and_then(|padre| {
+                            padre.ui_button.as_ref().map(|btn| {
+                                color_relleno_overlay(
+                                    padre.ui_image.as_ref().map(|i| i.color),
+                                    btn.target_graphic_color,
+                                )
+                            })
+                        })
+                    });
+                    let col = color_texto_etiqueta_hijo(txt.color, relleno_padre_boton);
                     ui.painter().text(
                         elem_rect.min,
                         egui::Align2::LEFT_TOP,
@@ -3011,6 +3019,25 @@ fn color_texto_sobre(fondo: [f32; 4]) -> egui::Color32 {
         egui::Color32::from_rgb(20, 20, 20)
     } else {
         egui::Color32::WHITE
+    }
+}
+
+/// Color de la etiqueta cuando el texto de un botón vive en un hijo
+/// (migración D1: el botón ya no lleva `ui_text` propio). Si el texto
+/// tiene padre botón, el color contrasta con el relleno del botón;
+/// en cualquier otro caso se respeta el color propio del texto.
+fn color_texto_etiqueta_hijo(
+    color_propio: [f32; 4],
+    relleno_padre_boton: Option<[f32; 4]>,
+) -> egui::Color32 {
+    match relleno_padre_boton {
+        Some(fondo) => color_texto_sobre(fondo),
+        None => Color32::from_rgba_unmultiplied(
+            (color_propio[0] * 255.0) as u8,
+            (color_propio[1] * 255.0) as u8,
+            (color_propio[2] * 255.0) as u8,
+            (color_propio[3] * 255.0) as u8,
+        ),
     }
 }
 /// Redondea un valor a múltiplos de `paso`. Con paso no positivo devuelve el
@@ -3216,6 +3243,33 @@ mod tests {
         assert_eq!(
             super::color_texto_sobre([0.8, 0.8, 0.8, 1.0]),
             egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_boton_blanco_oscuro() {
+        assert_eq!(
+            super::color_texto_etiqueta_hijo([1.0, 1.0, 1.0, 1.0], Some([1.0, 1.0, 1.0, 1.0])),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_boton_azul_blanco() {
+        assert_eq!(
+            super::color_texto_etiqueta_hijo(
+                [1.0, 1.0, 1.0, 1.0],
+                Some([61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0])
+            ),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_sin_padre_respeta_color_propio() {
+        assert_eq!(
+            super::color_texto_etiqueta_hijo([0.7, 0.75, 0.85, 1.0], None),
+            egui::Color32::from_rgba_unmultiplied(178, 191, 216, 255)
         );
     }
 
