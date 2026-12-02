@@ -767,14 +767,32 @@ impl ViewportPanel {
                         ui.add_space(4.0);
                     });
 
+                let rejilla_antes = self.gizmos.clone();
                 egui::Area::new(egui::Id::new("grid_snap_escena"))
                     .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))
                     .show(ui.ctx(), |ui| {
-                        ui.add_sized(
-                            egui::vec2(84.0, 30.0),
-                            egui::Checkbox::new(&mut self.gizmos.show_grid, "Rejilla"),
-                        );
+                        ui.vertical(|ui| {
+                            ui.add_sized(
+                                egui::vec2(150.0, 24.0),
+                                egui::Checkbox::new(&mut self.gizmos.show_grid, "Rejilla"),
+                            );
+                            ui.add_sized(
+                                egui::vec2(150.0, 24.0),
+                                egui::Checkbox::new(&mut self.gizmos.snap_enabled, "Imán"),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.gizmos.grid_size)
+                                        .speed(0.1)
+                                        .range(0.1..=10.0),
+                                );
+                            });
+                        });
                     });
+                if self.gizmos != rejilla_antes {
+                    let _ = self.gizmos.save();
+                }
             }
 
             egui::Area::new(egui::Id::new("gizmo_ejes_escena"))
@@ -1588,6 +1606,7 @@ impl ViewportPanel {
             if response.dragged() {
                 let delta = response.drag_delta();
                 let is_shift = ui.input(|i| i.modifiers.shift);
+                let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let primary_down = ui.input(|i| i.pointer.primary_down());
                 let secondary_down = ui.input(|i| i.pointer.secondary_down());
                 let middle_down = ui.input(|i| i.pointer.middle_down());
@@ -1651,7 +1670,13 @@ impl ViewportPanel {
                                     delta,
                                 )
                             };
+                            let paso_snap = if snap_activo(self.gizmos.snap_enabled, ctrl) {
+                                self.gizmos.grid_size
+                            } else {
+                                0.0
+                            };
                             let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                                let dm = snap_dm(pos, dm, paso_snap);
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
                                     Some(i) => glass_core::mat4_transform_point(i, nuevo),
@@ -2876,11 +2901,46 @@ impl ViewportPanel {
 /// mundo de la primaria; en modo Center, el centroide de todas.
 fn posiciones_overlays_scene(ancho: f32, alto: f32) -> ([f32; 2], [f32; 2], [f32; 2]) {
     let y_ajustes = 184.0_f32.min(alto - 60.0);
-    ([6.0, 6.0], [6.0, y_ajustes], [ancho - 100.0, 132.0])
+    ([6.0, 6.0], [6.0, y_ajustes], [ancho - 166.0, 132.0])
 }
 
 fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] {
     imagen.unwrap_or(boton)
+}
+
+/// Redondea un valor a múltiplos de `paso`. Con paso no positivo devuelve el
+/// valor tal cual.
+fn snap_valor(v: f32, paso: f32) -> f32 {
+    if paso <= 0.0 {
+        v
+    } else {
+        (v / paso).round() * paso
+    }
+}
+
+/// Delta con snap por posición: redondea la posición resultante
+/// (`pos + dm`) a múltiplos de `paso`, solo en las componentes que el delta
+/// mueve (las de `dm == 0.0` se quedan a cero). Con paso no positivo
+/// devuelve `dm` tal cual.
+fn snap_dm(pos: [f32; 3], dm: [f32; 3], paso: f32) -> [f32; 3] {
+    if paso <= 0.0 {
+        return dm;
+    }
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        out[i] = if dm[i] == 0.0 {
+            0.0
+        } else {
+            snap_valor(pos[i] + dm[i], paso) - pos[i]
+        };
+    }
+    out
+}
+
+/// El imán está activo cuando su interruptor está encendido, salvo que Ctrl
+/// se mantenga durante el arrastre, que lo invierte (como Unity).
+fn snap_activo(encendido: bool, ctrl: bool) -> bool {
+    encendido ^ ctrl
 }
 
 fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
@@ -3023,8 +3083,40 @@ mod tests {
     #[test]
     fn posiciones_overlays_scene_rejilla_esquina_derecha() {
         let (_, _, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
-        assert_eq!(rejilla[0], 745.0 - 100.0);
+        assert_eq!(rejilla[0], 745.0 - 166.0);
         assert_eq!(rejilla[1], 132.0);
+    }
+
+    #[test]
+    fn snap_valor_redondea_a_multiplos() {
+        assert_eq!(super::snap_valor(2.3, 1.0), 2.0);
+        assert_eq!(super::snap_valor(2.7, 1.0), 3.0);
+        assert_eq!(super::snap_valor(1.2, 0.5), 1.0);
+        assert_eq!(super::snap_valor(1.3, 0.5), 1.5);
+        assert_eq!(super::snap_valor(2.3, 0.0), 2.3);
+    }
+
+    #[test]
+    fn snap_dm_solo_mueve_las_componentes_del_delta() {
+        // Eje X: solo X se redondea; Y y Z se quedan a cero.
+        assert_eq!(super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.0, 0.0], 1.0), [0.7, 0.0, 0.0]);
+        // Centro: las tres se redondean (comparación con tolerancia: f32).
+        let centro = super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.4, 0.6], 1.0);
+        for i in 0..3 {
+            assert!((centro[i] - [0.7, 0.8, 0.4][i]).abs() < 1e-6);
+        }
+        // Paso apagado: el delta pasa tal cual.
+        assert_eq!(super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.4, 0.6], 0.0), [0.5, 0.4, 0.6]);
+        // Ya sobre la rejilla y delta pequeño: no se mueve.
+        assert_eq!(super::snap_dm([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn snap_activo_ctrl_invierte_el_iman() {
+        assert!(super::snap_activo(true, false));
+        assert!(!super::snap_activo(true, true));
+        assert!(!super::snap_activo(false, false));
+        assert!(super::snap_activo(false, true));
     }
 
     #[test]
