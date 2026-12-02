@@ -2,7 +2,7 @@ use crate::panels::{
     ConsolePanel, HierarchyPanel, InspectorPanel, MeshToolPanel,
     PlayState, ProjectPanel, ShaderGraphEditorPanel, ViewportPanel,
     CanvasPanel,};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabIndex, TabPath, TabViewer};
 use glass_core::SceneManager;
 use glass_mcp::SceneState;
 use std::sync::{Arc, Mutex};
@@ -68,6 +68,22 @@ pub fn destino_supr(toque: ToqueSupr, hay_asset: bool, hay_entidad: bool) -> Sup
     }
 }
 
+pub fn hoja_bajo_cursor(
+    estado: &DockState<EditorTab>,
+    pos: egui::Pos2,
+) -> Option<(NodePath, Vec<EditorTab>, TabIndex)> {
+    estado
+        .iter_leaves()
+        .find(|(_, hoja)| hoja.rect().contains(pos))
+        .map(|(path, hoja)| (path, hoja.tabs.clone(), hoja.active))
+}
+
+pub fn estado_maximizado(pestanas: Vec<EditorTab>, activa: TabIndex) -> DockState<EditorTab> {
+    let mut estado = DockState::new(pestanas);
+    let _ = estado.set_active_tab(TabPath::from((NodePath::MAIN_ROOT, activa)));
+    estado
+}
+
 /// Aviso persistente que se pinta como banda horizontal en la parte superior del editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvisoBanner {
@@ -121,6 +137,7 @@ pub struct EditorDockingLayout {
     /// Panel de edición de Canvas y UI.
     pub canvas_ui: CanvasPanel,
     pub dock_state: DockState<EditorTab>,
+    pub maximizado_guardado: Option<DockState<EditorTab>>,
     pub current_preset: LayoutPreset,
     /// Espacio de trabajo activo: el editor de siempre o el de herramientas.
     pub espacio: EspacioTrabajo,
@@ -254,6 +271,7 @@ impl EditorDockingLayout {
             mesh_tool: MeshToolPanel::new(),
             canvas_ui: CanvasPanel::new(),
             dock_state: DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]),
+            maximizado_guardado: None,
             current_preset: preset_guardado,
             espacio: EspacioTrabajo::Editor,
             herramienta_activa: "meshforge".to_string(),
@@ -304,6 +322,8 @@ impl EditorDockingLayout {
     }
 
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
+        // El preset reconstruye el layout; el estado maximizado guardado queda obsoleto.
+        self.maximizado_guardado = None;
         // Guardar solo si el preset CAMBIA: sin el guarda, cada construcción
         // (incluidos los tests) reescribía el archivo aunque el valor fuera
         // el mismo que ya estaba guardado. El match siempre se ejecuta (un
@@ -932,6 +952,25 @@ impl EditorDockingLayout {
             }
             if rehacer && self.apply_history(scene_state, true) {
                 selected_id = self.hierarchy.selected_entity;
+            }
+            let maximizar = ui.input(|i| {
+                i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Space)
+            });
+            if maximizar {
+                // Shift+Espacio maximiza el panel bajo el cursor (estilo Unity); repetirlo
+                // restaura el layout guardado. Sin panel bajo el cursor no hace nada.
+                if let Some(guardado) = self.maximizado_guardado.take() {
+                    self.dock_state = guardado;
+                } else if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    if let Some((_, pestanas, activa)) = hoja_bajo_cursor(&self.dock_state, pos) {
+                        let nuevo = estado_maximizado(pestanas, activa);
+                        self.maximizado_guardado =
+                            Some(std::mem::replace(&mut self.dock_state, nuevo));
+                    }
+                }
             }
             // Enrutado de Supr entre las dos selecciones (entidad y
             // asset): los toques se detectan por cambio de valor,
@@ -2531,5 +2570,68 @@ mod tests_atajos {
     #[test]
     fn atajos_bloqueados_con_ambos() {
         assert!(!atajos_escena_activos(true, true));
+    }
+}
+
+#[cfg(test)]
+mod tests_maximizar {
+    use super::*;
+
+    #[test]
+    fn hoja_bajo_cursor_encuentra_la_hoja() {
+        let mut estado = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
+        estado.main_surface_mut().split_right(
+            NodeIndex::root(),
+            0.5,
+            vec![EditorTab::Hierarchy],
+        );
+        estado[NodePath::MAIN_ROOT.left_node()].set_rect(egui::Rect::from_min_size(
+            egui::Pos2::new(0.0, 0.0),
+            egui::Vec2::new(640.0, 720.0),
+        ));
+        estado[NodePath::MAIN_ROOT.right_node()].set_rect(egui::Rect::from_min_size(
+            egui::Pos2::new(640.0, 0.0),
+            egui::Vec2::new(640.0, 720.0),
+        ));
+
+        let (_, pestanas, activa) = hoja_bajo_cursor(&estado, egui::Pos2::new(700.0, 100.0))
+            .expect("debe encontrar la hoja derecha");
+        assert_eq!(pestanas, vec![EditorTab::Hierarchy]);
+        assert_eq!(activa, TabIndex(0));
+        assert!(hoja_bajo_cursor(&estado, egui::Pos2::new(2000.0, 2000.0)).is_none());
+    }
+
+    #[test]
+    fn estado_maximizado_respeta_la_activa() {
+        let estado = estado_maximizado(
+            vec![
+                EditorTab::SceneView,
+                EditorTab::GameView,
+                EditorTab::Console,
+            ],
+            TabIndex(2),
+        );
+        let mut hojas = estado.iter_leaves();
+        let (_, hoja) = hojas.next().expect("debe haber una hoja");
+        assert!(hojas.next().is_none());
+        assert_eq!(
+            hoja.tabs,
+            vec![
+                EditorTab::SceneView,
+                EditorTab::GameView,
+                EditorTab::Console
+            ]
+        );
+        assert_eq!(hoja.active, TabIndex(2));
+    }
+
+    #[test]
+    fn estado_maximizado_una_sola_pestaña() {
+        let estado = estado_maximizado(vec![EditorTab::Inspector], TabIndex(0));
+        let mut hojas = estado.iter_leaves();
+        let (_, hoja) = hojas.next().expect("debe haber una hoja");
+        assert!(hojas.next().is_none());
+        assert_eq!(hoja.tabs, vec![EditorTab::Inspector]);
+        assert_eq!(hoja.active, TabIndex(0));
     }
 }
