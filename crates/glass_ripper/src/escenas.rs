@@ -695,7 +695,16 @@ impl<'c, 'a> Estado<'c, 'a> {
         };
         match r.guid {
             Some(g) => match (self.ctx.rutas)(&g) {
-                Some(ruta) => nombre_material(&ruta),
+                Some(ruta) => {
+                    if ruta.ends_with(".material.json") {
+                        nombre_material(&ruta)
+                    } else {
+                        self.avisos.sumar(format!(
+                            "material incrustado en el asset (guid {g}): se usa el material del propio asset"
+                        ));
+                        String::new()
+                    }
+                }
                 None => {
                     self.avisos
                         .sumar(format!("material no resuelto (guid {g}): sin material"));
@@ -1696,6 +1705,48 @@ MeshRenderer:
         assert!(
             avisos.iter().any(|a| a.contains("2 raíces: se usa la señalada")),
             "{avisos:?}"
+        );
+    }
+
+    #[test]
+    fn material_incrustado_en_el_modelo_queda_vacio() {
+        // El GUID del «material» resuelve a la ruta de un modelo
+        // (.glb): es un material incrustado en el FBX, no un material
+        // autónomo. La malla queda sin nombre de material (el motor
+        // usa el del propio modelo) y el informe lo anota.
+        let rutas = |g: &str| match g {
+            GUID_MODELO => Some("Assets/Models/ModeloPlano.glb".to_string()),
+            GUID_MATERIAL => Some("Assets/Models/ModeloPlano.glb".to_string()),
+            _ => None,
+        };
+        let sin_script = |_: &str| -> Option<String> { None };
+        let sin_physmat = |_: &str| -> Option<String> { None };
+        let submalla = |_: &str, _: i64| Some("NodoPlano".to_string());
+        let ctx = ContextoEscena {
+            rutas: &rutas,
+            clase_de_script: &sin_script,
+            physmat_de_guid: &sin_physmat,
+            objeto_de_submalla: &submalla,
+        };
+        let (conv, avisos) =
+            convertir_prefab_interno("guid-prefab-legado", PREFAB_LEGADO, &ctx, &HashMap::new())
+                .expect("el prefab legado debe convertirse");
+        let hijo = conv
+            .prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "Hijo")
+            .expect("falta la entidad Hijo");
+        let mesh = hijo.mesh.as_ref().expect("Hijo debe llevar malla");
+        assert_eq!(
+            mesh.material, "",
+            "el material incrustado no debe nombrar el .glb"
+        );
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("material incrustado en el asset")),
+            "falta el aviso de material incrustado: {avisos:?}"
         );
     }
 

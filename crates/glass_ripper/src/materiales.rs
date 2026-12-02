@@ -79,6 +79,14 @@ impl Shader {
         }
     }
 
+    /// Color base de la otra familia de shader: se ignora en silencio.
+    fn color_gemelo(self) -> &'static str {
+        match self {
+            Self::Standard => "_BaseColor",
+            Self::UrpLit => "_Color",
+        }
+    }
+
     /// Textura que se traduce a `texture`, `tiling` y `offset`.
     fn textura_base(self) -> &'static str {
         match self {
@@ -87,11 +95,27 @@ impl Shader {
         }
     }
 
+    /// Textura base de la otra familia de shader: se ignora en silencio.
+    fn textura_gemela(self) -> &'static str {
+        match self {
+            Self::Standard => "_BaseMap",
+            Self::UrpLit => "_MainTex",
+        }
+    }
+
     /// Float de suavidad; `roughness` = 1 − suavidad.
     fn suavidad(self) -> &'static str {
         match self {
             Self::Standard => "_Glossiness",
             Self::UrpLit => "_Smoothness",
+        }
+    }
+
+    /// Suavidad de la otra familia de shader: se ignora en silencio.
+    fn suavidad_gemela(self) -> &'static str {
+        match self {
+            Self::Standard => "_Smoothness",
+            Self::UrpLit => "_Glossiness",
         }
     }
 
@@ -105,17 +129,12 @@ impl Shader {
 
     /// Standard: `_Mode` 2 (Fade) o 3 (Transparent) → transparente.
     /// URP Lit: `_Surface` 1 → transparente. Lo demás, opaco.
+    /// Standard `_Mode` 1 (Cutout) es opaco con recorte alfa (ver `recorte`).
     fn transparente(self, valor: f32, avisos: &mut Vec<String>) -> bool {
         match (self, valor.round() as i64) {
             (_, 0) => false,
             (Self::Standard, 2 | 3) | (Self::UrpLit, 1) => true,
-            (Self::Standard, 1) => {
-                avisos.push(
-                    "_Mode 1 (Cutout) sin equivalente en el motor: se importa como opaco"
-                        .to_string(),
-                );
-                false
-            }
+            (Self::Standard, 1) => false,
             _ => {
                 avisos.push(format!(
                     "{} con valor no reconocido ({valor}): se importa como opaco",
@@ -124,6 +143,11 @@ impl Shader {
                 false
             }
         }
+    }
+
+    /// Standard `_Mode` 1 (Cutout) → recorte alfa.
+    fn recorte(self, valor: f32) -> bool {
+        matches!((self, valor.round() as i64), (Self::Standard, 1))
     }
 }
 
@@ -197,6 +221,44 @@ fn entrada_propiedad(entrada: &Value) -> Option<(String, Value)> {
     }
 }
 
+/// Flotantes que el motor representa directamente (además de suavidad y modo).
+const FLOTANTES_MAPEADOS: &[&str] = &[
+    "_Metallic",
+    "_BumpScale",
+    "_OcclusionStrength",
+    "_Cutoff",
+    "_AlphaClip",
+    "_Cull",
+    "_ReceiveShadows",
+    "_SpecularHighlights",
+    "_EnvironmentReflections",
+    "_BlendModePreserveSpecular",
+];
+
+/// Flotantes sin equivalente que no pierden nada si tienen el valor por
+/// defecto de Unity. Si el valor difiere, se avisa.
+const FLOTANTES_INERTES: &[(&str, f32)] = &[
+    ("_ZWrite", 1.0),
+    ("_SrcBlend", 1.0),
+    ("_SrcBlendAlpha", 1.0),
+    ("_DstBlend", 0.0),
+    ("_DstBlendAlpha", 0.0),
+    ("_Blend", 0.0),
+    ("_AlphaToMask", 0.0),
+    ("_GlossMapScale", 1.0),
+    ("_Parallax", 0.005),
+    ("_QueueOffset", 0.0),
+    ("_SmoothnessTextureChannel", 0.0),
+    ("_WorkflowMode", 1.0),
+    ("_ClearCoatMask", 0.0),
+    ("_ClearCoatSmoothness", 0.0),
+    ("_DetailAlbedoMapScale", 1.0),
+    ("_DetailNormalMapScale", 1.0),
+    ("_GlossyReflections", 1.0),
+];
+
+const TOLERANCIA_INERTE: f32 = 1e-6;
+
 /// Aplica el mapa de propiedades del shader sobre `datos`.
 fn aplicar(
     datos: &mut MaterialData,
@@ -205,18 +267,65 @@ fn aplicar(
     resolver: &dyn Fn(&str) -> Option<String>,
     avisos: &mut Vec<String>,
 ) {
+    // Flujo especular solo si `_WorkflowMode` existe, es numérico y vale < 0.5.
+    let flujo_especular = propiedades
+        .flotantes
+        .iter()
+        .find(|(n, _)| n.as_str() == "_WorkflowMode")
+        .and_then(|(_, v)| numero(v))
+        .is_some_and(|w| w < 0.5);
+
     for (nombre, entorno) in &propiedades.texturas {
         let nombre = nombre.as_str();
         if nombre == shader.textura_base() {
             aplicar_textura(datos, nombre, entorno, resolver, avisos);
-        } else {
-            avisos.push(sin_equivalente(nombre));
+            continue;
+        }
+        if nombre == shader.textura_gemela() {
+            continue;
+        }
+        // Una ranura vacía no pierde nada: nunca avisa.
+        if !tiene_textura(entorno) {
+            continue;
+        }
+        match nombre {
+            "_BumpMap" => {
+                datos.normal_texture = ruta_textura(nombre, entorno, resolver, avisos);
+            }
+            "_OcclusionMap" => {
+                datos.occlusion_texture = ruta_textura(nombre, entorno, resolver, avisos);
+            }
+            "_EmissionMap" => {
+                datos.emissive_texture = ruta_textura(nombre, entorno, resolver, avisos);
+            }
+            "_MetallicGlossMap" | "_SpecGlossMap" => avisos.push(format!(
+                "la propiedad {nombre} no se convierte: su empaquetado de canales difiere del mapa metálico-rugosidad del motor"
+            )),
+            _ => avisos.push(sin_equivalente(nombre)),
         }
     }
 
     for (nombre, valor) in &propiedades.flotantes {
         let nombre = nombre.as_str();
-        if !["_Metallic", shader.suavidad(), shader.modo()].contains(&nombre) {
+        if nombre == shader.suavidad_gemela() {
+            continue;
+        }
+        // Legado de la familia Standard que URP no lee nunca: en un
+        // material URP son inertes diga lo que diga el valor guardado
+        // (el vivo es _EnvironmentReflections, ya mapeado).
+        if matches!(shader, Shader::UrpLit)
+            && ["_GlossMapScale", "_GlossyReflections"].contains(&nombre)
+        {
+            continue;
+        }
+        let mapeado = FLOTANTES_MAPEADOS.contains(&nombre)
+            || nombre == shader.suavidad()
+            || nombre == shader.modo();
+        let defecto_inerte = FLOTANTES_INERTES
+            .iter()
+            .find(|(n, _)| *n == nombre)
+            .map(|&(_, d)| d);
+        if !mapeado && defecto_inerte.is_none() {
             avisos.push(sin_equivalente(nombre));
             continue;
         }
@@ -224,17 +333,56 @@ fn aplicar(
             avisos.push(format!("la propiedad {nombre} no es numérica: se ignora"));
             continue;
         };
-        if nombre == "_Metallic" {
-            datos.metallic = x.clamp(0.0, 1.0);
-        } else if nombre == shader.suavidad() {
-            datos.roughness = (1.0 - x).clamp(0.0, 1.0);
-        } else {
-            datos.transparent = shader.transparente(x, avisos);
+        if let Some(defecto) = defecto_inerte {
+            if (x - defecto).abs() > TOLERANCIA_INERTE {
+                avisos.push(sin_equivalente(nombre));
+            }
+            continue;
+        }
+        match nombre {
+            "_Metallic" => datos.metallic = x.clamp(0.0, 1.0),
+            "_BumpScale" => datos.normal_scale = x,
+            "_OcclusionStrength" => datos.occlusion_strength = x.clamp(0.0, 1.0),
+            "_Cutoff" => datos.alpha_cutoff = x,
+            "_AlphaClip" => {
+                if x >= 0.5 {
+                    datos.alpha_clip = true;
+                }
+            }
+            "_Cull" => match x.round() as i64 {
+                0 => datos.cull = "both".to_string(),
+                1 => datos.cull = "front".to_string(),
+                2 => datos.cull = "back".to_string(),
+                _ => avisos.push(sin_equivalente(nombre)),
+            },
+            "_ReceiveShadows" => datos.receive_shadows = x >= 0.5,
+            "_SpecularHighlights" => datos.specular_highlights = x >= 0.5,
+            "_EnvironmentReflections" => datos.env_reflections = x >= 0.5,
+            "_BlendModePreserveSpecular" => datos.preserve_specular = x >= 0.5,
+            n if n == shader.suavidad() => {
+                datos.roughness = (1.0 - x).clamp(0.0, 1.0);
+            }
+            _ => {
+                // Único caso restante: shader.modo().
+                datos.transparent = shader.transparente(x, avisos);
+                if shader.recorte(x) {
+                    datos.alpha_clip = true;
+                }
+            }
         }
     }
 
     for (nombre, valor) in &propiedades.colores {
         let nombre = nombre.as_str();
+        if nombre == shader.color_gemelo() {
+            continue;
+        }
+        if nombre == "_SpecColor" {
+            if flujo_especular {
+                avisos.push(sin_equivalente(nombre));
+            }
+            continue;
+        }
         let es_base = nombre == shader.color_base();
         if !es_base && nombre != "_EmissionColor" {
             avisos.push(sin_equivalente(nombre));
@@ -270,26 +418,47 @@ fn aplicar_textura(
     if let Some(desplazamiento) = entorno.get("m_Offset").and_then(vec2) {
         datos.offset = desplazamiento;
     }
-    let textura = entorno.get("m_Texture");
-    let file_id = textura
+    if !tiene_textura(entorno) {
+        return;
+    }
+    datos.texture = ruta_textura(nombre, entorno, resolver, avisos);
+}
+
+/// `false` si la ranura no tiene textura asignada: fileID 0, o GUID vacío o de ceros.
+fn tiene_textura(entorno: &Value) -> bool {
+    let file_id = entorno
+        .get("m_Texture")
         .and_then(|t| t.get("fileID"))
         .and_then(entero)
         .unwrap_or(0);
-    let guid = textura
+    file_id != 0 && !guid_textura(entorno).bytes().all(|b| b == b'0')
+}
+
+fn guid_textura(entorno: &Value) -> String {
+    entorno
+        .get("m_Texture")
         .and_then(|t| t.get("guid"))
         .and_then(texto_escalar)
-        .unwrap_or_default();
-    // fileID 0 o GUID vacío/nulo: la ranura no tiene textura asignada.
-    if file_id == 0 || guid.bytes().all(|b| b == b'0') {
-        return;
-    }
+        .map(|g| g.to_string())
+        .unwrap_or_default()
+}
+
+/// Resuelve la ruta de una ranura que ya pasó `tiene_textura`.
+/// Si el GUID aún no está importado, avisa y devuelve cadena vacía.
+fn ruta_textura(
+    nombre: &str,
+    entorno: &Value,
+    resolver: &dyn Fn(&str) -> Option<String>,
+    avisos: &mut Vec<String>,
+) -> String {
+    let guid = guid_textura(entorno);
     match resolver(&guid) {
-        Some(ruta) => datos.texture = relativa_a_assets(&ruta),
+        Some(ruta) => relativa_a_assets(&ruta),
         None => {
             avisos.push(format!(
                 "la textura {nombre} (guid {guid}) aún no está importada"
             ));
-            datos.texture = String::new();
+            String::new()
         }
     }
 }
@@ -763,25 +932,28 @@ Material:
 
     #[test]
     fn propiedades_ajenas_avisan() {
+        // Propiedades que el motor no representa Y que traen datos:
+        // una textura real en una ranura sin equivalente, un flotante
+        // desconocido y un color desconocido. (Las ranuras vacías y
+        // los equivalentes nuevos —_BumpMap, _OcclusionMap,
+        // _BumpScale— ya no avisan: ver los tests de R-A.)
         let texto = r#"Material:
   m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
   m_SavedProperties:
     m_TexEnvs:
-    - _BumpMap:
-        m_Texture: {fileID: 0}
-        m_Scale: {x: 1, y: 1}
-        m_Offset: {x: 0, y: 0}
-    - _OcclusionMap:
-        m_Texture: {fileID: 0}
+    - _ParallaxMap:
+        m_Texture: {fileID: 2800000, guid: 12345678901234567890123456789012, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Floats:
-    - _BumpScale: 1
+    - _CustomFloat: 2
+    m_Colors:
+    - _CustomColor: {r: 1, g: 0, b: 0, a: 1}
 "#;
         let (_, avisos) = exito(convertir_material("Roca.mat", texto, &resolver_prueba));
-        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _BumpMap"));
-        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _OcclusionMap"));
-        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _BumpScale"));
+        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _ParallaxMap"));
+        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _CustomFloat"));
+        assert!(tiene(&avisos, "propiedad sin equivalente en el material del motor: _CustomColor"));
     }
 
     #[test]
@@ -832,5 +1004,183 @@ Material:
         let (m, avisos) = exito(convertir_material("Dup.mat", texto, &resolver_prueba));
         assert_eq!(m.texture, "Texturas/madera.png");
         assert!(avisos.iter().any(|a| a.contains("duplicada")));
+    }
+
+    // ── Paquete R-A: mapeos nuevos y silencio inerte ──
+    // Estos tests llaman a `convertir_material` directamente con un resolvedor
+    // propio: las firmas de `exito`, `resolver_prueba`, `cerca` y el guid de
+    // STANDARD_ACTUAL no estaban en el contexto, y así no se depende de ellos.
+
+    const GUID_TEXTURA_R_A: &str = "5f3c9e1a2b4d4c6e8a0b1c2d3e4f5a6b";
+    const RUTA_TEXTURA_R_A: &str = "Assets/Texturas/Prueba.png";
+
+    fn convertir_r_a(texto: &str) -> (MaterialData, Vec<String>) {
+        let resolver = |guid: &str| (guid == GUID_TEXTURA_R_A).then(|| RUTA_TEXTURA_R_A.to_string());
+        match convertir_material("Assets/Materiales/Prueba.mat", texto, &resolver) {
+            Ok(r) => r,
+            Err(_) => panic!("la conversión debía tener éxito"),
+        }
+    }
+
+    const URP_LIT_COMPLETO: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_Name: Naranja
+  m_Shader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _BumpMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _EmissionMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _MainTex:
+        m_Texture: {fileID: 2800000, guid: 5f3c9e1a2b4d4c6e8a0b1c2d3e4f5a6b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _MetallicGlossMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _OcclusionMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _BumpScale: 1
+    - _Cull: 2
+    - _Cutoff: 0.5
+    - _Glossiness: 0
+    - _GlossMapScale: 0
+    - _GlossyReflections: 0
+    - _Metallic: 0
+    - _OcclusionStrength: 1
+    - _Smoothness: 0.5
+    - _WorkflowMode: 1
+    - _ZWrite: 1
+    m_Colors:
+    - _BaseColor: {r: 1, g: 0.52, b: 0, a: 1}
+    - _Color: {r: 1, g: 0.52, b: 0, a: 1}
+    - _SpecColor: {r: 0.2, g: 0.2, b: 0.2, a: 1}
+";
+
+    #[test]
+    fn urp_lit_completo_sin_avisos() {
+        let (datos, avisos) = convertir_r_a(URP_LIT_COMPLETO);
+        let esperado = [1.0_f32, 0.52, 0.0, 1.0];
+        for (canal, (a, e)) in datos.albedo.iter().zip(esperado).enumerate() {
+            assert!((a - e).abs() < 1e-6, "albedo[{canal}] = {a}, esperado {e}");
+        }
+        assert!(
+            (datos.roughness - 0.5).abs() < 1e-6,
+            "roughness = {}",
+            datos.roughness
+        );
+        assert_eq!(datos.cull, "back");
+        assert!(avisos.is_empty(), "avisos inesperados: {avisos:?}");
+    }
+
+    const URP_BUMP_CON_TEXTURA: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_Name: ConNormal
+  m_Shader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BumpMap:
+        m_Texture: {fileID: 2800000, guid: 5f3c9e1a2b4d4c6e8a0b1c2d3e4f5a6b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _Metallic: 0
+    m_Colors:
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+";
+
+    #[test]
+    fn urp_bump_con_textura_mapea_normal() {
+        let (datos, avisos) = convertir_r_a(URP_BUMP_CON_TEXTURA);
+        assert_eq!(datos.normal_texture, relativa_a_assets(RUTA_TEXTURA_R_A));
+        assert!(!datos.normal_texture.is_empty());
+        assert!(
+            !avisos.iter().any(|a| a.contains("_BumpMap")),
+            "avisos inesperados por _BumpMap: {avisos:?}"
+        );
+    }
+
+    const URP_METALLIC_GLOSS_CON_TEXTURA: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_Name: ConMetallicGloss
+  m_Shader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _MetallicGlossMap:
+        m_Texture: {fileID: 2800000, guid: 5f3c9e1a2b4d4c6e8a0b1c2d3e4f5a6b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _Metallic: 0
+    m_Colors:
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+";
+
+    #[test]
+    fn metallic_gloss_con_textura_avisa_y_no_mapea() {
+        let (datos, avisos) = convertir_r_a(URP_METALLIC_GLOSS_CON_TEXTURA);
+        assert!(datos.metallic_roughness_texture.is_empty());
+        assert_eq!(avisos.len(), 1, "avisos: {avisos:?}");
+        assert!(
+            avisos[0].contains("empaquetado de canales"),
+            "aviso: {}",
+            avisos[0]
+        );
+    }
+
+    const URP_ZWRITE_CERO: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_Name: SinZWrite
+  m_Shader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _ZWrite: 0
+    m_Colors:
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+";
+
+    #[test]
+    fn zwrite_cero_avisa() {
+        let (_, avisos) = convertir_r_a(URP_ZWRITE_CERO);
+        assert_eq!(avisos.len(), 1, "avisos: {avisos:?}");
+        assert!(avisos[0].contains("_ZWrite"), "aviso: {}", avisos[0]);
     }
 }
