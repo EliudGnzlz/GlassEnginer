@@ -5,6 +5,7 @@ use glass_core::SceneState;
 use std::sync::{Arc, Mutex};
 
 use super::gizmo_3d::{self, GizmoAxis};
+use super::hierarchy::{HierarchyPanel, ModoSeleccion};
 
 // Velocidad angular de órbita y mirada en rad por punto (la de Unity).
 const ROT_SPEED: f32 = 0.003;
@@ -520,6 +521,7 @@ impl ViewportPanel {
     }
 
     /// Renderiza la pestaña de Scene View (Edición 3D, Gizmos, PiP Preview y Picking en Edit y Play)
+        #[allow(clippy::too_many_arguments)]
     pub fn render_scene_tab(
         &mut self,
         ui: &mut Ui,
@@ -528,6 +530,7 @@ impl ViewportPanel {
         selected_entity_id: &mut Option<u64>,
         scene_state: &Arc<Mutex<SceneState>>,
         mut mesh: Option<(&mut super::mesh_tool::MeshToolPanel, u64)>,
+        hierarchy: &mut HierarchyPanel,
     ) {
         self.active_tab = ViewportTab::SceneView;
 
@@ -1310,16 +1313,28 @@ impl ViewportPanel {
             }
 
             // Selección por Raycasting al hacer clic en Scene View (¡HABILITADO EN EDIT Y PLAY!)
-            if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) {
+                        if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) {
+                let command = ui.input(|i| i.modifiers.command);
+                let shift = ui.input(|i| i.modifiers.shift);
                 if let Some(pos) = mouse_pos {
                     if let Ok(state) = scene_state.lock() {
                         let world_matrices = state.compute_world_matrices();
                         if let Some(hit_id) = gizmo_3d::pick_entity_at_screen(pos, &state.entities, &world_matrices, &view_proj, rect, eye, &self.mesh_bounds) {
-                            *selected_entity_id = Some(hit_id);
+                            if shift {
+                                hierarchy.aplicar_rango_desde_ancla(hit_id);
+                            } else if command {
+                                hierarchy.aplicar_seleccion(hit_id, ModoSeleccion::Toggle);
+                            } else {
+                                hierarchy.aplicar_seleccion(hit_id, ModoSeleccion::Single);
+                            }
+                            *selected_entity_id = hierarchy.seleccion_primaria();
                             log::info!("Objeto seleccionado en Scene View por Raycasting: #{}", hit_id);
                             ui.ctx().request_repaint();
-                        } else {
-                            // Clic en vacío: deselecciona, como Unity.
+                        } else if !command && !shift {
+                            // Clic en vacío sin modificadores: deselecciona, como Unity.
+                            hierarchy.selected_entities.clear();
+                            hierarchy.selected_entity = None;
+                            hierarchy.selection_anchor = None;
                             *selected_entity_id = None;
                             ui.ctx().request_repaint();
                         }
@@ -2188,9 +2203,10 @@ impl ViewportPanel {
         texture_id: Option<TextureId>,
         selected_entity_id: &mut Option<u64>,
         scene_state: &Arc<Mutex<SceneState>>,
+        hierarchy: &mut HierarchyPanel,
     ) {
         match self.active_tab {
-            ViewportTab::SceneView => self.render_scene_tab(ui, texture_id, None, selected_entity_id, scene_state, None),
+            ViewportTab::SceneView => self.render_scene_tab(ui, texture_id, None, selected_entity_id, scene_state, None, hierarchy),
             ViewportTab::GameView => self.render_game_tab(ui, texture_id, selected_entity_id, scene_state),
         }
     }

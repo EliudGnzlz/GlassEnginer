@@ -2222,7 +2222,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     (true, Some(id)) => Some((&mut *self.mesh_tool, id)),
                     _ => None,
                 };
-                self.viewport.render_scene_tab(ui, self.scene_texture_id, self.game_texture_id, self.selected_entity_id, self.scene_state, mesh);
+                self.viewport.render_scene_tab(ui, self.scene_texture_id, self.game_texture_id, self.selected_entity_id, self.scene_state, mesh, self.hierarchy);
             }
             EditorTab::GameView => {
                 self.viewport.render_game_tab(ui, self.game_texture_id, self.selected_entity_id, self.scene_state);
