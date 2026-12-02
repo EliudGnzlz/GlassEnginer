@@ -1614,6 +1614,9 @@ pub struct InspectorPanel {
     material_guardado: Option<glass_core::MaterialData>,
     /// Error de la última escritura del archivo.
     material_error_guardado: Option<String>,
+    /// (nombre, motivo) del último aviso de variante sin resolver emitido;
+    /// para avisar una sola vez por selección/cambio.
+    ultimo_aviso_variante: Option<(String, String)>,
     /// (nombre del material, valor nuevo) pendiente de refresco en caliente;
     /// lo consume la app.
     pub pending_material_refresh: Option<(String, glass_core::MaterialData)>,
@@ -1650,6 +1653,7 @@ impl InspectorPanel {
         material_error: None,
         material_guardado: None,
         material_error_guardado: None,
+        ultimo_aviso_variante: None,
         pending_material_refresh: None,
         material_preview_tex: None,
         material_preview_albedo: None,
@@ -1911,6 +1915,35 @@ impl InspectorPanel {
         }
     }
 
+    /// True solo si este (nombre, motivo) no es el último aviso emitido.
+    pub fn debe_emitir_aviso_variante(
+        ultimo: &Option<(String, String)>,
+        nombre: &str,
+        motivo: &str,
+    ) -> bool {
+        ultimo.as_ref() != Some(&(nombre.to_string(), motivo.to_string()))
+    }
+
+    /// True si la variante redefine explícitamente `campo` en sus overrides.
+    pub fn es_override(
+        overrides: &Option<serde_json::Map<String, serde_json::Value>>,
+        campo: &str,
+    ) -> bool {
+        overrides
+            .as_ref()
+            .is_some_and(|mapa| mapa.contains_key(campo))
+    }
+
+    /// Marca de una fila de valores resueltos: lo que la variante redefine
+    /// frente a lo que hereda de la base.
+    pub fn marca_resuelto(es_override: bool) -> &'static str {
+        if es_override {
+            "(override)"
+        } else {
+            "(heredado)"
+        }
+    }
+
     pub fn render_material(
         &mut self,
         ui: &mut Ui,
@@ -1959,8 +1992,10 @@ impl InspectorPanel {
             }
         } else {
             // Preview (antes del préstamo mutable de material_valor):
+            // Preview (antes del préstamo mutable de material_valor):
             // si es una variante, se usa el material resuelto.
             let mut aviso_variante: Option<String> = None;
+            let mut material_resuelto: Option<glass_core::MaterialData> = None;
             let albedo_preview = if let Some(valor) = self.material_valor.as_ref() {
                 let es_variante = valor
                     .variant_of
@@ -1985,17 +2020,31 @@ impl InspectorPanel {
                         cargar,
                         &mut Vec::new(),
                     ) {
-                        Ok(resuelto) => Some(resuelto.albedo),
+                        Ok(resuelto) => {
+                            self.ultimo_aviso_variante = None;
+                            let albedo = resuelto.albedo;
+                            material_resuelto = Some(resuelto);
+                            Some(albedo)
+                        }
                         Err(e) => {
-                            log::warn!(
-                                "Variante del material '{}' sin resolver para la preview: {e}",
-                                nombre
-                            );
+                            if Self::debe_emitir_aviso_variante(
+                                &self.ultimo_aviso_variante,
+                                &nombre,
+                                &e,
+                            ) {
+                                log::warn!(
+                                    "Variante del material '{}' sin resolver para la preview: {e}",
+                                    nombre
+                                );
+                                self.ultimo_aviso_variante =
+                                    Some((nombre.clone(), e.clone()));
+                            }
                             aviso_variante = Some(e);
                             Some(valor.albedo)
                         }
                     }
                 } else {
+                    self.ultimo_aviso_variante = None;
                     Some(valor.albedo)
                 }
             } else {
@@ -2453,6 +2502,77 @@ impl InspectorPanel {
                     "Propiedades de grafo: {} (su edición llega con los metadatos, M6).",
                     valor.shader_properties.len()
                 ));
+
+                // Valores resueltos de la variante (solo lectura): lo que el
+                // material renderiza de verdad, con la marca de lo que la
+                // variante redefine frente a lo que hereda de la base.
+                if let Some(resuelto) = material_resuelto.as_ref() {
+                    ui.separator();
+                    ui.strong("Valores resueltos");
+                    let marca = |campo: &str| {
+                        Self::marca_resuelto(Self::es_override(&valor.variant_overrides, campo))
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Albedo:");
+                        ui.label(format!(
+                            "({:.2}, {:.2}, {:.2}, {:.2})",
+                            resuelto.albedo[0],
+                            resuelto.albedo[1],
+                            resuelto.albedo[2],
+                            resuelto.albedo[3]
+                        ));
+                        ui.weak(marca("albedo"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Textura:");
+                        ui.label(if resuelto.texture.is_empty() {
+                            "(sin textura)".to_string()
+                        } else {
+                            resuelto.texture.clone()
+                        });
+                        ui.weak(marca("texture"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Metálico:");
+                        ui.label(format!("{:.2}", resuelto.metallic));
+                        ui.weak(marca("metallic"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rugosidad:");
+                        ui.label(format!("{:.2}", resuelto.roughness));
+                        ui.weak(marca("roughness"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Emisivo:");
+                        ui.label(format!(
+                            "({:.2}, {:.2}, {:.2})",
+                            resuelto.emissive[0],
+                            resuelto.emissive[1],
+                            resuelto.emissive[2]
+                        ));
+                        ui.weak(marca("emissive"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Intensidad emisiva:");
+                        ui.label(format!("{:.2}", resuelto.emissive_intensity));
+                        ui.weak(marca("emissive_intensity"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Tiling:");
+                        ui.label(format!("({:.2}, {:.2})", resuelto.tiling[0], resuelto.tiling[1]));
+                        ui.weak(marca("tiling"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Offset:");
+                        ui.label(format!("({:.2}, {:.2})", resuelto.offset[0], resuelto.offset[1]));
+                        ui.weak(marca("offset"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Transparente:");
+                        ui.label(if resuelto.transparent { "sí" } else { "no" });
+                        ui.weak(marca("transparent"));
+                    });
+                }
 
             }
             if consolidar {
@@ -11775,5 +11895,57 @@ mod tests_material_editor {
         assert_eq!(leido, contenido);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_aviso_variante {
+    use super::*;
+
+    #[test]
+    fn debe_emitir_sin_ultimo() {
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&None, "oro", "ciclo"));
+    }
+
+    #[test]
+    fn debe_emitir_mismo_nombre_y_motivo_no() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(!InspectorPanel::debe_emitir_aviso_variante(&ultimo, "oro", "ciclo"));
+    }
+
+    #[test]
+    fn debe_emitir_mismo_nombre_otro_motivo_si() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&ultimo, "oro", "falta base"));
+    }
+
+    #[test]
+    fn debe_emitir_otro_nombre_mismo_motivo_si() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&ultimo, "plata", "ciclo"));
+    }
+
+    #[test]
+    fn es_override_casos() {
+        assert!(!InspectorPanel::es_override(&None, "albedo"));
+        let mut mapa = serde_json::Map::new();
+        mapa.insert(
+            "albedo".to_string(),
+            serde_json::Value::Array(vec![
+                serde_json::Value::from(1.0),
+                serde_json::Value::from(0.0),
+                serde_json::Value::from(0.0),
+                serde_json::Value::from(1.0),
+            ]),
+        );
+        let overrides = Some(mapa);
+        assert!(InspectorPanel::es_override(&overrides, "albedo"));
+        assert!(!InspectorPanel::es_override(&overrides, "metallic"));
+    }
+
+    #[test]
+    fn marca_resuelto_textos() {
+        assert_eq!(InspectorPanel::marca_resuelto(true), "(override)");
+        assert_eq!(InspectorPanel::marca_resuelto(false), "(heredado)");
     }
 }
