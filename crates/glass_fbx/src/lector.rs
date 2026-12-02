@@ -43,8 +43,9 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
     // ufbx aplica la conversión de unidades como escala del nodo raíz,
     // pero el motor hornea la global solo en los modelos sin piel: la
     // escala se hornea AQUÍ (posiciones, traslaciones de nodo y de
-    // animación, y la traslación de las inversas de unión), como hace
-    // Blender al exportar, y el resultado queda en metros.
+    // animación), como hace Blender al exportar, y el resultado queda
+    // en metros. Las inversas de unión salen del árbol de nodos, que ya
+    // va en metros, así que no llevan escalado propio.
     let escala_unidades = {
         let original = escena.settings.original_unit_meters;
         if original > 0.0 && original.is_finite() {
@@ -74,11 +75,11 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
         .collect();
 
     // Primero se reúne una numeración única de huesos para toda la escena.
+    // Las inversas de unión NO se sacan aquí: se calculan después, desde
+    // el árbol de nodos ya construido (ver `globales_nodos` más abajo).
     let mut huesos = Vec::<u32>::new();
     let mut posiciones_huesos = HashMap::<u32, usize>::new();
-    let mut inversas = Vec::<[f32; 16]>::new();
     let mut clusters_por_malla = HashMap::<u32, Vec<Option<usize>>>::new();
-    let mut huesos_avisados = HashSet::<u32>::new();
 
     for malla_ref in escena.meshes.iter() {
         let malla = malla_ref.as_ref();
@@ -109,26 +110,6 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
             };
 
             let id_hueso = hueso_ref.as_ref().element.element_id;
-            if let Some(posicion) = posiciones_huesos.get(&id_hueso).copied() {
-                // El mismo hueso en otra malla puede traer otra inversa
-                // (su espacio de geometría es otro). La piel del motor es
-                // única: manda la primera y la diferencia no se esconde.
-                let mut inversa = matriz_column_major(&cluster.geometry_to_bone);
-                inversa[12] *= escala_unidades;
-                inversa[13] *= escala_unidades;
-                inversa[14] *= escala_unidades;
-                let guardada = inversas[posicion];
-                let difiere = inversa
-                    .iter()
-                    .zip(guardada.iter())
-                    .any(|(a, b)| (a - b).abs() > 1.0e-5);
-                if difiere && huesos_avisados.insert(id_hueso) {
-                    avisos.push(format!(
-                        "el hueso «{}» tiene inversas de unión distintas en varias mallas; se usa la de la primera",
-                        &*hueso_ref.as_ref().element.name
-                    ));
-                }
-            }
             let posicion = match posiciones_huesos.get(&id_hueso).copied() {
                 Some(posicion) => posicion,
                 None => {
@@ -143,13 +124,6 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
                     let posicion = huesos.len();
                     huesos.push(id_hueso);
                     posiciones_huesos.insert(id_hueso, posicion);
-                    let mut inversa = matriz_column_major(&cluster.geometry_to_bone);
-                    // La traslación de una matriz column-major vive en
-                    // los índices 12, 13 y 14 (la cuarta columna).
-                    inversa[12] *= escala_unidades;
-                    inversa[13] *= escala_unidades;
-                    inversa[14] *= escala_unidades;
-                    inversas.push(inversa);
                     posicion
                 }
             };
@@ -409,6 +383,36 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
         if let Some(padre) = nodos[indice].padre {
             if let Some(nodo_padre) = nodos.get_mut(padre) {
                 nodo_padre.hijos.push(indice);
+            }
+        }
+    }
+
+    // Inversas de unión desde el árbol de nodos: la IBM de cada
+    // articulación es la inversa de su global en reposo, en metros,
+    // SIN la global del nodo-malla (así lo documenta `skin.rs` y así
+    // las escribe Blender). La versión anterior usaba
+    // `geometry_to_bone` de ufbx, que lleva dentro la global del
+    // nodo-malla: en reposo la matriz de piel salía esa global en vez
+    // de identidad (FP_Arms: ×100, malla de ~150 m con la cámara
+    // dentro, invisible). Las traslaciones del árbol ya van en metros
+    // (escala de unidades aplicada arriba), así que no se escala nada
+    // más. Al no depender del espacio de geometría de cada malla, la
+    // diferencia de IBMs entre mallas desaparece sola.
+    let globales = globales_nodos(&nodos);
+    let mut inversas = Vec::with_capacity(huesos.len());
+    for id_hueso in &huesos {
+        let inversa = indices_nodos
+            .get(id_hueso)
+            .copied()
+            .and_then(|indice| globales.get(indice).copied())
+            .and_then(glass_core::math::mat4_inverse_affine);
+        match inversa {
+            Some(inversa) => inversas.push(inversa),
+            None => {
+                avisos.push(format!(
+                    "la articulación con element_id {id_hueso} no tiene global invertible; se usa identidad"
+                ));
+                inversas.push(IDENTIDAD);
             }
         }
     }
@@ -866,25 +870,42 @@ fn vec4_f32(valor: &ufbx::Vec4) -> [f32; 4] {
     ]
 }
 
-fn matriz_column_major(matriz: &ufbx::Matrix) -> [f32; 16] {
-    [
-        matriz.m00 as f32,
-        matriz.m10 as f32,
-        matriz.m20 as f32,
-        0.0,
-        matriz.m01 as f32,
-        matriz.m11 as f32,
-        matriz.m21 as f32,
-        0.0,
-        matriz.m02 as f32,
-        matriz.m12 as f32,
-        matriz.m22 as f32,
-        0.0,
-        matriz.m03 as f32,
-        matriz.m13 as f32,
-        matriz.m23 as f32,
-        1.0,
-    ]
+/// Matriz identidad column-major.
+const IDENTIDAD: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// Globales de nodo en reposo, con la misma composición que el motor
+/// (`skin.rs::compute_globals`): local = T·R·S, global = padre · local.
+/// Las traslaciones de `NodoIr` ya van en metros.
+fn globales_nodos(nodos: &[crate::modelo::NodoIr]) -> Vec<[f32; 16]> {
+    fn global_de(
+        indice: usize,
+        nodos: &[crate::modelo::NodoIr],
+        memo: &mut [Option<[f32; 16]>],
+    ) -> [f32; 16] {
+        if let Some(global) = memo[indice] {
+            return global;
+        }
+        let nodo = &nodos[indice];
+        let local = glass_core::math::mat4_from_trs_quat(
+            nodo.traslacion,
+            nodo.rotacion,
+            nodo.escala,
+        );
+        let global = match nodo.padre {
+            Some(padre) if padre < nodos.len() => {
+                glass_core::math::mat4_mul(global_de(padre, nodos, memo), local)
+            }
+            _ => local,
+        };
+        memo[indice] = Some(global);
+        global
+    }
+    let mut memo: Vec<Option<[f32; 16]>> = vec![None; nodos.len()];
+    (0..nodos.len())
+        .map(|indice| global_de(indice, nodos, &mut memo))
+        .collect()
 }
 
 fn matrices_iguales(a: &ufbx::Matrix, b: &ufbx::Matrix) -> bool {
@@ -982,4 +1003,81 @@ fn clave_esquina(
         [u32::MAX, u32::MAX]
     };
     (vertice, normal, uv)
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::modelo::NodoIr;
+    use glass_core::math::{mat4_inverse_affine, mat4_mul, mat4_scale};
+
+    fn nodo(
+        nombre: &str,
+        padre: Option<usize>,
+        traslacion: [f32; 3],
+        rotacion: [f32; 4],
+        escala: [f32; 3],
+    ) -> NodoIr {
+        NodoIr {
+            nombre: nombre.to_string(),
+            padre,
+            hijos: Vec::new(),
+            traslacion,
+            rotacion,
+            escala,
+            malla: None,
+            es_articulacion: false,
+        }
+    }
+
+    fn es_identidad(m: [f32; 16], tolerancia: f32) -> bool {
+        m.iter()
+            .zip(IDENTIDAD.iter())
+            .all(|(a, b)| (a - b).abs() <= tolerancia)
+    }
+
+    /// El caso FP_Arms en miniatura: el nodo-malla «arms» con rotación
+    /// −90° X y escala 100, y un hueso hijo. Con la fórmula vieja
+    /// (`geometry_to_bone`) la IBM llevaba la global del nodo-malla
+    /// dentro y la matriz de piel en reposo salía ×100; con la inversa
+    /// de la global del hueso debe salir identidad.
+    #[test]
+    fn ibm_de_nodo_con_escala_cien_da_identidad() {
+        let raiz = nodo("root", None, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]);
+        // Cuaternión de −90° sobre X: (sin(−45°), 0, 0, cos(−45°)).
+        let arms = nodo(
+            "arms",
+            Some(0),
+            [0.0, 0.0, 0.0],
+            [-0.70710678, 0.0, 0.0, 0.70710678],
+            [100.0, 100.0, 100.0],
+        );
+        let hueso = nodo(
+            "hueso",
+            Some(1),
+            [0.01, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        );
+        let nodos = vec![raiz, arms, hueso];
+        let globales = globales_nodos(&nodos);
+        for (indice, nombre) in [(1, "arms"), (2, "hueso")] {
+            let ibm = mat4_inverse_affine(globales[indice])
+                .expect("la global de un hueso sano es invertible");
+            // La IBM deshace la escala 100 del nodo-malla: su escala
+            // es 0.01, no 100 (lo que traía `geometry_to_bone`).
+            let escala_ibm = mat4_scale(ibm);
+            for eje in escala_ibm {
+                assert!(
+                    (eje - 0.01).abs() < 1.0e-4,
+                    "la IBM de «{nombre}» debe escalar 0.01, no {eje}"
+                );
+            }
+            let matriz_piel = mat4_mul(globales[indice], ibm);
+            assert!(
+                es_identidad(matriz_piel, 1.0e-4),
+                "la matriz de piel en reposo de «{nombre}» debe ser identidad"
+            );
+        }
+    }
 }

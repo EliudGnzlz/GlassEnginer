@@ -10,6 +10,7 @@ thiserror.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+glass_core.workspace = true
 # Lector FBX nativo (C de un fichero, MIT/Unlicense): sustituye a Blender
 # para los .fbx; el .blend sigue por el bridge.
 ufbx = "0.7.2"

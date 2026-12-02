@@ -2183,6 +2183,7 @@ dependencies = [
 name = "glass_fbx"
 version = "0.1.0"
 dependencies = [
+ "glass_core",
  "gltf",
  "serde",
  "serde_json",

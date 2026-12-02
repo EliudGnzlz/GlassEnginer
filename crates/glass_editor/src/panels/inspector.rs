@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 /// Busca los modelos que una entidad puede usar: los nombres (sin
 /// extensión) de los `.glb` bajo `assets/`, que es lo que la precarga del
 /// motor sube al AssetCache con esa misma clave.
-fn scan_model_names() -> Vec<String> {
-    scan_model_names_in(std::path::Path::new("assets"))
-}
-
-/// Igual que `scan_model_names`, pero bajo la raíz dada (para tests).
+/// Nombres de modelo disponibles (los .glb bajo la raíz de assets dada,
+/// sin extensión). La raíz es la del proyecto abierto, no el CWD: antes
+/// se escaneaba la ruta relativa `assets` y con el editor lanzado desde
+/// el repo el Inspector avisaba «no está en assets/» de modelos que sí
+/// estaban en el proyecto (FP_Arms, 2026-12-02).
 fn scan_model_names_in(root: &std::path::Path) -> Vec<String> {
     fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<String>) {
         if depth > 8 {
@@ -2687,7 +2687,7 @@ impl InspectorPanel {
             && !self.model_names.contains(&modelo_actual)
             && self.rescan_for_model.as_deref() != Some(modelo_actual.as_str());
         if self.model_names_dirty || self.model_names_for != Some(entity.id) || falta_en_cache {
-            self.model_names = scan_model_names();
+            self.model_names = scan_model_names_in(assets_root);
             self.model_names_for = Some(entity.id);
             self.model_names_dirty = false;
             self.rescan_for_model = Some(modelo_actual);
