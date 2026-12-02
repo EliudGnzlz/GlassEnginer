@@ -286,6 +286,12 @@ pub struct ViewportPanel {
     // saca el puntero del segmento antes de ese frame y la captura se
     // perdía en silencio).
     pub press_axis: GizmoAxis,
+    // Resto sin aplicar del imán de rejilla: lo que `snap_dm` descartó en
+    // el frame anterior. Se acumula entre frames de un mismo arrastre para
+    // que un arrastre lento también avance (sin resto, un delta por frame
+    // menor que medio paso redondeaba siempre a la misma línea y el objeto
+    // se quedaba congelado). Se pone a cero al empezar y al soltar.
+    pub resto_snap: [f32; 3],
     // Arrastre de autorado UI en la GameView (V4c): mover o redimensionar
     // con el asa. None cuando no hay arrastre en curso.
     pub ui_drag: Option<ArrastreUi>,
@@ -363,6 +369,7 @@ impl Default for ViewportPanel {
             selected_camera_id: None,
             active_drag_axis: GizmoAxis::None,
             press_axis: GizmoAxis::None,
+            resto_snap: [0.0; 3],
             ui_drag: None,
             game_view_rect: None,
             fly_speed: 10.0,
@@ -1601,12 +1608,14 @@ impl ViewportPanel {
                     };
                     if eje != GizmoAxis::None {
                         self.active_drag_axis = eje;
+                        self.resto_snap = [0.0; 3];
                     }
                 }
 
             if response.drag_stopped() {
                 self.active_drag_axis = GizmoAxis::None;
                 self.press_axis = GizmoAxis::None;
+                self.resto_snap = [0.0; 3];
             }
 
             if response.dragged() {
@@ -1751,7 +1760,9 @@ impl ViewportPanel {
                                 // sustituye al delta del eje (es el mismo
                                 // para todas las entidades arrastradas).
                                 let dm = dm_vertice.unwrap_or(dm);
-                                let dm = snap_dm(pos, dm, paso_snap);
+                                // El imán de rejilla ya se aplicó una vez
+                                // por frame en el brazo, desde el pivote
+                                // (ver `snap_con_resto`).
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
                                     Some(i) => glass_core::mat4_transform_point(i, nuevo),
@@ -1763,25 +1774,28 @@ impl ViewportPanel {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [a, 0.0, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, a, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, 0.0, a], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
@@ -1827,6 +1841,7 @@ impl ViewportPanel {
                                                         cam_right[2] * kx + cam_up[2] * ky,
                                                     ]
                                                 };
+                                                let dm = snap_con_resto(pivote, dm, paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
                                                         aplicar_multi(e, dm, *pos, *inv);
@@ -2018,25 +2033,28 @@ impl ViewportPanel {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [a, 0.0, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, a, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, 0.0, a], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
@@ -3017,6 +3035,27 @@ fn snap_dm(pos: [f32; 3], dm: [f32; 3], paso: f32) -> [f32; 3] {
 fn snap_activo(encendido: bool, ctrl: bool) -> bool {
     encendido ^ ctrl
 }
+/// Snap con resto acumulado: suma al delta de este frame lo que el imán
+/// descartó en los anteriores, aplica `snap_dm` al total y guarda en
+/// `resto` lo que sobra para el próximo frame. Así un arrastre lento
+/// avanza línea a línea en vez de congelarse (el defecto era aplicar el
+/// snap al delta por frame: desde la rejilla, un delta menor que medio
+/// paso redondeaba siempre a la misma línea).
+fn snap_con_resto(
+    pos: [f32; 3],
+    dm: [f32; 3],
+    paso: f32,
+    resto: &mut [f32; 3],
+) -> [f32; 3] {
+    let total = [dm[0] + resto[0], dm[1] + resto[1], dm[2] + resto[2]];
+    let aplicado = snap_dm(pos, total, paso);
+    *resto = [
+        total[0] - aplicado[0],
+        total[1] - aplicado[1],
+        total[2] - aplicado[2],
+    ];
+    aplicado
+}
 
 fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
     if posiciones.is_empty() {
@@ -3192,6 +3231,38 @@ mod tests {
         assert!(!super::snap_activo(true, true));
         assert!(!super::snap_activo(false, false));
         assert!(super::snap_activo(false, true));
+    }
+
+    #[test]
+    fn snap_con_resto_acumula_hasta_cruzar_la_linea() {
+        // Tres deltas de 0.2 con paso 1.0 desde X=2.0: los dos primeros no
+        // cruzan la línea (el resto crece), el tercero salta a 3.0.
+        let mut resto = [0.0f32; 3];
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [0.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - 0.2).abs() < 1e-6);
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [0.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - 0.4).abs() < 1e-6);
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [1.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - -0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snap_con_resto_paso_cero_no_acumula() {
+        let mut resto = [0.0f32; 3];
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 0.0, &mut resto),
+            [0.2, 0.0, 0.0]
+        );
+        assert_eq!(resto, [0.0, 0.0, 0.0]);
     }
 
     #[test]
