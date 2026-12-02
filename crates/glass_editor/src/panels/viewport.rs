@@ -263,6 +263,7 @@ pub struct ViewportPanel {
     pub gizmo_mode: GizmoMode,
     pub pivot_mode: PivotMode,
     pub coord_space: CoordSpace,
+    pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
     // Cámara de editor
     pub editor_cam_yaw: f32,
@@ -345,6 +346,7 @@ impl Default for ViewportPanel {
             gizmo_mode: GizmoMode::Translate,
             pivot_mode: PivotMode::Pivot,
             coord_space: CoordSpace::Global,
+            overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
             editor_cam_yaw: 0.0,
             editor_cam_pitch: 0.25,
@@ -550,6 +552,9 @@ impl ViewportPanel {
                 if i.key_pressed(egui::Key::R) { self.gizmo_mode = GizmoMode::Scale; }
                 if i.key_pressed(egui::Key::T) { self.gizmo_mode = GizmoMode::Rect; }
                 if i.key_pressed(egui::Key::Y) { self.gizmo_mode = GizmoMode::Transform; }
+                if i.key_pressed(egui::Key::Backtick) && i.modifiers.ctrl {
+                    self.overlays_visibles = !self.overlays_visibles;
+                }
             });
         }
 
@@ -641,7 +646,7 @@ impl ViewportPanel {
                                     .text("Tamaño"),
                             );
                         });
-                        ui.checkbox(&mut self.gizmos.show_grid, "Rejilla");
+
                         ui.checkbox(
                             &mut self.gizmos.show_nameplates,
                             "Nombres de objetos",
@@ -691,6 +696,87 @@ impl ViewportPanel {
             }
 
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
+            if self.overlays_visibles {
+                let (pos_tools, pos_ajustes, pos_rejilla) =
+                    posiciones_overlays_scene(rect.width(), rect.height());
+
+                egui::Area::new(egui::Id::new("tools_escena"))
+                    .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(36.0);
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let btn_size = egui::vec2(28.0, 24.0);
+                        let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
+                            let selected = self.gizmo_mode == mode;
+                            let resp = ui.add_sized(
+                                btn_size,
+                                egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
+                            );
+                            if resp.clicked() {
+                                self.gizmo_mode = mode;
+                            }
+                            resp.on_hover_text(tip);
+                        };
+
+                        tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
+                        tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
+                        tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
+                        tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
+                        tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
+                        tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
+                        ui.add_space(4.0);
+                    });
+
+                egui::Area::new(egui::Id::new("tool_settings_escena"))
+                    .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(36.0);
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+
+                        let pivot_label = match self.pivot_mode {
+                            PivotMode::Pivot => "🌐 Pivot",
+                            PivotMode::Center => "🌐 Center",
+                        };
+                        let pivot_resp = ui.add_sized(
+                            egui::vec2(28.0, 24.0),
+                            egui::Button::new(pivot_label),
+                        );
+                        if pivot_resp.on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
+                            self.pivot_mode = match self.pivot_mode {
+                                PivotMode::Pivot => PivotMode::Center,
+                                PivotMode::Center => PivotMode::Pivot,
+                            };
+                        }
+
+                        let space_label = match self.coord_space {
+                            CoordSpace::Global => "🧭 Global",
+                            CoordSpace::Local => "🧭 Local",
+                        };
+                        let space_resp = ui.add_sized(
+                            egui::vec2(28.0, 24.0),
+                            egui::Button::new(space_label),
+                        );
+                        if space_resp.on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
+                            self.coord_space = match self.coord_space {
+                                CoordSpace::Global => CoordSpace::Local,
+                                CoordSpace::Local => CoordSpace::Global,
+                            };
+                        }
+                        ui.add_space(4.0);
+                    });
+
+                egui::Area::new(egui::Id::new("grid_snap_escena"))
+                    .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))
+                    .show(ui.ctx(), |ui| {
+                        ui.add_sized(
+                            egui::vec2(84.0, 30.0),
+                            egui::Checkbox::new(&mut self.gizmos.show_grid, "Rejilla"),
+                        );
+                    });
+            }
+
             egui::Area::new(egui::Id::new("gizmo_ejes_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-100.0, 44.0))
                 .show(ui.ctx(), |ui| {
@@ -2776,6 +2862,11 @@ impl ViewportPanel {
 
 /// Pivote del gizmo para la selección: en modo Pivot, la posición de
 /// mundo de la primaria; en modo Center, el centroide de todas.
+fn posiciones_overlays_scene(ancho: f32, alto: f32) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let y_ajustes = 184.0_f32.min(alto - 60.0);
+    ([6.0, 6.0], [6.0, y_ajustes], [ancho - 100.0, 132.0])
+}
+
 fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
     if posiciones.is_empty() {
         return [0.0, 0.0, 0.0];
@@ -2831,7 +2922,67 @@ pub fn direcciones_ejes_2d(yaw: f32, pitch: f32) -> [(f32, f32); 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_miles;
+    use super::*;
+
+    #[test]
+    fn posiciones_overlays_scene_dentro_rect_normal() {
+        let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
+
+        assert!(herramientas[0] >= 0.0);
+        assert!(herramientas[1] >= 0.0);
+        assert!(herramientas[0] + 36.0 <= 745.0);
+        assert!(herramientas[1] + 172.0 <= 432.0);
+
+        assert!(ajustes[0] >= 0.0);
+        assert!(ajustes[1] >= 0.0);
+        assert!(ajustes[0] + 36.0 <= 745.0);
+        assert!(ajustes[1] + 60.0 <= 432.0);
+
+        assert!(rejilla[0] >= 0.0);
+        assert!(rejilla[1] >= 0.0);
+        assert!(rejilla[0] + 84.0 <= 745.0);
+        assert!(rejilla[1] + 30.0 <= 432.0);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_herramientas_esquina() {
+        let (herramientas, _, _) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(herramientas, [6.0, 6.0]);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_ajustes_debajo_herramientas() {
+        let (herramientas, ajustes, _) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(ajustes, [6.0, 184.0]);
+        assert!(ajustes[1] >= herramientas[1] + 172.0);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_rejilla_esquina_derecha() {
+        let (_, _, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(rejilla[0], 745.0 - 100.0);
+        assert_eq!(rejilla[1], 132.0);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_dentro_rect_pequeno() {
+        let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(300.0, 200.0);
+
+        assert!(herramientas[0] >= 0.0);
+        assert!(herramientas[1] >= 0.0);
+        assert!(herramientas[0] + 36.0 <= 300.0);
+        assert!(herramientas[1] + 172.0 <= 200.0);
+
+        assert!(ajustes[0] >= 0.0);
+        assert!(ajustes[1] >= 0.0);
+        assert!(ajustes[0] + 36.0 <= 300.0);
+        assert!(ajustes[1] + 60.0 <= 200.0);
+
+        assert!(rejilla[0] >= 0.0);
+        assert!(rejilla[1] >= 0.0);
+        assert!(rejilla[0] + 84.0 <= 300.0);
+        assert!(rejilla[1] + 30.0 <= 200.0);
+    }
 
     #[test]
     fn snap_eje_x() {

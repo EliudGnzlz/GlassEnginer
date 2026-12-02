@@ -1,5 +1,5 @@
 use crate::panels::{
-    ConsolePanel, CoordSpace, GizmoMode, HierarchyPanel, InspectorPanel, MeshToolPanel, PivotMode,
+    ConsolePanel, HierarchyPanel, InspectorPanel, MeshToolPanel,
     PlayState, ProjectPanel, ShaderGraphEditorPanel, ViewportPanel,
     CanvasPanel,};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
@@ -1485,52 +1485,6 @@ impl EditorDockingLayout {
             }
 
             ui.separator();
-
-            // 1. Herramientas de Edición en Iconos Cuadrados (Unity Tools: Q, W, E, R, T, Y)
-            let btn_size = egui::vec2(28.0, 24.0);
-            let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
-                let selected = self.viewport.gizmo_mode == mode;
-                let resp = ui.add_sized(
-                    btn_size,
-                    egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
-                );
-                if resp.clicked() {
-                    self.viewport.gizmo_mode = mode;
-                }
-                resp.on_hover_text(tip);
-            };
-
-            tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
-            tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
-            tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
-            tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
-            tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
-            tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
-
-            ui.separator();
-
-            // 2. Modos de Pivote y Coordenadas estilo Unity
-            let pivot_label = match self.viewport.pivot_mode {
-                PivotMode::Pivot => "🌐 Pivot",
-                PivotMode::Center => "🌐 Center",
-            };
-            if ui.button(pivot_label).on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
-                self.viewport.pivot_mode = match self.viewport.pivot_mode {
-                    PivotMode::Pivot => PivotMode::Center,
-                    PivotMode::Center => PivotMode::Pivot,
-                };
-            }
-
-            let space_label = match self.viewport.coord_space {
-                CoordSpace::Global => "🧭 Global",
-                CoordSpace::Local => "🧭 Local",
-            };
-            if ui.button(space_label).on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
-                self.viewport.coord_space = match self.viewport.coord_space {
-                    CoordSpace::Global => CoordSpace::Local,
-                    CoordSpace::Local => CoordSpace::Global,
-                };
-            }
 
             ui.separator();
 
