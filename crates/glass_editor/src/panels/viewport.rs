@@ -1613,6 +1613,7 @@ impl ViewportPanel {
                 let delta = response.drag_delta();
                 let is_shift = ui.input(|i| i.modifiers.shift);
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
+                let tecla_v = ui.input(|i| i.key_down(egui::Key::V));
                 let primary_down = ui.input(|i| i.pointer.primary_down());
                 let secondary_down = ui.input(|i| i.pointer.secondary_down());
                 let middle_down = ui.input(|i| i.pointer.middle_down());
@@ -1667,6 +1668,66 @@ impl ViewportPanel {
                                 ids.len() - 1,
                                 self.pivot_mode,
                             );
+                            // Snap a vértice (tecla V mantenida, modos
+                            // Translate/Transform): el vértice de las
+                            // entidades arrastradas más cercano al ratón
+                            // salta al vértice más cercano de otra malla,
+                            // dentro de UMBRAL_SNAP_VERTICE. Sin vértice
+                            // en rango, None y el arrastre sigue normal.
+                            let dm_vertice: Option<[f32; 3]> = if tecla_v
+                                && matches!(
+                                    self.gizmo_mode,
+                                    GizmoMode::Translate | GizmoMode::Transform
+                                ) {
+                                let ids_set: std::collections::HashSet<u64> =
+                                    ids.iter().copied().collect();
+                                let verts_arrastre =
+                                    gizmo_3d::vertices_mundo_entidades(
+                                        &state.entities,
+                                        &matrices_mundo,
+                                        &self.mesh_geometry,
+                                        &ids_set,
+                                    );
+                                let otros: std::collections::HashSet<u64> = state
+                                    .entities
+                                    .iter()
+                                    .map(|e| e.id)
+                                    .filter(|id| !ids_set.contains(id))
+                                    .collect();
+                                let verts_otros =
+                                    gizmo_3d::vertices_mundo_entidades(
+                                        &state.entities,
+                                        &matrices_mundo,
+                                        &self.mesh_geometry,
+                                        &otros,
+                                    );
+                                mouse_pos.and_then(|raton| {
+                                    let agarre =
+                                        gizmo_3d::vertice_mas_cercano_pantalla(
+                                            &verts_arrastre,
+                                            |p| {
+                                                gizmo_3d::world_to_screen(
+                                                    p, &view_proj, rect,
+                                                )
+                                                .map(|q| [q.x, q.y])
+                                            },
+                                            [raton.x, raton.y],
+                                        )?;
+                                    let destino =
+                                        gizmo_3d::vertice_mas_cercano_mundo(
+                                            &verts_otros,
+                                            agarre,
+                                            gizmo_3d::UMBRAL_SNAP_VERTICE,
+                                        )?;
+                                    Some([
+                                        destino[0] - agarre[0],
+                                        destino[1] - agarre[1],
+                                        destino[2] - agarre[2],
+                                    ])
+                                })
+                            } else {
+                                None
+                            };
                             let avance = |dir: [f32; 3]| -> f32 {
                                 gizmo_3d::avance_arrastre_eje(
                                     pivote,
@@ -1676,12 +1737,20 @@ impl ViewportPanel {
                                     delta,
                                 )
                             };
-                            let paso_snap = if snap_activo(self.gizmos.snap_enabled, ctrl) {
+                            // Con V mantenida manda el snap a vértice: el
+                            // imán de rejilla no aplica durante ese arrastre.
+                            let paso_snap = if tecla_v {
+                                0.0
+                            } else if snap_activo(self.gizmos.snap_enabled, ctrl) {
                                 self.gizmos.grid_size
                             } else {
                                 0.0
                             };
                             let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                                // Snap a vértice: si hay delta de vértice,
+                                // sustituye al delta del eje (es el mismo
+                                // para todas las entidades arrastradas).
+                                let dm = dm_vertice.unwrap_or(dm);
                                 let dm = snap_dm(pos, dm, paso_snap);
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
