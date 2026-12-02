@@ -1583,6 +1583,8 @@ pub struct InspectorPanel {
     fijado_ids: Vec<u64>,
     /// Entidad primaria fijada que representa al conjunto fijado.
     fijado_primaria: Option<u64>,
+    /// Modo Debug: muestra los valores en crudo de las entidades seleccionadas.
+    modo_debug: bool,
     /// ¿Alguna sección de collider (heredada, P3 o Character Controller)
     /// está EXPANDIDA en este frame? El viewport lo lee para dibujar el
     /// contorno del collider solo en edición (decisión del usuario,
@@ -1661,6 +1663,7 @@ impl InspectorPanel {
             inspector_fijado: false,
             fijado_ids: Vec::new(),
             fijado_primaria: None,
+            modo_debug: false,
         }
     }
 
@@ -2546,6 +2549,13 @@ impl InspectorPanel {
                         self.fijado_ids = selected_ids.to_vec();
                         self.fijado_primaria = Some(id);
                     }
+                }
+                if ui
+                    .selectable_label(self.modo_debug, "Debug")
+                    .on_hover_text("Modo Debug: muestra los valores en crudo de la entidad")
+                    .clicked()
+                {
+                    self.modo_debug = !self.modo_debug;
                 }
                 if let Some(id) = selected_id {
                     ui.label(RichText::new(format!("#{id}")).color(Color32::GRAY));
@@ -9117,6 +9127,26 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                 // ==========================================
                 // 7. BOTÓN "AÑADIR COMPONENTE" ESTILO UNITY
+                if self.modo_debug {
+                    if let Some(otras) = multi_entities.as_ref() {
+                        for ent in otras {
+                            ui.collapsing(format!("Debug — {} (#{})", ent.name, ent.id), |ui| {
+                                for (etiqueta, valor) in pares_debug_entidad(ent) {
+                                    ui.label(
+                                        RichText::new(format!("{etiqueta}: {valor}")).monospace(),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    ui.collapsing(format!("Debug — {} (#{})", entity.name, entity.id), |ui| {
+                        for (etiqueta, valor) in pares_debug_entidad(entity) {
+                            ui.label(
+                                RichText::new(format!("{etiqueta}: {valor}")).monospace(),
+                            );
+                        }
+                    });
+                }
                 // ==========================================
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -10415,8 +10445,161 @@ pub(crate) fn ids_efectivos<'a>(fijado: bool, fijados: &'a [u64], seleccion: &'a
     }
 }
 
+pub(crate) fn par_json<T: serde::Serialize>(valor: &T) -> String {
+    serde_json::to_string(valor).unwrap_or_else(|_| "<sin serializar>".to_string())
+}
+
+pub(crate) fn pares_debug_entidad(ent: &EntityData) -> Vec<(String, String)> {
+    let mut pares = Vec::new();
+    pares.push(("id".to_string(), format!("{}", ent.id)));
+    pares.push(("parent".to_string(), format!("{:?}", ent.parent)));
+    pares.push(("children".to_string(), format!("{:?}", ent.children)));
+    pares.push((
+        "prefab_source".to_string(),
+        ent.prefab_source
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push((
+        "prefab_hash".to_string(),
+        ent.prefab_hash
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push((
+        "prefab_local_id".to_string(),
+        ent.prefab_local_id
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push(("active".to_string(), format!("{}", ent.active)));
+    pares.push(("is_static".to_string(), format!("{}", ent.is_static)));
+    pares.push(("tag".to_string(), ent.tag.clone()));
+    pares.push(("layer".to_string(), ent.layer.clone()));
+    pares.push(("transform".to_string(), par_json(&ent.transform)));
+
+    if let Some(valor) = &ent.mesh {
+        pares.push(("mesh".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.script {
+        pares.push(("script".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.script_data {
+        pares.push(("script_data".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.physics {
+        pares.push(("physics".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.character {
+        pares.push(("character".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.audio {
+        pares.push(("audio".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.particles {
+        pares.push(("particles".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.camera {
+        pares.push(("camera".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.light {
+        pares.push(("light".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.light_profile {
+        pares.push(("light_profile".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.fog {
+        pares.push(("fog".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.canvas {
+        pares.push(("canvas".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.rect_transform {
+        pares.push(("rect_transform".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_text {
+        pares.push(("ui_text".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_button {
+        pares.push(("ui_button".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_input_field {
+        pares.push(("ui_input_field".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_image {
+        pares.push(("ui_image".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_drag {
+        pares.push(("ui_drag".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.layout_group {
+        pares.push(("layout_group".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.layout_element {
+        pares.push(("layout_element".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.content_size_fitter {
+        pares.push(("content_size_fitter".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.grid_layout_group {
+        pares.push(("grid_layout_group".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.rect_mask2d {
+        pares.push(("rect_mask2d".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.animator {
+        pares.push(("animator".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.portal {
+        pares.push(("portal".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.prefab_overrides {
+        pares.push(("prefab_overrides".to_string(), par_json(valor)));
+    }
+
+    pares
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pares_debug_entidad_incluye_identidad_y_script_data() {
+        let mut ent = EntityData::new(7, "Entidad".to_string(), Vec::new());
+        ent.parent = Some(3);
+        ent.children = vec![8];
+        let script_data = ScriptComponentData::default();
+        let script_data_json = super::par_json(&script_data);
+        ent.script_data = Some(script_data);
+
+        let pares = super::pares_debug_entidad(&ent);
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "id" && valor == "7"));
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "parent" && valor == "Some(3)"));
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "children" && valor.contains('8')));
+        assert!(pares
+            .iter()
+            .any(|(etiqueta, valor)| etiqueta == "script_data" && valor == &script_data_json));
+    }
+
+    #[test]
+    fn pares_debug_entidad_sin_payloads_solo_identidad_y_transform() {
+        let ent = EntityData::new(9, "Sin payloads".to_string(), Vec::new());
+        let pares = super::pares_debug_entidad(&ent);
+        assert_eq!(pares.len(), 11);
+        assert!(pares.iter().any(|(etiqueta, _)| etiqueta == "transform"));
+    }
+
+    #[test]
+    fn pares_debug_entidad_incluye_physics() {
+        let mut ent = EntityData::new(11, "Física".to_string(), Vec::new());
+        ent.physics = Some(PhysicsData { ..Default::default() });
+        let pares = super::pares_debug_entidad(&ent);
+        assert!(pares
+            .iter()
+            .any(|(etiqueta, valor)| etiqueta == "physics" && valor.contains("has_rigidbody")));
+    }
     #[test]
     fn podar_ids_fijados_conserva_primaria_si_sigue() {
         let mut ids = vec![1, 2, 3];
@@ -10499,7 +10682,7 @@ mod tests {
         EstadoRef, TipoComponente,
     };
     use glass_core::physics_material::PhysicsMaterial;
-    use glass_core::{CameraData, ColliderSpec, EntityData, PhysicsData, SceneState};
+    use glass_core::{CameraData, ColliderSpec, EntityData, PhysicsData, SceneState, ScriptComponentData};
     use std::path::{Path, PathBuf};
 
     /// Crea un directorio temporal único para un test. Si ya existe (resto de
