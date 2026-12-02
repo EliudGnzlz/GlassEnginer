@@ -3389,9 +3389,11 @@ mod tests {
 
     #[test]
     fn color_texto_etiqueta_hijo_sin_padre_respeta_color_propio() {
+        // C3: el color propio lineal se convierte a sRGB como en Play
+        // (antes se volcaba con `* 255` y se veía más oscuro).
         assert_eq!(
             super::color_texto_etiqueta_hijo([0.7, 0.75, 0.85, 1.0], None),
-            egui::Color32::from_rgba_unmultiplied(178, 191, 216, 255)
+            egui::Color32::from_rgba_unmultiplied(218, 225, 237, 255)
         );
     }
 
