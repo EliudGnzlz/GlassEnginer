@@ -1020,24 +1020,46 @@ impl ViewportPanel {
                 }
             }
 
-            // Dibujar Gizmo 3D interactivo si hay un objeto seleccionado.
+                        // Dibujar Gizmo 3D interactivo si hay entidades seleccionadas.
             // La edición de malla suspende el gizmo de transform.
             let mut hovered_gizmo_axis = GizmoAxis::None;
             if !malla_activa && self.gizmo_mode != GizmoMode::View {
-                let selected_pos = if let Some(target_id) = *selected_entity_id {
-                    // El gizmo va donde el objeto está en el mundo; para un hijo,
-                    // su `position` local lo dibujaría descolocado.
+                let selected_pos = if hierarchy.selected_entities.is_empty() {
+                    None
+                } else {
+                    // Recopilar posiciones de mundo de todas las entidades seleccionadas.
                     scene_state.lock().ok().and_then(|s| {
-                        if let Some(w) = s.compute_world_matrices().get(&target_id) {
-                            Some(glass_core::mat4_translation(*w))
+                        let matrices = s.compute_world_matrices();
+                        let posiciones_mundo: Vec<[f32; 3]> = hierarchy
+                            .selected_entities
+                            .iter()
+                            .filter_map(|&eid| {
+                                if let Some(w) = matrices.get(&eid) {
+                                    Some(glass_core::mat4_translation(*w))
+                                } else {
+                                    s.entities
+                                        .iter()
+                                        .find(|e| e.id == eid)
+                                        .map(|e| e.transform.position)
+                                }
+                            })
+                            .collect();
+                        if posiciones_mundo.is_empty() {
+                            None
                         } else {
-                            s.entities.iter().find(|e| e.id == target_id).map(|e| e.transform.position)
+                            let indice_primaria = posiciones_mundo.len() - 1;
+                            Some(calcular_pivote_multi(
+                                &posiciones_mundo,
+                                indice_primaria,
+                                self.pivot_mode,
+                            ))
                         }
                     })
-                } else {
-                    None
                 };
 
+                // NOTA: con múltiples entidades seleccionadas el gizmo se dibuja
+                // en el pivote del conjunto, pero el arrastre aún mueve solo la
+                // primaria. Se completará en el paquete U1-C2.
                 if let Some(pos) = selected_pos {
                     hovered_gizmo_axis = gizmo_3d::render_3d_transform_gizmo(
                         painter,
@@ -2485,6 +2507,27 @@ impl ViewportPanel {
     }
 }
 
+/// Pivote del gizmo para la selección: en modo Pivot, la posición de
+/// mundo de la primaria; en modo Center, el centroide de todas.
+fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
+    if posiciones.is_empty() {
+        return [0.0, 0.0, 0.0];
+    }
+    match modo {
+        PivotMode::Pivot => posiciones[indice_primaria.min(posiciones.len() - 1)],
+        PivotMode::Center => {
+            let n = posiciones.len() as f32;
+            let mut suma = [0.0f32; 3];
+            for p in posiciones {
+                suma[0] += p[0];
+                suma[1] += p[1];
+                suma[2] += p[2];
+            }
+            [suma[0] / n, suma[1] / n, suma[2] / n]
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::fmt_miles;
@@ -2609,7 +2652,7 @@ mod tests {
         assert!((r1[1] + r1[3] - (r0[1] + r0[3] + 15.0)).abs() < 0.01);
     }
 
-    #[test]
+        #[test]
     fn delta_cero_identico() {
         let rt = rt_base_arrastre();
         let padre = [0.0, 0.0, 1000.0, 1000.0];
@@ -2619,5 +2662,30 @@ mod tests {
         assert_eq!(rt.anchor_min, nuevo.anchor_min);
         assert_eq!(rt.anchor_max, nuevo.anchor_max);
         assert_eq!(rt.pivot, nuevo.pivot);
+    }
+
+    #[test]
+    fn pivote_modo_pivot_devuelve_primaria() {
+        let posiciones = [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [5.0, 2.0, 0.0]];
+        let resultado = super::calcular_pivote_multi(&posiciones, 2, super::PivotMode::Pivot);
+        assert_eq!(resultado, [5.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn pivote_modo_center_devuelve_centroide() {
+        let posiciones = [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [5.0, 2.0, 0.0]];
+        let resultado = super::calcular_pivote_multi(&posiciones, 2, super::PivotMode::Center);
+        assert!((resultado[0] - 3.0).abs() < 1e-6);
+        assert!((resultado[1] - 0.6666667).abs() < 1e-6);
+        assert!((resultado[2] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pivote_una_sola_posicion_ambos_modos() {
+        let posiciones = [[7.0, 3.0, -1.0]];
+        let pivot = super::calcular_pivote_multi(&posiciones, 0, super::PivotMode::Pivot);
+        let center = super::calcular_pivote_multi(&posiciones, 0, super::PivotMode::Center);
+        assert_eq!(pivot, [7.0, 3.0, -1.0]);
+        assert_eq!(center, [7.0, 3.0, -1.0]);
     }
 }
