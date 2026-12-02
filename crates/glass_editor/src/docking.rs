@@ -116,6 +116,13 @@ pub struct EditorDockingLayout {
     pub aviso_dotnet: Option<AvisoBanner>,
     /// El usuario cerró la banda con «✕» para el aviso vigente.
     aviso_dotnet_oculto: bool,
+    /// Aviso vigente de escena pedida que no cargó (banda superior,
+    /// bajo la de .NET). `None` = no hay aviso. A diferencia del de
+    /// .NET, cerrarlo no se persiste: si otra escena vuelve a fallar,
+    /// el aviso reaparece.
+    pub aviso_escena: Option<AvisoBanner>,
+    /// El usuario cerró la banda con «✕» para el aviso de escena vigente.
+    aviso_escena_oculto: bool,
     /// El usuario suprimió el aviso de .NET para siempre (✕ de la banda); se
     /// carga del almacén del Launcher y se persiste al cambiarlo.
     pub aviso_dotnet_suprimido: bool,
@@ -240,6 +247,8 @@ impl EditorDockingLayout {
             importacion_completada_en: None,
             aviso_dotnet: None,
             aviso_dotnet_oculto: false,
+            aviso_escena: None,
+            aviso_escena_oculto: false,
             shader_graph: ShaderGraphEditorPanel::new(),
             mesh_tool: MeshToolPanel::new(),
             canvas_ui: CanvasPanel::new(),
@@ -700,6 +709,22 @@ impl EditorDockingLayout {
         self.aviso_dotnet = Some(aviso);
     }
 
+    /// Muestra (o reemplaza) el aviso de escena pedida que no cargó.
+    /// Sólo se resetea el estado «oculto» si cambia el aviso (título o
+    /// cuerpo: el cuerpo lleva la ruta, así que otra escena que falle
+    /// vuelve a mostrar la banda aunque el usuario cerrara la anterior).
+    pub fn mostrar_aviso_escena(&mut self, aviso: AvisoBanner) {
+        let mismo_aviso = self
+            .aviso_escena
+            .as_ref()
+            .map(|a| a.titulo == aviso.titulo && a.cuerpo == aviso.cuerpo)
+            .unwrap_or(false);
+        if !mismo_aviso {
+            self.aviso_escena_oculto = false;
+        }
+        self.aviso_escena = Some(aviso);
+    }
+
     /// Añade una línea al panel de consola del editor con tope de 300 entradas.
     pub fn empujar_consola(&mut self, texto: String, nivel: &'static str) {
         const TOPE: usize = 300;
@@ -711,16 +736,13 @@ impl EditorDockingLayout {
         }
     }
 
-    /// Pinta la banda roja con el aviso de .NET si hay uno y no está oculto.
-    /// Se dibuja sobre una franja de altura exacta reservada con
-    /// `allocate_exact_size`: un `Frame::show` a este nivel se expandía a
-    /// todo el alto disponible y tapaba el editor entero (cazado en el test
-    /// físico del Bug D).
-    fn pintar_aviso_dotnet(&mut self, ui: &mut egui::Ui) {
-        let Some(aviso) = self.aviso_dotnet.clone() else { return };
-        if self.aviso_dotnet_oculto {
-            return;
-        }
+    /// Pinta una banda de aviso (fondo rojo, título y cuerpo, «✕» a
+    /// la derecha) sobre una franja de altura exacta reservada con
+    /// `allocate_exact_size`: un `Frame::show` a este nivel se
+    /// expandía a todo el alto disponible y tapaba el editor entero
+    /// (cazado en el test físico del Bug D). Devuelve `true` si el
+    /// usuario pulsó «✕».
+    fn pintar_banda_aviso(ui: &mut egui::Ui, aviso: &AvisoBanner, hover_cerrar: &str) -> bool {
         let ancho = ui.available_width();
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ancho, 38.0), egui::Sense::hover());
@@ -737,24 +759,10 @@ impl EditorDockingLayout {
                 .max_rect(rect_boton)
                 .layout(egui::Layout::top_down(egui::Align::Center)),
         );
-        if ui_boton
+        let cerrada = ui_boton
             .button("✕")
-            .on_hover_text("No volver a mostrar")
-            .clicked()
-        {
-            self.aviso_dotnet_oculto = true;
-            self.aviso_dotnet_suprimido = true;
-            // Cargar-modificar-guardar FRESCO: el almacén también guarda
-            // proyectos e instalaciones.
-            let mut store = crate::updates::LauncherStore::load();
-            store.ocultar_aviso_dotnet = true;
-            if let Err(e) = store.save() {
-                self.status_message = Some((
-                    format!("No se pudieron guardar las preferencias: {e:?}"),
-                    std::time::Instant::now(),
-                ));
-            }
-        }
+            .on_hover_text(hover_cerrar)
+            .clicked();
 
         // Título y cuerpo a la izquierda del botón.
         let rect_texto = egui::Rect::from_min_max(
@@ -768,6 +776,42 @@ impl EditorDockingLayout {
         );
         ui_texto.label(egui::RichText::new(&aviso.titulo).strong());
         ui_texto.label(egui::RichText::new(&aviso.cuerpo).small());
+        cerrada
+    }
+
+    /// Pinta la banda roja con el aviso de .NET si hay uno y no está oculto.
+    fn pintar_aviso_dotnet(&mut self, ui: &mut egui::Ui) {
+        let Some(aviso) = self.aviso_dotnet.clone() else { return };
+        if self.aviso_dotnet_oculto {
+            return;
+        }
+        if Self::pintar_banda_aviso(ui, &aviso, "No volver a mostrar") {
+            self.aviso_dotnet_oculto = true;
+            self.aviso_dotnet_suprimido = true;
+            // Cargar-modificar-guardar FRESCO: el almacén también guarda
+            // proyectos e instalaciones.
+            let mut store = crate::updates::LauncherStore::load();
+            store.ocultar_aviso_dotnet = true;
+            if let Err(e) = store.save() {
+                self.status_message = Some((
+                    format!("No se pudieron guardar las preferencias: {e:?}"),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+    }
+
+    /// Pinta la banda con el aviso de escena no cargada si hay uno y
+    /// no está oculto. Su «✕» solo oculta el aviso vigente: no hay
+    /// supresión persistida, porque otro fallo de carga debe verse.
+    fn pintar_aviso_escena(&mut self, ui: &mut egui::Ui) {
+        let Some(aviso) = self.aviso_escena.clone() else { return };
+        if self.aviso_escena_oculto {
+            return;
+        }
+        if Self::pintar_banda_aviso(ui, &aviso, "Cerrar") {
+            self.aviso_escena_oculto = true;
+        }
     }
 
     pub fn render(
@@ -793,6 +837,8 @@ impl EditorDockingLayout {
 
         // Bug D: banda de aviso de dependencias .NET (sólo ocupa su altura).
         self.pintar_aviso_dotnet(ui);
+        // Banda de aviso de escena pedida que no cargó (bajo la de .NET).
+        self.pintar_aviso_escena(ui);
 
         // Paso de las conversiones al panel Proyecto: main.rs rellena
         // `conversiones_en_curso` cada frame. Con `take`, si un frame no

@@ -64,3 +64,61 @@ pub enum SampleScenePreset {
     FullSampleGame,
 }
 
+impl SampleScenePreset {
+    /// Los cuatro ejemplos, para recorrer el contrato entero en tests.
+    pub const TODOS: [Self; 4] = [
+        Self::PlatformerDemo,
+        Self::PhysicsPlayground,
+        Self::AudioLightingShowcase,
+        Self::FullSampleGame,
+    ];
+
+    /// Clave del contrato `--sample` entre el Hub y el motor. Única
+    /// definición: el Hub la emite al lanzar el motor y el motor la
+    /// acepta al arrancar; si una clave cambia, cambia aquí y los dos
+    /// lados se mueven a la vez. (Antes el Hub enviaba el nombre
+    /// `Debug` del preset y el motor esperaba estas claves: ningún
+    /// ejemplo de la pestaña Ejemplos cargaba.)
+    pub fn clave(&self) -> &'static str {
+        match self {
+            Self::PlatformerDemo => "plataformas",
+            Self::PhysicsPlayground => "fisica",
+            Self::AudioLightingShowcase => "luces",
+            Self::FullSampleGame => "juego",
+        }
+    }
+
+    /// Inversa de `clave`: el preset de una clave del contrato, o
+    /// `None` si la clave no es del contrato.
+    pub fn desde_clave(clave: &str) -> Option<Self> {
+        Self::TODOS.iter().find(|p| p.clave() == clave).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests_contrato_sample {
+    use super::SampleScenePreset;
+
+    #[test]
+    fn claves_del_contrato_sample_son_unicas_y_reversibles() {
+        let mut claves: Vec<&str> = SampleScenePreset::TODOS.iter().map(|p| p.clave()).collect();
+        for preset in SampleScenePreset::TODOS {
+            assert_eq!(
+                SampleScenePreset::desde_clave(preset.clave()),
+                Some(preset),
+                "la clave «{}» no vuelve a su preset",
+                preset.clave()
+            );
+        }
+        claves.sort_unstable();
+        claves.dedup();
+        assert_eq!(
+            claves.len(),
+            SampleScenePreset::TODOS.len(),
+            "dos presets comparten clave del contrato --sample"
+        );
+        assert_eq!(SampleScenePreset::desde_clave("PlatformerDemo"), None);
+        assert_eq!(SampleScenePreset::desde_clave(""), None);
+    }
+}
+

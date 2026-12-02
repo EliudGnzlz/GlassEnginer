@@ -6,7 +6,6 @@
 //! - `construir_escena_plataformas` y `construir_escena_fisica`: sus cuerpos no se incluyeron
 //!   (el mensaje se cortó). Ahora construyen la escena vacía y lo avisan con log::warn!.
 //!   Hay que pegar los cuerpos originales de glass_app.
-//! - `clave_de_sample`: el cuerpo original no se incluyó. Se usa el nombre `Debug` del preset.
 //! - Desviaciones deliberadas respecto al texto de la especificación, necesarias por corrección:
 //!   el fence se crea SEÑALIZADO (esperar uno sin señalizar en el primer frame cuelga el
 //!   programa); con SUBOPTIMAL en `acquire` se dibuja y se presenta igualmente, y se marca la
@@ -957,9 +956,23 @@ fn absolutizar(ruta: &Path) -> PathBuf {
     }
 }
 
-// PENDIENTE: sustituir por el cuerpo original de glass_app (no venía en la especificación).
+/// Clave del contrato `--sample` para lanzar un ejemplo: la única
+/// definición vive en `SampleScenePreset::clave` (glass_launcher),
+/// compartida con el motor que la acepta al arrancar.
 fn clave_de_sample(preset: SampleScenePreset) -> String {
-    format!("{preset:?}")
+    preset.clave().to_string()
+}
+
+/// Carpeta del motor instalado en uso (donde viven su ejecutable y
+/// sus `assets/`): el padre del ejecutable que localiza la sonda.
+/// Contra ESTA carpeta se resuelven las rutas relativas empaquetadas
+/// (las escenas de ejemplo), nunca contra el directorio de trabajo
+/// del Hub: en Windows ese directorio es el que fije el acceso
+/// directo y no tiene por qué contener nada del motor (defecto por
+/// el que los ejemplos de archivo abrían la escena por defecto).
+fn directorio_motor() -> Option<PathBuf> {
+    let (exe, _) = glass_launcher::updates::objetivo_sonda()?;
+    exe.parent().map(|d| d.to_path_buf())
 }
 
 fn crear_proyecto_en_disco(
@@ -1064,6 +1077,13 @@ fn lanzar_motor_hijo(panel: &mut LauncherPanel, args: &[&str]) -> Option<std::pr
         Some((exe, _)) => {
             let mut cmd = std::process::Command::new(&exe);
             cmd.args(args);
+            // El hijo trabaja DESDE la carpeta del motor: sus rutas
+            // relativas (assets, managed) y las escenas empaquetadas
+            // resuelven contra su instalación, no contra el directorio
+            // de trabajo del Hub (que en Windows fija el acceso directo).
+            if let Some(dir) = exe.parent() {
+                cmd.current_dir(dir);
+            }
             for (k, _) in std::env::vars() {
                 if k.starts_with("GLASS_") && k != "GLASS_LAUNCHER_HOME" {
                     cmd.env_remove(&k);
@@ -1130,7 +1150,31 @@ fn ejecutar_accion_hub(panel: &mut LauncherPanel, action: LauncherAction) -> Opt
             lanzar_motor_hijo(panel, &["--sample", clave.as_str()])
         }
         LauncherAction::OpenSceneFile(ruta) => {
-            let abs = absolutizar(&ruta);
+            // Las escenas empaquetadas (Ejemplos de archivo) viajan
+            // como rutas relativas a la instalación del motor: se
+            // resuelven contra SU carpeta, no contra el directorio de
+            // trabajo del Hub. Y se comprueba que el archivo existe
+            // ANTES de lanzar: si falta, el error se ve aquí, en el
+            // Hub, en vez de abrir un editor con la escena por
+            // defecto sin decir nada.
+            let Some(dir) = directorio_motor() else {
+                panel.status_message = Some(
+                    "⚠ No hay motor instalado: ve a Instalaciones y descarga el motor.".into(),
+                );
+                return None;
+            };
+            let abs = if ruta.is_absolute() {
+                ruta.clone()
+            } else {
+                dir.join(&ruta)
+            };
+            if !abs.is_file() {
+                panel.status_message = Some(format!(
+                    "⚠ No se encontró la escena del ejemplo: {}",
+                    abs.display()
+                ));
+                return None;
+            }
             let ruta = abs.to_string_lossy().into_owned();
             lanzar_motor_hijo(panel, &["--scene", ruta.as_str()])
         }
@@ -1139,9 +1183,28 @@ fn ejecutar_accion_hub(panel: &mut LauncherPanel, action: LauncherAction) -> Opt
 #[cfg(test)]
 mod tests_validacion_hub {
     use super::validar_argumentos_hub;
+    use super::{clave_de_sample, SampleScenePreset};
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Contrato `--sample` Hub↔motor: cada clave que el Hub emite al
+    /// abrir un ejemplo debe ser una clave que el motor acepta (la
+    /// inversa compartida `desde_clave` debe devolver el mismo
+    /// preset). Es la regresión del defecto por el que ningún
+    /// ejemplo de código cargaba: el Hub enviaba el nombre `Debug`
+    /// del preset y el motor esperaba otra clave.
+    #[test]
+    fn claves_sample_del_hub_son_las_del_contrato() {
+        for preset in SampleScenePreset::TODOS {
+            let clave = clave_de_sample(preset);
+            assert_eq!(
+                SampleScenePreset::desde_clave(&clave),
+                Some(preset),
+                "el Hub emite «{clave}» para {preset:?} y el motor no la acepta"
+            );
+        }
     }
 
     #[test]

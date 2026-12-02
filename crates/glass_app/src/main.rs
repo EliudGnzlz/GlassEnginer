@@ -5299,6 +5299,10 @@ impl GlassEngineApp {
             // Y sus scripts, antes de que la escena los instancie (D4).
             self.cargar_scripts_del_proyecto(&raiz);
         }
+        // El error de carga se anota y se notifica DESPUÉS del match:
+        // dentro, el temporal del lock de la escena sigue vivo y
+        // `self` no se puede tomar prestado.
+        let mut error_carga: Option<String> = None;
         let cargada = match self.scene_state.lock() {
             Ok(mut sc) => match sc.load_from_json(scene_path) {
                 Ok(()) => {
@@ -5311,11 +5315,15 @@ impl GlassEngineApp {
                 }
                 Err(e) => {
                     log::error!("La escena solicitada no cargó ({}): {}", scene_path, e);
+                    error_carga = Some(e.to_string());
                     false
                 }
             },
             Err(_) => false,
         };
+        if let Some(error) = &error_carga {
+            self.notificar_escena_no_cargada(scene_path, error);
+        }
         if cargada {
             self.bootstrap_scene_scripts_and_physics(scene_path);
             #[cfg(feature = "editor")]
@@ -8046,6 +8054,34 @@ let resueltos = if body.has_collider {
     /// banda de aviso y escribe una única entrada en consola por cada estado
     /// distinto (y otra si es por escena). En el juego standalone no hay
     /// banda ni consola: el estado queda guardado y el log ya lo cuenta.
+    /// Aviso VISIBLE y persistente cuando una escena pedida no carga
+    /// (arranque con `--scene` o apertura de archivo): banda superior
+    /// del editor + línea de consola, además del `log::error!` del
+    /// sitio de carga. Sin esto, el fallo era silencioso y el editor
+    /// se quedaba con la escena por defecto como si nada (defecto
+    /// cazado al abrir los ejemplos del Hub: la ruta no existía y no
+    /// se veía ningún error). En la build de juego no hay banda ni
+    /// consola: el aviso no se usa.
+    fn notificar_escena_no_cargada(&mut self, ruta: &str, error: &str) {
+        #[cfg(feature = "editor")]
+        {
+            self.editor_layout.mostrar_aviso_escena(AvisoBanner {
+                titulo: "La escena pedida no se pudo cargar".to_string(),
+                cuerpo: format!(
+                    "{ruta}: {error}. Se muestra la escena por defecto."
+                ),
+            });
+            self.editor_layout.empujar_consola(
+                format!("La escena pedida no cargó ({ruta}): {error}"),
+                "ERROR",
+            );
+        }
+        #[cfg(not(feature = "editor"))]
+        {
+            let _ = (ruta, error);
+        }
+    }
+
     fn notificar_fallo_dotnet(&mut self, fallo: FalloDotnet, por_escena: bool) {
         self.fallo_dotnet = Some(fallo);
 
@@ -12924,6 +12960,10 @@ impl ApplicationHandler for GlassEngineApp {
                 if let Some(raiz) = crate::prefabs_vivos::raiz_desde_ruta_escena(&scene_file) {
                     self.cargar_scripts_del_proyecto(&raiz);
                 }
+                // El error de carga se anota y se notifica DESPUÉS del
+                // match: dentro, el temporal del lock de la escena
+                // sigue vivo y `self` no se puede tomar prestado.
+                let mut error_carga: Option<String> = None;
                 let cargada = match self.scene_state.lock() {
                     Ok(mut sc) => match sc.load_from_json(&scene_file) {
                         Ok(()) => {
@@ -12945,11 +12985,15 @@ impl ApplicationHandler for GlassEngineApp {
                                 scene_file,
                                 e
                             );
+                            error_carga = Some(e.to_string());
                             false
                         }
                     },
                     Err(_) => false,
                 };
+                if let Some(error) = &error_carga {
+                    self.notificar_escena_no_cargada(&scene_file, error);
+                }
                 if cargada {
                     let ruta = scene_file.clone();
                     self.bootstrap_scene_scripts_and_physics(&ruta);
@@ -15192,8 +15236,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(i) = args.iter().position(|a| a == "--sample") {
             let clave = args.get(i + 1).map(String::as_str).unwrap_or("");
-            if !matches!(clave, "plataformas" | "fisica" | "luces" | "juego") {
-                let msg = format!("--sample: clave desconocida «{clave}» (válidas: plataformas, fisica, luces, juego).");
+            if SampleScenePreset::desde_clave(clave).is_none() {
+                let validas = SampleScenePreset::TODOS
+                    .iter()
+                    .map(|p| p.clave())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let msg = format!("--sample: clave desconocida «{clave}» (válidas: {validas}).");
                 log::error!("{msg}");
                 return Err(msg.into());
             }
@@ -15267,13 +15316,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--sample")
         .and_then(|i| args.get(i + 1))
     {
-        let preset = match clave.as_str() {
-            "plataformas" => Some(SampleScenePreset::PlatformerDemo),
-            "fisica" => Some(SampleScenePreset::PhysicsPlayground),
-            "luces" => Some(SampleScenePreset::AudioLightingShowcase),
-            "juego" => Some(SampleScenePreset::FullSampleGame),
-            _ => None,
-        };
+        // La clave se resuelve con la inversa del contrato compartido
+        // (`SampleScenePreset::clave` en glass_launcher): Hub y motor
+        // no pueden volver a desparejarse.
+        let preset = SampleScenePreset::desde_clave(clave);
         match preset {
             Some(p) => {
                 app.pending_apertura = Some(AccionApertura::LoadSampleScene(p));
