@@ -11208,6 +11208,34 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     viewport
                         .mesh_wireframes
                         .retain(|stem, _| cache.geometries.contains_key(stem));
+                    // Vértices locales de las mallas de la escena para el
+                    // snap a vértice (U6-B): se copian solo cuando cambia
+                    // el número de vértices retenidos, como los alambres.
+                    for ent in &scene.entities {
+                        let Some(mesh) = ent.mesh.as_ref() else {
+                            continue;
+                        };
+                        let clave = if mesh.model.is_empty() {
+                            "cube"
+                        } else {
+                            mesh.model.as_str()
+                        };
+                        let Some((posiciones, _)) = cache.geometries.get(clave) else {
+                            continue;
+                        };
+                        let necesita = viewport
+                            .mesh_geometry
+                            .get(clave)
+                            .is_none_or(|v| v.len() != posiciones.len());
+                        if necesita {
+                            viewport
+                                .mesh_geometry
+                                .insert(clave.to_string(), posiciones.clone());
+                        }
+                    }
+                    viewport
+                        .mesh_geometry
+                        .retain(|stem, _| cache.geometries.contains_key(stem));
                 }
             }
             // Se clona antes de tomar el préstamo mutable de editor_layout.

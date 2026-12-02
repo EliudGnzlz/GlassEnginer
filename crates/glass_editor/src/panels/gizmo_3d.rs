@@ -563,6 +563,87 @@ pub fn render_3d_transform_gizmo(
 /// como modelo y no lleva media escala) o es cualquier otro, las cotas del mapa
 /// se usan tal cual. Sin malla o sin entrada en el mapa se devuelve el cubo
 /// unidad centrado en el origen.
+/// Distancia máxima (unidades de mundo) a la que el snap a vértice agarra
+/// un vértice. Por encima, el arrastre sigue su camino normal.
+pub const UMBRAL_SNAP_VERTICE: f32 = 0.5;
+
+/// Vértices de mundo de unas entidades: cada vértice local de su malla
+/// (clave `mesh.model`, vacío = "cube") transformado por su matriz de mundo.
+/// Sin malla, sin geometría o sin matriz, la entidad no aporta vértices.
+pub fn vertices_mundo_entidades(
+    entidades: &[EntityData],
+    matrices: &std::collections::HashMap<u64, [f32; 16]>,
+    geometria: &std::collections::HashMap<String, Vec<[f32; 3]>>,
+    ids: &std::collections::HashSet<u64>,
+) -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    for ent in entidades {
+        if !ids.contains(&ent.id) {
+            continue;
+        }
+        let Some(mesh) = ent.mesh.as_ref() else {
+            continue;
+        };
+        let clave = if mesh.model.is_empty() {
+            "cube"
+        } else {
+            mesh.model.as_str()
+        };
+        let Some(verts) = geometria.get(clave) else {
+            continue;
+        };
+        let Some(matriz) = matrices.get(&ent.id) else {
+            continue;
+        };
+        for v in verts {
+            out.push(glass_core::mat4_transform_point(*matriz, *v));
+        }
+    }
+    out
+}
+
+/// El vértice de mundo cuya proyección en pantalla queda más cerca del
+/// ratón. None si no hay vértices o ninguno proyecta delante de la cámara.
+pub fn vertice_mas_cercano_pantalla(
+    vertices_mundo: &[[f32; 3]],
+    proyectar: impl Fn([f32; 3]) -> Option<[f32; 2]>,
+    raton: [f32; 2],
+) -> Option<[f32; 3]> {
+    let mut mejor: Option<([f32; 3], f32)> = None;
+    for v in vertices_mundo {
+        let Some(p) = proyectar(*v) else {
+            continue;
+        };
+        let dx = p[0] - raton[0];
+        let dy = p[1] - raton[1];
+        let d2 = dx * dx + dy * dy;
+        if mejor.is_none_or(|(_, d)| d2 < d) {
+            mejor = Some((*v, d2));
+        }
+    }
+    mejor.map(|(v, _)| v)
+}
+
+/// El vértice de mundo más cercano a `punto`, solo si su distancia es
+/// menor o igual que `umbral`. None si no hay vértices o ninguno entra.
+pub fn vertice_mas_cercano_mundo(
+    vertices_mundo: &[[f32; 3]],
+    punto: [f32; 3],
+    umbral: f32,
+) -> Option<[f32; 3]> {
+    let mut mejor: Option<([f32; 3], f32)> = None;
+    for v in vertices_mundo {
+        let dx = v[0] - punto[0];
+        let dy = v[1] - punto[1];
+        let dz = v[2] - punto[2];
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        if d <= umbral && mejor.is_none_or(|(_, dm)| d < dm) {
+            mejor = Some((*v, d));
+        }
+    }
+    mejor.map(|(v, _)| v)
+}
+
 pub fn entity_local_bounds(
     ent: &EntityData,
     bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
@@ -2986,6 +3067,58 @@ mod tests_picking {
         };
         assert!(!tiene_linea_x(1.0));
         assert!(tiene_linea_x(2.0));
+    }
+
+    #[test]
+    fn vertices_mundo_entidades_traslada_los_vertices() {
+        use std::collections::{HashMap, HashSet};
+        let mut cubo = super::EntityData::new(1, "Cubo".to_string(), vec!["MeshRenderer".to_string()]);
+        cubo.transform.position = [10.0, 0.0, 0.0];
+        let sin_malla = super::EntityData::new(2, "Vacio".to_string(), vec![]);
+        let entidades = vec![cubo, sin_malla];
+        let matrices: HashMap<u64, [f32; 16]> = HashMap::from([(
+            1,
+            glass_core::mat4_from_trs_euler([10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        )]);
+        let geometria: HashMap<String, Vec<[f32; 3]>> = HashMap::from([(
+            "cube".to_string(),
+            vec![[0.5, 0.5, 0.5], [-0.5, -0.5, -0.5]],
+        )]);
+        let ids: HashSet<u64> = HashSet::from([1, 2]);
+        let mundo = super::vertices_mundo_entidades(&entidades, &matrices, &geometria, &ids);
+        assert_eq!(mundo.len(), 2);
+        assert!(mundo.contains(&[10.5, 0.5, 0.5]));
+        assert!(mundo.contains(&[9.5, -0.5, -0.5]));
+        // Sin el id en el conjunto, no aporta nada.
+        let solo_vacio: HashSet<u64> = HashSet::from([2]);
+        assert!(super::vertices_mundo_entidades(&entidades, &matrices, &geometria, &solo_vacio).is_empty());
+    }
+
+    #[test]
+    fn vertice_mas_cercano_pantalla_elige_el_mas_cercano_al_raton() {
+        let verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let proyectar = |p: [f32; 3]| Some([p[0] * 10.0, p[1] * 10.0]);
+        assert_eq!(
+            super::vertice_mas_cercano_pantalla(&verts, proyectar, [9.0, 1.0]),
+            Some([1.0, 0.0, 0.0])
+        );
+        assert_eq!(super::vertice_mas_cercano_pantalla(&[], proyectar, [9.0, 1.0]), None);
+        let nunca = |_: [f32; 3]| None;
+        assert_eq!(super::vertice_mas_cercano_pantalla(&verts, nunca, [9.0, 1.0]), None);
+    }
+
+    #[test]
+    fn vertice_mas_cercano_mundo_respeta_el_umbral() {
+        let verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        assert_eq!(
+            super::vertice_mas_cercano_mundo(&verts, [0.9, 0.0, 0.0], super::UMBRAL_SNAP_VERTICE),
+            Some([1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            super::vertice_mas_cercano_mundo(&verts, [0.9, 0.0, 0.0], 0.05),
+            None
+        );
+        assert_eq!(super::vertice_mas_cercano_mundo(&[], [0.0, 0.0, 0.0], 1.0), None);
     }
 }
 

@@ -312,6 +312,11 @@ pub struct ViewportPanel {
     /// características por modelo), calculados por la app desde la
     /// geometría retenida; la firma evita recalcular sin cambios.
     pub mesh_wireframes: std::collections::HashMap<String, AristasMalla>,
+    /// Vértices locales de las mallas de la escena (solo posiciones, por
+    /// modelo), copiados por la app desde la geometría retenida: los usa el
+    /// snap a vértice (U6-B). Se actualizan solo cuando cambia el número de
+    /// vértices, como los alambres.
+    pub mesh_geometry: std::collections::HashMap<String, Vec<[f32; 3]>>,
     /// ¿El componente de collider (o el Character Controller) de la
     /// entidad seleccionada está EXPANDIDO en el Inspector? Solo
     /// entonces se dibuja su contorno: seleccionar ya no basta
@@ -366,6 +371,7 @@ impl Default for ViewportPanel {
             rect_escena: egui::Rect::NOTHING,
             mesh_bounds: std::collections::HashMap::new(),
             mesh_wireframes: std::collections::HashMap::new(),
+            mesh_geometry: std::collections::HashMap::new(),
             collider_activo: None,
             pending_conversion: None,
             pending_carga: None,
