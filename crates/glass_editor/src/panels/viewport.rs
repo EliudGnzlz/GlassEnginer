@@ -2784,11 +2784,15 @@ impl ViewportPanel {
                 );
 
                 if let Some(btn) = &ent.ui_button {
+                    let col_relleno = color_relleno_overlay(
+                        ent.ui_image.as_ref().map(|i| i.color),
+                        btn.target_graphic_color,
+                    );
                     let col = Color32::from_rgba_unmultiplied(
-                        (btn.target_graphic_color[0] * 255.0) as u8,
-                        (btn.target_graphic_color[1] * 255.0) as u8,
-                        (btn.target_graphic_color[2] * 255.0) as u8,
-                        (btn.target_graphic_color[3] * 255.0) as u8,
+                        (col_relleno[0] * 255.0) as u8,
+                        (col_relleno[1] * 255.0) as u8,
+                        (col_relleno[2] * 255.0) as u8,
+                        (col_relleno[3] * 255.0) as u8,
                     );
                     // D1: sin `ui_text` propio no hay etiqueta (la lleva
                     // el hijo); nunca se inventa «Button».
@@ -2814,6 +2818,14 @@ impl ViewportPanel {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
                     }
+                } else if let Some(img) = &ent.ui_image {
+                    let col_img = Color32::from_rgba_unmultiplied(
+                        (img.color[0] * 255.0) as u8,
+                        (img.color[1] * 255.0) as u8,
+                        (img.color[2] * 255.0) as u8,
+                        (img.color[3] * 255.0) as u8,
+                    );
+                    ui.painter().rect_filled(elem_rect, 0.0, col_img);
                 } else if let Some(txt) = &ent.ui_text {
                     let col = Color32::from_rgba_unmultiplied(
                         (txt.color[0] * 255.0) as u8,
@@ -2865,6 +2877,10 @@ impl ViewportPanel {
 fn posiciones_overlays_scene(ancho: f32, alto: f32) -> ([f32; 2], [f32; 2], [f32; 2]) {
     let y_ajustes = 184.0_f32.min(alto - 60.0);
     ([6.0, 6.0], [6.0, y_ajustes], [ancho - 100.0, 132.0])
+}
+
+fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] {
+    imagen.unwrap_or(boton)
 }
 
 fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
@@ -2922,7 +2938,54 @@ pub fn direcciones_ejes_2d(yaw: f32, pitch: f32) -> [(f32, f32); 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::fmt_miles;
+
+    #[test]
+    fn color_relleno_overlay_prefiere_imagen_blanca_sobre_boton_azul() {
+        let imagen = [1.0, 1.0, 1.0, 1.0];
+        let boton = [61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_relleno_overlay_sin_imagen_usa_boton() {
+        let boton = [61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0];
+        let resultado = super::color_relleno_overlay(None, boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            boton.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_relleno_overlay_imagen_arbitraria_manda_sobre_boton() {
+        let imagen = [0.2, 0.4, 0.6, 0.8];
+        let boton = [0.9, 0.1, 0.3, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_relleno_overlay_imagen_alfa_cero_sigue_mandando() {
+        let imagen = [0.2, 0.4, 0.6, 0.0];
+        let boton = [1.0, 0.0, 0.0, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
 
     #[test]
     fn posiciones_overlays_scene_dentro_rect_normal() {
