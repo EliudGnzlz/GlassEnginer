@@ -297,6 +297,9 @@ pub struct ViewportPanel {
     // Arrastre de autorado UI en la GameView (V4c): mover o redimensionar
     // con el asa. None cuando no hay arrastre en curso.
     pub ui_drag: Option<ArrastreUi>,
+    // true cuando el último pulsado primario cayó sobre un elemento UI o su asa;
+    // persiste hasta el siguiente pulsado; lo lee el picking 3D en el frame del soltado.
+    pub ui_pulsado: bool,
     // Rect [x, y, ancho, alto] en puntos egui donde se pinta el juego en la
     // pestaña Game; None si aún no se ha dibujado.
     pub game_view_rect: Option<[f32; 4]>,
@@ -373,6 +376,7 @@ impl Default for ViewportPanel {
             press_axis: GizmoAxis::None,
             resto_snap: [0.0; 3],
             ui_drag: None,
+            ui_pulsado: false,
             game_view_rect: None,
             fly_speed: 10.0,
             fly_active: false,
@@ -1553,7 +1557,7 @@ impl ViewportPanel {
             }
 
             // Selección por Raycasting al hacer clic en Scene View (¡HABILITADO EN EDIT Y PLAY!)
-                        if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) {
+                        if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) && !self.ui_pulsado {
                 let command = ui.input(|i| i.modifiers.command);
                 let shift = ui.input(|i| i.modifiers.shift);
                 if let Some(pos) = mouse_pos {
@@ -1602,7 +1606,8 @@ impl ViewportPanel {
                 && response.drag_started()
                 && ui.input(|i| i.pointer.primary_down())
                 && self.gizmo_mode != GizmoMode::View
-                && !ui.input(|i| i.modifiers.alt) {
+                && !ui.input(|i| i.modifiers.alt)
+                && !self.ui_pulsado {
                     let eje = if hovered_gizmo_axis != GizmoAxis::None {
                         hovered_gizmo_axis
                     } else {
@@ -1620,7 +1625,7 @@ impl ViewportPanel {
                 self.resto_snap = [0.0; 3];
             }
 
-            if response.dragged() {
+            if response.dragged() && self.ui_drag.is_none() {
                 let delta = response.drag_delta();
                 let is_shift = ui.input(|i| i.modifiers.shift);
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
@@ -2462,7 +2467,80 @@ impl ViewportPanel {
                     );
                 }
             }
+            // C1: overlay UI del Canvas en la vista Escena.
+            self.overlay_ui_escena(ui, rect, scene_state, selected_entity_id);
         });
+    }
+
+    fn overlay_ui_escena(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        scene_state: &Arc<Mutex<SceneState>>,
+        selected_entity_id: &mut Option<u64>,
+    ) {
+        // Solo en edición: en Play la UI la lleva el runtime (paridad con la GameView).
+        if self.play_state != PlayState::Edit {
+            return;
+        }
+
+        // Derivar + colocar con el mismo patrón que render_game_tab: solo el primer documento (multi-Canvas fuera de alcance). Si no hay Canvas, rects queda vacío.
+        let (doc_opt, colocado_opt, rects) = match scene_state.lock() {
+            Ok(scene) => {
+                let docs = glass_ui::derivacion::derivar_documentos(&scene);
+                match docs.into_iter().next() {
+                    Some(doc) => {
+                        let colocado = glass_ui::api::colocar_documento(
+                            &doc,
+                            glass_ui::api::Viewport {
+                                ancho: rect.width(),
+                                alto: rect.height(),
+                            },
+                        );
+                        let rects = glass_ui::api::rects_colocados(&doc, &colocado);
+                        (Some(doc), Some(colocado), rects)
+                    }
+                    None => (None, None, std::collections::HashMap::new()),
+                }
+            }
+            Err(_) => (None, None, std::collections::HashMap::new()),
+        };
+
+        // Pintar el overlay (elementos + marco de selección + asa) y el marco del Canvas raíz (contorno gris claro 1.5 px, estilo Unity) sobre la textura 3D. El marco usa el rect colocado del nodo raíz: `doc.nodos.get(doc.canvas_raiz)` -> `rects.get(&nodo.entidad)` -> Rect desde (rect.min.x + r[0], rect.min.y + r[1]) con tamaño (r[2], r[3]).
+        if let Ok(scene) = scene_state.lock() {
+            if let Some(doc) = doc_opt.as_ref() {
+                if let Some(nodo_raiz) = doc.nodos.get(doc.canvas_raiz) {
+                    if let Some(r) = rects.get(&nodo_raiz.entidad) {
+                        let marco = egui::Rect::from_min_size(
+                            egui::pos2(rect.min.x + r[0], rect.min.y + r[1]),
+                            egui::vec2(r[2], r[3]),
+                        );
+                        ui.painter().rect_stroke(
+                            marco,
+                            0.0,
+                            egui::Stroke::new(1.5, egui::Color32::from_rgb(200, 200, 200)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
+            }
+            Self::render_in_game_canvas_ui(ui, rect, &scene.entities, &rects, false, *selected_entity_id);
+        }
+
+        // Arrastre de autorado en la Escena, con id propio y sin deseleccionar al fallar (el picking 3D decide).
+        self.manejar_arrastre_ui(
+            ui,
+            rect,
+            scene_state,
+            selected_entity_id,
+            ContextoArrastreUi {
+                doc: doc_opt.as_ref(),
+                colocado: colocado_opt.as_ref(),
+                rects: &rects,
+            },
+            egui::Id::new("scene_view_ui_drag"),
+            false,
+        );
     }
 
     /// Renderiza la pestaña de Game View (Aspect Ratios de Unity, Letterboxing/Pillarboxing centrado)
@@ -2636,6 +2714,8 @@ impl ViewportPanel {
                             colocado: colocado_opt.as_ref(),
                             rects: &rects,
                         },
+                        egui::Id::new("game_view_ui_drag"),
+                        true,
                     );
                 }
             } else {
@@ -2717,10 +2797,12 @@ impl ViewportPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         selected_entity_id: &mut Option<u64>,
         ctx: ContextoArrastreUi<'_>,
+        id_arrastre: egui::Id,
+        deseleccionar_al_fallar: bool,
     ) {
         let response = ui.interact(
             game_rect,
-            egui::Id::new("game_view_ui_drag"),
+            id_arrastre,
             egui::Sense::click_and_drag(),
         );
         let pos_local = ui
@@ -2745,6 +2827,7 @@ impl ViewportPanel {
         // Pulsar: la decisión de captura se toma en el momento de pulsar
         // (como el gizmo 3D), no cuando egui declara el arrastre.
         if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.ui_pulsado = false;
             if let (Some([px, py]), Some(doc)) = (pos_local, ctx.doc) {
                 let s = doc
                     .nodos
@@ -2782,6 +2865,7 @@ impl ViewportPanel {
                                     escala: s,
                                 });
                                 iniciado = true;
+                                self.ui_pulsado = true;
                             }
                         }
                     }
@@ -2809,11 +2893,15 @@ impl ViewportPanel {
                                         padre_ref,
                                         escala: s,
                                     });
+                                    self.ui_pulsado = true;
                                 }
                             }
                             None => {
-                                *selected_entity_id = None;
+                                if deseleccionar_al_fallar {
+                                    *selected_entity_id = None;
+                                }
                                 self.ui_drag = None;
+                                self.ui_pulsado = false;
                             }
                         }
                     }
@@ -3613,5 +3701,12 @@ mod tests {
         let center = super::calcular_pivote_multi(&posiciones, 0, super::PivotMode::Center);
         assert_eq!(pivot, [7.0, 3.0, -1.0]);
         assert_eq!(center, [7.0, 3.0, -1.0]);
+    }
+
+    #[test]
+    fn ui_pulsado_por_defecto_es_falso() {
+        let panel = super::ViewportPanel::default();
+        assert!(!panel.ui_pulsado);
+        assert!(panel.ui_drag.is_none());
     }
 }
