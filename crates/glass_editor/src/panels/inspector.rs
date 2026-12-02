@@ -1475,6 +1475,49 @@ pub fn seccion_componente<R>(
 /// hay proporción que guardar y los demás reciben el mismo delta. El
 /// valor nuevo se acota a ≥ 0 (con actual > 0, un nuevo negativo da
 /// factor 0 y todo queda en 0) y ningún resultado es negativo ni NaN.
+pub fn componentes_comunes(listas: &[Vec<String>]) -> Vec<String> {
+    if listas.is_empty() {
+        return Vec::new();
+    }
+    let primera = &listas[0];
+    primera
+        .iter()
+        .filter(|item| listas[1..].iter().all(|lista| lista.contains(*item)))
+        .cloned()
+        .collect()
+}
+
+fn componentes_no_comunes(listas: &[Vec<String>]) -> Vec<String> {
+    let mut union: Vec<String> = Vec::new();
+    for lista in listas {
+        for item in lista {
+            if !union.contains(item) {
+                union.push(item.clone());
+            }
+        }
+    }
+    let comunes = componentes_comunes(listas);
+    union.retain(|item| !comunes.contains(item));
+    union
+}
+
+fn valores_comunes(valores: &[[f32; 3]]) -> [Option<f32>; 3] {
+    // Devuelve, por eje, `Some(v)` si todas las entradas coinciden en ese eje
+    // y `None` si alguna difiere. Lista vacía -> [None, None, None].
+    let mut resultado = [None, None, None];
+    if let Some(primero) = valores.first() {
+        resultado = [Some(primero[0]), Some(primero[1]), Some(primero[2])];
+        for v in &valores[1..] {
+            for (slot, valor) in resultado.iter_mut().zip(v.iter()) {
+                if *slot != Some(*valor) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    resultado
+}
+
 pub fn escala_proporcional(actual: [f32; 3], eje: usize, nuevo: f32) -> [f32; 3] {
     if eje >= 3 {
         return actual;
@@ -1544,6 +1587,14 @@ pub struct InspectorPanel {
     /// pertenece (se suelta al cambiar la selección).
     escala_bloqueada: bool,
     escala_bloqueada_para: Option<u64>,
+    /// Indica si el Inspector está fijado en una selección concreta.
+    inspector_fijado: bool,
+    /// Entidades fijadas mientras el candado del Inspector está activo.
+    fijado_ids: Vec<u64>,
+    /// Entidad primaria fijada que representa al conjunto fijado.
+    fijado_primaria: Option<u64>,
+    /// Modo Debug: muestra los valores en crudo de las entidades seleccionadas.
+    modo_debug: bool,
     /// ¿Alguna sección de collider (heredada, P3 o Character Controller)
     /// está EXPANDIDA en este frame? El viewport lo lee para dibujar el
     /// contorno del collider solo en edición (decisión del usuario,
@@ -1619,6 +1670,10 @@ impl InspectorPanel {
             physmat_disponibles_root: None,
             escala_bloqueada: false,
             escala_bloqueada_para: None,
+            inspector_fijado: false,
+            fijado_ids: Vec::new(),
+            fijado_primaria: None,
+            modo_debug: false,
         }
     }
 
@@ -2437,16 +2492,41 @@ impl InspectorPanel {
     // demasiadas cosas para agruparlas sin una refactorización mayor;
     // el parámetro extra es el aviso de pool lleno del canvas.
     #[allow(clippy::too_many_arguments)]
-    pub fn render(
+        pub fn render(
         &mut self,
         ui: &mut Ui,
         selected_id: Option<u64>,
+        selected_ids: &[u64],
         scene_state: &Arc<Mutex<SceneState>>,
         model_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
         assets_root: &Path,
         camara_seleccionada: Option<u64>,
         canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
+        let escena_bloqueada = if self.inspector_fijado {
+            scene_state.lock().ok()
+        } else {
+            None
+        };
+        if let Some(scene) = escena_bloqueada {
+            let existentes: Vec<u64> = scene.entities.iter().map(|e| e.id).collect();
+            podar_ids_fijados(&mut self.fijado_ids, &mut self.fijado_primaria, &existentes);
+        }
+        if self.inspector_fijado && self.fijado_ids.is_empty() {
+            self.inspector_fijado = false;
+            self.fijado_primaria = None;
+        }
+        let ids_fijados = if self.inspector_fijado {
+            self.fijado_ids.clone()
+        } else {
+            Vec::new()
+        };
+        let selected_ids: &[u64] = ids_efectivos(self.inspector_fijado, &ids_fijados, selected_ids);
+        let selected_id = if self.inspector_fijado {
+            self.fijado_primaria
+        } else {
+            selected_id
+        };
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
             self.physmat_disponibles_root = Some(assets_root.to_path_buf());
@@ -2454,7 +2534,39 @@ impl InspectorPanel {
         self.collider_activo = None;
         ui.horizontal(|ui| {
             ui.heading("🔍 Inspector");
+            if self.inspector_fijado {
+                ui.label(RichText::new("FIJADO").color(Color32::YELLOW));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        selected_id.is_some() || self.inspector_fijado,
+                        egui::Button::new(if self.inspector_fijado { "🔒" } else { "🔓" }),
+                    )
+                    .on_hover_text(if self.inspector_fijado {
+                        "Soltar el candado: el Inspector vuelve a seguir a la selección"
+                    } else {
+                        "Fijar el Inspector en la selección actual"
+                    })
+                    .clicked()
+                {
+                    if self.inspector_fijado {
+                        self.inspector_fijado = false;
+                        self.fijado_ids.clear();
+                        self.fijado_primaria = None;
+                    } else if let Some(id) = selected_id {
+                        self.inspector_fijado = true;
+                        self.fijado_ids = selected_ids.to_vec();
+                        self.fijado_primaria = Some(id);
+                    }
+                }
+                if ui
+                    .selectable_label(self.modo_debug, "Debug")
+                    .on_hover_text("Modo Debug: muestra los valores en crudo de la entidad")
+                    .clicked()
+                {
+                    self.modo_debug = !self.modo_debug;
+                }
                 if let Some(id) = selected_id {
                     ui.label(RichText::new(format!("#{id}")).color(Color32::GRAY));
                 }
@@ -2524,15 +2636,33 @@ impl InspectorPanel {
             })
             .unwrap_or(false);
 
-        let entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
-            Some(e) => e,
-            None => {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Ningún GameObject seleccionado.\nSelecciona uno en la Escena 3D o en la Jerarquía.").color(Color32::GRAY));
-                });
-                return;
-            }
-        };
+                let es_multi = selected_ids.len() >= 2 && selected_id.is_some();
+        let primary_id = selected_id;
+        let mut multi_entities: Option<Vec<&mut EntityData>> = None;
+        let entity: &mut EntityData;
+        if es_multi {
+            let mut ents: Vec<&mut EntityData> = scene
+                .entities
+                .iter_mut()
+                .filter(|e| selected_ids.contains(&e.id))
+                .collect();
+            // Ordenar según el orden de selección
+            ents.sort_by_key(|e| selected_ids.iter().position(|id| *id == e.id).unwrap());
+            let pid = primary_id.unwrap();
+            let primary_idx = ents.iter().position(|e| e.id == pid).unwrap();
+            entity = ents.remove(primary_idx);
+            multi_entities = Some(ents);
+        } else {
+            entity = match selected_id.and_then(|id| scene.entities.iter_mut().find(|e| e.id == id)) {
+                Some(e) => e,
+                None => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new("Ningún GameObject seleccionado.\nSelecciona uno en la Escena 3D o en la Jerarquía.").color(Color32::GRAY));
+                    });
+                    return;
+                }
+            };
+        }
 
         // La lista de modelos del selector de malla se refresca al cambiar
         // la entidad seleccionada, cuando la sección pide un refresco, o
@@ -2563,27 +2693,202 @@ impl InspectorPanel {
             self.rescan_for_model = Some(modelo_actual);
         }
 
+        // Foto del estado de la primaria para replicar componentes
+        // añadidos en multi (a nivel de render: el espejo vive fuera
+        // del ScrollArea, así que la foto también debe vivir aquí).
+        let entidad_antes = if es_multi { Some((*entity).clone()) } else { None };
+        let fisica_antes = if es_multi { entity.physics.clone() } else { None };
+        let modelo_antes =
+            entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.push_id(entity.id, |ui| {
                 // ==========================================
                 // 1. CABECERA DEL GAMEOBJECT ESTILO UNITY
                 // ==========================================
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut entity.active, "");
-                    let icon = if entity.components.iter().any(|c| c == "Camera") {
-                        "🎥"
-                    } else if entity.components.iter().any(|c| c == "Light") {
-                        "☼"
-                    } else if entity.components.iter().any(|c| c == "MeshRenderer") {
-                        "⬡"
-                    } else {
-                        "▣"
-                    };
-                    ui.label(icon);
-                    ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
-                    ui.checkbox(&mut entity.is_static, "Static");
-                });
+                                if let Some(ref mut otros) = multi_entities {
+                    // Ruta multi: cabecera
+                    ui.horizontal(|ui| {
+                        // Checkbox active: común o mixto
+                        let mut active_comun = true;
+                        let primer_active = entity.active;
+                        for e in otros.iter() {
+                            if e.active != primer_active {
+                                active_comun = false;
+                                break;
+                            }
+                        }
+                        let mut active_val = if active_comun { primer_active } else { entity.active };
+                        let resp = ui.checkbox(&mut active_val, "");
+                        if !active_comun {
+                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                        }
+                        if resp.changed() {
+                            entity.active = active_val;
+                            for e in otros.iter_mut() {
+                                e.active = active_val;
+                            }
+                        }
 
+                        // Icono de la primaria
+                        let icon = if entity.components.iter().any(|c| c == "Camera") {
+                            "🎥"
+                        } else if entity.components.iter().any(|c| c == "Light") {
+                            "☼"
+                        } else if entity.components.iter().any(|c| c == "MeshRenderer") {
+                            "⬡"
+                        } else {
+                            "▣"
+                        };
+                        ui.label(icon);
+
+                        // Nombre solo primaria
+                        ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
+
+                        // Checkbox is_static: común o mixto
+                        let mut static_comun = true;
+                        let primer_static = entity.is_static;
+                        for e in otros.iter() {
+                            if e.is_static != primer_static {
+                                static_comun = false;
+                                break;
+                            }
+                        }
+                        let mut static_val = if static_comun { primer_static } else { entity.is_static };
+                        let resp = ui.checkbox(&mut static_val, "Static");
+                        if !static_comun {
+                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                        }
+                        if resp.changed() {
+                            entity.is_static = static_val;
+                            for e in otros.iter_mut() {
+                                e.is_static = static_val;
+                            }
+                        }
+
+                        // Etiqueta "N objetos" + primaria
+                        ui.label(RichText::new(format!("{} objetos", selected_ids.len())).color(Color32::GRAY));
+                        ui.label(RichText::new(format!("#{}", primary_id.unwrap())).color(Color32::GRAY));
+                    });
+                    // TODO: combos Tag/Layer no incluidos en el ancla original; deben aplicarse a todas.
+                } else {
+                    // Ruta single: código original
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut entity.active, "");
+                        let icon = if entity.components.iter().any(|c| c == "Camera") {
+                            "🎥"
+                        } else if entity.components.iter().any(|c| c == "Light") {
+                            "☼"
+                        } else if entity.components.iter().any(|c| c == "MeshRenderer") {
+                            "⬡"
+                        } else {
+                            "▣"
+                        };
+                        ui.label(icon);
+                        ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entity.name));
+                        ui.checkbox(&mut entity.is_static, "Static");
+                    });
+                }
+
+                                if es_multi {
+                    // Etiquetas y capas en multi: se muestra el valor común si
+                    // todas lo comparten; si es mixto, el de la primaria con
+                    // " (mixto)". Cualquier cambio se escribe en todas.
+                    let tag_comun = {
+                        let mut comun: Option<String> = Some(entity.tag.clone());
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for otra in otros.iter() {
+                                let coincide = comun.as_deref() == Some(otra.tag.as_str());
+                                if !coincide {
+                                    comun = None;
+                                    break;
+                                }
+                            }
+                        }
+                        comun
+                    };
+                    let layer_comun = {
+                        let mut comun: Option<String> = Some(entity.layer.clone());
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for otra in otros.iter() {
+                                let coincide = comun.as_deref() == Some(otra.layer.as_str());
+                                if !coincide {
+                                    comun = None;
+                                    break;
+                                }
+                            }
+                        }
+                        comun
+                    };
+                    let tag_texto = match &tag_comun {
+                        Some(v) => v.clone(),
+                        None => format!("{} (mixto)", entity.tag),
+                    };
+                    let layer_texto = match &layer_comun {
+                        Some(v) => v.clone(),
+                        None => format!("{} (mixto)", entity.layer),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Tag:");
+                        egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
+                            .selected_text(tag_texto)
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for opcion in [
+                                    "Untagged",
+                                    "Player",
+                                    "MainCamera",
+                                    "Platform",
+                                    "Floor",
+                                    "Obstacle",
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            tag_comun.as_deref() == Some(opcion),
+                                            opcion,
+                                        )
+                                        .clicked()
+                                    {
+                                        entity.tag = opcion.to_string();
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.tag = opcion.to_string();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+
+                        ui.label("Layer:");
+                        egui::ComboBox::from_id_salt(format!("layer_combo_{}", entity.id))
+                            .selected_text(layer_texto)
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for opcion in [
+                                    "Default",
+                                    "TransparentFX",
+                                    "Ignore Raycast",
+                                    "Water",
+                                    "UI",
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            layer_comun.as_deref() == Some(opcion),
+                                            opcion,
+                                        )
+                                        .clicked()
+                                    {
+                                        entity.layer = opcion.to_string();
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.layer = opcion.to_string();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                } else {
                 ui.horizontal(|ui| {
                     ui.label("Tag:");
                     egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
@@ -2610,6 +2915,7 @@ impl InspectorPanel {
                             ui.selectable_value(&mut entity.layer, "UI".into(), "UI");
                         });
                 });
+                }
 
                 ui.separator();
 
@@ -2780,7 +3086,7 @@ impl InspectorPanel {
                 let mut accion_transform = AccionCabecera::Nada;
                 ui.horizontal(|ui| {
                     let resp_titulo = ui.add(
-                        egui::Label::new(RichText::new("📐 Transform").strong())
+                                                egui::Label::new(RichText::new("📐 Transform").strong())
                             .sense(egui::Sense::click()),
                     );
                     resp_titulo.context_menu(|ui| {
@@ -2809,9 +3115,16 @@ impl InspectorPanel {
                     entity.transform.position = [0.0, 0.0, 0.0];
                     entity.transform.set_rotation_euler([0.0, 0.0, 0.0]);
                     entity.transform.scale = [1.0, 1.0, 1.0];
+                    if let Some(ref mut otros) = multi_entities {
+                        for e in otros.iter_mut() {
+                            e.transform.position = [0.0, 0.0, 0.0];
+                            e.transform.set_rotation_euler([0.0, 0.0, 0.0]);
+                            e.transform.scale = [1.0, 1.0, 1.0];
+                        }
+                    }
                 }
 
-                egui::Grid::new(format!("transform_grid_{}", entity.id))
+                                egui::Grid::new(format!("transform_grid_{}", entity.id))
                     .num_columns(4)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
@@ -2819,6 +3132,190 @@ impl InspectorPanel {
                         let green = Color32::from_rgb(75, 205, 100);
                         let blue = Color32::from_rgb(70, 140, 245);
 
+                        if es_multi {
+                            // Valores comunes de todas las seleccionadas (la
+                            // primaria incluida) para detectar los ejes mixtos.
+                            let mut posiciones: Vec<[f32; 3]> = Vec::new();
+                            let mut rotaciones: Vec<[f32; 3]> = Vec::new();
+                            let mut escalas: Vec<[f32; 3]> = Vec::new();
+                            posiciones.push(entity.transform.position);
+                            rotaciones.push(entity.transform.rotation());
+                            escalas.push(entity.transform.scale);
+                            if let Some(otros) = multi_entities.as_ref() {
+                                for otra in otros.iter() {
+                                    posiciones.push(otra.transform.position);
+                                    rotaciones.push(otra.transform.rotation());
+                                    escalas.push(otra.transform.scale);
+                                }
+                            }
+                            let pos_comun = valores_comunes(&posiciones);
+                            let rot_comun = valores_comunes(&rotaciones);
+                            let esc_comun = valores_comunes(&escalas);
+
+                            // Posición (multi): cada eje se edita sobre una copia
+                            // local; si el eje es mixto parte del valor de la
+                            // primaria y se marca con "≠". Cualquier cambio se
+                            // aplica a todas las seleccionadas.
+                            ui.label("Posición");
+                            let mut pos_local = [
+                                pos_comun[0].unwrap_or(entity.transform.position[0]),
+                                pos_comun[1].unwrap_or(entity.transform.position[1]),
+                                pos_comun[2].unwrap_or(entity.transform.position[2]),
+                            ];
+                            let mut pos_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if pos_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[0] = ui
+                                    .add(DragValue::new(&mut pos_local[0]).speed(0.05))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if pos_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[1] = ui
+                                    .add(DragValue::new(&mut pos_local[1]).speed(0.05))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if pos_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                pos_cambios[2] = ui
+                                    .add(DragValue::new(&mut pos_local[2]).speed(0.05))
+                                    .changed();
+                            });
+                            for (eje, cambio) in pos_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = pos_local[eje];
+                                    entity.transform.position[eje] = nuevo;
+                                    if let Some(otros) = multi_entities.as_mut() {
+                                        for otra in otros.iter_mut() {
+                                            otra.transform.position[eje] = nuevo;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+
+                            // Rotación (multi): se edita el Euler local y se
+                            // reaplica el setter en cada entidad para no dejar
+                            // el cuaternión autoritativo desactualizado.
+                            ui.label("Rotación");
+                            let rot_primaria = entity.transform.rotation();
+                            let mut rot_local = [
+                                rot_comun[0].unwrap_or(rot_primaria[0]),
+                                rot_comun[1].unwrap_or(rot_primaria[1]),
+                                rot_comun[2].unwrap_or(rot_primaria[2]),
+                            ];
+                            let mut rot_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if rot_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[0] = ui
+                                    .add(DragValue::new(&mut rot_local[0]).speed(0.5).suffix("°"))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if rot_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[1] = ui
+                                    .add(DragValue::new(&mut rot_local[1]).speed(0.5).suffix("°"))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if rot_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                rot_cambios[2] = ui
+                                    .add(DragValue::new(&mut rot_local[2]).speed(0.5).suffix("°"))
+                                    .changed();
+                            });
+                            for (eje, cambio) in rot_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = rot_local[eje];
+                                    let mut euler = entity.transform.rotation();
+                                    euler[eje] = nuevo;
+                                    entity.transform.set_rotation_euler(euler);
+                                    if let Some(otros) = multi_entities.as_mut() {
+                                        for otra in otros.iter_mut() {
+                                            let mut euler_otra = otra.transform.rotation();
+                                            euler_otra[eje] = nuevo;
+                                            otra.transform.set_rotation_euler(euler_otra);
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+
+                            // Escala (multi): el candado de proporción actúa
+                            // por entidad, cada una con su escala actual.
+                            let texto_candado = if self.escala_bloqueada {
+                                "🔒 Escala"
+                            } else {
+                                "🔓 Escala"
+                            };
+                            if ui.small_button(texto_candado).clicked() {
+                                self.escala_bloqueada = !self.escala_bloqueada;
+                            }
+                            let esc_primaria = entity.transform.scale;
+                            let mut esc_local = [
+                                esc_comun[0].unwrap_or(esc_primaria[0]),
+                                esc_comun[1].unwrap_or(esc_primaria[1]),
+                                esc_comun[2].unwrap_or(esc_primaria[2]),
+                            ];
+                            let mut esc_cambios = [false; 3];
+                            ui.horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if esc_comun[0].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[0] = ui
+                                    .add(DragValue::new(&mut esc_local[0]).speed(0.02))
+                                    .changed();
+                                ui.colored_label(green, "Y");
+                                if esc_comun[1].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[1] = ui
+                                    .add(DragValue::new(&mut esc_local[1]).speed(0.02))
+                                    .changed();
+                                ui.colored_label(blue, "Z");
+                                if esc_comun[2].is_none() {
+                                    ui.label("≠");
+                                }
+                                esc_cambios[2] = ui
+                                    .add(DragValue::new(&mut esc_local[2]).speed(0.02))
+                                    .changed();
+                            });
+                            for (eje, cambio) in esc_cambios.iter().enumerate() {
+                                if *cambio {
+                                    let nuevo = esc_local[eje];
+                                    if self.escala_bloqueada {
+                                        let escala_primaria = entity.transform.scale;
+                                        entity.transform.scale =
+                                            escala_proporcional(escala_primaria, eje, nuevo);
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                let escala_otra = otra.transform.scale;
+                                                otra.transform.scale =
+                                                    escala_proporcional(escala_otra, eje, nuevo);
+                                            }
+                                        }
+                                    } else {
+                                        entity.transform.scale[eje] = nuevo;
+                                        if let Some(otros) = multi_entities.as_mut() {
+                                            for otra in otros.iter_mut() {
+                                                otra.transform.scale[eje] = nuevo;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        } else {
                         // Posición
                         ui.label("Posición");
                         ui.horizontal(|ui| {
@@ -2891,13 +3388,232 @@ impl InspectorPanel {
                             }
                         });
                         ui.end_row();
+                        }
                     });
 
                 ui.separator();
 
+                                if es_multi {
+                    let mut listas: Vec<Vec<String>> = Vec::new();
+                    listas.push(entity.components.clone());
+                    if let Some(otros) = multi_entities.as_ref() {
+                        for e in otros.iter() {
+                            listas.push(e.components.clone());
+                        }
+                    }
+                    let no_comunes = componentes_no_comunes(&listas);
+                    if !no_comunes.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Componentes no comunes: {}", no_comunes.join(", ")))
+                                .size(11.0)
+                                .color(Color32::GRAY),
+                        );
+                    }
+                }
                 // ==========================================
-                // 3. COMPONENTE MESH RENDERER & MATERIAL
+                                // 3. COMPONENTE MESH RENDERER & MATERIAL
                 // ==========================================
+                if es_multi {
+                    let mut accion_mesh = AccionCabecera::Nada;
+                    let mut remove_mesh = false;
+                    let todas_tienen_mesh = entity.mesh.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|v| v.iter().all(|e| e.mesh.is_some()));
+                    if todas_tienen_mesh {
+                        let mut colores: Vec<[f32; 3]> = Vec::new();
+                        let mut modelos: Vec<String> = Vec::new();
+                        let mut wireframes: Vec<bool> = Vec::new();
+                        let mut materiales: Vec<String> = Vec::new();
+                        let mut shaders: Vec<String> = Vec::new();
+                        if let Some(m) = entity.mesh.as_ref() {
+                            colores.push(m.color);
+                            modelos.push(m.model.clone());
+                            wireframes.push(m.wireframe);
+                            materiales.push(m.material.clone());
+                            shaders.push(m.shader.clone());
+                        }
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for e in otros.iter() {
+                                if let Some(m) = e.mesh.as_ref() {
+                                    colores.push(m.color);
+                                    modelos.push(m.model.clone());
+                                    wireframes.push(m.wireframe);
+                                    materiales.push(m.material.clone());
+                                    shaders.push(m.shader.clone());
+                                }
+                            }
+                        }
+                        let prim_color = colores[0];
+                        let prim_model = modelos[0].clone();
+                        let prim_wireframe = wireframes[0];
+                        let prim_material = materiales[0].clone();
+                        let color_comun = valores_comunes(&colores);
+                        let mut color_local = [
+                            color_comun[0].unwrap_or(prim_color[0]),
+                            color_comun[1].unwrap_or(prim_color[1]),
+                            color_comun[2].unwrap_or(prim_color[2]),
+                        ];
+                        let color_mixto = color_comun.iter().any(|c| c.is_none());
+                        let modelo_comun = if modelos.iter().all(|m| m == &modelos[0]) {
+                            Some(modelos[0].clone())
+                        } else {
+                            None
+                        };
+                        let modelo_mixto = modelo_comun.is_none();
+                        let mut modelo_local = modelo_comun.clone().unwrap_or_else(|| prim_model.clone());
+                        let wireframe_comun = if wireframes.iter().all(|w| *w == wireframes[0]) {
+                            Some(wireframes[0])
+                        } else {
+                            None
+                        };
+                        let wireframe_mixto = wireframe_comun.is_none();
+                        let mut wireframe_local = wireframe_comun.unwrap_or(prim_wireframe);
+                        let material_comun = if materiales.iter().all(|m| m == &materiales[0]) {
+                            Some(materiales[0].clone())
+                        } else {
+                            None
+                        };
+                        let material_mixto = material_comun.is_none();
+                        let mut material_local = material_comun.clone().unwrap_or_else(|| prim_material.clone());
+                        let shader_comun = if shaders.iter().all(|s| s == &shaders[0]) {
+                            Some(shaders[0].clone())
+                        } else {
+                            None
+                        };
+                        let mut cambio_color = false;
+                        let mut cambio_modelo = false;
+                        let mut cambio_wireframe = false;
+                        let mut cambio_material = false;
+                        seccion_componente(ui, "mesh", "◈ Mesh Renderer & Material", TipoComponente::MeshRenderer, true, self.portapapeles.as_ref(), &mut accion_mesh, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Color Albedo:");
+                                if ui.color_edit_button_rgb(&mut color_local).changed() {
+                                    cambio_color = true;
+                                }
+                                if color_mixto {
+                                    ui.label("≠");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Modelo:");
+                                let selected_label = if modelo_local.is_empty() {
+                                    "(Cubo por defecto)".to_string()
+                                } else {
+                                    modelo_local.clone()
+                                };
+                                let selected_label = if modelo_mixto {
+                                    format!("{} (mixto)", selected_label)
+                                } else {
+                                    selected_label
+                                };
+                                egui::ComboBox::from_id_salt(format!("model_combo_{}", entity.id))
+                                    .selected_text(selected_label)
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_value(&mut modelo_local, String::new(), "(Cubo por defecto)").changed() {
+                                            cambio_modelo = true;
+                                        }
+                                        for name in &self.model_names {
+                                            if ui.selectable_value(&mut modelo_local, name.clone(), name.as_str()).changed() {
+                                                cambio_modelo = true;
+                                            }
+                                        }
+                                        if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
+                                            let missing = modelo_local.clone();
+                                            if ui.selectable_value(&mut modelo_local, missing.clone(), format!("{missing} (no está en assets/)")).changed() {
+                                                cambio_modelo = true;
+                                            }
+                                        }
+                                    });
+                                if ui.small_button("↻").on_hover_text("Volver a buscar modelos en assets/").clicked() {
+                                    self.model_names_dirty = true;
+                                }
+                            });
+                            if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
+                                ui.label(
+                                    RichText::new("⚠ Ese modelo no está en assets/: al dibujar se usará el cubo.")
+                                        .size(11.0)
+                                        .color(Color32::from_rgb(200, 120, 0)),
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut wireframe_local, "Modo Wireframe").changed() {
+                                    cambio_wireframe = true;
+                                }
+                                if wireframe_mixto {
+                                    ui.label("(mixto)");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Material:");
+                                if ui.text_edit_singleline(&mut material_local).changed() {
+                                    cambio_material = true;
+                                }
+                                if material_mixto {
+                                    ui.label("(mixto)");
+                                }
+                            });
+                            if !material_local.is_empty() {
+                                let ruta = format!(
+                                    "assets/materials/{}.material.json",
+                                    material_local
+                                );
+                                if std::path::Path::new(&ruta).exists() {
+                                    ui.label("Activo encontrado en assets/materials/.");
+                                } else if ui
+                                    .small_button("➕ Crear material con valores por defecto")
+                                    .clicked()
+                                {
+                                    let _ = std::fs::create_dir_all("assets/materials");
+                                    let texto = serde_json::to_string_pretty(
+                                        &glass_core::MaterialData::default(),
+                                    )
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                    let _ = std::fs::write(&ruta, texto);
+                                }
+                            }
+                            if let Some(ref shader) = shader_comun {
+                                ui.label(format!("Shader: {}", shader));
+                            } else {
+                                ui.label("Shader: —");
+                            }
+                        });
+                        ui.separator();
+                        if cambio_color || cambio_modelo || cambio_wireframe || cambio_material {
+                            if let Some(m) = entity.mesh.as_mut() {
+                                if cambio_color { m.color = color_local; }
+                                if cambio_modelo { m.model = modelo_local.clone(); }
+                                if cambio_wireframe { m.wireframe = wireframe_local; }
+                                if cambio_material { m.material = material_local.clone(); }
+                            }
+                            if let Some(otros) = multi_entities.as_mut() {
+                                for e in otros.iter_mut() {
+                                    if let Some(m) = e.mesh.as_mut() {
+                                        if cambio_color { m.color = color_local; }
+                                        if cambio_modelo { m.model = modelo_local.clone(); }
+                                        if cambio_wireframe { m.wireframe = wireframe_local; }
+                                        if cambio_material { m.material = material_local.clone(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if accion_mesh == AccionCabecera::Quitar {
+                        remove_mesh = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::MeshRenderer, accion_mesh);
+                    }
+                    if remove_mesh {
+                        entity.mesh = None;
+                        entity.components.retain(|c| c != "MeshRenderer" && c != "Material");
+                        if let Some(otros) = multi_entities.as_mut() {
+                            for e in otros.iter_mut() {
+                                e.mesh = None;
+                                e.components.retain(|c| c != "MeshRenderer" && c != "Material");
+                            }
+                        }
+                    }
+                } else {
                 let mut accion_mesh = AccionCabecera::Nada;
                 let mut remove_mesh = false;
                 if let Some(ref mut mesh) = entity.mesh {
@@ -2983,10 +3699,133 @@ impl InspectorPanel {
                     entity.mesh = None;
                     entity.components.retain(|c| c != "MeshRenderer" && c != "Material");
                 }
+                }
 
                 // ==========================================
-                // 3.5. COMPONENTE CÁMARA (CAMERA ESTILO UNITY)
+                                // 3.5. COMPONENTE CÁMARA (CAMERA ESTILO UNITY)
                 // ==========================================
+                if es_multi {
+                    let mut accion_camera = AccionCabecera::Nada;
+                    let mut remove_camera = false;
+                    let todas_tienen_camera = entity.camera.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|v| v.iter().all(|e| e.camera.is_some()));
+                    if todas_tienen_camera {
+                        let mut fovs: Vec<f32> = Vec::new();
+                        let mut nears: Vec<f32> = Vec::new();
+                        let mut fars: Vec<f32> = Vec::new();
+                        let mut is_mains: Vec<bool> = Vec::new();
+                        if let Some(c) = entity.camera.as_ref() {
+                            fovs.push(c.fov);
+                            nears.push(c.near_clip);
+                            fars.push(c.far_clip);
+                            is_mains.push(c.is_main);
+                        }
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for e in otros.iter() {
+                                if let Some(c) = e.camera.as_ref() {
+                                    fovs.push(c.fov);
+                                    nears.push(c.near_clip);
+                                    fars.push(c.far_clip);
+                                    is_mains.push(c.is_main);
+                                }
+                            }
+                        }
+                        let prim_fov = fovs[0];
+                        let prim_near = nears[0];
+                        let prim_far = fars[0];
+                        let prim_is_main = is_mains[0];
+                        let fov_comun = if fovs.iter().all(|v| *v == fovs[0]) { Some(fovs[0]) } else { None };
+                        let fov_mixto = fov_comun.is_none();
+                        let mut fov_local = fov_comun.unwrap_or(prim_fov);
+                        let near_comun = if nears.iter().all(|v| *v == nears[0]) { Some(nears[0]) } else { None };
+                        let near_mixto = near_comun.is_none();
+                        let mut near_local = near_comun.unwrap_or(prim_near);
+                        let far_comun = if fars.iter().all(|v| *v == fars[0]) { Some(fars[0]) } else { None };
+                        let far_mixto = far_comun.is_none();
+                        let mut far_local = far_comun.unwrap_or(prim_far);
+                        let is_main_comun = if is_mains.iter().all(|v| *v == is_mains[0]) { Some(is_mains[0]) } else { None };
+                        let is_main_mixto = is_main_comun.is_none();
+                        let mut is_main_local = is_main_comun.unwrap_or(prim_is_main);
+                        let mut cambio_fov = false;
+                        let mut cambio_near = false;
+                        let mut cambio_far = false;
+                        let mut cambio_is_main = false;
+                        seccion_componente(ui, "camera", "🎥 Cámara (Camera)", TipoComponente::Camera, true, self.portapapeles.as_ref(), &mut accion_camera, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Field of View:");
+                                if ui.add(Slider::new(&mut fov_local, 10.0..=120.0).suffix("°")).changed() {
+                                    cambio_fov = true;
+                                }
+                                if fov_mixto {
+                                    ui.label("≠");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Clipping Planes:");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("  Near:");
+                                if ui.add(DragValue::new(&mut near_local).speed(0.01).range(0.01..=10.0)).changed() {
+                                    cambio_near = true;
+                                }
+                                if near_mixto {
+                                    ui.label("≠");
+                                }
+                                ui.label("  Far:");
+                                if ui.add(DragValue::new(&mut far_local).speed(1.0).range(1.0..=10000.0)).changed() {
+                                    cambio_far = true;
+                                }
+                                if far_mixto {
+                                    ui.label("≠");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut is_main_local, "Cámara Principal (Main Camera)").changed() {
+                                    cambio_is_main = true;
+                                }
+                                if is_main_mixto {
+                                    ui.label("(mixto)");
+                                }
+                            });
+                        });
+                        ui.separator();
+                        if cambio_fov || cambio_near || cambio_far || cambio_is_main {
+                            if let Some(c) = entity.camera.as_mut() {
+                                if cambio_fov { c.fov = fov_local; }
+                                if cambio_near { c.near_clip = near_local; }
+                                if cambio_far { c.far_clip = far_local; }
+                                if cambio_is_main { c.is_main = is_main_local; }
+                            }
+                            if let Some(otros) = multi_entities.as_mut() {
+                                for e in otros.iter_mut() {
+                                    if let Some(c) = e.camera.as_mut() {
+                                        if cambio_fov { c.fov = fov_local; }
+                                        if cambio_near { c.near_clip = near_local; }
+                                        if cambio_far { c.far_clip = far_local; }
+                                        if cambio_is_main { c.is_main = is_main_local; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if accion_camera == AccionCabecera::Quitar {
+                        remove_camera = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Camera, accion_camera);
+                    }
+                    if remove_camera {
+                        entity.camera = None;
+                        entity.components.retain(|c| c != "Camera");
+                        if let Some(otros) = multi_entities.as_mut() {
+                            for e in otros.iter_mut() {
+                                e.camera = None;
+                                e.components.retain(|c| c != "Camera");
+                            }
+                        }
+                    }
+                } else {
                 let mut accion_camera = AccionCabecera::Nada;
                 let mut remove_camera = false;
                 if let Some(ref mut cam) = entity.camera {
@@ -3017,10 +3856,282 @@ impl InspectorPanel {
                     entity.camera = None;
                     entity.components.retain(|c| c != "Camera");
                 }
+                }
 
                 // ==========================================
-                // 3.6. COMPONENTE LUZ (LIGHT ESTILO UNITY)
+                                // 3.6. COMPONENTE LUZ (LIGHT ESTILO UNITY)
                 // ==========================================
+                if es_multi {
+                    let mut accion_light = AccionCabecera::Nada;
+                    let mut remove_light = false;
+                    let todas_tienen_light = entity.light.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|v| v.iter().all(|e| e.light.is_some()));
+                    if todas_tienen_light {
+                        let mut tipos: Vec<String> = Vec::new();
+                        let mut colores: Vec<[f32; 3]> = Vec::new();
+                        let mut intensidades: Vec<f32> = Vec::new();
+                        let mut rangos: Vec<f32> = Vec::new();
+                        let mut spot_outers: Vec<f32> = Vec::new();
+                        let mut spot_inners: Vec<f32> = Vec::new();
+                        let mut area_widths: Vec<f32> = Vec::new();
+                        let mut area_heights: Vec<f32> = Vec::new();
+                        if let Some(l) = entity.light.as_ref() {
+                            tipos.push(l.light_type.clone());
+                            colores.push(l.color);
+                            intensidades.push(l.intensity);
+                            rangos.push(l.range);
+                            spot_outers.push(l.spot_outer_deg);
+                            spot_inners.push(l.spot_inner_deg);
+                            area_widths.push(l.area_width);
+                            area_heights.push(l.area_height);
+                        }
+                        if let Some(otros) = multi_entities.as_ref() {
+                            for e in otros.iter() {
+                                if let Some(l) = e.light.as_ref() {
+                                    tipos.push(l.light_type.clone());
+                                    colores.push(l.color);
+                                    intensidades.push(l.intensity);
+                                    rangos.push(l.range);
+                                    spot_outers.push(l.spot_outer_deg);
+                                    spot_inners.push(l.spot_inner_deg);
+                                    area_widths.push(l.area_width);
+                                    area_heights.push(l.area_height);
+                                }
+                            }
+                        }
+                        let prim_tipo = tipos[0].clone();
+                        let prim_color = colores[0];
+                        let prim_intensidad = intensidades[0];
+                        let prim_rango = rangos[0];
+                        let prim_spot_outer = spot_outers[0];
+                        let prim_spot_inner = spot_inners[0];
+                        let prim_area_width = area_widths[0];
+                        let prim_area_height = area_heights[0];
+                        let tipo_comun = if tipos.iter().all(|t| t == &tipos[0]) {
+                            Some(tipos[0].clone())
+                        } else {
+                            None
+                        };
+                        let tipo_mixto = tipo_comun.is_none();
+                        let mut tipo_local = tipo_comun.clone().unwrap_or_else(|| prim_tipo.clone());
+                        let tipo_para_cond = tipo_comun.as_deref().unwrap_or(&prim_tipo);
+                        let color_comun = valores_comunes(&colores);
+                        let mut color_local = [
+                            color_comun[0].unwrap_or(prim_color[0]),
+                            color_comun[1].unwrap_or(prim_color[1]),
+                            color_comun[2].unwrap_or(prim_color[2]),
+                        ];
+                        let color_mixto = color_comun.iter().any(|c| c.is_none());
+                        let intensidad_comun = if intensidades.iter().all(|v| *v == intensidades[0]) {
+                            Some(intensidades[0])
+                        } else {
+                            None
+                        };
+                        let intensidad_mixto = intensidad_comun.is_none();
+                        let mut intensidad_local = intensidad_comun.unwrap_or(prim_intensidad);
+                        let rango_comun = if rangos.iter().all(|v| *v == rangos[0]) {
+                            Some(rangos[0])
+                        } else {
+                            None
+                        };
+                        let rango_mixto = rango_comun.is_none();
+                        let mut rango_local = rango_comun.unwrap_or(prim_rango);
+                        let spot_outer_comun = if spot_outers.iter().all(|v| *v == spot_outers[0]) {
+                            Some(spot_outers[0])
+                        } else {
+                            None
+                        };
+                        let spot_outer_mixto = spot_outer_comun.is_none();
+                        let mut spot_outer_local = spot_outer_comun.unwrap_or(prim_spot_outer);
+                        let spot_inner_comun = if spot_inners.iter().all(|v| *v == spot_inners[0]) {
+                            Some(spot_inners[0])
+                        } else {
+                            None
+                        };
+                        let spot_inner_mixto = spot_inner_comun.is_none();
+                        let mut spot_inner_local = spot_inner_comun.unwrap_or(prim_spot_inner);
+                        let area_width_comun = if area_widths.iter().all(|v| *v == area_widths[0]) {
+                            Some(area_widths[0])
+                        } else {
+                            None
+                        };
+                        let area_width_mixto = area_width_comun.is_none();
+                        let mut area_width_local = area_width_comun.unwrap_or(prim_area_width);
+                        let area_height_comun = if area_heights.iter().all(|v| *v == area_heights[0]) {
+                            Some(area_heights[0])
+                        } else {
+                            None
+                        };
+                        let area_height_mixto = area_height_comun.is_none();
+                        let mut area_height_local = area_height_comun.unwrap_or(prim_area_height);
+                        let mut cambio_tipo = false;
+                        let mut cambio_color = false;
+                        let mut cambio_intensidad = false;
+                        let mut cambio_rango = false;
+                        let mut cambio_spot_outer = false;
+                        let mut cambio_spot_inner = false;
+                        let mut cambio_area_width = false;
+                        let mut cambio_area_height = false;
+                        seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, self.portapapeles.as_ref(), &mut accion_light, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Tipo de Luz:");
+                                let selected_label = if tipo_mixto {
+                                    format!("{} (mixto)", tipo_local)
+                                } else {
+                                    tipo_local.clone()
+                                };
+                                egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
+                                    .selected_text(selected_label)
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_value(&mut tipo_local, "Directional".into(), "☼ Directional (Sol / Luz infinita)").changed() {
+                                            cambio_tipo = true;
+                                        }
+                                        if ui.selectable_value(&mut tipo_local, "Point".into(), "✦ Point (Luz omnidireccional)").changed() {
+                                            cambio_tipo = true;
+                                        }
+                                        if ui.selectable_value(&mut tipo_local, "Spot".into(), "⎚ Spot (Foco cónico)").changed() {
+                                            cambio_tipo = true;
+                                        }
+                                        if ui.selectable_value(&mut tipo_local, "Area".into(), "▭ Area (Rectangular)").changed() {
+                                            cambio_tipo = true;
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                if ui.color_edit_button_rgb(&mut color_local).changed() {
+                                    cambio_color = true;
+                                }
+                                if color_mixto {
+                                    ui.label("≠");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Intensidad:");
+                                if ui.add(DragValue::new(&mut intensidad_local).speed(0.05).range(0.0..=10.0)).changed() {
+                                    cambio_intensidad = true;
+                                }
+                                if intensidad_mixto {
+                                    ui.label("≠");
+                                }
+                            });
+                            if tipo_para_cond != "Directional" {
+                                ui.horizontal(|ui| {
+                                    ui.label("Rango:");
+                                    if ui.add(DragValue::new(&mut rango_local).speed(0.2).range(0.1..=100.0).suffix(" m")).changed() {
+                                        cambio_rango = true;
+                                    }
+                                    if rango_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                            }
+                            if tipo_para_cond == "Spot" {
+                                ui.horizontal(|ui| {
+                                    ui.label("Ángulo exterior:");
+                                    let respuesta = ui.add(
+                                        DragValue::new(&mut spot_outer_local)
+                                            .speed(0.5)
+                                            .range(1.0..=179.0)
+                                            .suffix("°"),
+                                    );
+                                    if respuesta.changed() {
+                                        cambio_spot_outer = true;
+                                        if spot_inner_local > spot_outer_local {
+                                            spot_inner_local = spot_outer_local;
+                                            cambio_spot_inner = true;
+                                        }
+                                    }
+                                    if spot_outer_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Ángulo interior:");
+                                    let respuesta = ui.add(
+                                        DragValue::new(&mut spot_inner_local)
+                                            .speed(0.5)
+                                            .range(0.0..=179.0)
+                                            .suffix("°"),
+                                    );
+                                    if respuesta.changed() {
+                                        cambio_spot_inner = true;
+                                        if spot_inner_local > spot_outer_local {
+                                            spot_inner_local = spot_outer_local;
+                                        }
+                                    }
+                                    if spot_inner_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                            }
+                            if tipo_para_cond == "Area" {
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancho:");
+                                    if ui.add(DragValue::new(&mut area_width_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
+                                        cambio_area_width = true;
+                                    }
+                                    if area_width_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Alto:");
+                                    if ui.add(DragValue::new(&mut area_height_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
+                                        cambio_area_height = true;
+                                    }
+                                    if area_height_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                            }
+                        });
+                        ui.separator();
+                        if cambio_tipo || cambio_color || cambio_intensidad || cambio_rango || cambio_spot_outer || cambio_spot_inner || cambio_area_width || cambio_area_height {
+                            if let Some(l) = entity.light.as_mut() {
+                                if cambio_tipo { l.light_type = tipo_local.clone(); }
+                                if cambio_color { l.color = color_local; }
+                                if cambio_intensidad { l.intensity = intensidad_local; }
+                                if cambio_rango { l.range = rango_local; }
+                                if cambio_spot_outer { l.spot_outer_deg = spot_outer_local; }
+                                if cambio_spot_inner { l.spot_inner_deg = spot_inner_local; }
+                                if cambio_area_width { l.area_width = area_width_local; }
+                                if cambio_area_height { l.area_height = area_height_local; }
+                            }
+                            if let Some(otros) = multi_entities.as_mut() {
+                                for e in otros.iter_mut() {
+                                    if let Some(l) = e.light.as_mut() {
+                                        if cambio_tipo { l.light_type = tipo_local.clone(); }
+                                        if cambio_color { l.color = color_local; }
+                                        if cambio_intensidad { l.intensity = intensidad_local; }
+                                        if cambio_rango { l.range = rango_local; }
+                                        if cambio_spot_outer { l.spot_outer_deg = spot_outer_local; }
+                                        if cambio_spot_inner { l.spot_inner_deg = spot_inner_local; }
+                                        if cambio_area_width { l.area_width = area_width_local; }
+                                        if cambio_area_height { l.area_height = area_height_local; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if accion_light == AccionCabecera::Quitar {
+                        remove_light = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Light, accion_light);
+                    }
+                    if remove_light {
+                        entity.light = None;
+                        entity.components.retain(|c| c != "Light");
+                        if let Some(otros) = multi_entities.as_mut() {
+                            for e in otros.iter_mut() {
+                                e.light = None;
+                                e.components.retain(|c| c != "Light");
+                            }
+                        }
+                    }
+                } else {
                 let mut accion_light = AccionCabecera::Nada;
                 let mut remove_light = false;
                 if let Some(ref mut light) = entity.light {
@@ -3097,6 +4208,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_light {
                     entity.light = None;
                     entity.components.retain(|c| c != "Light");
+                }
                 }
 
                 // ==========================================
@@ -3180,101 +4292,441 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
                 let cotas_entidad = super::gizmo_3d::entity_local_bounds(entity, model_bounds);
                 if let Some(ref mut phys) = entity.physics {
-                    if phys.has_rigidbody {
+                                        let mostrar_rigidbody = if es_multi {
+                        phys.has_rigidbody
+                            && multi_entities.as_ref().is_some_and(|v| {
+                                v.iter().all(|e| {
+                                    e.physics.as_ref().is_some_and(|p| p.has_rigidbody)
+                                })
+                            })
+                    } else {
+                        phys.has_rigidbody
+                    };
+                    if mostrar_rigidbody {
                         seccion_componente(ui, "rigidbody", "⚙ Rigidbody", TipoComponente::Rigidbody, true, self.portapapeles.as_ref(), &mut accion_rb, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Tipo de Cuerpo:");
-                                egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
-                                    .selected_text(&phys.body_type)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut phys.body_type, "Dynamic".into(), "Dynamic (Física y gravedad)");
-                                        ui.selectable_value(&mut phys.body_type, "Static".into(), "Static (Inmóvil)");
-                                        ui.selectable_value(&mut phys.body_type, "Kinematic".into(), "Kinematic (Controlado)");
-                                    });
-                            });
-
-                            // Lee/pone un bit de `phys.constraints` con una casilla.
-                            macro_rules! casilla_bit {
-                                ($ui:expr, $label:expr, $bit:expr) => {{
-                                    let mut v = (phys.constraints & $bit) != 0;
-                                    if $ui.checkbox(&mut v, $label).changed() {
-                                        if v {
-                                            phys.constraints |= $bit;
-                                        } else {
-                                            phys.constraints &= !$bit;
+                            if es_multi {
+                                // Tipo de cuerpo
+                                let mut tipo = phys.body_type.clone();
+                                let mut tipo_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.body_type != tipo {
+                                                tipo_mixto = true;
+                                                break;
+                                            }
                                         }
                                     }
-                                }};
-                            }
-
-                            ui.horizontal(|ui| {
-                                ui.label("Masa:");
-                                ui.add(DragValue::new(&mut phys.mass).speed(0.1).range(0.01..=500.0).suffix(" kg"));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Drag:");
-                                ui.add(DragValue::new(&mut phys.linear_damping).speed(0.05).range(0.0..=100.0));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Angular Drag:");
-                                ui.add(DragValue::new(&mut phys.angular_damping).speed(0.05).range(0.0..=100.0));
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.checkbox(&mut phys.use_gravity, "Use Gravity");
-                                ui.checkbox(&mut phys.interpolate, "Interpolate");
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label("Is Kinematic");
-                                if phys.body_type == "Static" {
-                                    let mut apagada = false;
-                                    ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
-                                } else {
-                                    let mut kinematic = phys.body_type == "Kinematic";
-                                    if ui.checkbox(&mut kinematic, "").changed() {
-                                        phys.body_type = if kinematic { "Kinematic" } else { "Dynamic" }.into();
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Tipo de Cuerpo:");
+                                    let texto = if tipo_mixto {
+                                        format!("{} (mixto)", tipo)
+                                    } else {
+                                        tipo.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut tipo, "Dynamic".into(), "Dynamic (Física y gravedad)");
+                                            ui.selectable_value(&mut tipo, "Static".into(), "Static (Inmóvil)");
+                                            ui.selectable_value(&mut tipo, "Kinematic".into(), "Kinematic (Controlado)");
+                                        });
+                                });
+                                if tipo != phys.body_type {
+                                    phys.body_type = tipo.clone();
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(p) = other.physics.as_mut() {
+                                                p.body_type = tipo.clone();
+                                            }
+                                        }
                                     }
                                 }
-                            });
 
-                            ui.horizontal(|ui| {
-                                ui.label("Collision Detection:");
-                                egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
-                                    .selected_text(if phys.ccd { "Continua" } else { "Discreta" })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut phys.ccd, false, "Discreta");
-                                        ui.selectable_value(&mut phys.ccd, true, "Continua");
+                                // Masa
+                                let mut masa = phys.mass;
+                                let mut masa_mixta = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.mass - masa).abs() > f32::EPSILON {
+                                                masa_mixta = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if masa_mixta { "Masa (mixto):" } else { "Masa:" });
+                                    if ui.add(DragValue::new(&mut masa).speed(0.1).range(0.01..=500.0).suffix(" kg")).changed() {
+                                        phys.mass = masa;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.mass = masa;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Drag lineal
+                                let mut drag = phys.linear_damping;
+                                let mut drag_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.linear_damping - drag).abs() > f32::EPSILON {
+                                                drag_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if drag_mixto { "Drag (mixto):" } else { "Drag:" });
+                                    if ui.add(DragValue::new(&mut drag).speed(0.05).range(0.0..=100.0)).changed() {
+                                        phys.linear_damping = drag;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.linear_damping = drag;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Drag angular
+                                let mut angular_drag = phys.angular_damping;
+                                let mut angular_drag_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if (p.angular_damping - angular_drag).abs() > f32::EPSILON {
+                                                angular_drag_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(if angular_drag_mixto { "Angular Drag (mixto):" } else { "Angular Drag:" });
+                                    if ui.add(DragValue::new(&mut angular_drag).speed(0.05).range(0.0..=100.0)).changed() {
+                                        phys.angular_damping = angular_drag;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.angular_damping = angular_drag;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Use Gravity e Interpolate
+                                let mut use_gravity = phys.use_gravity;
+                                let mut gravity_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.use_gravity != use_gravity {
+                                                gravity_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let mut interpolate = phys.interpolate;
+                                let mut interpolate_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.interpolate != interpolate {
+                                                interpolate_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    let label_g = if gravity_mixto { "Use Gravity (mixto)" } else { "Use Gravity" };
+                                    if ui.checkbox(&mut use_gravity, label_g).changed() {
+                                        phys.use_gravity = use_gravity;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.use_gravity = use_gravity;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let label_i = if interpolate_mixto { "Interpolate (mixto)" } else { "Interpolate" };
+                                    if ui.checkbox(&mut interpolate, label_i).changed() {
+                                        phys.interpolate = interpolate;
+                                        if let Some(ref mut multi) = multi_entities {
+                                            for other in multi.iter_mut() {
+                                                if let Some(p) = other.physics.as_mut() {
+                                                    p.interpolate = interpolate;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Is Kinematic
+                                let mut tipo_comun = Some(phys.body_type.clone());
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if tipo_comun.as_ref().is_some_and(|t| t != &p.body_type) {
+                                                tipo_comun = None;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let es_static = tipo_comun.as_deref() == Some("Static");
+                                let mut kinematic = if let Some(ref t) = tipo_comun {
+                                    t == "Kinematic"
+                                } else {
+                                    phys.body_type == "Kinematic"
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label("Is Kinematic");
+                                    if es_static {
+                                        let mut apagada = false;
+                                        ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
+                                    } else {
+                                        if ui.checkbox(&mut kinematic, "").changed() {
+                                            let nuevo_tipo = if kinematic { "Kinematic" } else { "Dynamic" };
+                                            phys.body_type = nuevo_tipo.into();
+                                            if let Some(ref mut multi) = multi_entities {
+                                                for other in multi.iter_mut() {
+                                                    if let Some(p) = other.physics.as_mut() {
+                                                        p.body_type = nuevo_tipo.into();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                // Collision Detection
+                                let mut ccd = phys.ccd;
+                                let mut ccd_mixto = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.ccd != ccd {
+                                                ccd_mixto = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Collision Detection:");
+                                    let texto = if ccd_mixto {
+                                        format!("{} (mixto)", if ccd { "Continua" } else { "Discreta" })
+                                    } else {
+                                        if ccd { "Continua".to_string() } else { "Discreta".to_string() }
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut ccd, false, "Discreta");
+                                            ui.selectable_value(&mut ccd, true, "Continua");
+                                        });
+                                });
+                                if ccd != phys.ccd {
+                                    phys.ccd = ccd;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(p) = other.physics.as_mut() {
+                                                p.ccd = ccd;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Constraints
+                                macro_rules! casilla_bit_multi {
+                                    ($ui:expr, $label:expr, $bit:expr) => {{
+                                        let mut v = (phys.constraints & $bit) != 0;
+                                        let mut mixto = false;
+                                        if let Some(ref multi) = multi_entities {
+                                            for other in multi.iter() {
+                                                if let Some(p) = other.physics.as_ref() {
+                                                    if ((p.constraints & $bit) != 0) != v {
+                                                        mixto = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let label = if mixto {
+                                            format!("{} ≠", $label)
+                                        } else {
+                                            $label.to_string()
+                                        };
+                                        if $ui.checkbox(&mut v, label).changed() {
+                                            if v {
+                                                phys.constraints |= $bit;
+                                            } else {
+                                                phys.constraints &= !$bit;
+                                            }
+                                            if let Some(ref mut multi) = multi_entities {
+                                                for other in multi.iter_mut() {
+                                                    if let Some(p) = other.physics.as_mut() {
+                                                        if v {
+                                                            p.constraints |= $bit;
+                                                        } else {
+                                                            p.constraints &= !$bit;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }};
+                                }
+                                ui.label(RichText::new("Constraints").strong());
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Position");
+                                        casilla_bit_multi!(ui, "X", 1);
+                                        casilla_bit_multi!(ui, "Y", 2);
+                                        casilla_bit_multi!(ui, "Z", 4);
                                     });
-                            });
-
-                            ui.label(RichText::new("Constraints").strong());
-                            ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Freeze Position");
-                                    casilla_bit!(ui, "X", 1);
-                                    casilla_bit!(ui, "Y", 2);
-                                    casilla_bit!(ui, "Z", 4);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Rotation");
+                                        casilla_bit_multi!(ui, "X", 8);
+                                        casilla_bit_multi!(ui, "Y", 16);
+                                        casilla_bit_multi!(ui, "Z", 32);
+                                    });
                                 });
+
+                                // Velocidad lineal (solo lectura)
+                                let mut velocidad_mixta = false;
+                                if let Some(ref multi) = multi_entities {
+                                    for other in multi.iter() {
+                                        if let Some(p) = other.physics.as_ref() {
+                                            if p.linear_velocity != phys.linear_velocity {
+                                                velocidad_mixta = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if velocidad_mixta {
+                                    ui.label(RichText::new("Velocidad Lineal: —").color(Color32::from_rgb(160, 210, 255)));
+                                } else {
+                                    ui.label(RichText::new(format!(
+                                        "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
+                                        phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
+                                    )).color(Color32::from_rgb(160, 210, 255)));
+                                }
+                            } else {
                                 ui.horizontal(|ui| {
-                                    ui.label("Freeze Rotation");
-                                    casilla_bit!(ui, "X", 8);
-                                    casilla_bit!(ui, "Y", 16);
-                                    casilla_bit!(ui, "Z", 32);
+                                    ui.label("Tipo de Cuerpo:");
+                                    egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
+                                        .selected_text(&phys.body_type)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut phys.body_type, "Dynamic".into(), "Dynamic (Física y gravedad)");
+                                            ui.selectable_value(&mut phys.body_type, "Static".into(), "Static (Inmóvil)");
+                                            ui.selectable_value(&mut phys.body_type, "Kinematic".into(), "Kinematic (Controlado)");
+                                        });
                                 });
-                            });
 
-                            ui.label(RichText::new(format!(
-                                "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
-                                phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
-                            )).color(Color32::from_rgb(160, 210, 255)));
+                                // Lee/pone un bit de `phys.constraints` con una casilla.
+                                macro_rules! casilla_bit {
+                                    ($ui:expr, $label:expr, $bit:expr) => {{
+                                        let mut v = (phys.constraints & $bit) != 0;
+                                        if $ui.checkbox(&mut v, $label).changed() {
+                                            if v {
+                                                phys.constraints |= $bit;
+                                            } else {
+                                                phys.constraints &= !$bit;
+                                            }
+                                        }
+                                    }};
+                                }
 
+                                ui.horizontal(|ui| {
+                                    ui.label("Masa:");
+                                    ui.add(DragValue::new(&mut phys.mass).speed(0.1).range(0.01..=500.0).suffix(" kg"));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Drag:");
+                                    ui.add(DragValue::new(&mut phys.linear_damping).speed(0.05).range(0.0..=100.0));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Angular Drag:");
+                                    ui.add(DragValue::new(&mut phys.angular_damping).speed(0.05).range(0.0..=100.0));
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut phys.use_gravity, "Use Gravity");
+                                    ui.checkbox(&mut phys.interpolate, "Interpolate");
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Is Kinematic");
+                                    if phys.body_type == "Static" {
+                                        let mut apagada = false;
+                                        ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
+                                    } else {
+                                        let mut kinematic = phys.body_type == "Kinematic";
+                                        if ui.checkbox(&mut kinematic, "").changed() {
+                                            phys.body_type = if kinematic { "Kinematic" } else { "Dynamic" }.into();
+                                        }
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Collision Detection:");
+                                    egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
+                                        .selected_text(if phys.ccd { "Continua" } else { "Discreta" })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut phys.ccd, false, "Discreta");
+                                            ui.selectable_value(&mut phys.ccd, true, "Continua");
+                                        });
+                                });
+
+                                ui.label(RichText::new("Constraints").strong());
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Position");
+                                        casilla_bit!(ui, "X", 1);
+                                        casilla_bit!(ui, "Y", 2);
+                                        casilla_bit!(ui, "Z", 4);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Freeze Rotation");
+                                        casilla_bit!(ui, "X", 8);
+                                        casilla_bit!(ui, "Y", 16);
+                                        casilla_bit!(ui, "Z", 32);
+                                    });
+                                });
+
+                                ui.label(RichText::new(format!(
+                                    "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
+                                    phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
+                                )).color(Color32::from_rgb(160, 210, 255)));
+                            }
                         });
                     }
 
-                    if phys.has_collider {
+                                        let mostrar_collider = phys.has_collider
+                        && multi_entities.as_ref().is_none_or(|otras| {
+                            otras.iter().all(|e| {
+                                e.physics.as_ref().is_some_and(|p| p.has_collider)
+                            })
+                        });
+                    if mostrar_collider {
                         /// Campos comunes de un spec. Edita sobre copias locales de
                         /// center/size y solo escribe si cambian. Devuelve true si
                         /// cambió cualquier campo (trigger incluido).
@@ -3439,88 +4891,349 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             let titulo = format!("🧊 {} Collider", spec_mostrado.shape);
                             let mut editado = spec_mostrado.clone();
                             let mut accion: Option<AccionCollider> = None;
-                            let resultado = seccion_collider_spec(
-                                ui,
-                                "collider_spec_0",
-                                &titulo,
-                                &spec_mostrado,
-                                0,
-                                hay_portapapeles,
-                                true,
-                                &mut accion,
-                                |ui| {
-                                    editar_spec(
-                                        ui,
-                                        &mut editado,
-                                        &modelo_entidad,
-                                        cotas_entidad,
-                                        "collider_spec_0",
-                                        &disponibles,
-                                        assets_root,
-                                    )
-                                },
-                            );
-                            if let Some(cambiado) = resultado {
-                                activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0));
-                                if cambiado {
-                                    // Materialización: desde aquí es un spec real.
-                                    phys.colliders.push(editado);
+                            let mut mostrar_editor_virtual = true;
+                            if es_multi {
+                                let json_principal = serde_json::to_string(&spec_mostrado).ok();
+                                let mut todas_virtuales = true;
+                                let mut specs_iguales = true;
+                                if let Some(otras) = multi_entities.as_ref() {
+                                    for otra in otras.iter() {
+                                        let p = match otra.physics.as_ref() {
+                                            Some(p) => p,
+                                            None => {
+                                                todas_virtuales = false;
+                                                specs_iguales = false;
+                                                break;
+                                            }
+                                        };
+                                        if !p.colliders.is_empty()
+                                            || p.mesh_collider != glass_core::MeshColliderMode::None
+                                        {
+                                            todas_virtuales = false;
+                                            specs_iguales = false;
+                                            break;
+                                        }
+                                        let spec_otra = spec_virtual(p, &modelo_entidad);
+                                        let json_otra = serde_json::to_string(&spec_otra).ok();
+                                        if json_principal != json_otra {
+                                            specs_iguales = false;
+                                            break;
+                                        }
+                                    }
                                 }
+                                mostrar_editor_virtual = todas_virtuales && specs_iguales;
                             }
-                            match accion {
-                                // No hay spec que borrar: se quita el componente.
-                                Some(AccionCollider::Quitar(_)) => remove_collider = true,
-                                Some(a) => acciones.push(a),
-                                None => {}
-                            }
-                        } else {
-                            for i in 0..phys.colliders.len() {
-                                let spec_actual = phys.colliders[i].clone();
-                                let titulo = format!("🧊 {} Collider", spec_actual.shape);
-                                let id_salt = format!("collider_spec_{i}");
-                                let mut accion: Option<AccionCollider> = None;
-                                let spec = &mut phys.colliders[i];
+                            if mostrar_editor_virtual {
                                 let resultado = seccion_collider_spec(
                                     ui,
-                                    &id_salt,
+                                    "collider_spec_0",
                                     &titulo,
-                                    &spec_actual,
-                                    i,
+                                    &spec_mostrado,
+                                    0,
                                     hay_portapapeles,
                                     true,
                                     &mut accion,
                                     |ui| {
                                         editar_spec(
                                             ui,
-                                            spec,
+                                            &mut editado,
                                             &modelo_entidad,
                                             cotas_entidad,
-                                            &format!("collider_spec_{i}"),
+                                            "collider_spec_0",
                                             &disponibles,
                                             assets_root,
-                                        );
-                                        let mut duplicar = false;
-                                        ui.horizontal(|ui| {
-                                            if ui.small_button("⧉ Duplicar").clicked() {
-                                                duplicar = true;
-                                            }
-                                        });
-                                        duplicar
+                                        )
                                     },
                                 );
-                                if let Some(duplicar) = resultado {
-                                    activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i));
-                                    if duplicar {
-                                        acciones.push(AccionCollider::Duplicar(i));
+                                if let Some(cambiado) = resultado {
+                                    activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0));
+                                    if cambiado {
+                                        // Materialización en todas las seleccionadas.
+                                        if es_multi {
+                                            if let Some(otras) = multi_entities.as_mut() {
+                                                for otra in otras.iter_mut() {
+                                                    if let Some(ref mut phys_otra) = otra.physics {
+                                                        phys_otra.colliders.push(editado.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        phys.colliders.push(editado);
                                     }
                                 }
-                                if let Some(a) = accion {
-                                    acciones.push(a);
+                                match accion {
+                                    // No hay spec que borrar: se quita el componente.
+                                    Some(AccionCollider::Quitar(_)) => remove_collider = true,
+                                    Some(a) => acciones.push(a),
+                                    None => {}
                                 }
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::GRAY,
+                                    "Los colliders difieren entre las seleccionadas.",
+                                );
+                            }
+                        } else {
+                            let mut mostrar_editores = true;
+                            if es_multi {
+                                let n = phys.colliders.len();
+                                if let Some(otras) = multi_entities.as_ref() {
+                                    for otra in otras.iter() {
+                                        let p = match otra.physics.as_ref() {
+                                            Some(p) => p,
+                                            None => {
+                                                mostrar_editores = false;
+                                                break;
+                                            }
+                                        };
+                                        if p.colliders.len() != n {
+                                            mostrar_editores = false;
+                                            break;
+                                        }
+                                        for (spec_principal, spec_otra) in
+                                            phys.colliders.iter().zip(p.colliders.iter())
+                                        {
+                                            if spec_principal.shape != spec_otra.shape {
+                                                mostrar_editores = false;
+                                                break;
+                                            }
+                                        }
+                                        if !mostrar_editores {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if mostrar_editores {
+                                for i in 0..phys.colliders.len() {
+                                    let spec_actual = phys.colliders[i].clone();
+                                    let titulo = format!("🧊 {} Collider", spec_actual.shape);
+                                    let id_salt = format!("collider_spec_{i}");
+                                    let mut accion: Option<AccionCollider> = None;
+                                    let spec = &mut phys.colliders[i];
+                                    let resultado = seccion_collider_spec(
+                                        ui,
+                                        &id_salt,
+                                        &titulo,
+                                        &spec_actual,
+                                        i,
+                                        hay_portapapeles,
+                                        true,
+                                        &mut accion,
+                                        |ui| {
+                                            editar_spec(
+                                                ui,
+                                                spec,
+                                                &modelo_entidad,
+                                                cotas_entidad,
+                                                &format!("collider_spec_{i}"),
+                                                &disponibles,
+                                                assets_root,
+                                            );
+                                            let mut duplicar = false;
+                                            ui.horizontal(|ui| {
+                                                if ui.small_button("⧉ Duplicar").clicked() {
+                                                    duplicar = true;
+                                                }
+                                            });
+                                            duplicar
+                                        },
+                                    );
+                                    if let Some(duplicar) = resultado {
+                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i));
+                                        if duplicar {
+                                            acciones.push(AccionCollider::Duplicar(i));
+                                        }
+                                    }
+                                    if let Some(a) = accion {
+                                        acciones.push(a);
+                                    }
+                                    if es_multi {
+                                        let spec_copiado = phys.colliders[i].clone();
+                                        if let Some(otras) = multi_entities.as_mut() {
+                                            for otra in otras.iter_mut() {
+                                                if let Some(ref mut phys_otra) = otra.physics {
+                                                    if let Some(destino) =
+                                                        phys_otra.colliders.get_mut(i)
+                                                    {
+                                                        *destino = spec_copiado.clone();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::GRAY,
+                                    "Los colliders difieren entre las seleccionadas.",
+                                );
                             }
                         }
 
-                        if phys.mesh_collider != glass_core::MeshColliderMode::None {
+                                                if es_multi {
+                            // Modo común de mesh collider entre todas las seleccionadas.
+                            let mut modo_comun = Some(phys.mesh_collider);
+                            let mut trigger_comun = Some(phys.mesh_collider_is_trigger);
+                            let mut material_comun = Some(phys.mesh_collider_material.clone());
+                            let mut has_rigidbody_comun = Some(phys.has_rigidbody);
+                            let mut body_type_comun = Some(phys.body_type.clone());
+                            let mut modelos_iguales = true;
+                            if let Some(otros) = multi_entities.as_ref() {
+                                for e in otros.iter() {
+                                    if let Some(p) = e.physics.as_ref() {
+                                        if modo_comun != Some(p.mesh_collider) {
+                                            modo_comun = None;
+                                        }
+                                        if trigger_comun != Some(p.mesh_collider_is_trigger) {
+                                            trigger_comun = None;
+                                        }
+                                        if material_comun.as_ref() != Some(&p.mesh_collider_material) {
+                                            material_comun = None;
+                                        }
+                                        if has_rigidbody_comun != Some(p.has_rigidbody) {
+                                            has_rigidbody_comun = None;
+                                        }
+                                        if body_type_comun.as_ref() != Some(&p.body_type) {
+                                            body_type_comun = None;
+                                        }
+                                    } else {
+                                        modo_comun = None;
+                                        trigger_comun = None;
+                                        material_comun = None;
+                                        has_rigidbody_comun = None;
+                                        body_type_comun = None;
+                                    }
+                                    if e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default()
+                                        != modelo_entidad {
+                                        modelos_iguales = false;
+                                    }
+                                }
+                            }
+                            match modo_comun {
+                                Some(glass_core::MeshColliderMode::None) => {}
+                                Some(modo) => {
+                                    // Spec de relleno: con menu_completo = false no se copia ni pega.
+                                    let relleno = glass_core::spec_por_defecto("Box");
+                                    let mut accion: Option<AccionCollider> = None;
+                                    let resultado = seccion_collider_spec(
+                                        ui,
+                                        "mesh_collider",
+                                        "🧊 Mesh Collider",
+                                        &relleno,
+                                        0,
+                                        false,
+                                        false,
+                                        &mut accion,
+                                        |ui| {
+                                            // Is Trigger común o mixto.
+                                            let etiqueta_trigger = if trigger_comun.is_some() {
+                                                "Is Trigger"
+                                            } else {
+                                                "Is Trigger (mixto)"
+                                            };
+                                            let mut trigger = trigger_comun
+                                                .unwrap_or(phys.mesh_collider_is_trigger);
+                                            if ui.checkbox(&mut trigger, etiqueta_trigger).changed() {
+                                                phys.mesh_collider_is_trigger = trigger;
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider_is_trigger = trigger;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Material del Mesh Collider (E4): el
+                                            // mismo object field que el de los specs.
+                                            let mut material = material_comun
+                                                .clone()
+                                                .unwrap_or_else(|| phys.mesh_collider_material.clone());
+                                            let material_antes = material.clone();
+                                            let _ = campo_material_physmat(
+                                                ui,
+                                                "mesh_collider_material",
+                                                &mut material,
+                                                &disponibles,
+                                                assets_root,
+                                            );
+                                            if material != material_antes {
+                                                phys.mesh_collider_material = material.clone();
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider_material = material.clone();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Convex derivado del modo común.
+                                            let mut convex =
+                                                modo == glass_core::MeshColliderMode::Convex;
+                                            if ui.checkbox(&mut convex, "Convex").changed() {
+                                                let nuevo_modo = if convex {
+                                                    glass_core::MeshColliderMode::Convex
+                                                } else {
+                                                    glass_core::MeshColliderMode::TriMesh
+                                                };
+                                                phys.mesh_collider = nuevo_modo;
+                                                if let Some(otros) = multi_entities.as_mut() {
+                                                    for e in otros.iter_mut() {
+                                                        if let Some(p) = e.physics.as_mut() {
+                                                            p.mesh_collider = nuevo_modo;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Advertencia de TriMesh dinámico usando valores comunes.
+                                            let has_rb = has_rigidbody_comun
+                                                .unwrap_or(phys.has_rigidbody);
+                                            let body_type = body_type_comun
+                                                .clone()
+                                                .unwrap_or_else(|| phys.body_type.clone());
+                                            if phys.mesh_collider
+                                                == glass_core::MeshColliderMode::TriMesh
+                                                && has_rb
+                                                && body_type != "Static"
+                                            {
+                                                ui.label(
+                                                    RichText::new("En cuerpos dinámicos TriMesh se degrada a Convex al simular.")
+                                                        .color(Color32::from_rgb(255, 190, 80)),
+                                                );
+                                            }
+                                            // Mesh de solo lectura.
+                                            if !modelos_iguales {
+                                                ui.label("Mesh: —");
+                                            } else if modelo_entidad.is_empty() {
+                                                ui.label("Mesh: Ninguna");
+                                                ui.label(
+                                                    RichText::new("Sin malla usable: el collider de malla no se creará y se usarán los primitivos.")
+                                                        .color(Color32::from_rgb(255, 190, 80)),
+                                                );
+                                            } else {
+                                                ui.label(format!("Mesh: {modelo_entidad}"));
+                                                ui.label(
+                                                    RichText::new("Se adapta a la malla real del objeto.")
+                                                        .weak(),
+                                                );
+                                            }
+                                        },
+                                    );
+                                    if resultado.is_some() {
+                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Malla);
+                                    }
+                                    if let Some(AccionCollider::Quitar(_)) = accion {
+                                        acciones.push(AccionCollider::QuitarMesh);
+                                    }
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new("Los colliders de malla difieren entre las seleccionadas.")
+                                            .color(Color32::from_rgb(128, 128, 128)),
+                                    );
+                                }
+                            }
+                        } else if phys.mesh_collider != glass_core::MeshColliderMode::None {
                             // Spec de relleno: con menu_completo = false no se copia ni pega.
                             let relleno = glass_core::spec_por_defecto("Box");
                             let mut accion: Option<AccionCollider> = None;
@@ -3599,19 +5312,34 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.portapapeles_collider = Some(spec);
                         }
 
-                        // Solo se aplica si hay acciones estructurales. Con la lista
+                                                // Solo se aplica si hay acciones estructurales. Con la lista
                         // vacía (sección virtual) aplicar devolvería true y quitaría
                         // el collider cada frame.
                         let hay_estructurales = acciones
                             .iter()
                             .any(|a| !matches!(a, AccionCollider::CopiarSpec(_)));
-                        if hay_estructurales
-                            && aplicar_acciones_colliders(
+                        let mut quitar_por_acciones = false;
+                        if hay_estructurales {
+                            quitar_por_acciones |= aplicar_acciones_colliders(
                                 phys,
                                 &acciones,
                                 self.portapapeles_collider.as_ref(),
-                            )
-                        {
+                            );
+                            if es_multi {
+                                if let Some(otras) = multi_entities.as_mut() {
+                                    for otra in otras.iter_mut() {
+                                        if let Some(ref mut phys_otra) = otra.physics {
+                                            quitar_por_acciones |= aplicar_acciones_colliders(
+                                                phys_otra,
+                                                &acciones,
+                                                self.portapapeles_collider.as_ref(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if quitar_por_acciones {
                             remove_collider = true;
                         }
                     }
@@ -3622,21 +5350,35 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else {
                     self.ejecutar_accion_cabecera(entity, TipoComponente::Rigidbody, accion_rb);
                 }
-                if remove_rigidbody || remove_collider {
-                    if let Some(ref mut phys) = entity.physics {
-                        if remove_rigidbody {
+                                if remove_rigidbody {
+                    fn quitar_rigidbody(ent: &mut EntityData) {
+                        if let Some(ref mut phys) = ent.physics {
                             phys.has_rigidbody = false;
                         }
-                        if remove_collider {
-                            phys.has_collider = false;
+                        ent.components.retain(|c| c != "RigidBody");
+                        let sin_componentes = ent
+                            .physics
+                            .as_ref()
+                            .is_some_and(|p| !p.has_rigidbody && !p.has_collider);
+                        if sin_componentes {
+                            ent.physics = None;
+                            ent.components.retain(|c| c != "StaticCollider");
                         }
                     }
-                    if remove_rigidbody {
-                        entity.components.retain(|c| c != "RigidBody");
+                    quitar_rigidbody(&mut *entity);
+                    if es_multi {
+                        if let Some(ref mut multi) = multi_entities {
+                            for ent in multi.iter_mut() {
+                                quitar_rigidbody(ent);
+                            }
+                        }
                     }
-                    if remove_collider {
-                        entity.components.retain(|c| c != "Collider");
+                }
+                                if remove_collider {
+                    if let Some(ref mut phys) = entity.physics {
+                        phys.has_collider = false;
                     }
+                    entity.components.retain(|c| c != "Collider");
                     let sin_componentes = entity
                         .physics
                         .as_ref()
@@ -3645,90 +5387,426 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         entity.physics = None;
                         entity.components.retain(|c| c != "StaticCollider");
                     }
+                    if es_multi {
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for otra in otras.iter_mut() {
+                                if let Some(ref mut phys) = otra.physics {
+                                    phys.has_collider = false;
+                                }
+                                otra.components.retain(|c| c != "Collider");
+                                let sin_componentes = otra
+                                    .physics
+                                    .as_ref()
+                                    .is_some_and(|p| !p.has_rigidbody && !p.has_collider);
+                                if sin_componentes {
+                                    otra.physics = None;
+                                    otra.components.retain(|c| c != "StaticCollider");
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // ==========================================
-                // 4b. COMPONENTE CHARACTER CONTROLLER
+                                // 4b. COMPONENTE CHARACTER CONTROLLER
                 // ==========================================
                 let mut accion_character = AccionCabecera::Nada;
                 let mut remove_character = false;
-                if let Some(ref mut cc) = entity.character {
-                    seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
-                        ui.checkbox(&mut cc.enabled, "Enabled");
-                        ui.horizontal(|ui| {
-                            ui.label("Slope Limit");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.slope_limit_deg)
-                                    .speed(0.5)
-                                    .range(0.0..=90.0)
-                                    .suffix("°"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Step Offset");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.step_offset)
-                                    .speed(0.01)
-                                    .range(0.0..=2.0),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Skin Width");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.skin_width)
-                                    .speed(0.001)
-                                    .range(0.001..=0.5),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Min Move Distance");
-                            ui.add(
-                                egui::DragValue::new(&mut cc.min_move_distance)
-                                    .speed(0.0005)
-                                    .range(0.0..=0.1),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Center");
-                            ui.add(egui::DragValue::new(&mut cc.center[0]).speed(0.01).prefix("X "));
-                            ui.add(egui::DragValue::new(&mut cc.center[1]).speed(0.01).prefix("Y "));
-                            ui.add(egui::DragValue::new(&mut cc.center[2]).speed(0.01).prefix("Z "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Radius");
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut cc.radius)
-                                    .speed(0.01)
-                                    .range(0.01..=2.0),
-                            );
-                            // La cápsula exige height ≥ 2·radio + 0.02
-                            // (half_height = height/2 − radius ≥ 0.01, el
-                            // mínimo que el runtime garantiza al crearla).
-                            if resp.changed() && cc.height < cc.radius * 2.0 + 0.02 {
-                                cc.height = cc.radius * 2.0 + 0.02;
+                let mostrar_character = if es_multi {
+                    entity.character.is_some()
+                        && multi_entities.as_ref().is_some_and(|v| {
+                            v.iter().all(|e| e.character.is_some())
+                        })
+                } else {
+                    entity.character.is_some()
+                };
+                if mostrar_character {
+                    if es_multi {
+                        let cc = entity.character.as_mut().unwrap();
+                        seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
+                            // Enabled
+                            let mut enabled = cc.enabled;
+                            let mut enabled_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if c.enabled != enabled {
+                                            enabled_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let label = if enabled_mixto { "Enabled (mixto)" } else { "Enabled" };
+                            if ui.checkbox(&mut enabled, label).changed() {
+                                cc.enabled = enabled;
+                                if let Some(ref mut multi) = multi_entities {
+                                    for other in multi.iter_mut() {
+                                        if let Some(c) = other.character.as_mut() {
+                                            c.enabled = enabled;
+                                        }
+                                    }
+                                }
+                            }
+                            // Slope Limit
+                            let mut slope = cc.slope_limit_deg;
+                            let mut slope_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.slope_limit_deg - slope).abs() > f32::EPSILON {
+                                            slope_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if slope_mixto { "Slope Limit (mixto)" } else { "Slope Limit" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut slope)
+                                        .speed(0.5)
+                                        .range(0.0..=90.0)
+                                        .suffix("°"),
+                                ).changed() {
+                                    cc.slope_limit_deg = slope;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.slope_limit_deg = slope;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Step Offset
+                            let mut step = cc.step_offset;
+                            let mut step_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.step_offset - step).abs() > f32::EPSILON {
+                                            step_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if step_mixto { "Step Offset (mixto)" } else { "Step Offset" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut step)
+                                        .speed(0.01)
+                                        .range(0.0..=2.0),
+                                ).changed() {
+                                    cc.step_offset = step;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.step_offset = step;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Skin Width
+                            let mut skin = cc.skin_width;
+                            let mut skin_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.skin_width - skin).abs() > f32::EPSILON {
+                                            skin_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if skin_mixto { "Skin Width (mixto)" } else { "Skin Width" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut skin)
+                                        .speed(0.001)
+                                        .range(0.001..=0.5),
+                                ).changed() {
+                                    cc.skin_width = skin;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.skin_width = skin;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Min Move Distance
+                            let mut min_move = cc.min_move_distance;
+                            let mut min_move_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.min_move_distance - min_move).abs() > f32::EPSILON {
+                                            min_move_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if min_move_mixto { "Min Move Distance (mixto)" } else { "Min Move Distance" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut min_move)
+                                        .speed(0.0005)
+                                        .range(0.0..=0.1),
+                                ).changed() {
+                                    cc.min_move_distance = min_move;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.min_move_distance = min_move;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Center (comun por eje con el helper
+                            // valores_comunes, como el Transform).
+                            let mut centros: Vec<[f32; 3]> = vec![cc.center];
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        centros.push(c.center);
+                                    }
+                                }
+                            }
+                            let centro_comun = valores_comunes(&centros);
+                            let mut center = [
+                                centro_comun[0].unwrap_or(cc.center[0]),
+                                centro_comun[1].unwrap_or(cc.center[1]),
+                                centro_comun[2].unwrap_or(cc.center[2]),
+                            ];
+                            let center_mixto = centro_comun.iter().any(|c| c.is_none());
+                            ui.horizontal(|ui| {
+                                ui.label(if center_mixto { "Center (mixto)" } else { "Center" });
+                                let mut cx = center[0];
+                                let mut cy = center[1];
+                                let mut cz = center[2];
+                                let resp_x = ui.add(egui::DragValue::new(&mut cx).speed(0.01).prefix("X "));
+                                let resp_y = ui.add(egui::DragValue::new(&mut cy).speed(0.01).prefix("Y "));
+                                let resp_z = ui.add(egui::DragValue::new(&mut cz).speed(0.01).prefix("Z "));
+                                if resp_x.changed() || resp_y.changed() || resp_z.changed() {
+                                    center = [cx, cy, cz];
+                                    cc.center = center;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.center = center;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Radius
+                            let mut radius = cc.radius;
+                            let mut radius_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.radius - radius).abs() > f32::EPSILON {
+                                            radius_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(if radius_mixto { "Radius (mixto)" } else { "Radius" });
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut radius)
+                                        .speed(0.01)
+                                        .range(0.01..=2.0),
+                                );
+                                if resp.changed() {
+                                    cc.radius = radius;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.radius = radius;
+                                            }
+                                        }
+                                    }
+                                    let min_h = radius * 2.0 + 0.02;
+                                    if cc.height < min_h {
+                                        cc.height = min_h;
+                                    }
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                if c.height < min_h {
+                                                    c.height = min_h;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Height
+                            let mut height = cc.height;
+                            let mut height_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if (c.height - height).abs() > f32::EPSILON {
+                                            height_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let mut radio_comun = Some(cc.radius);
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if radio_comun.as_ref().is_some_and(|r| (r - c.radius).abs() > f32::EPSILON) {
+                                            radio_comun = None;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let radio_para_min = radio_comun.unwrap_or(cc.radius);
+                            let min_h = radio_para_min * 2.0 + 0.02;
+                            ui.horizontal(|ui| {
+                                ui.label(if height_mixto { "Height (mixto)" } else { "Height" });
+                                if ui.add(
+                                    egui::DragValue::new(&mut height)
+                                        .speed(0.01)
+                                        .range(min_h..=10.0),
+                                ).changed() {
+                                    cc.height = height;
+                                    if let Some(ref mut multi) = multi_entities {
+                                        for other in multi.iter_mut() {
+                                            if let Some(c) = other.character.as_mut() {
+                                                c.height = height;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            // Detect Collisions
+                            let mut detect = cc.detect_collisions;
+                            let mut detect_mixto = false;
+                            if let Some(ref multi) = multi_entities {
+                                for other in multi.iter() {
+                                    if let Some(c) = other.character.as_ref() {
+                                        if c.detect_collisions != detect {
+                                            detect_mixto = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let label = if detect_mixto { "Detect Collisions (mixto)" } else { "Detect Collisions" };
+                            if ui.checkbox(&mut detect, label).changed() {
+                                cc.detect_collisions = detect;
+                                if let Some(ref mut multi) = multi_entities {
+                                    for other in multi.iter_mut() {
+                                        if let Some(c) = other.character.as_mut() {
+                                            c.detect_collisions = detect;
+                                        }
+                                    }
+                                }
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Height");
-                            // Mínimo conjunto con el radio: la cápsula no
-                            // puede bajar de 2·radio + 0.02 (ver Radius).
-                            let min_h = cc.radius * 2.0 + 0.02;
-                            ui.add(
-                                egui::DragValue::new(&mut cc.height)
-                                    .speed(0.01)
-                                    .range(min_h..=10.0),
-                            );
-                        });
-                        ui.checkbox(&mut cc.detect_collisions, "Detect Collisions");
-                    });
-                    if egui::collapsing_header::CollapsingState::load_with_default_open(
-                        ui.ctx(),
-                        ui.make_persistent_id(("seccion_componente", "character")),
-                        false,
-                    )
-                    .is_open()
-                    {
-                        self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                        if egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(),
+                            ui.make_persistent_id(("seccion_componente", "character")),
+                            false,
+                        )
+                        .is_open()
+                        {
+                            self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                        }
+                    } else {
+                        if let Some(ref mut cc) = entity.character {
+                            seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
+                                ui.checkbox(&mut cc.enabled, "Enabled");
+                                ui.horizontal(|ui| {
+                                    ui.label("Slope Limit");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.slope_limit_deg)
+                                            .speed(0.5)
+                                            .range(0.0..=90.0)
+                                            .suffix("°"),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Step Offset");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.step_offset)
+                                            .speed(0.01)
+                                            .range(0.0..=2.0),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Skin Width");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.skin_width)
+                                            .speed(0.001)
+                                            .range(0.001..=0.5),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Min Move Distance");
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.min_move_distance)
+                                            .speed(0.0005)
+                                            .range(0.0..=0.1),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Center");
+                                    ui.add(egui::DragValue::new(&mut cc.center[0]).speed(0.01).prefix("X "));
+                                    ui.add(egui::DragValue::new(&mut cc.center[1]).speed(0.01).prefix("Y "));
+                                    ui.add(egui::DragValue::new(&mut cc.center[2]).speed(0.01).prefix("Z "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Radius");
+                                    let resp = ui.add(
+                                        egui::DragValue::new(&mut cc.radius)
+                                            .speed(0.01)
+                                            .range(0.01..=2.0),
+                                    );
+                                    // La cápsula exige height ≥ 2·radio + 0.02
+                                    // (half_height = height/2 − radius ≥ 0.01, el
+                                    // mínimo que el runtime garantiza al crearla).
+                                    if resp.changed() && cc.height < cc.radius * 2.0 + 0.02 {
+                                        cc.height = cc.radius * 2.0 + 0.02;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Height");
+                                    // Mínimo conjunto con el radio: la cápsula no
+                                    // puede bajar de 2·radio + 0.02 (ver Radius).
+                                    let min_h = cc.radius * 2.0 + 0.02;
+                                    ui.add(
+                                        egui::DragValue::new(&mut cc.height)
+                                            .speed(0.01)
+                                            .range(min_h..=10.0),
+                                    );
+                                });
+                                ui.checkbox(&mut cc.detect_collisions, "Detect Collisions");
+                            });
+                            if egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                ui.make_persistent_id(("seccion_componente", "character")),
+                                false,
+                            )
+                            .is_open()
+                            {
+                                self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                            }
+                        }
                     }
                 }
                 if accion_character == AccionCabecera::Quitar {
@@ -3737,53 +5815,104 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     self.ejecutar_accion_cabecera(entity, TipoComponente::CharacterController, accion_character);
                 }
                 if remove_character {
-                    entity.character = None;
-                    entity.components.retain(|c| c != "CharacterController");
+                    fn quitar_character(ent: &mut EntityData) {
+                        ent.character = None;
+                        ent.components.retain(|c| c != "CharacterController");
+                    }
+                    quitar_character(&mut *entity);
+                    if es_multi {
+                        if let Some(ref mut multi) = multi_entities {
+                            for ent in multi.iter_mut() {
+                                quitar_character(ent);
+                            }
+                        }
+                    }
                 }
 
-                // ==========================================
+                                // ==========================================
                 // 5. COMPONENTE SCRIPT C# (.NET CORECLR)
                 // ==========================================
-                let mut accion_script = AccionCabecera::Nada;
-                let mut remove_script = false;
-                if let Some(ref mut script_name) = entity.script {
+                let es_multi_script = es_multi
+                    && entity.script.is_some()
+                    && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.script.is_some()));
+
+                if es_multi_script {
+                    let mut accion_script = AccionCabecera::Nada;
+                    let mut remove_script = false;
+
+                    let nombre_comun = multi_entities.as_ref().is_some_and(|otras| {
+                        entity.script.as_ref().is_some_and(|prim| {
+                            otras.iter().all(|e| e.script.as_deref() == Some(prim.as_str()))
+                        })
+                    });
+                    let mut nombre_script = if nombre_comun {
+                        entity.script.clone().unwrap_or_default()
+                    } else {
+                        "—".to_string()
+                    };
+                    let nombre_script_inicial = nombre_script.clone();
+
+                    let todas_script_data = entity.script_data.is_some()
+                        && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.script_data.is_some()));
+
+                    let mut move_speed = entity.script_data.as_ref().map(|d| d.move_speed).unwrap_or(0.0);
+                    let mut jump_velocity = entity.script_data.as_ref().map(|d| d.jump_velocity).unwrap_or(0.0);
+                    let mut auto_demo = entity.script_data.as_ref().map(|d| d.auto_demo).unwrap_or(false);
+
+                    let (move_speed_mixto, jump_velocity_mixto, auto_demo_mixto) = if todas_script_data {
+                        if let (Some(prim), Some(otras)) = (entity.script_data.as_ref(), multi_entities.as_ref()) {
+                            (
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.move_speed.to_bits() != prim.move_speed.to_bits())),
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.jump_velocity.to_bits() != prim.jump_velocity.to_bits())),
+                                otras.iter().any(|e| e.script_data.as_ref().is_some_and(|d| d.auto_demo != prim.auto_demo)),
+                            )
+                        } else {
+                            (false, false, false)
+                        }
+                    } else {
+                        (false, false, false)
+                    };
+
+                    let mut cambio_move_speed = false;
+                    let mut cambio_jump_velocity = false;
+                    let mut cambio_auto_demo = false;
+
                     seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Script:");
-                            ui.text_edit_singleline(script_name);
+                            ui.text_edit_singleline(&mut nombre_script);
                         });
 
-                        if let Some(ref mut script_data) = entity.script_data {
+                        if todas_script_data {
                             ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
 
                             ui.horizontal(|ui| {
                                 ui.label("Move Speed:");
-                                if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
-                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                        move_speed: script_data.move_speed,
-                                        jump_velocity: script_data.jump_velocity,
-                                        auto_demo: script_data.auto_demo as u8,
-                                    });
+                                if ui.add(DragValue::new(&mut move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
+                                    cambio_move_speed = true;
+                                }
+                                if move_speed_mixto {
+                                    ui.label("(mixto)");
                                 }
                             });
 
                             ui.horizontal(|ui| {
                                 ui.label("Jump Velocity:");
-                                if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
-                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                        move_speed: script_data.move_speed,
-                                        jump_velocity: script_data.jump_velocity,
-                                        auto_demo: script_data.auto_demo as u8,
-                                    });
+                                if ui.add(DragValue::new(&mut jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
+                                    cambio_jump_velocity = true;
+                                }
+                                if jump_velocity_mixto {
+                                    ui.label("(mixto)");
                                 }
                             });
 
-                            if ui.checkbox(&mut script_data.auto_demo, "AutoDemo (Simulación Guiada)").changed() {
-                                glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                    move_speed: script_data.move_speed,
-                                    jump_velocity: script_data.jump_velocity,
-                                    auto_demo: script_data.auto_demo as u8,
-                                });
+                            let etiqueta_auto_demo = if auto_demo_mixto {
+                                "AutoDemo (Simulación Guiada) (mixto)"
+                            } else {
+                                "AutoDemo (Simulación Guiada)"
+                            };
+                            if ui.checkbox(&mut auto_demo, etiqueta_auto_demo).changed() {
+                                cambio_auto_demo = true;
                             }
                         }
 
@@ -3791,56 +5920,301 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                     });
                     ui.separator();
-                }
-                if accion_script == AccionCabecera::Quitar {
-                    remove_script = true;
-                } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
-                }
-                if remove_script {
-                    entity.script = None;
-                    entity.script_data = None;
-                    entity.components.retain(|c| c != "Script");
+
+                    if accion_script == AccionCabecera::Quitar {
+                        remove_script = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
+                    }
+
+                    if remove_script {
+                        entity.script = None;
+                        entity.script_data = None;
+                        entity.components.retain(|c| c != "Script");
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for e in otras.iter_mut() {
+                                e.script = None;
+                                e.script_data = None;
+                                e.components.retain(|c| c != "Script");
+                            }
+                        }
+                    } else {
+                        if nombre_script != nombre_script_inicial {
+                            entity.script = Some(nombre_script.clone());
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    e.script = Some(nombre_script.clone());
+                                }
+                            }
+                        }
+
+                        let cambio_script_data = cambio_move_speed || cambio_jump_velocity || cambio_auto_demo;
+                        if cambio_script_data {
+                            if let Some(d) = entity.script_data.as_mut() {
+                                if cambio_move_speed {
+                                    d.move_speed = move_speed;
+                                }
+                                if cambio_jump_velocity {
+                                    d.jump_velocity = jump_velocity;
+                                }
+                                if cambio_auto_demo {
+                                    d.auto_demo = auto_demo;
+                                }
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(d) = e.script_data.as_mut() {
+                                        if cambio_move_speed {
+                                            d.move_speed = move_speed;
+                                        }
+                                        if cambio_jump_velocity {
+                                            d.jump_velocity = jump_velocity;
+                                        }
+                                        if cambio_auto_demo {
+                                            d.auto_demo = auto_demo;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(d) = entity.script_data.as_ref() {
+                                glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                    move_speed: d.move_speed,
+                                    jump_velocity: d.jump_velocity,
+                                    auto_demo: d.auto_demo as u8,
+                                });
+                            }
+                        }
+                    }
+                } else if !es_multi {
+                    let mut accion_script = AccionCabecera::Nada;
+                    let mut remove_script = false;
+                    if let Some(ref mut script_name) = entity.script {
+                        seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Script:");
+                                ui.text_edit_singleline(script_name);
+                            });
+
+                            if let Some(ref mut script_data) = entity.script_data {
+                                ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Move Speed:");
+                                    if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
+                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                            move_speed: script_data.move_speed,
+                                            jump_velocity: script_data.jump_velocity,
+                                            auto_demo: script_data.auto_demo as u8,
+                                        });
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Jump Velocity:");
+                                    if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
+                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                            move_speed: script_data.move_speed,
+                                            jump_velocity: script_data.jump_velocity,
+                                            auto_demo: script_data.auto_demo as u8,
+                                        });
+                                    }
+                                });
+
+                                if ui.checkbox(&mut script_data.auto_demo, "AutoDemo (Simulación Guiada)").changed() {
+                                    glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                        move_speed: script_data.move_speed,
+                                        jump_velocity: script_data.jump_velocity,
+                                        auto_demo: script_data.auto_demo as u8,
+                                    });
+                                }
+                            }
+
+                            ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
+
+                        });
+                        ui.separator();
+                    }
+                    if accion_script == AccionCabecera::Quitar {
+                        remove_script = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
+                    }
+                    if remove_script {
+                        entity.script = None;
+                        entity.script_data = None;
+                        entity.components.retain(|c| c != "Script");
+                    }
                 }
 
-                // ==========================================
+                                // ==========================================
                 // 6. COMPONENTE AUDIOSOURCE (KIRA 2D/3D)
                 // ==========================================
-                let mut accion_audio = AccionCabecera::Nada;
-                let mut remove_audio = false;
-                if let Some(ref mut audio) = entity.audio {
+                let es_multi_audio = es_multi
+                    && entity.audio.is_some()
+                    && multi_entities.as_ref().is_some_and(|otras| otras.iter().all(|e| e.audio.is_some()));
+
+                if es_multi_audio {
+                    let mut accion_audio = AccionCabecera::Nada;
+                    let mut remove_audio = false;
+                    let entity_id = entity.id;
+
+                    let clip_comun = multi_entities.as_ref().is_some_and(|otras| {
+                        entity.audio.as_ref().is_some_and(|prim| {
+                            otras.iter().all(|e| e.audio.as_ref().is_some_and(|a| a.clip_name.as_str() == prim.clip_name.as_str()))
+                        })
+                    });
+                    let mut clip_name = if clip_comun {
+                        entity.audio.as_ref().map(|a| a.clip_name.clone()).unwrap_or_default()
+                    } else {
+                        "—".to_string()
+                    };
+                    let clip_name_inicial = clip_name.clone();
+
+                    let mut volumen = entity.audio.as_ref().map(|a| a.volume).unwrap_or(0.0);
+                    let mut pitch = entity.audio.as_ref().map(|a| a.pitch).unwrap_or(0.0);
+
+                    let (volumen_mixto, pitch_mixto) = if let (Some(prim), Some(otras)) = (entity.audio.as_ref(), multi_entities.as_ref()) {
+                        (
+                            otras.iter().any(|e| e.audio.as_ref().is_some_and(|a| a.volume.to_bits() != prim.volume.to_bits())),
+                            otras.iter().any(|e| e.audio.as_ref().is_some_and(|a| a.pitch.to_bits() != prim.pitch.to_bits())),
+                        )
+                    } else {
+                        (false, false)
+                    };
+
+                    let mut cambio_volumen = false;
+                    let mut cambio_pitch = false;
+                    let mut probar_audio = false;
+
                     seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Audio Clip:");
-                            egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
-                                .selected_text(&audio.clip_name)
+                            egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity_id))
+                                .selected_text(&clip_name)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
-                                    ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                    ui.selectable_value(&mut clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                    ui.selectable_value(&mut clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
                                 });
                         });
 
-                        ui.add(Slider::new(&mut audio.volume, 0.0..=1.0).text("Volumen"));
-                        ui.add(Slider::new(&mut audio.pitch, 0.1..=3.0).text("Pitch"));
+                        let texto_volumen = if volumen_mixto { "Volumen (mixto)" } else { "Volumen" };
+                        if ui.add(Slider::new(&mut volumen, 0.0..=1.0).text(texto_volumen)).changed() {
+                            cambio_volumen = true;
+                        }
+
+                        let texto_pitch = if pitch_mixto { "Pitch (mixto)" } else { "Pitch" };
+                        if ui.add(Slider::new(&mut pitch, 0.1..=3.0).text(texto_pitch)).changed() {
+                            cambio_pitch = true;
+                        }
 
                         ui.horizontal(|ui| {
                             if ui.button("▶ Probar Audio (Preescucha)").clicked() {
-                                if let Some(audio_sys) = glass_audio::get_global_audio_system() {
-                                    audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
-                                }
+                                probar_audio = true;
                             }
                         });
                     });
                     ui.separator();
-                }
-                if accion_audio == AccionCabecera::Quitar {
-                    remove_audio = true;
-                } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
-                }
-                if remove_audio {
-                    entity.audio = None;
-                    entity.components.retain(|c| c != "AudioSource");
+
+                    if accion_audio == AccionCabecera::Quitar {
+                        remove_audio = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
+                    }
+
+                    if remove_audio {
+                        entity.audio = None;
+                        entity.components.retain(|c| c != "AudioSource");
+                        if let Some(otras) = multi_entities.as_mut() {
+                            for e in otras.iter_mut() {
+                                e.audio = None;
+                                e.components.retain(|c| c != "AudioSource");
+                            }
+                        }
+                    } else {
+                        if clip_name != clip_name_inicial {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.clip_name = clip_name.clone();
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.clip_name = clip_name.clone();
+                                    }
+                                }
+                            }
+                        }
+
+                        if cambio_volumen {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.volume = volumen;
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.volume = volumen;
+                                    }
+                                }
+                            }
+                        }
+
+                        if cambio_pitch {
+                            if let Some(audio) = entity.audio.as_mut() {
+                                audio.pitch = pitch;
+                            }
+                            if let Some(otras) = multi_entities.as_mut() {
+                                for e in otras.iter_mut() {
+                                    if let Some(audio) = e.audio.as_mut() {
+                                        audio.pitch = pitch;
+                                    }
+                                }
+                            }
+                        }
+
+                        if probar_audio {
+                            if let Some(audio) = entity.audio.as_ref() {
+                                if let Some(audio_sys) = glass_audio::get_global_audio_system() {
+                                    audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
+                                }
+                            }
+                        }
+                    }
+                } else if !es_multi {
+                    let mut accion_audio = AccionCabecera::Nada;
+                    let mut remove_audio = false;
+                    if let Some(ref mut audio) = entity.audio {
+                        seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Audio Clip:");
+                                egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
+                                    .selected_text(&audio.clip_name)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                        ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                    });
+                            });
+
+                            ui.add(Slider::new(&mut audio.volume, 0.0..=1.0).text("Volumen"));
+                            ui.add(Slider::new(&mut audio.pitch, 0.1..=3.0).text("Pitch"));
+
+                            ui.horizontal(|ui| {
+                                if ui.button("▶ Probar Audio (Preescucha)").clicked() {
+                                    if let Some(audio_sys) = glass_audio::get_global_audio_system() {
+                                        audio_sys.play_2d(&audio.clip_name, audio.volume, audio.pitch, false);
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_audio == AccionCabecera::Quitar {
+                        remove_audio = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::AudioSource, accion_audio);
+                    }
+                    if remove_audio {
+                        entity.audio = None;
+                        entity.components.retain(|c| c != "AudioSource");
+                    }
                 }
 
                 // ==========================================
@@ -3874,130 +6248,378 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     ""
                 };
 
-                let mut accion_canvas = AccionCabecera::Nada;
+                                let mut accion_canvas = AccionCabecera::Nada;
                 let mut remove_canvas = false;
-                if let Some(ref mut canvas) = entity.canvas {
-                    seccion_componente(ui, "canvas", "🖼 Canvas (Sistema UI)", TipoComponente::Canvas, true, self.portapapeles.as_ref(), &mut accion_canvas, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Modo de Render:");
-                            egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
-                                .selected_text(&canvas.render_mode)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
-                                    ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
+                let mostrar_canvas = if es_multi {
+                    entity.canvas.is_some() && multi_entities.as_ref().is_none_or(|v| v.iter().all(|e| e.canvas.is_some()))
+                } else {
+                    entity.canvas.is_some()
+                };
+                if mostrar_canvas {
+                    if let Some(ref mut canvas) = entity.canvas {
+                        seccion_componente(ui, "canvas", "🖼 Canvas (Sistema UI)", TipoComponente::Canvas, true, self.portapapeles.as_ref(), &mut accion_canvas, |ui| {
+                            if es_multi {
+                                // Calcular valores comunes
+                                let mut render_mode_comun = Some(canvas.render_mode.clone());
+                                let mut sorting_order_comun = Some(canvas.sorting_order);
+                                let mut camera_comun = Some(canvas.camera);
+                                let mut plane_distance_comun = Some(canvas.plane_distance);
+                                let mut ref_res_x_comun = Some(canvas.reference_resolution[0]);
+                                let mut ref_res_y_comun = Some(canvas.reference_resolution[1]);
+
+                                if let Some(ref multis) = multi_entities {
+                                    for e in multis.iter() {
+                                        if let Some(c) = e.canvas.as_ref() {
+                                            if let Some(ref v) = render_mode_comun {
+                                                if c.render_mode != *v { render_mode_comun = None; }
+                                            }
+                                            if let Some(v) = sorting_order_comun {
+                                                if c.sorting_order != v { sorting_order_comun = None; }
+                                            }
+                                            if let Some(v) = camera_comun {
+                                                if c.camera != v { camera_comun = None; }
+                                            }
+                                            if let Some(v) = plane_distance_comun {
+                                                if c.plane_distance != v { plane_distance_comun = None; }
+                                            }
+                                            if let Some(v) = ref_res_x_comun {
+                                                if c.reference_resolution[0] != v { ref_res_x_comun = None; }
+                                            }
+                                            if let Some(v) = ref_res_y_comun {
+                                                if c.reference_resolution[1] != v { ref_res_y_comun = None; }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Modo de Render:");
+                                    let mixed = render_mode_comun.is_none();
+                                    let mut modo_editado = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
+                                    let mut modo_cambiado = false;
+                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_multi_{}", entity.id))
+                                        .selected_text(if mixed { "(mixto)".to_string() } else { modo_editado.clone() })
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_value(&mut modo_editado, MODO_OVERLAY.into(), "Screen Space - Overlay").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                            if ui.selectable_value(&mut modo_editado, MODO_CAMERA.into(), "Screen Space - Camera").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                            if ui.selectable_value(&mut modo_editado, MODO_WORLD.into(), "World Space").clicked() {
+                                                modo_cambiado = true;
+                                            }
+                                        });
+                                    if modo_cambiado {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.render_mode = modo_editado.clone();
+                                                }
+                                            }
+                                        }
+                                        canvas.render_mode = modo_editado.clone();
+                                    }
                                 });
-                        });
-                        // P4 (V7): orden de dibujo entre canvases
-                        // (D7): a mayor sorting_order, más encima.
-                        // A igualdad de orden manda la distancia a
-                        // la cámara (Camera/World); a igualdad de
-                        // distancia, el
-                        // orden de la jerarquía. El coplanar se rompe
-                        // por orden, no por geometría.
-                        ui.horizontal(|ui| {
-                            ui.label("Orden:");
-                            ui.add(DragValue::new(&mut canvas.sorting_order))
-                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
-                        });
-                        if canvas_sin_set.contains(&entity.id) {
-                            ui.label(egui::RichText::new(
-                                "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
-                            ).color(egui::Color32::YELLOW));
-                        }
-                        // P3 (V7): Q11 retiró — World ya pinta como
-                        // quad en la vista de juego. Ningún modo
-                        // muestra ya el aviso de «sin efecto».
-                        // P2: campos de Camera (solo en ese modo).
-                        if canvas.render_mode == MODO_CAMERA {
-                            // P2b (V7): aviso de fallback si no hay
-                            // cámara válida (el canvas se pinta como
-                            // Overlay; el detalle está en el log).
-                            if canvas_sin_camara {
-                                ui.label(egui::RichText::new(
-                                    "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
-                                ).color(egui::Color32::YELLOW));
-                            }
-                            ui.horizontal(|ui| {
-                                ui.label("Cámara:");
-                                let texto_actual = canvas
-                                    .camera
-                                    .and_then(|id| {
-                                        camaras_escena
-                                            .iter()
-                                            .find(|(cid, _, _)| *cid == id)
-                                            .map(|(_, nombre, _)| nombre.clone())
-                                    })
-                                    .unwrap_or_else(|| "(Cámara de la vista)".to_string());
-                                egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
-                                    .selected_text(texto_actual)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut canvas.camera,
-                                            None,
-                                            "(Cámara de la vista)",
-                                        );
-                                        for (id, nombre, _) in &camaras_escena {
-                                            ui.selectable_value(
-                                                &mut canvas.camera,
-                                                Some(*id),
-                                                nombre,
-                                            );
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Orden:");
+                                    let mixed = sorting_order_comun.is_none();
+                                    let mut orden_editado = sorting_order_comun.unwrap_or(canvas.sorting_order);
+                                    let response = ui.add(DragValue::new(&mut orden_editado)
+                                        .prefix(if mixed { "— " } else { "" }))
+                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                                    if response.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.sorting_order = orden_editado;
+                                                }
+                                            }
+                                        }
+                                        canvas.sorting_order = orden_editado;
+                                    }
+                                });
+
+                                if canvas_sin_set.contains(&entity.id) {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+
+                                let modo_para_avisos = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
+
+                                if modo_para_avisos == MODO_CAMERA {
+                                    if canvas_sin_camara {
+                                        ui.label(egui::RichText::new(
+                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                        ).color(egui::Color32::YELLOW));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label("Cámara:");
+                                        let mixed = camera_comun.is_none();
+                                        let mut camara_editada = camera_comun.unwrap_or(canvas.camera);
+                                        let texto_actual = if mixed {
+                                            "(mixto)".to_string()
+                                        } else {
+                                            camara_editada
+                                                .and_then(|id| {
+                                                    camaras_escena
+                                                        .iter()
+                                                        .find(|(cid, _, _)| *cid == id)
+                                                        .map(|(_, nombre, _)| nombre.clone())
+                                                })
+                                                .unwrap_or_else(|| "(Cámara de la vista)".to_string())
+                                        };
+                                        let mut camara_cambiada = false;
+                                        egui::ComboBox::from_id_salt(format!("canvas_camera_multi_{}", entity.id))
+                                            .selected_text(texto_actual)
+                                            .show_ui(ui, |ui| {
+                                                if ui.selectable_value(&mut camara_editada, None, "(Cámara de la vista)").clicked() {
+                                                    camara_cambiada = true;
+                                                }
+                                                for (id, nombre, _) in &camaras_escena {
+                                                    if ui.selectable_value(&mut camara_editada, Some(*id), nombre).clicked() {
+                                                        camara_cambiada = true;
+                                                    }
+                                                }
+                                            });
+                                        if camara_cambiada {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut c) = e.canvas {
+                                                        c.camera = camara_editada;
+                                                    }
+                                                }
+                                            }
+                                            canvas.camera = camara_editada;
                                         }
                                     });
-                            });
-                            ui.horizontal(|ui| {
-                                // La distancia derivada con la altura de
-                                // referencia y el fov de la cámara elegida:
-                                // al activar la fija, el canvas conserva
-                                // su tamaño en pantalla.
-                                let fov_elegido = canvas
-                                    .camera
-                                    .and_then(|id| {
-                                        camaras_escena
-                                            .iter()
-                                            .find(|(cid, _, _)| *cid == id)
-                                            .map(|(_, _, fov)| *fov)
-                                    })
-                                    .unwrap_or(60.0);
-                                let derivada = (canvas.reference_resolution[1] / 2.0)
-                                    / (fov_elegido.to_radians() / 2.0).tan();
-                                let mut distancia_fija = canvas.plane_distance.is_some();
-                                if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
-                                    canvas.plane_distance =
-                                        if distancia_fija { Some(derivada) } else { None };
+                                    ui.horizontal(|ui| {
+                                        let mixed_distancia = plane_distance_comun.is_none();
+                                        let mut distancia_fija_editada = plane_distance_comun.map(|opt| opt.is_some()).unwrap_or_else(|| canvas.plane_distance.is_some());
+                                        let checkbox_response = ui.checkbox(&mut distancia_fija_editada, "Distancia fija");
+                                        if mixed_distancia {
+                                            ui.label("(mixto)");
+                                        }
+                                        if checkbox_response.changed() {
+                                            if distancia_fija_editada {
+                                                let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                                let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
+                                                canvas.plane_distance = Some(derivada);
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            let fov = c.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                                            let d = (c.reference_resolution[1] / 2.0) / (fov.to_radians() / 2.0).tan();
+                                                            c.plane_distance = Some(d);
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                canvas.plane_distance = None;
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = None;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let valor_comun = plane_distance_comun.and_then(|opt| opt);
+                                        if let Some(d) = valor_comun {
+                                            let mut d_editada = d;
+                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("d: ").speed(0.1));
+                                            if resp.changed() {
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = Some(d_editada);
+                                                        }
+                                                    }
+                                                }
+                                                canvas.plane_distance = Some(d_editada);
+                                            }
+                                        } else if mixed_distancia {
+                                            let mut d_editada = canvas.plane_distance.unwrap_or(0.0);
+                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("— d: ").speed(0.1));
+                                            if resp.changed() {
+                                                if let Some(ref mut multis) = multi_entities {
+                                                    for e in multis.iter_mut() {
+                                                        if let Some(ref mut c) = e.canvas {
+                                                            c.plane_distance = Some(d_editada);
+                                                        }
+                                                    }
+                                                }
+                                                canvas.plane_distance = Some(d_editada);
+                                            }
+                                        } else {
+                                            let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                            let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
+                                            ui.label(format!("derivada ({derivada:.1})"));
+                                        }
+                                    });
                                 }
-                                if let Some(d) = canvas.plane_distance.as_mut() {
-                                    ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
-                                } else {
-                                    ui.label(format!("derivada ({derivada:.1})"));
+
+                                if modo_para_avisos == MODO_WORLD {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                    ).color(egui::Color32::YELLOW));
                                 }
-                            });
-                        }
-                        // P3 (V7, D8): en World Space el tamaño lo
-                        // fijan el rect (size_delta) y la escala del
-                        // Transform; la Resolución de referencia no
-                        // afecta al tamaño en el mundo — queda
-                        // deshabilitada, con aviso visible.
-                        if canvas.render_mode == MODO_WORLD {
-                            ui.label(egui::RichText::new(
-                                "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
-                            ).color(egui::Color32::YELLOW));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Resolución Ref:");
-                            let en_world = canvas.render_mode == MODO_WORLD;
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
-                            );
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
-                            );
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Resolución Ref:");
+                                    let en_world = modo_para_avisos == MODO_WORLD;
+                                    let mixed_x = ref_res_x_comun.is_none();
+                                    let mixed_y = ref_res_y_comun.is_none();
+                                    let mut w = ref_res_x_comun.unwrap_or(canvas.reference_resolution[0]);
+                                    let mut h = ref_res_y_comun.unwrap_or(canvas.reference_resolution[1]);
+                                    let resp_w = ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut w).prefix(if mixed_x { "— W: " } else { "W: " }),
+                                    );
+                                    let resp_h = ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut h).prefix(if mixed_y { "— H: " } else { "H: " }),
+                                    );
+                                    if resp_w.changed() || resp_h.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut c) = e.canvas {
+                                                    c.reference_resolution[0] = w;
+                                                    c.reference_resolution[1] = h;
+                                                }
+                                            }
+                                        }
+                                        canvas.reference_resolution[0] = w;
+                                        canvas.reference_resolution[1] = h;
+                                    }
+                                });
+                            } else {
+                                // Ruta single: código original intacto
+                                ui.horizontal(|ui| {
+                                    ui.label("Modo de Render:");
+                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
+                                        .selected_text(&canvas.render_mode)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
+                                        });
+                                });
+                                // P4 (V7): orden de dibujo entre canvases
+                                // (D7): a mayor sorting_order, más encima.
+                                // A igualdad de orden manda la distancia a
+                                // la cámara (Camera/World); a igualdad de
+                                // distancia, el
+                                // orden de la jerarquía. El coplanar se rompe
+                                // por orden, no por geometría.
+                                ui.horizontal(|ui| {
+                                    ui.label("Orden:");
+                                    ui.add(DragValue::new(&mut canvas.sorting_order))
+                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                                });
+                                if canvas_sin_set.contains(&entity.id) {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                                // P3 (V7): Q11 retiró — World ya pinta como
+                                // quad en la vista de juego. Ningún modo
+                                // muestra ya el aviso de «sin efecto».
+                                // P2: campos de Camera (solo en ese modo).
+                                if canvas.render_mode == MODO_CAMERA {
+                                    // P2b (V7): aviso de fallback si no hay
+                                    // cámara válida (el canvas se pinta como
+                                    // Overlay; el detalle está en el log).
+                                    if canvas_sin_camara {
+                                        ui.label(egui::RichText::new(
+                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                        ).color(egui::Color32::YELLOW));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label("Cámara:");
+                                        let texto_actual = canvas
+                                            .camera
+                                            .and_then(|id| {
+                                                camaras_escena
+                                                    .iter()
+                                                    .find(|(cid, _, _)| *cid == id)
+                                                    .map(|(_, nombre, _)| nombre.clone())
+                                            })
+                                            .unwrap_or_else(|| "(Cámara de la vista)".to_string());
+                                        egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
+                                            .selected_text(texto_actual)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut canvas.camera,
+                                                    None,
+                                                    "(Cámara de la vista)",
+                                                );
+                                                for (id, nombre, _) in &camaras_escena {
+                                                    ui.selectable_value(
+                                                        &mut canvas.camera,
+                                                        Some(*id),
+                                                        nombre,
+                                                    );
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        // La distancia derivada con la altura de
+                                        // referencia y el fov de la cámara elegida:
+                                        // al activar la fija, el canvas conserva
+                                        // su tamaño en pantalla.
+                                        let fov_elegido = canvas
+                                            .camera
+                                            .and_then(|id| {
+                                                camaras_escena
+                                                    .iter()
+                                                    .find(|(cid, _, _)| *cid == id)
+                                                    .map(|(_, _, fov)| *fov)
+                                            })
+                                            .unwrap_or(60.0);
+                                        let derivada = (canvas.reference_resolution[1] / 2.0)
+                                            / (fov_elegido.to_radians() / 2.0).tan();
+                                        let mut distancia_fija = canvas.plane_distance.is_some();
+                                        if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
+                                            canvas.plane_distance =
+                                                if distancia_fija { Some(derivada) } else { None };
+                                        }
+                                        if let Some(d) = canvas.plane_distance.as_mut() {
+                                            ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
+                                        } else {
+                                            ui.label(format!("derivada ({derivada:.1})"));
+                                        }
+                                    });
+                                }
+                                // P3 (V7, D8): en World Space el tamaño lo
+                                // fijan el rect (size_delta) y la escala del
+                                // Transform; la Resolución de referencia no
+                                // afecta al tamaño en el mundo — queda
+                                // deshabilitada, con aviso visible.
+                                if canvas.render_mode == MODO_WORLD {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Resolución Ref:");
+                                    let en_world = canvas.render_mode == MODO_WORLD;
+                                    ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
+                                    );
+                                    ui.add_enabled(
+                                        !en_world,
+                                        DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
+                                    );
+                                });
+                            }
                         });
-                    });
-                    ui.separator();
+                        ui.separator();
+                    }
                 }
                 if accion_canvas == AccionCabecera::Quitar {
                     remove_canvas = true;
@@ -4007,98 +6629,386 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_canvas {
                     entity.canvas = None;
                     entity.components.retain(|c| c != "Canvas");
+                    if es_multi {
+                        if let Some(ref mut multis) = multi_entities {
+                            for e in multis.iter_mut() {
+                                e.canvas = None;
+                                e.components.retain(|c| c != "Canvas");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_rect = AccionCabecera::Nada;
+                                let mut accion_rect = AccionCabecera::Nada;
 
                 let mut remove_rect = false;
-                if let Some(ref mut rt) = entity.rect_transform {
-                    seccion_componente(ui, "rect", "⊡ RectTransform (Geometría UI 2D)", TipoComponente::RectTransform, true, self.portapapeles.as_ref(), &mut accion_rect, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Posición Anclada:");
-                            ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Tamaño Delta:");
-                            ui.add_enabled(
-                                estilos_efectivos.width.is_none(),
-                                DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
-                            );
-                            ui.add_enabled(
-                                estilos_efectivos.height.is_none(),
-                                DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
-                            );
-                            if estilos_efectivos.width.is_some()
-                                || estilos_efectivos.height.is_some()
-                            {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
+                let mostrar_rect = if es_multi {
+                    entity.rect_transform.is_some() && multi_entities.as_ref().is_none_or(|v| v.iter().all(|e| e.rect_transform.is_some()))
+                } else {
+                    entity.rect_transform.is_some()
+                };
+                if mostrar_rect {
+                    if let Some(ref mut rt) = entity.rect_transform {
+                        seccion_componente(ui, "rect", "⊡ RectTransform (Geometría UI 2D)", TipoComponente::RectTransform, true, self.portapapeles.as_ref(), &mut accion_rect, |ui| {
+                            if es_multi {
+                                // Calcular valores comunes
+                                let mut anchored_pos_comun = Some(rt.anchored_position);
+                                let mut size_delta_comun = Some(rt.size_delta);
+                                let mut pivot_comun = Some(rt.pivot);
+                                let mut anchor_min_comun = Some(rt.anchor_min);
+                                let mut anchor_max_comun = Some(rt.anchor_max);
+
+                                if let Some(ref multis) = multi_entities {
+                                    for e in multis.iter() {
+                                        if let Some(r) = e.rect_transform.as_ref() {
+                                            if let Some(v) = anchored_pos_comun { if r.anchored_position != v { anchored_pos_comun = None; } }
+                                            if let Some(v) = size_delta_comun { if r.size_delta != v { size_delta_comun = None; } }
+                                            if let Some(v) = pivot_comun { if r.pivot != v { pivot_comun = None; } }
+                                            if let Some(v) = anchor_min_comun { if r.anchor_min != v { anchor_min_comun = None; } }
+                                            if let Some(v) = anchor_max_comun { if r.anchor_max != v { anchor_max_comun = None; } }
+                                        }
+                                    }
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Posición Anclada:");
+                                    let mixed = anchored_pos_comun.is_none();
+                                    let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
+                                    let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchored_position = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchored_position = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Tamaño Delta:");
+                                    let mixed = size_delta_comun.is_none();
+                                    let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
+                                    let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
+                                    let resp_w = ui.add_enabled(
+                                        estilos_efectivos.width.is_none(),
+                                        DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
+                                    );
+                                    let resp_h = ui.add_enabled(
+                                        estilos_efectivos.height.is_none(),
+                                        DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
+                                    );
+                                    if resp_w.changed() || resp_h.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    if estilos_efectivos.width.is_none() { r.size_delta[0] = w; }
+                                                    if estilos_efectivos.height.is_none() { r.size_delta[1] = h; }
+                                                }
+                                            }
+                                        }
+                                        if estilos_efectivos.width.is_none() { rt.size_delta[0] = w; }
+                                        if estilos_efectivos.height.is_none() { rt.size_delta[1] = h; }
+                                    }
+                                    if estilos_efectivos.width.is_some() || estilos_efectivos.height.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Pivote:");
+                                    let mixed = pivot_comun.is_none();
+                                    let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
+                                    let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.pivot = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.pivot = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Mín:");
+                                    let mixed = anchor_min_comun.is_none();
+                                    let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
+                                    let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchor_min = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Máx:");
+                                    let mixed = anchor_max_comun.is_none();
+                                    let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
+                                    let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
+                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                    if resp_x.changed() || resp_y.changed() {
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_max = [x, y];
+                                                }
+                                            }
+                                        }
+                                        rt.anchor_max = [x, y];
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Preset:");
+                                    if ui.button("Sup-Izq").clicked() {
+                                        let nuevo_min = [0.0, 1.0];
+                                        let nuevo_max = [0.0, 1.0];
+                                        let nuevo_pivot = [0.0, 1.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Sup-Der").clicked() {
+                                        let nuevo_min = [1.0, 1.0];
+                                        let nuevo_max = [1.0, 1.0];
+                                        let nuevo_pivot = [1.0, 1.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Inf-Izq").clicked() {
+                                        let nuevo_min = [0.0, 0.0];
+                                        let nuevo_max = [0.0, 0.0];
+                                        let nuevo_pivot = [0.0, 0.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Inf-Der").clicked() {
+                                        let nuevo_min = [1.0, 0.0];
+                                        let nuevo_max = [1.0, 0.0];
+                                        let nuevo_pivot = [1.0, 0.0];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label("");
+                                    if ui.button("Centro").clicked() {
+                                        let nuevo_min = [0.5, 0.5];
+                                        let nuevo_max = [0.5, 0.5];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar H").clicked() {
+                                        let nuevo_min = [0.0, 0.5];
+                                        let nuevo_max = [1.0, 0.5];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar V").clicked() {
+                                        let nuevo_min = [0.5, 0.0];
+                                        let nuevo_max = [0.5, 1.0];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Estirar").clicked() {
+                                        let nuevo_min = [0.0, 0.0];
+                                        let nuevo_max = [1.0, 1.0];
+                                        let nuevo_pivot = [0.5, 0.5];
+                                        rt.anchor_min = nuevo_min;
+                                        rt.anchor_max = nuevo_max;
+                                        rt.pivot = nuevo_pivot;
+                                        if let Some(ref mut multis) = multi_entities {
+                                            for e in multis.iter_mut() {
+                                                if let Some(ref mut r) = e.rect_transform {
+                                                    r.anchor_min = nuevo_min;
+                                                    r.anchor_max = nuevo_max;
+                                                    r.pivot = nuevo_pivot;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
+                            } else {
+                                // Ruta single: código original intacto
+                                ui.horizontal(|ui| {
+                                    ui.label("Posición Anclada:");
+                                    ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Tamaño Delta:");
+                                    ui.add_enabled(
+                                        estilos_efectivos.width.is_none(),
+                                        DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
+                                    );
+                                    ui.add_enabled(
+                                        estilos_efectivos.height.is_none(),
+                                        DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
+                                    );
+                                    if estilos_efectivos.width.is_some()
+                                        || estilos_efectivos.height.is_some()
+                                    {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Pivote:");
+                                    ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Mín:");
+                                    ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Ancla Máx:");
+                                    ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                    ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Preset:");
+                                    if ui.button("Sup-Izq").clicked() {
+                                        rt.anchor_min = [0.0, 1.0];
+                                        rt.anchor_max = [0.0, 1.0];
+                                        rt.pivot = [0.0, 1.0];
+                                    }
+                                    if ui.button("Sup-Der").clicked() {
+                                        rt.anchor_min = [1.0, 1.0];
+                                        rt.anchor_max = [1.0, 1.0];
+                                        rt.pivot = [1.0, 1.0];
+                                    }
+                                    if ui.button("Inf-Izq").clicked() {
+                                        rt.anchor_min = [0.0, 0.0];
+                                        rt.anchor_max = [0.0, 0.0];
+                                        rt.pivot = [0.0, 0.0];
+                                    }
+                                    if ui.button("Inf-Der").clicked() {
+                                        rt.anchor_min = [1.0, 0.0];
+                                        rt.anchor_max = [1.0, 0.0];
+                                        rt.pivot = [1.0, 0.0];
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("");
+                                    if ui.button("Centro").clicked() {
+                                        rt.anchor_min = [0.5, 0.5];
+                                        rt.anchor_max = [0.5, 0.5];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar H").clicked() {
+                                        rt.anchor_min = [0.0, 0.5];
+                                        rt.anchor_max = [1.0, 0.5];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar V").clicked() {
+                                        rt.anchor_min = [0.5, 0.0];
+                                        rt.anchor_max = [0.5, 1.0];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                    if ui.button("Estirar").clicked() {
+                                        rt.anchor_min = [0.0, 0.0];
+                                        rt.anchor_max = [1.0, 1.0];
+                                        rt.pivot = [0.5, 0.5];
+                                    }
+                                });
+                                ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Pivote:");
-                            ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Ancla Mín:");
-                            ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Ancla Máx:");
-                            ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                            ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Preset:");
-                            if ui.button("Sup-Izq").clicked() {
-                                rt.anchor_min = [0.0, 1.0];
-                                rt.anchor_max = [0.0, 1.0];
-                                rt.pivot = [0.0, 1.0];
-                            }
-                            if ui.button("Sup-Der").clicked() {
-                                rt.anchor_min = [1.0, 1.0];
-                                rt.anchor_max = [1.0, 1.0];
-                                rt.pivot = [1.0, 1.0];
-                            }
-                            if ui.button("Inf-Izq").clicked() {
-                                rt.anchor_min = [0.0, 0.0];
-                                rt.anchor_max = [0.0, 0.0];
-                                rt.pivot = [0.0, 0.0];
-                            }
-                            if ui.button("Inf-Der").clicked() {
-                                rt.anchor_min = [1.0, 0.0];
-                                rt.anchor_max = [1.0, 0.0];
-                                rt.pivot = [1.0, 0.0];
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("");
-                            if ui.button("Centro").clicked() {
-                                rt.anchor_min = [0.5, 0.5];
-                                rt.anchor_max = [0.5, 0.5];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar H").clicked() {
-                                rt.anchor_min = [0.0, 0.5];
-                                rt.anchor_max = [1.0, 0.5];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar V").clicked() {
-                                rt.anchor_min = [0.5, 0.0];
-                                rt.anchor_max = [0.5, 1.0];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                            if ui.button("Estirar").clicked() {
-                                rt.anchor_min = [0.0, 0.0];
-                                rt.anchor_max = [1.0, 1.0];
-                                rt.pivot = [0.5, 0.5];
-                            }
-                        });
-                        ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
-                    });
-                    ui.separator();
+                        ui.separator();
+                    }
                 }
                 if accion_rect == AccionCabecera::Quitar {
                     remove_rect = true;
@@ -4108,12 +7018,202 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_rect {
                     entity.rect_transform = None;
                     entity.components.retain(|c| c != "RectTransform");
+                    if es_multi {
+                        if let Some(ref mut multis) = multi_entities {
+                            for e in multis.iter_mut() {
+                                e.rect_transform = None;
+                                e.components.retain(|c| c != "RectTransform");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_text = AccionCabecera::Nada;
+                                let mut accion_text = AccionCabecera::Nada;
 
                 let mut remove_text = false;
-                if let Some(ref mut txt) = entity.ui_text {
+
+                if es_multi {
+                    let todas_tienen_text = entity.ui_text.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_text.is_some()));
+                    if todas_tienen_text {
+                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, style_prim) = {
+                            let p = entity
+                                .ui_text
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Text");
+                            (
+                                p.text.clone(),
+                                p.font_size,
+                                p.color,
+                                p.font.clone(),
+                                p.align.clone(),
+                                p.style_extra.clone(),
+                            )
+                        };
+
+                        let mut texto_comun = true;
+                        let mut tamano_comun = true;
+                        let mut color_comun = true;
+                        let mut fuente_comun = true;
+                        let mut align_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref t) = me.ui_text {
+                                    if t.text != texto_prim {
+                                        texto_comun = false;
+                                    }
+                                    if t.font_size != tamano_prim {
+                                        tamano_comun = false;
+                                    }
+                                    if t.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if t.font != fuente_prim {
+                                        fuente_comun = false;
+                                    }
+                                    if t.align != align_prim {
+                                        align_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut texto_local = texto_prim.clone();
+                        let mut tamano_local = tamano_prim;
+                        let mut color_local = color_prim;
+                        let mut fuente_local = fuente_prim.clone();
+                        let mut align_local = align_prim.clone();
+                        let mut style_local = style_prim.clone();
+                        let mut align_editado = false;
+
+                        seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Texto:");
+                                if texto_comun {
+                                    ui.text_edit_singleline(&mut texto_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño:");
+                                if tamano_comun {
+                                    ui.add_enabled(
+                                        estilos_efectivos.font_size.is_none(),
+                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                if color_comun {
+                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    });
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Fuente:");
+                                if fuente_comun {
+                                    ui.text_edit_singleline(&mut fuente_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
+                            ui.horizontal(|ui| {
+                                ui.label("Alineación:");
+                                for (valor, etiqueta) in
+                                    [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
+                                {
+                                    if ui
+                                        .selectable_label(align_comun && align_local == valor, etiqueta)
+                                        .clicked()
+                                    {
+                                        align_local = valor.to_string();
+                                        align_editado = true;
+                                    }
+                                }
+                            });
+                            if dueno_estilo == "Text" {
+                                bloque_estilo_css(ui, &mut style_local);
+                            } else if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_texto = texto_comun && texto_local != texto_prim;
+                        let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_fuente = fuente_comun && fuente_local != fuente_prim;
+                        let cambio_align = align_editado;
+                        let cambio_style = dueno_estilo == "Text" && style_local != style_prim;
+
+                        if let Some(t) = entity.ui_text.as_mut() {
+                            if cambio_texto {
+                                t.text = texto_local.clone();
+                            }
+                            if cambio_tamano {
+                                t.font_size = tamano_local;
+                            }
+                            if cambio_color {
+                                t.color = color_local;
+                            }
+                            if cambio_fuente {
+                                t.font = fuente_local.clone();
+                            }
+                            if cambio_align {
+                                t.align = align_local.clone();
+                            }
+                            if cambio_style {
+                                t.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(t) = me.ui_text.as_mut() {
+                                    if cambio_texto {
+                                        t.text = texto_local.clone();
+                                    }
+                                    if cambio_tamano {
+                                        t.font_size = tamano_local;
+                                    }
+                                    if cambio_color {
+                                        t.color = color_local;
+                                    }
+                                    if cambio_fuente {
+                                        t.font = fuente_local.clone();
+                                    }
+                                    if cambio_align {
+                                        t.align = align_local.clone();
+                                    }
+                                    if cambio_style {
+                                        t.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut txt) = entity.ui_text {
                     seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Texto:");
@@ -4178,12 +7278,137 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_text {
                     entity.ui_text = None;
                     entity.components.retain(|c| c != "Text");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_text = None;
+                                me.components.retain(|c| c != "Text");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_btn = AccionCabecera::Nada;
+                                let mut accion_btn = AccionCabecera::Nada;
 
                 let mut remove_btn = false;
-                if let Some(ref mut btn) = entity.ui_button {
+
+                if es_multi {
+                    let todas_tienen_btn = entity.ui_button.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_button.is_some()));
+                    if todas_tienen_btn {
+                        let (inter_prim, color_prim, click_prim, style_prim) = {
+                            let p = entity
+                                .ui_button
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Button");
+                            (
+                                p.interactable,
+                                p.target_graphic_color,
+                                p.on_click_action.clone(),
+                                p.style_extra.clone(),
+                            )
+                        };
+
+                        let mut inter_comun = true;
+                        let mut color_comun = true;
+                        let mut click_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref b) = me.ui_button {
+                                    if b.interactable != inter_prim {
+                                        inter_comun = false;
+                                    }
+                                    if b.target_graphic_color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if b.on_click_action != click_prim {
+                                        click_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut inter_local = inter_prim;
+                        let mut color_local = color_prim;
+                        let mut click_local = click_prim.clone();
+                        let mut style_local = style_prim.clone();
+
+                        seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
+                            ui.checkbox(&mut inter_local, "Interactable (Habilitado)");
+                            if !inter_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Color Botón:");
+                                if color_comun {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Click Event:");
+                                if click_comun {
+                                    ui.text_edit_singleline(&mut click_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            if dueno_estilo == "Button" {
+                                bloque_estilo_css(ui, &mut style_local);
+                            } else if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_inter = inter_local != inter_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_click = click_comun && click_local != click_prim;
+                        let cambio_style = dueno_estilo == "Button" && style_local != style_prim;
+
+                        if let Some(b) = entity.ui_button.as_mut() {
+                            if cambio_inter {
+                                b.interactable = inter_local;
+                            }
+                            if cambio_color {
+                                b.target_graphic_color = color_local;
+                            }
+                            if cambio_click {
+                                b.on_click_action = click_local.clone();
+                            }
+                            if cambio_style {
+                                b.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(b) = me.ui_button.as_mut() {
+                                    if cambio_inter {
+                                        b.interactable = inter_local;
+                                    }
+                                    if cambio_color {
+                                        b.target_graphic_color = color_local;
+                                    }
+                                    if cambio_click {
+                                        b.on_click_action = click_local.clone();
+                                    }
+                                    if cambio_style {
+                                        b.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut btn) = entity.ui_button {
                     seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
                         ui.horizontal(|ui| {
@@ -4216,12 +7441,123 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_btn {
                     entity.ui_button = None;
                     entity.components.retain(|c| c != "Button");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_button = None;
+                                me.components.retain(|c| c != "Button");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_img = AccionCabecera::Nada;
+                                let mut accion_img = AccionCabecera::Nada;
 
                 let mut remove_img = false;
-                if let Some(ref mut img) = entity.ui_image {
+
+                if es_multi {
+                    let todas_tienen_img = entity.ui_image.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_image.is_some()));
+                    if todas_tienen_img {
+                        let (sprite_prim, color_prim, aspecto_prim, style_prim) = {
+                            let p = entity
+                                .ui_image
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Image");
+                            (p.sprite.clone(), p.color, p.preserve_aspect, p.style_extra.clone())
+                        };
+
+                        let mut sprite_comun = true;
+                        let mut color_comun = true;
+                        let mut aspecto_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref img) = me.ui_image {
+                                    if img.sprite != sprite_prim {
+                                        sprite_comun = false;
+                                    }
+                                    if img.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if img.preserve_aspect != aspecto_prim {
+                                        aspecto_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut sprite_local = sprite_prim.clone();
+                        let mut color_local = color_prim;
+                        let mut aspecto_local = aspecto_prim;
+                        let mut style_local = style_prim.clone();
+
+                        seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Sprite:");
+                                if sprite_comun {
+                                    ui.text_edit_singleline(&mut sprite_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
+                            ui.horizontal(|ui| {
+                                ui.label("Tinte:");
+                                if color_comun {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
+                            if !aspecto_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            bloque_estilo_css(ui, &mut style_local);
+                        });
+                        ui.separator();
+
+                        let cambio_sprite = sprite_comun && sprite_local != sprite_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_aspecto = aspecto_local != aspecto_prim;
+                        let cambio_style = style_local != style_prim;
+
+                        if let Some(img) = entity.ui_image.as_mut() {
+                            if cambio_sprite {
+                                img.sprite = sprite_local.clone();
+                            }
+                            if cambio_color {
+                                img.color = color_local;
+                            }
+                            if cambio_aspecto {
+                                img.preserve_aspect = aspecto_local;
+                            }
+                            if cambio_style {
+                                img.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(img) = me.ui_image.as_mut() {
+                                    if cambio_sprite {
+                                        img.sprite = sprite_local.clone();
+                                    }
+                                    if cambio_color {
+                                        img.color = color_local;
+                                    }
+                                    if cambio_aspecto {
+                                        img.preserve_aspect = aspecto_local;
+                                    }
+                                    if cambio_style {
+                                        img.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut img) = entity.ui_image {
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Sprite:");
@@ -4245,12 +7581,158 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_img {
                     entity.ui_image = None;
                     entity.components.retain(|c| c != "Image");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_image = None;
+                                me.components.retain(|c| c != "Image");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_input = AccionCabecera::Nada;
+                                let mut accion_input = AccionCabecera::Nada;
 
                 let mut remove_input = false;
-                if let Some(ref mut campo) = entity.ui_input_field {
+
+                if es_multi {
+                    let todas_tienen_input = entity.ui_input_field.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_input_field.is_some()));
+                    if todas_tienen_input {
+                        let (texto_prim, placeholder_prim, tamano_prim, color_prim) = {
+                            let p = entity
+                                .ui_input_field
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene InputField");
+                            (p.text.clone(), p.placeholder.clone(), p.font_size, p.color)
+                        };
+
+                        let mut texto_comun = true;
+                        let mut placeholder_comun = true;
+                        let mut tamano_comun = true;
+                        let mut color_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref c) = me.ui_input_field {
+                                    if c.text != texto_prim {
+                                        texto_comun = false;
+                                    }
+                                    if c.placeholder != placeholder_prim {
+                                        placeholder_comun = false;
+                                    }
+                                    if c.font_size != tamano_prim {
+                                        tamano_comun = false;
+                                    }
+                                    if c.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut texto_local = texto_prim.clone();
+                        let mut placeholder_local = placeholder_prim.clone();
+                        let mut tamano_local = tamano_prim;
+                        let mut color_local = color_prim;
+
+                        seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Texto:");
+                                if texto_comun {
+                                    ui.text_edit_singleline(&mut texto_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Placeholder:");
+                                if placeholder_comun {
+                                    ui.text_edit_singleline(&mut placeholder_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño:");
+                                if tamano_comun {
+                                    ui.add_enabled(
+                                        estilos_efectivos.font_size.is_none(),
+                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                if color_comun {
+                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    });
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                            });
+                            ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
+                            if !dueno_estilo.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "El estilo CSS efectivo es el de {dueno_estilo} (Imagen > Texto > Botón)."
+                                    ))
+                                    .small()
+                                    .italics(),
+                                );
+                            }
+                        });
+                        ui.separator();
+
+                        let cambio_texto = texto_comun && texto_local != texto_prim;
+                        let cambio_placeholder = placeholder_comun && placeholder_local != placeholder_prim;
+                        let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+
+                        if let Some(c) = entity.ui_input_field.as_mut() {
+                            if cambio_texto {
+                                c.text = texto_local.clone();
+                            }
+                            if cambio_placeholder {
+                                c.placeholder = placeholder_local.clone();
+                            }
+                            if cambio_tamano {
+                                c.font_size = tamano_local;
+                            }
+                            if cambio_color {
+                                c.color = color_local;
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(c) = me.ui_input_field.as_mut() {
+                                    if cambio_texto {
+                                        c.text = texto_local.clone();
+                                    }
+                                    if cambio_placeholder {
+                                        c.placeholder = placeholder_local.clone();
+                                    }
+                                    if cambio_tamano {
+                                        c.font_size = tamano_local;
+                                    }
+                                    if cambio_color {
+                                        c.color = color_local;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut campo) = entity.ui_input_field {
                     seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Texto:");
@@ -4300,12 +7782,156 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_input {
                     entity.ui_input_field = None;
                     entity.components.retain(|c| c != "InputField");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_input_field = None;
+                                me.components.retain(|c| c != "InputField");
+                            }
+                        }
+                    }
                 }
 
-                let mut accion_drag = AccionCabecera::Nada;
+                                let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
-                if let Some(ref mut drag) = entity.ui_drag {
+
+                if es_multi {
+                    let todas_tienen_drag = entity.ui_drag.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_drag.is_some()));
+                    if todas_tienen_drag {
+                        let (drag_prim, drop_prim, begin_prim, end_prim, dropact_prim) = {
+                            let p = entity
+                                .ui_drag
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene DragDrop");
+                            (
+                                p.draggable,
+                                p.accepts_drop,
+                                p.on_begin_drag.clone(),
+                                p.on_drag_end.clone(),
+                                p.on_drop.clone(),
+                            )
+                        };
+
+                        let mut drag_comun = true;
+                        let mut drop_comun = true;
+                        let mut begin_comun = true;
+                        let mut end_comun = true;
+                        let mut dropact_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref d) = me.ui_drag {
+                                    if d.draggable != drag_prim {
+                                        drag_comun = false;
+                                    }
+                                    if d.accepts_drop != drop_prim {
+                                        drop_comun = false;
+                                    }
+                                    if d.on_begin_drag != begin_prim {
+                                        begin_comun = false;
+                                    }
+                                    if d.on_drag_end != end_prim {
+                                        end_comun = false;
+                                    }
+                                    if d.on_drop != dropact_prim {
+                                        dropact_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut drag_local = drag_prim;
+                        let mut drop_local = drop_prim;
+                        let mut begin_local = begin_prim.clone();
+                        let mut end_local = end_prim.clone();
+                        let mut dropact_local = dropact_prim.clone();
+
+                        seccion_componente(ui, "drag", "✋ Drag & Drop (UI)", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
+                            ui.checkbox(&mut drag_local, "Draggable (se puede arrastrar)");
+                            if !drag_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.checkbox(&mut drop_local, "Accepts Drop (recibe sueltas)");
+                            if !drop_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("On Begin Drag:");
+                                if begin_comun {
+                                    ui.text_edit_singleline(&mut begin_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Drag End:");
+                                if end_comun {
+                                    ui.text_edit_singleline(&mut end_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("On Drop:");
+                                if dropact_comun {
+                                    ui.text_edit_singleline(&mut dropact_local);
+                                } else {
+                                    ui.label(RichText::new("—").italics());
+                                }
+                            });
+                            ui.label("Métodos del script de esta entidad; DragDrop.DraggedEntityId / DropTargetEntityId dan la pareja del gesto.");
+                        });
+                        ui.separator();
+
+                        let cambio_drag = drag_local != drag_prim;
+                        let cambio_drop = drop_local != drop_prim;
+                        let cambio_begin = begin_comun && begin_local != begin_prim;
+                        let cambio_end = end_comun && end_local != end_prim;
+                        let cambio_dropact = dropact_comun && dropact_local != dropact_prim;
+
+                        if let Some(d) = entity.ui_drag.as_mut() {
+                            if cambio_drag {
+                                d.draggable = drag_local;
+                            }
+                            if cambio_drop {
+                                d.accepts_drop = drop_local;
+                            }
+                            if cambio_begin {
+                                d.on_begin_drag = begin_local.clone();
+                            }
+                            if cambio_end {
+                                d.on_drag_end = end_local.clone();
+                            }
+                            if cambio_dropact {
+                                d.on_drop = dropact_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(d) = me.ui_drag.as_mut() {
+                                    if cambio_drag {
+                                        d.draggable = drag_local;
+                                    }
+                                    if cambio_drop {
+                                        d.accepts_drop = drop_local;
+                                    }
+                                    if cambio_begin {
+                                        d.on_begin_drag = begin_local.clone();
+                                    }
+                                    if cambio_end {
+                                        d.on_drag_end = end_local.clone();
+                                    }
+                                    if cambio_dropact {
+                                        d.on_drop = dropact_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut drag) = entity.ui_drag {
                     seccion_componente(ui, "drag", "✋ Drag & Drop (UI)", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
                         ui.checkbox(&mut drag.draggable, "Draggable (se puede arrastrar)");
                         ui.checkbox(&mut drag.accepts_drop, "Accepts Drop (recibe sueltas)");
@@ -4333,266 +7959,1270 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if remove_drag {
                     entity.ui_drag = None;
                     entity.components.retain(|c| c != "DragDrop");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_drag = None;
+                                me.components.retain(|c| c != "DragDrop");
+                            }
+                        }
+                    }
                 }
 
                 // Sección LayoutGroup (V5a): dirección, espaciado, padding y
                 // alineación de 9 posiciones (+ alias legados).
-                let mut accion_layout = AccionCabecera::Nada;
-
-                let mut remove_layout = false;
-                if let Some(ref mut grupo) = entity.layout_group {
-                    seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
-                        // Dirección.
-                        egui::ComboBox::from_id_salt("layout_dir")
-                            .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
-                                    grupo.direction = "horizontal".into();
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.layout_group.is_some()),
+                        None => true,
+                    };
+                    if entity.layout_group.is_some() && todos_tienen {
+                        // Valores comunes entre la primaria y las demás seleccionadas.
+                        let mut dir_comun = entity.layout_group.as_ref().map(|g| g.direction.clone());
+                        let mut spacing_comun = entity.layout_group.as_ref().map(|g| g.spacing);
+                        let mut padding_comun = {
+                            let p = entity.layout_group.as_ref().unwrap().padding;
+                            [Some(p[0]), Some(p[1]), Some(p[2]), Some(p[3])]
+                        };
+                        let mut align_comun = entity.layout_group.as_ref().map(|g| g.alignment.clone());
+                        let mut bool_comun = [
+                            entity.layout_group.as_ref().map(|g| g.child_control_width),
+                            entity.layout_group.as_ref().map(|g| g.child_control_height),
+                            entity.layout_group.as_ref().map(|g| g.child_force_expand_width),
+                            entity.layout_group.as_ref().map(|g| g.child_force_expand_height),
+                        ];
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(g) = e.layout_group.as_ref() {
+                                    if dir_comun.as_deref() != Some(g.direction.as_str()) {
+                                        dir_comun = None;
+                                    }
+                                    if spacing_comun.is_some() && spacing_comun != Some(g.spacing) {
+                                        spacing_comun = None;
+                                    }
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(g.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if align_comun.as_deref() != Some(g.alignment.as_str()) {
+                                        align_comun = None;
+                                    }
+                                    if bool_comun[0].is_some() && bool_comun[0] != Some(g.child_control_width) {
+                                        bool_comun[0] = None;
+                                    }
+                                    if bool_comun[1].is_some() && bool_comun[1] != Some(g.child_control_height) {
+                                        bool_comun[1] = None;
+                                    }
+                                    if bool_comun[2].is_some() && bool_comun[2] != Some(g.child_force_expand_width) {
+                                        bool_comun[2] = None;
+                                    }
+                                    if bool_comun[3].is_some() && bool_comun[3] != Some(g.child_force_expand_height) {
+                                        bool_comun[3] = None;
+                                    }
                                 }
-                                if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
-                                    grupo.direction = "vertical".into();
+                            }
+                        }
+
+                        let mut accion_layout = AccionCabecera::Nada;
+                        let mut remove_layout = false;
+                        let mut nuevo_dir: Option<String> = None;
+                        let mut nuevo_spacing: Option<f32> = None;
+                        let mut nuevo_padding: [Option<f32>; 4] = [None; 4];
+                        let mut nuevo_align: Option<String> = None;
+                        let mut nuevo_bool: [Option<bool>; 4] = [None; 4];
+
+                        seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
+                            // Dirección.
+                            let etiqueta_dir = dir_comun.clone().unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt("layout_dir_multi")
+                                .selected_text(etiqueta_dir)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(dir_comun.as_deref() == Some("horizontal"), "Horizontal").clicked() {
+                                        nuevo_dir = Some("horizontal".into());
+                                    }
+                                    if ui.selectable_label(dir_comun.as_deref() == Some("vertical"), "Vertical").clicked() {
+                                        nuevo_dir = Some("vertical".into());
+                                    }
+                                });
+
+                            // Espaciado.
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                if let Some(v) = spacing_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        nuevo_spacing = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
                                 }
                             });
 
-                        // Espaciado.
-                        ui.horizontal(|ui| {
-                            ui.label("Espaciado");
-                            ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
-                        });
-
-                        // Padding [izq, arriba, der, abajo].
-                        ui.label("Padding [izq, arriba, der, abajo]");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
-                        });
-
-                        // Alineación: 9 posiciones + alias legados start/end
-                        // ("center" ya es una de las 9). Se muestra el valor
-                        // guardado tal cual, incluido un alias legado.
-                        let opciones = [
-                            "upper_left", "upper_center", "upper_right",
-                            "middle_left", "center", "middle_right",
-                            "lower_left", "lower_center", "lower_right",
-                            "start", "end",
-                        ];
-                        let etiqueta = grupo.alignment.clone();
-                        egui::ComboBox::from_id_salt("layout_align")
-                            .selected_text(etiqueta)
-                            .show_ui(ui, |ui| {
-                                for v in opciones.iter() {
-                                    if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
-                                        grupo.alignment = (*v).to_string();
+                            // Padding [izq, arriba, der, abajo].
+                            ui.label("Padding [izq, arriba, der, abajo]");
+                            ui.horizontal(|ui| {
+                                for (i, comun) in padding_comun.iter().enumerate() {
+                                    if let Some(v) = comun {
+                                        let mut v_mut = *v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
                                     }
                                 }
                             });
 
-                        // Control Size y Force Expand (V5b-1): con control
-                        // el grupo toma el preferido del hijo; con expand
-                        // reparte el sobrante a partes iguales.
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut grupo.child_control_width, "Controlar ancho");
-                            ui.checkbox(&mut grupo.child_control_height, "Controlar alto");
+                            // Alineación.
+                            let opciones = [
+                                "upper_left", "upper_center", "upper_right",
+                                "middle_left", "center", "middle_right",
+                                "lower_left", "lower_center", "lower_right",
+                                "start", "end",
+                            ];
+                            let etiqueta_align = align_comun.clone().unwrap_or_else(|| "—".to_string());
+                            egui::ComboBox::from_id_salt("layout_align_multi")
+                                .selected_text(etiqueta_align)
+                                .show_ui(ui, |ui| {
+                                    for v in opciones.iter() {
+                                        if ui.selectable_label(align_comun.as_deref() == Some(*v), *v).clicked() {
+                                            nuevo_align = Some((*v).to_string());
+                                        }
+                                    }
+                                });
+
+                            // Control Size y Force Expand.
+                            ui.horizontal(|ui| {
+                                let mut valor = bool_comun[0].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Controlar ancho").changed() {
+                                    nuevo_bool[0] = Some(valor);
+                                }
+                                if bool_comun[0].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                                let mut valor = bool_comun[1].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Controlar alto").changed() {
+                                    nuevo_bool[1] = Some(valor);
+                                }
+                                if bool_comun[1].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut valor = bool_comun[2].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Expandir ancho").changed() {
+                                    nuevo_bool[2] = Some(valor);
+                                }
+                                if bool_comun[2].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                                let mut valor = bool_comun[3].unwrap_or(false);
+                                if ui.checkbox(&mut valor, "Expandir alto").changed() {
+                                    nuevo_bool[3] = Some(valor);
+                                }
+                                if bool_comun[3].is_none() {
+                                    ui.label("(mixto)");
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut grupo.child_force_expand_width, "Expandir ancho");
-                            ui.checkbox(&mut grupo.child_force_expand_height, "Expandir alto");
-                        });
-                    });
-                    ui.separator();
-                }
-                if accion_layout == AccionCabecera::Quitar {
-                    remove_layout = true;
+                        ui.separator();
+
+                        if accion_layout == AccionCabecera::Quitar {
+                            remove_layout = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        if let Some(v) = nuevo_dir {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.direction = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.direction = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = nuevo_spacing {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.spacing = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.spacing = v;
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..4 {
+                            if let Some(v) = nuevo_padding[i] {
+                                if let Some(ref mut g) = entity.layout_group {
+                                    g.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.layout_group {
+                                            g.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = nuevo_align {
+                            if let Some(ref mut g) = entity.layout_group {
+                                g.alignment = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.layout_group {
+                                        g.alignment = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        for (i, nuevo) in nuevo_bool.iter().enumerate() {
+                            if let Some(v) = *nuevo {
+                                if let Some(ref mut g) = entity.layout_group {
+                                    match i {
+                                        0 => g.child_control_width = v,
+                                        1 => g.child_control_height = v,
+                                        2 => g.child_force_expand_width = v,
+                                        3 => g.child_force_expand_height = v,
+                                        _ => {}
+                                    }
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.layout_group {
+                                            match i {
+                                                0 => g.child_control_width = v,
+                                                1 => g.child_control_height = v,
+                                                2 => g.child_force_expand_width = v,
+                                                3 => g.child_force_expand_height = v,
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_layout {
+                            entity.layout_group = None;
+                            entity.components.retain(|c| c != "LayoutGroup");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.layout_group = None;
+                                    e.components.retain(|c| c != "LayoutGroup");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
-                }
-                if remove_layout {
-                    entity.layout_group = None;
-                    entity.components.retain(|c| c != "LayoutGroup");
+                    let mut accion_layout = AccionCabecera::Nada;
+
+                    let mut remove_layout = false;
+                    if let Some(ref mut grupo) = entity.layout_group {
+                        seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
+                            // Dirección.
+                            egui::ComboBox::from_id_salt("layout_dir")
+                                .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
+                                        grupo.direction = "horizontal".into();
+                                    }
+                                    if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
+                                        grupo.direction = "vertical".into();
+                                    }
+                                });
+
+                            // Espaciado.
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
+                            });
+
+                            // Padding [izq, arriba, der, abajo].
+                            ui.label("Padding [izq, arriba, der, abajo]");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
+                                ui.add(egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
+                            });
+
+                            // Alineación: 9 posiciones + alias legados start/end
+                            // ("center" ya es una de las 9). Se muestra el valor
+                            // guardado tal cual, incluido un alias legado.
+                            let opciones = [
+                                "upper_left", "upper_center", "upper_right",
+                                "middle_left", "center", "middle_right",
+                                "lower_left", "lower_center", "lower_right",
+                                "start", "end",
+                            ];
+                            let etiqueta = grupo.alignment.clone();
+                            egui::ComboBox::from_id_salt("layout_align")
+                                .selected_text(etiqueta)
+                                .show_ui(ui, |ui| {
+                                    for v in opciones.iter() {
+                                        if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
+                                            grupo.alignment = (*v).to_string();
+                                        }
+                                    }
+                                });
+
+                            // Control Size y Force Expand (V5b-1): con control
+                            // el grupo toma el preferido del hijo; con expand
+                            // reparte el sobrante a partes iguales.
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut grupo.child_control_width, "Controlar ancho");
+                                ui.checkbox(&mut grupo.child_control_height, "Controlar alto");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut grupo.child_force_expand_width, "Expandir ancho");
+                                ui.checkbox(&mut grupo.child_force_expand_height, "Expandir alto");
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_layout == AccionCabecera::Quitar {
+                        remove_layout = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutGroup, accion_layout);
+                    }
+                    if remove_layout {
+                        entity.layout_group = None;
+                        entity.components.retain(|c| c != "LayoutGroup");
+                    }
                 }
 
                 // Sección LayoutElement (V5b-1): tamaños de layout del hijo.
                 // Cada tamaño opcional lleva su casilla (sin marcar = None:
                 // mínimo 0, preferido medido).
-                let mut accion_element = AccionCabecera::Nada;
-                let mut remove_element = false;
-                if let Some(ref mut el) = entity.layout_element {
-                    seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
-                        let fila_opcional = |ui: &mut Ui, etiqueta: &str, valor: &mut Option<f32>| {
-                            ui.horizontal(|ui| {
-                                let mut usar = valor.is_some();
-                                ui.label(etiqueta);
-                                if ui.checkbox(&mut usar, "").changed() {
-                                    *valor = if usar { Some(0.0) } else { None };
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.layout_element.is_some()),
+                        None => true,
+                    };
+                    if entity.layout_element.is_some() && todos_tienen {
+                        let el_primaria = entity.layout_element.as_ref().unwrap();
+                        let mut min_width_comun = Some(el_primaria.min_width);
+                        let mut min_height_comun = Some(el_primaria.min_height);
+                        let mut preferred_width_comun = Some(el_primaria.preferred_width);
+                        let mut preferred_height_comun = Some(el_primaria.preferred_height);
+                        let mut flexible_width_comun = Some(el_primaria.flexible_width);
+                        let mut flexible_height_comun = Some(el_primaria.flexible_height);
+                        let mut ignore_layout_comun = Some(el_primaria.ignore_layout);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(el) = e.layout_element.as_ref() {
+                                    if min_width_comun != Some(el.min_width) {
+                                        min_width_comun = None;
+                                    }
+                                    if min_height_comun != Some(el.min_height) {
+                                        min_height_comun = None;
+                                    }
+                                    if preferred_width_comun != Some(el.preferred_width) {
+                                        preferred_width_comun = None;
+                                    }
+                                    if preferred_height_comun != Some(el.preferred_height) {
+                                        preferred_height_comun = None;
+                                    }
+                                    if flexible_width_comun.is_some() && flexible_width_comun != Some(el.flexible_width) {
+                                        flexible_width_comun = None;
+                                    }
+                                    if flexible_height_comun.is_some() && flexible_height_comun != Some(el.flexible_height) {
+                                        flexible_height_comun = None;
+                                    }
+                                    if ignore_layout_comun.is_some() && ignore_layout_comun != Some(el.ignore_layout) {
+                                        ignore_layout_comun = None;
+                                    }
                                 }
-                                if let Some(v) = valor.as_mut() {
-                                    ui.add(egui::DragValue::new(v).speed(0.5));
+                            }
+                        }
+
+                        let mut accion_element = AccionCabecera::Nada;
+                        let mut remove_element = false;
+                        let mut cambio_min_width: Option<Option<f32>> = None;
+                        let mut cambio_min_height: Option<Option<f32>> = None;
+                        let mut cambio_preferred_width: Option<Option<f32>> = None;
+                        let mut cambio_preferred_height: Option<Option<f32>> = None;
+                        let mut cambio_flexible_width: Option<f32> = None;
+                        let mut cambio_flexible_height: Option<f32> = None;
+                        let mut cambio_ignore_layout: Option<bool> = None;
+
+                        seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
+                            let fila_opcional = |ui: &mut Ui, etiqueta: &str, comun: Option<Option<f32>>, cambio: &mut Option<Option<f32>>| {
+                                ui.horizontal(|ui| {
+                                    let mut check = matches!(comun, Some(Some(_)));
+                                    ui.label(etiqueta);
+                                    if ui.checkbox(&mut check, "").changed() {
+                                        if check {
+                                            *cambio = Some(Some(0.0));
+                                        } else {
+                                            *cambio = Some(None);
+                                        }
+                                    }
+                                    if check {
+                                        let mut valor = match comun {
+                                            Some(Some(v)) => v,
+                                            _ => 0.0,
+                                        };
+                                        if ui.add(egui::DragValue::new(&mut valor).speed(0.5)).changed() {
+                                            *cambio = Some(Some(valor));
+                                        }
+                                    } else if comun.is_none() {
+                                        ui.label("(mixto)");
+                                    }
+                                });
+                            };
+                            fila_opcional(ui, "Mín. ancho", min_width_comun, &mut cambio_min_width);
+                            fila_opcional(ui, "Mín. alto", min_height_comun, &mut cambio_min_height);
+                            fila_opcional(ui, "Pref. ancho", preferred_width_comun, &mut cambio_preferred_width);
+                            fila_opcional(ui, "Pref. alto", preferred_height_comun, &mut cambio_preferred_height);
+
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. ancho");
+                                if let Some(v) = flexible_width_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        cambio_flexible_width = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
                                 }
                             });
-                        };
-                        fila_opcional(ui, "Mín. ancho", &mut el.min_width);
-                        fila_opcional(ui, "Mín. alto", &mut el.min_height);
-                        fila_opcional(ui, "Pref. ancho", &mut el.preferred_width);
-                        fila_opcional(ui, "Pref. alto", &mut el.preferred_height);
-                        // Pesos flexibles (V5b-2): con Force Expand en el
-                        // grupo, el sobrante se reparte en proporción a
-                        // estos pesos; 0 = sin peso.
-                        ui.horizontal(|ui| {
-                            ui.label("Flex. ancho");
-                            ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. alto");
+                                if let Some(v) = flexible_height_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                        cambio_flexible_height = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
+
+                            let mut valor_ignore = ignore_layout_comun.unwrap_or(false);
+                            if ui.checkbox(&mut valor_ignore, "Ignorar en el layout").changed() {
+                                cambio_ignore_layout = Some(valor_ignore);
+                            }
+                            if ignore_layout_comun.is_none() {
+                                ui.label("(mixto)");
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Flex. alto");
-                            ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
-                        });
-                        ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
-                    });
-                    ui.separator();
-                }
-                if accion_element == AccionCabecera::Quitar {
-                    remove_element = true;
+                        ui.separator();
+
+                        if accion_element == AccionCabecera::Quitar {
+                            remove_element = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        if let Some(v) = cambio_min_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.min_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.min_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_min_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.min_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.min_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_preferred_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.preferred_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.preferred_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_preferred_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.preferred_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.preferred_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_flexible_width {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.flexible_width = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.flexible_width = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_flexible_height {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.flexible_height = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.flexible_height = v;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_ignore_layout {
+                            if let Some(ref mut el) = entity.layout_element {
+                                el.ignore_layout = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut el) = e.layout_element {
+                                        el.ignore_layout = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_element {
+                            entity.layout_element = None;
+                            entity.components.retain(|c| c != "LayoutElement");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.layout_element = None;
+                                    e.components.retain(|c| c != "LayoutElement");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
-                }
-                if remove_element {
-                    entity.layout_element = None;
-                    entity.components.retain(|c| c != "LayoutElement");
+                    let mut accion_element = AccionCabecera::Nada;
+                    let mut remove_element = false;
+                    if let Some(ref mut el) = entity.layout_element {
+                        seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
+                            let fila_opcional = |ui: &mut Ui, etiqueta: &str, valor: &mut Option<f32>| {
+                                ui.horizontal(|ui| {
+                                    let mut usar = valor.is_some();
+                                    ui.label(etiqueta);
+                                    if ui.checkbox(&mut usar, "").changed() {
+                                        *valor = if usar { Some(0.0) } else { None };
+                                    }
+                                    if let Some(v) = valor.as_mut() {
+                                        ui.add(egui::DragValue::new(v).speed(0.5));
+                                    }
+                                });
+                            };
+                            fila_opcional(ui, "Mín. ancho", &mut el.min_width);
+                            fila_opcional(ui, "Mín. alto", &mut el.min_height);
+                            fila_opcional(ui, "Pref. ancho", &mut el.preferred_width);
+                            fila_opcional(ui, "Pref. alto", &mut el.preferred_height);
+                            // Pesos flexibles (V5b-2): con Force Expand en el
+                            // grupo, el sobrante se reparte en proporción a
+                            // estos pesos; 0 = sin peso.
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. ancho");
+                                ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Flex. alto");
+                                ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
+                            });
+                            ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
+                        });
+                        ui.separator();
+                    }
+                    if accion_element == AccionCabecera::Quitar {
+                        remove_element = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::LayoutElement, accion_element);
+                    }
+                    if remove_element {
+                        entity.layout_element = None;
+                        entity.components.retain(|c| c != "LayoutElement");
+                    }
                 }
 
                 // Sección ContentSizeFitter (V5b-2, G6): el grupo se ajusta
                 // a su contenido por eje (none / min / preferred).
-                let mut accion_fitter = AccionCabecera::Nada;
-                let mut remove_fitter = false;
-                if let Some(ref mut fitter) = entity.content_size_fitter {
-                    seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
-                        let opciones = ["none", "min", "preferred"];
-                        for (etiqueta, campo) in [
-                            ("Ajuste ancho", &mut fitter.horizontal_fit),
-                            ("Ajuste alto", &mut fitter.vertical_fit),
-                        ] {
-                            let salt = format!("fitter_{}", etiqueta);
-                            let actual = campo.clone();
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.content_size_fitter.is_some()),
+                        None => true,
+                    };
+                    if entity.content_size_fitter.is_some() && todos_tienen {
+                        let mut horizontal_comun = entity.content_size_fitter.as_ref().map(|f| f.horizontal_fit.clone());
+                        let mut vertical_comun = entity.content_size_fitter.as_ref().map(|f| f.vertical_fit.clone());
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(f) = e.content_size_fitter.as_ref() {
+                                    if horizontal_comun.as_deref() != Some(f.horizontal_fit.as_str()) {
+                                        horizontal_comun = None;
+                                    }
+                                    if vertical_comun.as_deref() != Some(f.vertical_fit.as_str()) {
+                                        vertical_comun = None;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut accion_fitter = AccionCabecera::Nada;
+                        let mut remove_fitter = false;
+                        let mut cambio_horizontal: Option<String> = None;
+                        let mut cambio_vertical: Option<String> = None;
+
+                        seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
+                            let opciones = ["none", "min", "preferred"];
+                            let actual_h = horizontal_comun.clone().unwrap_or_else(|| "—".to_string());
                             ui.horizontal(|ui| {
-                                ui.label(etiqueta);
-                                egui::ComboBox::from_id_salt(salt)
-                                    .selected_text(actual)
+                                ui.label("Ajuste ancho");
+                                egui::ComboBox::from_id_salt("fitter_horizontal_multi")
+                                    .selected_text(actual_h)
                                     .show_ui(ui, |ui| {
                                         for v in opciones.iter() {
-                                            if ui.selectable_label(*campo == *v, *v).clicked() {
-                                                *campo = (*v).to_string();
+                                            if ui.selectable_label(horizontal_comun.as_deref() == Some(*v), *v).clicked() {
+                                                cambio_horizontal = Some((*v).to_string());
                                             }
                                         }
                                     });
                             });
+                            let actual_v = vertical_comun.clone().unwrap_or_else(|| "—".to_string());
+                            ui.horizontal(|ui| {
+                                ui.label("Ajuste alto");
+                                egui::ComboBox::from_id_salt("fitter_vertical_multi")
+                                    .selected_text(actual_v)
+                                    .show_ui(ui, |ui| {
+                                        for v in opciones.iter() {
+                                            if ui.selectable_label(vertical_comun.as_deref() == Some(*v), *v).clicked() {
+                                                cambio_vertical = Some((*v).to_string());
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+                        ui.separator();
+
+                        if accion_fitter == AccionCabecera::Quitar {
+                            remove_fitter = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
                         }
-                    });
-                    ui.separator();
-                }
-                if accion_fitter == AccionCabecera::Quitar {
-                    remove_fitter = true;
+
+                        if let Some(v) = cambio_horizontal {
+                            if let Some(ref mut fitter) = entity.content_size_fitter {
+                                fitter.horizontal_fit = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut fitter) = e.content_size_fitter {
+                                        fitter.horizontal_fit = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_vertical {
+                            if let Some(ref mut fitter) = entity.content_size_fitter {
+                                fitter.vertical_fit = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut fitter) = e.content_size_fitter {
+                                        fitter.vertical_fit = v.clone();
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_fitter {
+                            entity.content_size_fitter = None;
+                            entity.components.retain(|c| c != "ContentSizeFitter");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.content_size_fitter = None;
+                                    e.components.retain(|c| c != "ContentSizeFitter");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
-                }
-                if remove_fitter {
-                    entity.content_size_fitter = None;
-                    entity.components.retain(|c| c != "ContentSizeFitter");
+                    let mut accion_fitter = AccionCabecera::Nada;
+                    let mut remove_fitter = false;
+                    if let Some(ref mut fitter) = entity.content_size_fitter {
+                        seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
+                            let opciones = ["none", "min", "preferred"];
+                            for (etiqueta, campo) in [
+                                ("Ajuste ancho", &mut fitter.horizontal_fit),
+                                ("Ajuste alto", &mut fitter.vertical_fit),
+                            ] {
+                                let salt = format!("fitter_{}", etiqueta);
+                                let actual = campo.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(actual)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(*campo == *v, *v).clicked() {
+                                                    *campo = (*v).to_string();
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if accion_fitter == AccionCabecera::Quitar {
+                        remove_fitter = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::ContentSizeFitter, accion_fitter);
+                    }
+                    if remove_fitter {
+                        entity.content_size_fitter = None;
+                        entity.components.retain(|c| c != "ContentSizeFitter");
+                    }
                 }
 
                 // Sección GridLayoutGroup (V5b-3, G5): rejilla de celdas
                 // de tamaño fijo (cell_size, spacing, padding, esquina y
                 // eje de llenado, alineación del bloque, constraint).
-                let mut accion_grid = AccionCabecera::Nada;
-                let mut remove_grid = false;
-                if let Some(ref mut grid) = entity.grid_layout_group {
-                    seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Tamaño celda");
-                            ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
-                            ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Espaciado");
-                            ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
-                            ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Padding [izq, arr, der, aba]");
-                            for v in grid.padding.iter_mut() {
-                                ui.add(DragValue::new(v).speed(0.5));
-                            }
-                        });
-                        for (etiqueta, campo, opciones) in [
-                            ("Esquina inicio", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
-                            ("Eje llenado", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
-                            ("Alineación", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
-                            ("Constraint", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
-                        ] {
-                            let salt = format!("grid_{}", etiqueta);
-                            let actual = campo.clone();
-                            ui.horizontal(|ui| {
-                                ui.label(etiqueta);
-                                egui::ComboBox::from_id_salt(salt)
-                                    .selected_text(actual)
-                                    .show_ui(ui, |ui| {
-                                        for v in opciones.iter() {
-                                            if ui.selectable_label(*campo == *v, *v).clicked() {
-                                                *campo = (*v).to_string();
-                                            }
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.grid_layout_group.is_some()),
+                        None => true,
+                    };
+                    if entity.grid_layout_group.is_some() && todos_tienen {
+                        let g_primaria = entity.grid_layout_group.as_ref().unwrap();
+                        let mut cell_comun = [Some(g_primaria.cell_size[0]), Some(g_primaria.cell_size[1])];
+                        let mut spacing_comun = [Some(g_primaria.spacing[0]), Some(g_primaria.spacing[1])];
+                        let mut padding_comun = [
+                            Some(g_primaria.padding[0]),
+                            Some(g_primaria.padding[1]),
+                            Some(g_primaria.padding[2]),
+                            Some(g_primaria.padding[3]),
+                        ];
+                        let mut start_corner_comun = Some(g_primaria.start_corner.clone());
+                        let mut start_axis_comun = Some(g_primaria.start_axis.clone());
+                        let mut alignment_comun = Some(g_primaria.alignment.clone());
+                        let mut constraint_comun = Some(g_primaria.constraint.clone());
+                        let mut constraint_count_comun = Some(g_primaria.constraint_count);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(g) = e.grid_layout_group.as_ref() {
+                                    for i in 0..2 {
+                                        if cell_comun[i].is_some() && cell_comun[i] != Some(g.cell_size[i]) {
+                                            cell_comun[i] = None;
                                         }
-                                    });
-                            });
+                                        if spacing_comun[i].is_some() && spacing_comun[i] != Some(g.spacing[i]) {
+                                            spacing_comun[i] = None;
+                                        }
+                                    }
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(g.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if start_corner_comun.as_deref() != Some(g.start_corner.as_str()) {
+                                        start_corner_comun = None;
+                                    }
+                                    if start_axis_comun.as_deref() != Some(g.start_axis.as_str()) {
+                                        start_axis_comun = None;
+                                    }
+                                    if alignment_comun.as_deref() != Some(g.alignment.as_str()) {
+                                        alignment_comun = None;
+                                    }
+                                    if constraint_comun.as_deref() != Some(g.constraint.as_str()) {
+                                        constraint_comun = None;
+                                    }
+                                    if constraint_count_comun.is_some() && constraint_count_comun != Some(g.constraint_count) {
+                                        constraint_count_comun = None;
+                                    }
+                                }
+                            }
                         }
-                        ui.horizontal(|ui| {
-                            ui.label("Nº columnas/filas");
-                            ui.add(DragValue::new(&mut grid.constraint_count));
+
+                        let mut accion_grid = AccionCabecera::Nada;
+                        let mut remove_grid = false;
+                        let mut cambio_cell: [Option<f32>; 2] = [None; 2];
+                        let mut cambio_spacing: [Option<f32>; 2] = [None; 2];
+                        let mut cambio_padding: [Option<f32>; 4] = [None; 4];
+                        let mut cambio_start_corner: Option<String> = None;
+                        let mut cambio_start_axis: Option<String> = None;
+                        let mut cambio_alignment: Option<String> = None;
+                        let mut cambio_constraint: Option<String> = None;
+                        let mut cambio_constraint_count: Option<u32> = None;
+
+                        seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño celda");
+                                for i in 0..2 {
+                                    if let Some(v) = cell_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_cell[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                for i in 0..2 {
+                                    if let Some(v) = spacing_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_spacing[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for i in 0..4 {
+                                    if let Some(v) = padding_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+
+                            let combo_string = |ui: &mut Ui, etiqueta: &str, actual: &Option<String>, salt: &str, opciones: &[&str], cambio: &mut Option<String>| {
+                                let texto = actual.clone().unwrap_or_else(|| "—".to_string());
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(texto)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(actual.as_deref() == Some(*v), *v).clicked() {
+                                                    *cambio = Some((*v).to_string());
+                                                }
+                                            }
+                                        });
+                                });
+                            };
+                            combo_string(
+                                ui,
+                                "Esquina inicio",
+                                &start_corner_comun,
+                                "grid_start_corner_multi",
+                                &["upper_left", "upper_right", "lower_left", "lower_right"],
+                                &mut cambio_start_corner,
+                            );
+                            combo_string(
+                                ui,
+                                "Eje llenado",
+                                &start_axis_comun,
+                                "grid_start_axis_multi",
+                                &["horizontal", "vertical"],
+                                &mut cambio_start_axis,
+                            );
+                            combo_string(
+                                ui,
+                                "Alineación",
+                                &alignment_comun,
+                                "grid_alignment_multi",
+                                &["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"],
+                                &mut cambio_alignment,
+                            );
+                            combo_string(
+                                ui,
+                                "Constraint",
+                                &constraint_comun,
+                                "grid_constraint_multi",
+                                &["flexible", "fixed_column_count", "fixed_row_count"],
+                                &mut cambio_constraint,
+                            );
+
+                            ui.horizontal(|ui| {
+                                ui.label("Nº columnas/filas");
+                                if let Some(v) = constraint_count_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut)).changed() {
+                                        cambio_constraint_count = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
                         });
-                    });
-                    ui.separator();
-                }
-                if accion_grid == AccionCabecera::Quitar {
-                    remove_grid = true;
+                        ui.separator();
+
+                        if accion_grid == AccionCabecera::Quitar {
+                            remove_grid = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
+                        }
+
+                        // Aplicar cambios de valor común a todas las seleccionadas.
+                        for i in 0..2 {
+                            if let Some(v) = cambio_cell[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.cell_size[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.cell_size[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..2 {
+                            if let Some(v) = cambio_spacing[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.spacing[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.spacing[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for i in 0..4 {
+                            if let Some(v) = cambio_padding[i] {
+                                if let Some(ref mut g) = entity.grid_layout_group {
+                                    g.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut g) = e.grid_layout_group {
+                                            g.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_start_corner {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.start_corner = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.start_corner = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_start_axis {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.start_axis = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.start_axis = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_alignment {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.alignment = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.alignment = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_constraint {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.constraint = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.constraint = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_constraint_count {
+                            if let Some(ref mut g) = entity.grid_layout_group {
+                                g.constraint_count = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut g) = e.grid_layout_group {
+                                        g.constraint_count = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_grid {
+                            entity.grid_layout_group = None;
+                            entity.components.retain(|c| c != "GridLayoutGroup");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.grid_layout_group = None;
+                                    e.components.retain(|c| c != "GridLayoutGroup");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
-                }
-                if remove_grid {
-                    entity.grid_layout_group = None;
-                    entity.components.retain(|c| c != "GridLayoutGroup");
+                    let mut accion_grid = AccionCabecera::Nada;
+                    let mut remove_grid = false;
+                    if let Some(ref mut grid) = entity.grid_layout_group {
+                        seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño celda");
+                                ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
+                                ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Espaciado");
+                                ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
+                                ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for v in grid.padding.iter_mut() {
+                                    ui.add(DragValue::new(v).speed(0.5));
+                                }
+                            });
+                            for (etiqueta, campo, opciones) in [
+                                ("Esquina inicio", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
+                                ("Eje llenado", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
+                                ("Alineación", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
+                                ("Constraint", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
+                            ] {
+                                let salt = format!("grid_{}", etiqueta);
+                                let actual = campo.clone();
+                                ui.horizontal(|ui| {
+                                    ui.label(etiqueta);
+                                    egui::ComboBox::from_id_salt(salt)
+                                        .selected_text(actual)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(*campo == *v, *v).clicked() {
+                                                    *campo = (*v).to_string();
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Nº columnas/filas");
+                                ui.add(DragValue::new(&mut grid.constraint_count));
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_grid == AccionCabecera::Quitar {
+                        remove_grid = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::GridLayoutGroup, accion_grid);
+                    }
+                    if remove_grid {
+                        entity.grid_layout_group = None;
+                        entity.components.retain(|c| c != "GridLayoutGroup");
+                    }
                 }
 
                 // Sección RectMask2D (V5c, M1+M5): la máscara recorta a
                 // sus descendientes con su rect menos el padding, con
                 // borde suave `softness` (px de pantalla).
-                let mut accion_mask = AccionCabecera::Nada;
-                let mut remove_mask = false;
-                if let Some(ref mut mask) = entity.rect_mask2d {
-                    seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Padding [izq, arr, der, aba]");
-                            for v in mask.padding.iter_mut() {
-                                ui.add(DragValue::new(v).speed(0.5));
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.rect_mask2d.is_some()),
+                        None => true,
+                    };
+                    if entity.rect_mask2d.is_some() && todos_tienen {
+                        let mask_primaria = entity.rect_mask2d.as_ref().unwrap();
+                        let mut padding_comun = [
+                            Some(mask_primaria.padding[0]),
+                            Some(mask_primaria.padding[1]),
+                            Some(mask_primaria.padding[2]),
+                            Some(mask_primaria.padding[3]),
+                        ];
+                        let mut softness_comun = Some(mask_primaria.softness);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(mask) = e.rect_mask2d.as_ref() {
+                                    for i in 0..4 {
+                                        if padding_comun[i].is_some() && padding_comun[i] != Some(mask.padding[i]) {
+                                            padding_comun[i] = None;
+                                        }
+                                    }
+                                    if softness_comun.is_some() && softness_comun != Some(mask.softness) {
+                                        softness_comun = None;
+                                    }
+                                }
                             }
+                        }
+
+                        let mut accion_mask = AccionCabecera::Nada;
+                        let mut remove_mask = false;
+                        let mut cambio_padding: [Option<f32>; 4] = [None; 4];
+                        let mut cambio_softness: Option<f32> = None;
+
+                        seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for i in 0..4 {
+                                    if let Some(v) = padding_comun[i] {
+                                        let mut v_mut = v;
+                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[i] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Softness");
+                                if let Some(v) = softness_comun {
+                                    let mut v_mut = v;
+                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.1)).changed() {
+                                        cambio_softness = Some(v_mut);
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Softness");
-                            ui.add(DragValue::new(&mut mask.softness).speed(0.1));
-                        });
-                    });
-                    ui.separator();
-                }
-                if accion_mask == AccionCabecera::Quitar {
-                    remove_mask = true;
+                        ui.separator();
+
+                        if accion_mask == AccionCabecera::Quitar {
+                            remove_mask = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                        }
+
+                        for i in 0..4 {
+                            if let Some(v) = cambio_padding[i] {
+                                if let Some(ref mut mask) = entity.rect_mask2d {
+                                    mask.padding[i] = v;
+                                }
+                                if let Some(multi) = multi_entities.as_mut() {
+                                    for e in multi.iter_mut() {
+                                        if let Some(ref mut mask) = e.rect_mask2d {
+                                            mask.padding[i] = v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_softness {
+                            if let Some(ref mut mask) = entity.rect_mask2d {
+                                mask.softness = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut mask) = e.rect_mask2d {
+                                        mask.softness = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_mask {
+                            entity.rect_mask2d = None;
+                            entity.components.retain(|c| c != "RectMask2D");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.rect_mask2d = None;
+                                    e.components.retain(|c| c != "RectMask2D");
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                    let mut accion_mask = AccionCabecera::Nada;
+                    let mut remove_mask = false;
+                    if let Some(ref mut mask) = entity.rect_mask2d {
+                        seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Padding [izq, arr, der, aba]");
+                                for v in mask.padding.iter_mut() {
+                                    ui.add(DragValue::new(v).speed(0.5));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Softness");
+                                ui.add(DragValue::new(&mut mask.softness).speed(0.1));
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if accion_mask == AccionCabecera::Quitar {
+                        remove_mask = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::RectMask2D, accion_mask);
+                    }
+                    if remove_mask {
+                        entity.rect_mask2d = None;
+                        entity.components.retain(|c| c != "RectMask2D");
+                    }
                 }
-                if remove_mask {
-                    entity.rect_mask2d = None;
-                    entity.components.retain(|c| c != "RectMask2D");
-                }
+
 
                 // ==========================================
                 // 7. BOTÓN "AÑADIR COMPONENTE" ESTILO UNITY
+                if self.modo_debug {
+                    if let Some(otras) = multi_entities.as_ref() {
+                        for ent in otras {
+                            ui.collapsing(format!("Debug — {} (#{})", ent.name, ent.id), |ui| {
+                                for (etiqueta, valor) in pares_debug_entidad(ent) {
+                                    ui.label(
+                                        RichText::new(format!("{etiqueta}: {valor}")).monospace(),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    ui.collapsing(format!("Debug — {} (#{})", entity.name, entity.id), |ui| {
+                        for (etiqueta, valor) in pares_debug_entidad(entity) {
+                            ui.label(
+                                RichText::new(format!("{etiqueta}: {valor}")).monospace(),
+                            );
+                        }
+                    });
+                }
                 // ==========================================
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -4831,6 +9461,392 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 }
             });
         });
+
+                if es_multi {
+            if let Some(ref entidad_antes) = entidad_antes {
+                let nombres_nuevos: Vec<String> = entity.components.iter()
+                    .filter(|c| !entidad_antes.components.contains(*c))
+                    .cloned()
+                    .collect();
+
+                if entidad_antes.mesh.is_none() && entity.mesh.is_some() {
+                    let nuevo = entity.mesh.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.mesh.is_none() {
+                                e.mesh = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.physics.is_none() && entity.physics.is_some() {
+                    let nuevo = entity.physics.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.physics.is_none() {
+                                e.physics = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.script.is_none() && entity.script.is_some() {
+                    let nuevo = entity.script.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.script.is_none() {
+                                e.script = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.script_data.is_none() && entity.script_data.is_some() {
+                    let nuevo = entity.script_data.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.script_data.is_none() {
+                                e.script_data = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.audio.is_none() && entity.audio.is_some() {
+                    let nuevo = entity.audio.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.audio.is_none() {
+                                e.audio = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.character.is_none() && entity.character.is_some() {
+                    let nuevo = entity.character.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.character.is_none() {
+                                e.character = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.camera.is_none() && entity.camera.is_some() {
+                    let nuevo = entity.camera.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.camera.is_none() {
+                                e.camera = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.light.is_none() && entity.light.is_some() {
+                    let nuevo = entity.light.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.light.is_none() {
+                                e.light = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.canvas.is_none() && entity.canvas.is_some() {
+                    let nuevo = entity.canvas.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.canvas.is_none() {
+                                e.canvas = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.rect_transform.is_none() && entity.rect_transform.is_some() {
+                    let nuevo = entity.rect_transform.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.rect_transform.is_none() {
+                                e.rect_transform = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_text.is_none() && entity.ui_text.is_some() {
+                    let nuevo = entity.ui_text.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_text.is_none() {
+                                e.ui_text = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_button.is_none() && entity.ui_button.is_some() {
+                    let nuevo = entity.ui_button.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_button.is_none() {
+                                e.ui_button = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_image.is_none() && entity.ui_image.is_some() {
+                    let nuevo = entity.ui_image.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_image.is_none() {
+                                e.ui_image = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_input_field.is_none() && entity.ui_input_field.is_some() {
+                    let nuevo = entity.ui_input_field.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_input_field.is_none() {
+                                e.ui_input_field = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.ui_drag.is_none() && entity.ui_drag.is_some() {
+                    let nuevo = entity.ui_drag.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.ui_drag.is_none() {
+                                e.ui_drag = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.layout_group.is_none() && entity.layout_group.is_some() {
+                    let nuevo = entity.layout_group.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.layout_group.is_none() {
+                                e.layout_group = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.layout_element.is_none() && entity.layout_element.is_some() {
+                    let nuevo = entity.layout_element.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.layout_element.is_none() {
+                                e.layout_element = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.content_size_fitter.is_none() && entity.content_size_fitter.is_some() {
+                    let nuevo = entity.content_size_fitter.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.content_size_fitter.is_none() {
+                                e.content_size_fitter = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.grid_layout_group.is_none() && entity.grid_layout_group.is_some() {
+                    let nuevo = entity.grid_layout_group.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.grid_layout_group.is_none() {
+                                e.grid_layout_group = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if entidad_antes.rect_mask2d.is_none() && entity.rect_mask2d.is_some() {
+                    let nuevo = entity.rect_mask2d.clone();
+                    if let Some(multi) = multi_entities.as_mut() {
+                        for e in multi.iter_mut() {
+                            if e.rect_mask2d.is_none() {
+                                e.rect_mask2d = nuevo.clone();
+                                for nombre in &nombres_nuevos {
+                                    if !e.components.contains(nombre) {
+                                        e.components.push(nombre.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Rigidbody añadido sobre una física existente.
+                if let Some(fisica_antes) = fisica_antes.as_ref() {
+                    let rigido_ahora = entity.physics.as_ref().map(|p| p.has_rigidbody).unwrap_or(false);
+                    if !fisica_antes.has_rigidbody && rigido_ahora {
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let tiene_fisica = e.physics.is_some();
+                                if let Some(ref mut phys) = e.physics {
+                                    phys.has_rigidbody = true;
+                                    if phys.body_type == "Static" {
+                                        phys.body_type = "Dynamic".to_string();
+                                    }
+                                }
+                                if tiene_fisica {
+                                    let nombre = "RigidBody";
+                                    if !e.components.contains(&nombre.to_string()) {
+                                        e.components.push(nombre.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Colliders añadidos desde el menú de colliders.
+                let colliders_antes = fisica_antes.as_ref().map(|p| p.colliders.len()).unwrap_or(0);
+                if let Some(phys_primaria) = entity.physics.as_ref() {
+                    if phys_primaria.colliders.len() > colliders_antes {
+                        let nuevas_specs: Vec<_> =
+                            phys_primaria.colliders[colliders_antes..].to_vec();
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let mismo_modelo = e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default() == modelo_antes.as_str();
+                                if mismo_modelo {
+                                    let tiene_fisica = e.physics.is_some();
+                                    if let Some(ref mut phys) = e.physics {
+                                        phys.colliders.extend(nuevas_specs.iter().cloned());
+                                        phys.has_collider = true;
+                                    }
+                                    if tiene_fisica {
+                                        let nombre = "Collider";
+                                        if !e.components.contains(&nombre.to_string()) {
+                                            e.components.push(nombre.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Modo de MeshCollider modificado.
+                let mesh_antes = fisica_antes.as_ref().map(|p| p.mesh_collider);
+                let mesh_ahora = entity.physics.as_ref().map(|p| p.mesh_collider);
+                if mesh_antes != mesh_ahora {
+                    if let Some(nuevo_modo) = mesh_ahora {
+                        if let Some(multi) = multi_entities.as_mut() {
+                            for e in multi.iter_mut() {
+                                let mismo_modelo = e.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default() == modelo_antes.as_str();
+                                if mismo_modelo {
+                                    let tiene_fisica = e.physics.is_some();
+                                    if let Some(ref mut phys) = e.physics {
+                                        phys.mesh_collider = nuevo_modo;
+                                    }
+                                    if tiene_fisica {
+                                        let nombre = "MeshCollider";
+                                        if !e.components.contains(&nombre.to_string()) {
+                                            e.components.push(nombre.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Confirmación y aplicación diferida de la reversión de prefab
         // (Fase C): la ventana vive en el panel y la reversión se aplica
@@ -5511,18 +10527,264 @@ fn estado_instancia_prefab(
     }
 }
 
+pub(crate) fn podar_ids_fijados(ids: &mut Vec<u64>, primaria: &mut Option<u64>, existentes: &[u64]) {
+    ids.retain(|id| existentes.contains(id));
+    if ids.is_empty() {
+        *primaria = None;
+    } else {
+        match *primaria {
+            Some(id) if ids.contains(&id) => {}
+            _ => *primaria = ids.last().copied(),
+        }
+    }
+}
+
+pub(crate) fn ids_efectivos<'a>(fijado: bool, fijados: &'a [u64], seleccion: &'a [u64]) -> &'a [u64] {
+    if fijado {
+        fijados
+    } else {
+        seleccion
+    }
+}
+
+pub(crate) fn par_json<T: serde::Serialize>(valor: &T) -> String {
+    serde_json::to_string(valor).unwrap_or_else(|_| "<sin serializar>".to_string())
+}
+
+pub(crate) fn pares_debug_entidad(ent: &EntityData) -> Vec<(String, String)> {
+    let mut pares = Vec::new();
+    pares.push(("id".to_string(), format!("{}", ent.id)));
+    pares.push(("parent".to_string(), format!("{:?}", ent.parent)));
+    pares.push(("children".to_string(), format!("{:?}", ent.children)));
+    pares.push((
+        "prefab_source".to_string(),
+        ent.prefab_source
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push((
+        "prefab_hash".to_string(),
+        ent.prefab_hash
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push((
+        "prefab_local_id".to_string(),
+        ent.prefab_local_id
+            .as_ref()
+            .map(|valor| valor.to_string())
+            .unwrap_or_else(|| "<ninguno>".to_string()),
+    ));
+    pares.push(("active".to_string(), format!("{}", ent.active)));
+    pares.push(("is_static".to_string(), format!("{}", ent.is_static)));
+    pares.push(("tag".to_string(), ent.tag.clone()));
+    pares.push(("layer".to_string(), ent.layer.clone()));
+    pares.push(("transform".to_string(), par_json(&ent.transform)));
+
+    if let Some(valor) = &ent.mesh {
+        pares.push(("mesh".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.script {
+        pares.push(("script".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.script_data {
+        pares.push(("script_data".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.physics {
+        pares.push(("physics".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.character {
+        pares.push(("character".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.audio {
+        pares.push(("audio".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.particles {
+        pares.push(("particles".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.camera {
+        pares.push(("camera".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.light {
+        pares.push(("light".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.light_profile {
+        pares.push(("light_profile".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.fog {
+        pares.push(("fog".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.canvas {
+        pares.push(("canvas".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.rect_transform {
+        pares.push(("rect_transform".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_text {
+        pares.push(("ui_text".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_button {
+        pares.push(("ui_button".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_input_field {
+        pares.push(("ui_input_field".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_image {
+        pares.push(("ui_image".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.ui_drag {
+        pares.push(("ui_drag".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.layout_group {
+        pares.push(("layout_group".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.layout_element {
+        pares.push(("layout_element".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.content_size_fitter {
+        pares.push(("content_size_fitter".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.grid_layout_group {
+        pares.push(("grid_layout_group".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.rect_mask2d {
+        pares.push(("rect_mask2d".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.animator {
+        pares.push(("animator".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.portal {
+        pares.push(("portal".to_string(), par_json(valor)));
+    }
+    if let Some(valor) = &ent.prefab_overrides {
+        pares.push(("prefab_overrides".to_string(), par_json(valor)));
+    }
+
+    pares
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pares_debug_entidad_incluye_identidad_y_script_data() {
+        let mut ent = EntityData::new(7, "Entidad".to_string(), Vec::new());
+        ent.parent = Some(3);
+        ent.children = vec![8];
+        let script_data = ScriptComponentData::default();
+        let script_data_json = super::par_json(&script_data);
+        ent.script_data = Some(script_data);
+
+        let pares = super::pares_debug_entidad(&ent);
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "id" && valor == "7"));
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "parent" && valor == "Some(3)"));
+        assert!(pares.iter().any(|(etiqueta, valor)| etiqueta == "children" && valor.contains('8')));
+        assert!(pares
+            .iter()
+            .any(|(etiqueta, valor)| etiqueta == "script_data" && valor == &script_data_json));
+    }
+
+    #[test]
+    fn pares_debug_entidad_sin_payloads_solo_identidad_y_transform() {
+        let ent = EntityData::new(9, "Sin payloads".to_string(), Vec::new());
+        let pares = super::pares_debug_entidad(&ent);
+        assert_eq!(pares.len(), 11);
+        assert!(pares.iter().any(|(etiqueta, _)| etiqueta == "transform"));
+    }
+
+    #[test]
+    fn pares_debug_entidad_incluye_physics() {
+        let mut ent = EntityData::new(11, "Física".to_string(), Vec::new());
+        ent.physics = Some(PhysicsData { ..Default::default() });
+        let pares = super::pares_debug_entidad(&ent);
+        assert!(pares
+            .iter()
+            .any(|(etiqueta, valor)| etiqueta == "physics" && valor.contains("has_rigidbody")));
+    }
+    #[test]
+    fn podar_ids_fijados_conserva_primaria_si_sigue() {
+        let mut ids = vec![1, 2, 3];
+        let mut primaria = Some(2);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[1, 2, 4]);
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(primaria, Some(2));
+    }
+
+    #[test]
+    fn podar_ids_fijados_vacia_la_lista_y_limpia_la_primaria() {
+        let mut ids = vec![1, 2];
+        let mut primaria = Some(1);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[3, 4]);
+        assert!(ids.is_empty());
+        assert_eq!(primaria, None);
+    }
+
+    #[test]
+    fn podar_ids_fijados_primaria_ausente_pasa_al_ultimo() {
+        let mut ids = vec![1, 2, 3];
+        let mut primaria = Some(99);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[1, 2, 3]);
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(primaria, Some(3));
+    }
+
+    #[test]
+    fn ids_efectivos_fijado_devuelve_los_fijados() {
+        let fijados: [u64; 2] = [10, 20];
+        let seleccion: [u64; 1] = [30];
+        assert_eq!(
+            super::ids_efectivos(true, &fijados, &seleccion),
+            fijados.as_slice()
+        );
+    }
+
+    #[test]
+    fn ids_efectivos_libre_devuelve_la_seleccion() {
+        let fijados: [u64; 2] = [10, 20];
+        let seleccion: [u64; 1] = [30];
+        assert_eq!(
+            super::ids_efectivos(false, &fijados, &seleccion),
+            seleccion.as_slice()
+        );
+    }
+    #[test]
+    fn componentes_comunes_interseccion_parcial() {
+        let listas = vec![
+            vec!["Transform".to_string(), "MeshRenderer".to_string(), "Camera".to_string()],
+            vec!["Transform".to_string(), "MeshRenderer".to_string()],
+            vec!["Transform".to_string(), "Camera".to_string()],
+        ];
+        let comunes = super::componentes_comunes(&listas);
+        assert_eq!(comunes, vec!["Transform".to_string()]);
+    }
+
+    #[test]
+    fn componentes_comunes_lista_vacia() {
+        let listas: Vec<Vec<String>> = Vec::new();
+        let comunes = super::componentes_comunes(&listas);
+        assert!(comunes.is_empty());
+    }
+
+    #[test]
+    fn componentes_no_comunes_solo_algunas() {
+        let listas = vec![
+            vec!["Transform".to_string(), "MeshRenderer".to_string()],
+            vec!["Transform".to_string(), "Camera".to_string()],
+        ];
+        let no_comunes = super::componentes_no_comunes(&listas);
+        assert_eq!(no_comunes, vec!["MeshRenderer".to_string(), "Camera".to_string()]);
+    }
     use super::{
         aplicar_acciones_colliders, aplicar_datos, direccion_capsula, direccion_capsula_valida,
         escala_proporcional, estado_instancia_prefab, estado_referencia, extraer_componente,
         instalar_componente, listar_physmats, localizar_anadida, ref_de_arrastre,
         referencias_a_physmat,
-        scan_model_names_in, spec_virtual, tamano_convertido, AccionCollider, EstadoInstanciaPrefab,
+        scan_model_names_in, spec_virtual, tamano_convertido, valores_comunes, AccionCollider, EstadoInstanciaPrefab,
         EstadoRef, TipoComponente,
     };
     use glass_core::physics_material::PhysicsMaterial;
-    use glass_core::{CameraData, ColliderSpec, EntityData, PhysicsData, SceneState};
+    use glass_core::{CameraData, ColliderSpec, EntityData, PhysicsData, SceneState, ScriptComponentData};
     use std::path::{Path, PathBuf};
 
     /// Crea un directorio temporal único para un test. Si ya existe (resto de
@@ -6513,10 +11775,30 @@ mod tests {
         let mut anidada = ent_prefab(7, "Arbol", Some(1), &[], Some(9));
         anidada.prefab_source = Some("prefabs/arbol.prefab".to_string());
         ents.push(anidada);
-        assert_eq!(localizar_anadida(&ents, 1, Some(0), "Puerta", 0), Some(6));
+                assert_eq!(localizar_anadida(&ents, 1, Some(0), "Puerta", 0), Some(6));
         assert_eq!(localizar_anadida(&ents, 1, Some(0), "Arbol", 0), Some(7));
     }
 
+    #[test]
+    fn valores_comunes_todos_los_ejes_coinciden() {
+        let valores = [[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]];
+        assert_eq!(
+            valores_comunes(&valores),
+            [Some(1.0), Some(2.0), Some(3.0)]
+        );
+    }
+
+    #[test]
+    fn valores_comunes_un_eje_mixto() {
+        let valores = [[1.0, 2.0, 3.0], [1.0, 5.0, 3.0], [1.0, 2.0, 3.0]];
+        assert_eq!(valores_comunes(&valores), [Some(1.0), None, Some(3.0)]);
+    }
+
+    #[test]
+    fn valores_comunes_lista_vacia() {
+        let valores: &[[f32; 3]] = &[];
+        assert_eq!(valores_comunes(valores), [None, None, None]);
+    }
 }
 
 #[cfg(test)]
