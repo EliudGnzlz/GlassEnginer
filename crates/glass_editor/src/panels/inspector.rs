@@ -1577,6 +1577,12 @@ pub struct InspectorPanel {
     /// pertenece (se suelta al cambiar la selección).
     escala_bloqueada: bool,
     escala_bloqueada_para: Option<u64>,
+    /// Indica si el Inspector está fijado en una selección concreta.
+    inspector_fijado: bool,
+    /// Entidades fijadas mientras el candado del Inspector está activo.
+    fijado_ids: Vec<u64>,
+    /// Entidad primaria fijada que representa al conjunto fijado.
+    fijado_primaria: Option<u64>,
     /// ¿Alguna sección de collider (heredada, P3 o Character Controller)
     /// está EXPANDIDA en este frame? El viewport lo lee para dibujar el
     /// contorno del collider solo en edición (decisión del usuario,
@@ -1652,6 +1658,9 @@ impl InspectorPanel {
             physmat_disponibles_root: None,
             escala_bloqueada: false,
             escala_bloqueada_para: None,
+            inspector_fijado: false,
+            fijado_ids: Vec::new(),
+            fijado_primaria: None,
         }
     }
 
@@ -2481,6 +2490,30 @@ impl InspectorPanel {
         camara_seleccionada: Option<u64>,
         canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
+        let escena_bloqueada = if self.inspector_fijado {
+            scene_state.lock().ok()
+        } else {
+            None
+        };
+        if let Some(scene) = escena_bloqueada {
+            let existentes: Vec<u64> = scene.entities.iter().map(|e| e.id).collect();
+            podar_ids_fijados(&mut self.fijado_ids, &mut self.fijado_primaria, &existentes);
+        }
+        if self.inspector_fijado && self.fijado_ids.is_empty() {
+            self.inspector_fijado = false;
+            self.fijado_primaria = None;
+        }
+        let ids_fijados = if self.inspector_fijado {
+            self.fijado_ids.clone()
+        } else {
+            Vec::new()
+        };
+        let selected_ids: &[u64] = ids_efectivos(self.inspector_fijado, &ids_fijados, selected_ids);
+        let selected_id = if self.inspector_fijado {
+            self.fijado_primaria
+        } else {
+            selected_id
+        };
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
             self.physmat_disponibles_root = Some(assets_root.to_path_buf());
@@ -2488,7 +2521,32 @@ impl InspectorPanel {
         self.collider_activo = None;
         ui.horizontal(|ui| {
             ui.heading("🔍 Inspector");
+            if self.inspector_fijado {
+                ui.label(RichText::new("FIJADO").color(Color32::YELLOW));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        selected_id.is_some() || self.inspector_fijado,
+                        egui::Button::new(if self.inspector_fijado { "🔒" } else { "🔓" }),
+                    )
+                    .on_hover_text(if self.inspector_fijado {
+                        "Soltar el candado: el Inspector vuelve a seguir a la selección"
+                    } else {
+                        "Fijar el Inspector en la selección actual"
+                    })
+                    .clicked()
+                {
+                    if self.inspector_fijado {
+                        self.inspector_fijado = false;
+                        self.fijado_ids.clear();
+                        self.fijado_primaria = None;
+                    } else if let Some(id) = selected_id {
+                        self.inspector_fijado = true;
+                        self.fijado_ids = selected_ids.to_vec();
+                        self.fijado_primaria = Some(id);
+                    }
+                }
                 if let Some(id) = selected_id {
                     ui.label(RichText::new(format!("#{id}")).color(Color32::GRAY));
                 }
@@ -10337,8 +10395,74 @@ fn estado_instancia_prefab(
     }
 }
 
+pub(crate) fn podar_ids_fijados(ids: &mut Vec<u64>, primaria: &mut Option<u64>, existentes: &[u64]) {
+    ids.retain(|id| existentes.contains(id));
+    if ids.is_empty() {
+        *primaria = None;
+    } else {
+        match *primaria {
+            Some(id) if ids.contains(&id) => {}
+            _ => *primaria = ids.last().copied(),
+        }
+    }
+}
+
+pub(crate) fn ids_efectivos<'a>(fijado: bool, fijados: &'a [u64], seleccion: &'a [u64]) -> &'a [u64] {
+    if fijado {
+        fijados
+    } else {
+        seleccion
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn podar_ids_fijados_conserva_primaria_si_sigue() {
+        let mut ids = vec![1, 2, 3];
+        let mut primaria = Some(2);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[1, 2, 4]);
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(primaria, Some(2));
+    }
+
+    #[test]
+    fn podar_ids_fijados_vacia_la_lista_y_limpia_la_primaria() {
+        let mut ids = vec![1, 2];
+        let mut primaria = Some(1);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[3, 4]);
+        assert!(ids.is_empty());
+        assert_eq!(primaria, None);
+    }
+
+    #[test]
+    fn podar_ids_fijados_primaria_ausente_pasa_al_ultimo() {
+        let mut ids = vec![1, 2, 3];
+        let mut primaria = Some(99);
+        super::podar_ids_fijados(&mut ids, &mut primaria, &[1, 2, 3]);
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(primaria, Some(3));
+    }
+
+    #[test]
+    fn ids_efectivos_fijado_devuelve_los_fijados() {
+        let fijados: [u64; 2] = [10, 20];
+        let seleccion: [u64; 1] = [30];
+        assert_eq!(
+            super::ids_efectivos(true, &fijados, &seleccion),
+            fijados.as_slice()
+        );
+    }
+
+    #[test]
+    fn ids_efectivos_libre_devuelve_la_seleccion() {
+        let fijados: [u64; 2] = [10, 20];
+        let seleccion: [u64; 1] = [30];
+        assert_eq!(
+            super::ids_efectivos(false, &fijados, &seleccion),
+            seleccion.as_slice()
+        );
+    }
     #[test]
     fn componentes_comunes_interseccion_parcial() {
         let listas = vec![
