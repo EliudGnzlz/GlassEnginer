@@ -2911,7 +2911,11 @@ impl ViewportPanel {
         }
 
         // Arrastrar: escribir el RectTransform en vivo, solo si cambia.
-        if response.dragged() {
+        // No se usa `response.dragged()`: en la Escena la respuesta del
+        // viewport 3D (creada antes) se queda con el pulsado y el interact
+        // de UI nunca declara el arrastre; el arrastre se gobierna por el
+        // estado capturado al pulsar + el botón primario sostenido.
+        if self.ui_drag.is_some() && ui.input(|i| i.pointer.primary_down()) {
             if let Some(arr) = self.ui_drag.clone() {
                 if let Some([px, py]) = pos_local {
                     let delta_pantalla =
