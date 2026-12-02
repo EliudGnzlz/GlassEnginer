@@ -887,6 +887,133 @@ pub fn listar_physmats(assets_root: &Path) -> Vec<String> {
     referencias
 }
 
+/// Indica si `nombre` tiene extensión de imagen (png, jpg o jpeg),
+/// sin distinguir mayúsculas y usando solo el nombre de archivo.
+pub fn es_imagen(nombre: &str) -> bool {
+    let ruta = Path::new(nombre);
+    let Some(nombre_archivo) = ruta.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(stem) = ruta.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(ext) = ruta.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if stem.is_empty() || (nombre_archivo.starts_with('.') && stem == nombre_archivo) {
+        return false;
+    }
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")
+}
+
+/// Lista las imágenes de `assets_root`, con referencias relativas y
+/// separadores '/'.
+pub fn listar_imagenes(assets_root: &Path) -> Vec<String> {
+    fn recorrer(dir: &Path, root: &Path, referencias: &mut Vec<String>) {
+        let Ok(entradas) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            if ruta.is_dir() {
+                recorrer(&ruta, root, referencias);
+            } else if let Some(nombre) = ruta.file_name().and_then(|n| n.to_str()) {
+                if es_imagen(nombre) {
+                    referencias.push(referencia_physmat(&ruta, root));
+                }
+            }
+        }
+    }
+
+    let mut referencias = Vec::new();
+    recorrer(assets_root, assets_root, &mut referencias);
+    referencias.sort();
+    referencias.dedup();
+    referencias
+}
+
+/// Convierte una ruta arrastrada en referencia relativa a `assets_root`
+/// si es una imagen dentro de la raíz.
+pub fn ref_de_arrastre_imagen(ruta: &Path, assets_root: &Path) -> Option<String> {
+    if !es_imagen(ruta.file_name()?.to_str()?) {
+        return None;
+    }
+    let ruta = ruta.canonicalize().ok()?;
+    let assets_root = assets_root.canonicalize().ok()?;
+    let relativa = ruta.strip_prefix(assets_root).ok()?;
+    Some(relativa.to_string_lossy().replace('\\', "/"))
+}
+
+/// Selector de Sprite del componente Image, con respaldo de ruta manual.
+pub fn campo_sprite_imagen(
+    ui: &mut Ui,
+    id_salt: &str,
+    sprite: &mut String,
+    disponibles: &[String],
+    assets_root: &Path,
+) -> bool {
+    const ROJO: Color32 = Color32::from_rgb(235, 90, 90);
+    const VERDE: Color32 = Color32::from_rgb(80, 200, 120);
+
+    let estado = estado_referencia(sprite.as_str(), disponibles, assets_root);
+    let texto = if sprite.is_empty() {
+        RichText::new("<Sin imagen>").italics()
+    } else if matches!(estado, EstadoRef::Missing) {
+        RichText::new(format!("Missing: {}", sprite.as_str())).color(ROJO)
+    } else {
+        RichText::new(sprite.as_str())
+    };
+
+    let mut cambio = false;
+    let mut elegido = sprite.clone();
+    let respuesta = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(texto)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut elegido, String::new(), "<Sin imagen>");
+            if !sprite.is_empty() && matches!(estado, EstadoRef::Missing) {
+                // Entrada informativa, no seleccionable.
+                ui.label(RichText::new(format!("Missing: {}", sprite.as_str())).color(ROJO));
+            }
+            for disponible in disponibles {
+                ui.selectable_value(&mut elegido, disponible.clone(), disponible.as_str());
+            }
+        })
+        .response;
+
+    if elegido != *sprite {
+        *sprite = elegido;
+        cambio = true;
+    }
+
+    // Realce durante el arrastre: verde si se aceptaría, rojo si no.
+    if let Some(payload) = respuesta.dnd_hover_payload::<ArrastreAsset>() {
+        let color = if ref_de_arrastre_imagen(&payload.ruta, assets_root).is_some() {
+            VERDE
+        } else {
+            ROJO
+        };
+        ui.painter().rect_stroke(
+            respuesta.rect,
+            2.0,
+            egui::Stroke::new(2.0, color),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    // Soltada: solo se acepta si da una referencia válida y distinta.
+    if let Some(payload) = respuesta.dnd_release_payload::<ArrastreAsset>() {
+        if let Some(nueva) = ref_de_arrastre_imagen(&payload.ruta, assets_root) {
+            if nueva != *sprite {
+                *sprite = nueva;
+                cambio = true;
+            }
+        }
+        // None: soltada rechazada, se ignora.
+    }
+
+    cambio
+}
+
 /// Estado de una referencia a `.physmat.json` para el campo Material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EstadoRef {
@@ -1573,6 +1700,10 @@ pub struct InspectorPanel {
     /// la raíz de Assets.
     physmat_disponibles: Vec<String>,
     physmat_disponibles_root: Option<PathBuf>,
+    /// Imágenes del proyecto para el selector de Sprite del componente
+    /// Image; se recargan al cambiar la raíz de Assets.
+    imagenes_disponibles: Vec<String>,
+    imagenes_disponibles_root: Option<PathBuf>,
     /// Candado de escala proporcional del Transform y a qué entidad
     /// pertenece (se suelta al cambiar la selección).
     escala_bloqueada: bool,
@@ -1662,6 +1793,8 @@ impl InspectorPanel {
             portapapeles_collider: None,
             physmat_disponibles: Vec::new(),
             physmat_disponibles_root: None,
+            imagenes_disponibles: Vec::new(),
+            imagenes_disponibles_root: None,
             escala_bloqueada: false,
             escala_bloqueada_para: None,
             inspector_fijado: false,
@@ -2640,6 +2773,11 @@ impl InspectorPanel {
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
             self.physmat_disponibles_root = Some(assets_root.to_path_buf());
+        }
+
+        if self.imagenes_disponibles_root.as_deref() != Some(assets_root) {
+            self.imagenes_disponibles = listar_imagenes(assets_root);
+            self.imagenes_disponibles_root = Some(assets_root.to_path_buf());
         }
         self.collider_activo = None;
         ui.horizontal(|ui| {
@@ -7541,6 +7679,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Sprite:");
                                 if sprite_comun {
+                                    campo_sprite_imagen(
+                                        ui,
+                                        "sprite_imagen_multi",
+                                        &mut sprite_local,
+                                        &self.imagenes_disponibles,
+                                        assets_root,
+                                    );
                                     ui.text_edit_singleline(&mut sprite_local);
                                 } else {
                                     ui.label(RichText::new("—").italics());
@@ -7605,8 +7750,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Sprite:");
-                            ui.text_edit_singleline(&mut img.sprite);
+                            campo_sprite_imagen(
+                                ui,
+                                "sprite_imagen",
+                                &mut img.sprite,
+                                &self.imagenes_disponibles,
+                                assets_root,
+                            );
                         });
+                        ui.text_edit_singleline(&mut img.sprite);
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                         ui.horizontal(|ui| {
                             ui.label("Tinte:");
@@ -10795,9 +10947,9 @@ mod tests {
     }
     use super::{
         aplicar_acciones_colliders, aplicar_datos, direccion_capsula, direccion_capsula_valida,
-        escala_proporcional, estado_instancia_prefab, estado_referencia, extraer_componente,
-        instalar_componente, listar_physmats, localizar_anadida, ref_de_arrastre,
-        referencias_a_physmat,
+        es_imagen, escala_proporcional, estado_instancia_prefab, estado_referencia,
+        extraer_componente, instalar_componente, listar_imagenes, listar_physmats,
+        localizar_anadida, ref_de_arrastre, ref_de_arrastre_imagen, referencias_a_physmat,
         scan_model_names_in, spec_virtual, tamano_convertido, valores_comunes, AccionCollider, EstadoInstanciaPrefab,
         EstadoRef, TipoComponente,
     };
@@ -11816,6 +11968,64 @@ mod tests {
     fn valores_comunes_lista_vacia() {
         let valores: &[[f32; 3]] = &[];
         assert_eq!(valores_comunes(valores), [None, None, None]);
+    }
+
+    #[test]
+    fn listar_imagenes_recorre_y_filtra() {
+        let raiz = temp_dir("c2_listar");
+        std::fs::create_dir_all(raiz.join("textures")).unwrap();
+        std::fs::create_dir_all(raiz.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(raiz.join("vacia")).unwrap();
+        std::fs::write(raiz.join("textures/a.png"), b"x").unwrap();
+        std::fs::write(raiz.join("textures/B.JPG"), b"x").unwrap();
+        std::fs::write(raiz.join("sub/deep/c.jpeg"), b"x").unwrap();
+        std::fs::write(raiz.join("notas.txt"), b"x").unwrap();
+        std::fs::write(raiz.join("escena.scene.json"), b"x").unwrap();
+        std::fs::write(raiz.join("mat.physmat.json"), b"x").unwrap();
+
+        assert_eq!(
+            listar_imagenes(&raiz),
+            vec![
+                "sub/deep/c.jpeg".to_string(),
+                "textures/B.JPG".to_string(),
+                "textures/a.png".to_string(),
+            ]
+        );
+
+        std::fs::remove_dir_all(&raiz).unwrap();
+    }
+
+    #[test]
+    fn es_imagen_casos() {
+        assert!(es_imagen("a.png"));
+        assert!(es_imagen("b.JPG"));
+        assert!(es_imagen("c.jpeg"));
+        assert!(es_imagen("d.JPEG"));
+        assert!(!es_imagen("e.txt"));
+        assert!(!es_imagen("f.png.bak"));
+        assert!(!es_imagen("g"));
+        assert!(!es_imagen(".png"));
+    }
+
+    #[test]
+    fn ref_de_arrastre_imagen_casos() {
+        let raiz = temp_dir("c2_arrastre");
+        std::fs::create_dir_all(raiz.join("textures")).unwrap();
+        std::fs::write(raiz.join("textures/a.png"), b"x").unwrap();
+        std::fs::write(raiz.join("notas.txt"), b"x").unwrap();
+
+        assert_eq!(
+            ref_de_arrastre_imagen(&raiz.join("textures/a.png"), &raiz),
+            Some("textures/a.png".to_string())
+        );
+        assert_eq!(
+            ref_de_arrastre_imagen(&raiz.join("notas.txt"), &raiz),
+            None
+        );
+        let fuera = std::env::temp_dir().join(format!("c2_fuera_{}.png", std::process::id()));
+        assert_eq!(ref_de_arrastre_imagen(&fuera, &raiz), None);
+
+        std::fs::remove_dir_all(&raiz).unwrap();
     }
 }
 
