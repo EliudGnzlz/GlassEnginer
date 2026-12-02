@@ -902,10 +902,12 @@ impl EditorDockingLayout {
             self.save_scene_to(scene_state, scene_manager, None);
         }
         // Deshacer / rehacer de la escena. Con un campo de texto
-        // enfocado, las teclas son del campo (que tiene su propio
-        // deshacer), no de la escena.
-        let texto_enfocado = ui.ctx().memory(|m| m.focused().is_some());
-        if !texto_enfocado && !malla_manda {
+        // editando (TextEdit o DragValue en modo texto, que usan
+        // TextEditState internamente), las teclas son del campo (que tiene
+        // su propio deshacer); con cualquier otro widget enfocado
+        // (checkbox, botón, slider), mandan los atajos de la escena.
+        let texto_editando = ui.ctx().text_edit_focused();
+        if atajos_escena_activos(texto_editando, malla_manda) {
             let (deshacer, rehacer) = ui.input(|i| {
                 (
                     i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
@@ -2490,3 +2492,33 @@ fn es_ruta_material(ruta: &std::path::Path) -> bool {
         .is_some_and(|n| n.ends_with(".material.json"))
 }
 
+/// Los atajos de escena (deshacer/rehacer) mandan salvo que un campo de
+/// texto esté editando o la herramienta de malla tenga el control.
+pub fn atajos_escena_activos(texto_editando: bool, malla_manda: bool) -> bool {
+    !texto_editando && !malla_manda
+}
+
+#[cfg(test)]
+mod tests_atajos {
+    use super::*;
+
+    #[test]
+    fn atajos_activos_sin_texto_ni_malla() {
+        assert!(atajos_escena_activos(false, false));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_texto_editando() {
+        assert!(!atajos_escena_activos(true, false));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_malla_al_mando() {
+        assert!(!atajos_escena_activos(false, true));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_ambos() {
+        assert!(!atajos_escena_activos(true, true));
+    }
+}

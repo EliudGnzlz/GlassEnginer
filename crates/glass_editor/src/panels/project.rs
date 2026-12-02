@@ -456,6 +456,32 @@ pub fn renombrar(ruta: &Path, nuevo_nombre: &str) -> Result<PathBuf, String> {
     Ok(destino)
 }
 
+/// Decisión del renombrado en línea: qué hace cada tecla/clic.
+/// Enter confirma SOLO con el campo enfocado; Escape cancela SOLO con el
+/// campo enfocado; los botones ✓/✖ mandan siempre; Cancelar gana si coinciden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccionRenombrado {
+    Nada,
+    Confirmar,
+    Cancelar,
+}
+
+pub fn accion_renombrado(
+    tiene_foco: bool,
+    enter: bool,
+    escape: bool,
+    clic_confirmar: bool,
+    clic_cancelar: bool,
+) -> AccionRenombrado {
+    if clic_cancelar || (tiene_foco && escape) {
+        AccionRenombrado::Cancelar
+    } else if clic_confirmar || (tiene_foco && enter) {
+        AccionRenombrado::Confirmar
+    } else {
+        AccionRenombrado::Nada
+    }
+}
+
 /// Nombre de material (sin extensión) de una ruta `.material.json`.
 pub fn nombre_material_asset(ruta: &Path) -> Option<String> {
     const SUFIJO: &str = ".material.json";
@@ -2172,13 +2198,23 @@ impl ProjectPanel {
                                 resp.request_focus();
                                 self.rename_focus = false;
                             }
-                            let enter = resp.lost_focus()
+                            let tiene_foco = resp.has_focus();
+                            let enter = tiene_foco
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.button("✓").clicked() || enter {
-                                confirmar = true;
-                            }
-                            if ui.button("✖").clicked() {
-                                cancelar = true;
+                            let escape = tiene_foco
+                                && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            let clic_confirmar = ui.button("✓").clicked();
+                            let clic_cancelar = ui.button("✖").clicked();
+                            match accion_renombrado(
+                                tiene_foco,
+                                enter,
+                                escape,
+                                clic_confirmar,
+                                clic_cancelar,
+                            ) {
+                                AccionRenombrado::Confirmar => confirmar = true,
+                                AccionRenombrado::Cancelar => cancelar = true,
+                                AccionRenombrado::Nada => {}
                             }
                         });
                         if confirmar {
@@ -2187,8 +2223,7 @@ impl ProjectPanel {
                         if cancelar {
                             cancelar_renombrado = true;
                         }
-                        continue;
-                    }
+                        continue;                    }
 
                     // --- Fila normal ---
                     let seleccionada = self.seleccion.as_deref() == Some(ruta.as_path());
@@ -4608,5 +4643,66 @@ mod tests_renombrado_material {
         assert_eq!(n, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_accion_renombrado {
+    use super::*;
+
+    #[test]
+    fn enter_con_foco_confirma() {
+        assert_eq!(
+            accion_renombrado(true, true, false, false, false),
+            AccionRenombrado::Confirmar
+        );
+    }
+
+    #[test]
+    fn enter_sin_foco_no_confirma() {
+        assert_eq!(
+            accion_renombrado(false, true, false, false, false),
+            AccionRenombrado::Nada
+        );
+    }
+
+    #[test]
+    fn escape_con_foco_cancela() {
+        assert_eq!(
+            accion_renombrado(true, false, true, false, false),
+            AccionRenombrado::Cancelar
+        );
+    }
+
+    #[test]
+    fn escape_sin_foco_no_cancela() {
+        assert_eq!(
+            accion_renombrado(false, false, true, false, false),
+            AccionRenombrado::Nada
+        );
+    }
+
+    #[test]
+    fn clic_confirmar_manda_sin_foco() {
+        assert_eq!(
+            accion_renombrado(false, false, false, true, false),
+            AccionRenombrado::Confirmar
+        );
+    }
+
+    #[test]
+    fn clic_cancelar_manda_sin_foco() {
+        assert_eq!(
+            accion_renombrado(false, false, false, false, true),
+            AccionRenombrado::Cancelar
+        );
+    }
+
+    #[test]
+    fn cancelar_gana_sobre_confirmar() {
+        assert_eq!(
+            accion_renombrado(true, true, true, true, true),
+            AccionRenombrado::Cancelar
+        );
     }
 }
