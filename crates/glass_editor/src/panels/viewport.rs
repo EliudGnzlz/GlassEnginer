@@ -2527,7 +2527,7 @@ impl ViewportPanel {
             Self::render_in_game_canvas_ui(ui, rect, &scene.entities, &rects, false, *selected_entity_id);
         }
 
-        // Arrastre de autorado en la Escena, con id propio y sin deseleccionar al fallar (el picking 3D decide).
+        // Arrastre de autorado en la Escena, sin deseleccionar al fallar (el picking 3D decide).
         self.manejar_arrastre_ui(
             ui,
             rect,
@@ -2538,7 +2538,6 @@ impl ViewportPanel {
                 colocado: colocado_opt.as_ref(),
                 rects: &rects,
             },
-            egui::Id::new("scene_view_ui_drag"),
             false,
         );
     }
@@ -2714,7 +2713,6 @@ impl ViewportPanel {
                             colocado: colocado_opt.as_ref(),
                             rects: &rects,
                         },
-                        egui::Id::new("game_view_ui_drag"),
                         true,
                     );
                 }
@@ -2797,14 +2795,8 @@ impl ViewportPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         selected_entity_id: &mut Option<u64>,
         ctx: ContextoArrastreUi<'_>,
-        id_arrastre: egui::Id,
         deseleccionar_al_fallar: bool,
     ) {
-        let response = ui.interact(
-            game_rect,
-            id_arrastre,
-            egui::Sense::click_and_drag(),
-        );
         let pos_local = ui
             .input(|i| i.pointer.hover_pos())
             .map(|p| [p.x - game_rect.min.x, p.y - game_rect.min.y]);
@@ -2825,8 +2817,16 @@ impl ViewportPanel {
         }
 
         // Pulsar: la decisión de captura se toma en el momento de pulsar
-        // (como el gizmo 3D), no cuando egui declara el arrastre.
-        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+        // (como el gizmo 3D), no cuando egui declara el arrastre. La pulsación
+        // se lee del estado global del puntero: este manejador NO crea un
+        // `ui.interact` propio, porque egui concede el clic/arrastre al
+        // widget registrado más arriba y ese interact robaría la pulsación a
+        // la respuesta del viewport 3D (el picking por raycasting moriría en
+        // escenas sin Canvas: C1-6).
+        let dentro = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| game_rect.contains(p));
+        if dentro && ui.input(|i| i.pointer.primary_pressed()) {
             self.ui_pulsado = false;
             if let (Some([px, py]), Some(doc)) = (pos_local, ctx.doc) {
                 let s = doc
@@ -2911,10 +2911,10 @@ impl ViewportPanel {
         }
 
         // Arrastrar: escribir el RectTransform en vivo, solo si cambia.
-        // No se usa `response.dragged()`: en la Escena la respuesta del
-        // viewport 3D (creada antes) se queda con el pulsado y el interact
-        // de UI nunca declara el arrastre; el arrastre se gobierna por el
-        // estado capturado al pulsar + el botón primario sostenido.
+        // El arrastre se gobierna por el estado capturado al pulsar + el
+        // botón primario sostenido: este manejador no crea un `ui.interact`
+        // (ver la nota de arriba), así que no existe una `response` de la
+        // que leer `dragged()`.
         if self.ui_drag.is_some() && ui.input(|i| i.pointer.primary_down()) {
             if let Some(arr) = self.ui_drag.clone() {
                 if let Some([px, py]) = pos_local {
