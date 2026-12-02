@@ -1573,7 +1573,7 @@ impl ViewportPanel {
                                             GizmoAxis::None => {}
                                         }
                                     }
-                                    GizmoMode::Rotate => {
+                                                                        GizmoMode::Rotate => {
                                         // El anillo persigue al cursor y el signo sale de la proyección
                                         // (el mapeo fijo anterior invertía el giro según el lado de la cámara; reporte 2026-11-18).
                                         let eje = match self.active_drag_axis {
@@ -1582,10 +1582,10 @@ impl ViewportPanel {
                                             GizmoAxis::Z => Some(2usize),
                                             _ => None,
                                         };
-                                        match (eje, pos_mundo, mouse_pos) {
-                                            (Some(eje), Some(origen), Some(raton)) => {
+                                        match (eje, mouse_pos) {
+                                            (Some(eje), Some(raton)) => {
                                                 let grados = gizmo_3d::angulo_arrastre_anillo(
-                                                    origen,
+                                                    pivote,
                                                     eje,
                                                     &gizmo_3d::CamaraAnillo {
                                                         ojo: eye,
@@ -1600,9 +1600,39 @@ impl ViewportPanel {
                                                 );
                                                 let mut giro = [0.0f32; 3];
                                                 giro[eje] = grados;
-                                                ent.transform.add_rotation_euler(giro);
+                                                for (id, pos, inv) in &datos {
+                                                    let rot = glass_core::mat4_from_trs_euler(
+                                                        [0.0, 0.0, 0.0],
+                                                        giro,
+                                                        [1.0, 1.0, 1.0],
+                                                    );
+                                                    let offset = [
+                                                        pos[0] - pivote[0],
+                                                        pos[1] - pivote[1],
+                                                        pos[2] - pivote[2],
+                                                    ];
+                                                    let rotado = glass_core::mat4_transform_point(rot, offset);
+                                                    let nuevo_mundo = [
+                                                        pivote[0] + rotado[0],
+                                                        pivote[1] + rotado[1],
+                                                        pivote[2] + rotado[2],
+                                                    ];
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        e.transform.position = match inv {
+                                                            Some(i) => glass_core::mat4_transform_point(*i, nuevo_mundo),
+                                                            None => nuevo_mundo,
+                                                        };
+                                                        e.transform.add_rotation_euler(giro);
+                                                    }
+                                                }
                                             }
-                                            _ => ent.transform.add_rotation_euler([0.0, delta.x * 0.5, 0.0]),
+                                            _ => {
+                                                for (id, _, _) in &datos {
+                                                    if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
+                                                        e.transform.add_rotation_euler([0.0, delta.x * 0.5, 0.0]);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     GizmoMode::Scale => {
