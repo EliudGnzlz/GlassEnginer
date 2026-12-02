@@ -2224,6 +2224,17 @@ fn perspective_matrix(fov_rad: f32, aspect: f32, near: f32, far: f32) -> [f32; 1
     ]
 }
 
+// NDC z = A * z_ojo + B con NDC(-near) = 0 y NDC(-far) = 1 da A = -1/(far-near), B = -near/(far-near).
+// La Y lleva el mismo signo negativo que la perspectiva.
+fn ortho_matrix(half_height: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    [
+        1.0 / (half_height * aspect), 0.0, 0.0, 0.0,
+        0.0, -1.0 / half_height, 0.0, 0.0,
+        0.0, 0.0, -1.0 / (far - near), 0.0,
+        0.0, 0.0, -near / (far - near), 1.0,
+    ]
+}
+
 #[allow(dead_code)]
 fn model_matrix(pos: [f32; 3], rot_y: f32) -> [f32; 16] {
     let cos = rot_y.cos();
@@ -8781,7 +8792,11 @@ let resueltos = if body.has_collider {
             ];
             let view_scene = look_at(eye, ed.editor_cam_center, [0.0, 1.0, 0.0]);
             let aspect_scene = (ed.scene_width / ed.scene_height).max(0.1);
-            let proj_scene = perspective_matrix(45.0_f32.to_radians(), aspect_scene, 0.1, 1000.0);
+            let proj_scene = if ed.ortho {
+                ortho_matrix(ed.ortho_size, aspect_scene, 0.1, 1000.0)
+            } else {
+                perspective_matrix(45.0_f32.to_radians(), aspect_scene, 0.1, 1000.0)
+            };
             let vp_s = matmul(&proj_scene, &view_scene);
 
             let (vp_g, l_dir, l_col, eye_g) = if let Ok(scene) = self.scene_state.lock() {

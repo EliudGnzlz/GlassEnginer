@@ -50,6 +50,15 @@ pub fn perspective_matrix(fov_rad: f32, aspect: f32, near: f32, far: f32) -> [f3
     ]
 }
 
+pub fn ortho_matrix(half_height: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    [
+        1.0 / (half_height * aspect), 0.0, 0.0, 0.0,
+        0.0, -1.0 / half_height, 0.0, 0.0,
+        0.0, 0.0, -1.0 / (far - near), 0.0,
+        0.0, 0.0, -near / (far - near), 1.0,
+    ]
+}
+
 pub fn matmul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut res = [0.0; 16];
     for col in 0..4 {
@@ -3315,5 +3324,42 @@ mod tests_gizmos {
             collider_dibujo_activo(&ent, [1.0; 3], ColliderActivo::Personaje),
             ColliderDibujo::Ninguno
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_orto {
+    #[test]
+    fn ortho_matrix_near_far_a_ndc_0_y_1() {
+        let half_height = 5.0;
+        let aspect = 16.0 / 9.0;
+        let near = 0.1;
+        let far = 1000.0;
+        let m = super::ortho_matrix(half_height, aspect, near, far);
+
+        let z_ojo_cerca = -near;
+        let z_ojo_lejos = -far;
+        let z_ndc_cerca = m[10] * z_ojo_cerca + m[14];
+        let z_ndc_lejos = m[10] * z_ojo_lejos + m[14];
+
+        assert!(z_ndc_cerca.abs() < 1e-5);
+        assert!((z_ndc_lejos - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ortho_matrix_invierte_y_como_perspectiva() {
+        let half_height = 5.0;
+        let aspect = 16.0 / 9.0;
+        let near = 0.1;
+        let far = 1000.0;
+        let m = super::ortho_matrix(half_height, aspect, near, far);
+
+        let x_ojo = 1.0;
+        let y_ojo = 1.0;
+        let x_ndc = m[0] * x_ojo;
+        let y_ndc = m[5] * y_ojo;
+
+        assert!((x_ndc - 1.0 / (half_height * aspect)).abs() < 1e-5);
+        assert!(y_ndc < 0.0);
     }
 }

@@ -269,6 +269,10 @@ pub struct ViewportPanel {
     pub editor_cam_pitch: f32,
     pub editor_cam_dist: f32,
     pub editor_cam_center: [f32; 3],
+    // Vista ortográfica de la SceneView
+    pub ortho: bool,
+    // Semi-altura en mundo, estilo orthographicSize de Unity
+    pub ortho_size: f32,
     /// Preferencias del menú Gizmos, persistidas entre sesiones.
     pub gizmos: crate::gizmo_prefs::GizmoPrefs,
     // Cámara activa seleccionada para Game View (multi-cámara)
@@ -346,6 +350,8 @@ impl Default for ViewportPanel {
             editor_cam_pitch: 0.25,
             editor_cam_dist: 10.0,
             editor_cam_center: [3.5, 1.5, 0.0],
+            ortho: false,
+            ortho_size: 5.0,
             gizmos: crate::gizmo_prefs::GizmoPrefs::load(),
             selected_camera_id: None,
             active_drag_axis: GizmoAxis::None,
@@ -573,7 +579,7 @@ impl ViewportPanel {
 
         let view = gizmo_3d::look_at(eye, self.editor_cam_center, [0.0, 1.0, 0.0]);
         // Far 1000: con dist hasta 200 el pivote no debe quedar recortado.
-        let proj = gizmo_3d::perspective_matrix(45.0_f32.to_radians(), (self.scene_width / self.scene_height).max(0.1), 0.1, 1000.0);
+        let proj = if self.ortho { gizmo_3d::ortho_matrix(self.ortho_size, (self.scene_width / self.scene_height).max(0.1), 0.1, 1000.0) } else { gizmo_3d::perspective_matrix(45.0_f32.to_radians(), (self.scene_width / self.scene_height).max(0.1), 0.1, 1000.0) };
         let view_proj = gizmo_3d::matmul(&proj, &view);
         let malla_activa = mesh.is_some();
 
