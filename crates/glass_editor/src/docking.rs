@@ -286,7 +286,7 @@ impl EditorDockingLayout {
             supr_sel_asset_prev: None,
             supr_ultimo_toque: ToqueSupr::Ninguno,
         };
-        slf.apply_preset(LayoutPreset::Default);
+        slf.apply_preset(crate::layout_prefs::cargar_preset());
         slf
     }
 
@@ -301,6 +301,7 @@ impl EditorDockingLayout {
 
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
         self.current_preset = preset;
+        let _ = crate::layout_prefs::guardar_preset(preset);
         match preset {
             LayoutPreset::Default => {
                 let mut state = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
@@ -1562,7 +1563,7 @@ impl EditorDockingLayout {
 
             // 4. Selector de Diseños (Layouts) y Resolución a la derecha
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("📐 Diseño ▾", |ui| {
+                ui.menu_button(format!("📐 {} ▾", crate::layout_prefs::nombre_preset(self.current_preset)), |ui| {
                     if ui.button("Default (Estándar Unity)").clicked() {
                         self.apply_preset(LayoutPreset::Default);
                         ui.close();
