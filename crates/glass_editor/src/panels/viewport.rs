@@ -690,6 +690,74 @@ impl ViewportPanel {
                 let _ = self.gizmos.save();
             }
 
+            // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
+            egui::Area::new(egui::Id::new("gizmo_ejes_escena"))
+                .fixed_pos(rect.right_top() + egui::vec2(-100.0, 44.0))
+                .show(ui.ctx(), |ui| {
+                    let (respuesta, pintor) = ui.allocate_painter(egui::vec2(84.0, 84.0), egui::Sense::click());
+                    let centro = respuesta.rect.center();
+                    let dirs = direcciones_ejes_2d(self.editor_cam_yaw, self.editor_cam_pitch);
+                    let colores = [
+                        egui::Color32::from_rgb(220, 60, 60),
+                        egui::Color32::from_rgb(60, 200, 60),
+                        egui::Color32::from_rgb(60, 120, 230),
+                    ];
+                    let etiquetas = ["X", "Y", "Z"];
+                    for (i, dir) in dirs.iter().enumerate() {
+                        let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt();
+                        if len < 0.15 {
+                            // Eje hacia el observador: círculo con su etiqueta en el centro.
+                            pintor.circle_filled(centro, 6.0, colores[i]);
+                            pintor.text(centro, egui::Align2::CENTER_CENTER, etiquetas[i], egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                        } else {
+                            let punta = centro + egui::vec2(dir.0, dir.1) * 28.0;
+                            pintor.line_segment([centro, punta], egui::Stroke::new(2.0, colores[i]));
+                            pintor.circle_filled(punta, 5.0, colores[i]);
+                            pintor.text(punta, egui::Align2::CENTER_CENTER, etiquetas[i], egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                        }
+                    }
+                    if respuesta.clicked() {
+                        if let Some(pos) = respuesta.interact_pointer_pos() {
+                            let rel = pos - centro;
+                            if rel.length() < 10.0 {
+                                // Centro: conmuta orto/persp, salvo que un eje degenerado esté en el centro.
+                                let degenerado = dirs.iter().position(|d| (d.0 * d.0 + d.1 * d.1).sqrt() < 0.15);
+                                if let Some(i) = degenerado {
+                                    let eje = [EjeVista::X, EjeVista::Y, EjeVista::Z][i];
+                                    let (yaw, pitch) = snap_eje_a_camara(eje);
+                                    self.editor_cam_yaw = yaw;
+                                    self.editor_cam_pitch = pitch;
+                                } else {
+                                    self.ortho = !self.ortho;
+                                }
+                            } else {
+                                // Extremo más cercano (14 px de tolerancia).
+                                let mut mejor = 0usize;
+                                let mut mejor_dist = f32::MAX;
+                                for (i, dir) in dirs.iter().enumerate() {
+                                    let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt();
+                                    if len < 0.15 {
+                                        continue;
+                                    }
+                                    let punta = centro + egui::vec2(dir.0, dir.1) * 28.0;
+                                    let d = (pos - punta).length();
+                                    if d < mejor_dist {
+                                        mejor_dist = d;
+                                        mejor = i;
+                                    }
+                                }
+                                if mejor_dist < 14.0 {
+                                    let eje = [EjeVista::X, EjeVista::Y, EjeVista::Z][mejor];
+                                    let (yaw, pitch) = snap_eje_a_camara(eje);
+                                    self.editor_cam_yaw = yaw;
+                                    self.editor_cam_pitch = pitch;
+                                }
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                });
+
             let painter = ui.painter();
 
             // La rejilla ya no se pinta aquí: la dibuja el renderer en
@@ -2727,9 +2795,82 @@ fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: 
     }
 }
 
+/// Eje del mundo para el gizmo de orientación (solo la dirección positiva).
+#[derive(Clone, Copy)]
+pub enum EjeVista { X, Y, Z }
+
+/// Yaw/pitch (radianes) que ponen la cámara mirando por el eje dado, sin mover el centro.
+pub fn snap_eje_a_camara(eje: EjeVista) -> (f32, f32) {
+    match eje {
+        EjeVista::X => (std::f32::consts::FRAC_PI_2, 0.0),
+        EjeVista::Y => (0.0, std::f32::consts::FRAC_PI_2),
+        EjeVista::Z => (0.0, 0.0),
+    }
+}
+
+/// Direcciones 2D en pantalla de los ejes X, Y, Z (en ese orden), normalizadas.
+/// x_pantalla = eje·right; y_pantalla = -(eje·up) (en egui la y crece hacia abajo).
+/// `right = [cos(yaw), 0, -sin(yaw)]`, `up = [-sin(pitch)·sin(yaw), cos(pitch), -sin(pitch)·cos(yaw)]`.
+pub fn direcciones_ejes_2d(yaw: f32, pitch: f32) -> [(f32, f32); 3] {
+    let cy = pitch.cos();
+    let sy = pitch.sin();
+    let cx = yaw.sin();
+    let cz = yaw.cos();
+    let right = [cz, 0.0, -cx];
+    let up = [-sy * cx, cy, -sy * cz];
+    let ejes: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut salida = [(0.0, 0.0); 3];
+    for (i, eje) in ejes.iter().enumerate() {
+        let x = eje[0] * right[0] + eje[1] * right[1] + eje[2] * right[2];
+        let y = -(eje[0] * up[0] + eje[1] * up[1] + eje[2] * up[2]);
+        let len = (x * x + y * y).sqrt();
+        salida[i] = if len > 1e-6 { (x / len, y / len) } else { (0.0, 0.0) };
+    }
+    salida
+}
+
 #[cfg(test)]
 mod tests {
     use super::fmt_miles;
+
+    #[test]
+    fn snap_eje_x() {
+        let (yaw, pitch) = super::snap_eje_a_camara(super::EjeVista::X);
+        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!(pitch.abs() < 1e-5);
+    }
+
+    #[test]
+    fn snap_eje_y() {
+        let (yaw, pitch) = super::snap_eje_a_camara(super::EjeVista::Y);
+        assert!(yaw.abs() < 1e-5);
+        assert!((pitch - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn snap_eje_z() {
+        let (yaw, pitch) = super::snap_eje_a_camara(super::EjeVista::Z);
+        assert!(yaw.abs() < 1e-5);
+        assert!(pitch.abs() < 1e-5);
+    }
+
+    #[test]
+    fn direcciones_vista_frontal() {
+        let dirs = super::direcciones_ejes_2d(0.0, 0.0);
+        assert!((dirs[0].0 - 1.0).abs() < 1e-5);
+        assert!(dirs[0].1.abs() < 1e-5);
+        assert!(dirs[1].0.abs() < 1e-5);
+        assert!((dirs[1].1 + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn direcciones_vista_lateral_x() {
+        let dirs = super::direcciones_ejes_2d(std::f32::consts::FRAC_PI_2, 0.0);
+        assert!(dirs[0].0.abs() < 1e-5);
+        assert!(dirs[0].1.abs() < 1e-5);
+        assert!((dirs[2].0 + 1.0).abs() < 1e-5);
+        assert!(dirs[2].1.abs() < 1e-5);
+    }
 
     #[test]
     fn fmt_miles_cero() {
