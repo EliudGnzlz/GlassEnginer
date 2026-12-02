@@ -1408,7 +1408,12 @@ impl ViewportPanel {
                 let middle_down = ui.input(|i| i.pointer.middle_down());
 
                 if self.active_drag_axis != GizmoAxis::None {
-                    if let Some(target_id) = *selected_entity_id {
+                                        let ids: Vec<u64> = if hierarchy.selected_entities.is_empty() {
+                        (*selected_entity_id).into_iter().collect()
+                    } else {
+                        hierarchy.selected_entities.clone()
+                    };
+                    if let Some(target_id) = ids.last().copied() {
                         if let Ok(mut state) = scene_state.lock() {
                             // El gizmo se dibuja en el origen de MUNDO de la
                             // entidad y con los ejes de mundo: el arrastre se
@@ -1421,27 +1426,47 @@ impl ViewportPanel {
                             // por defecto y al orbitar movía el objeto AL
                             // CONTRARIO de la flecha (reporte 2026-11-17).
                             let matrices_mundo = state.compute_world_matrices();
-                            let pos_mundo = matrices_mundo
-                                .get(&target_id)
-                                .map(|m| glass_core::mat4_translation(*m));
-                            let inv_padre = state
-                                .entities
+                            let datos: Vec<(u64, [f32; 3], Option<[f32; 16]>)> = ids
                                 .iter()
-                                .find(|e| e.id == target_id)
-                                .and_then(|e| e.parent)
-                                .and_then(|p| matrices_mundo.get(&p))
-                                .and_then(|m| glass_core::mat4_inverse_affine(*m));
+                                .map(|&id| {
+                                    let pos = matrices_mundo
+                                        .get(&id)
+                                        .map(|m| glass_core::mat4_translation(*m))
+                                        .unwrap_or_else(|| {
+                                            state
+                                                .entities
+                                                .iter()
+                                                .find(|e| e.id == id)
+                                                .map(|e| e.transform.position)
+                                                .unwrap_or([0.0, 0.0, 0.0])
+                                        });
+                                    let inv = state
+                                        .entities
+                                        .iter()
+                                        .find(|e| e.id == id)
+                                        .and_then(|e| e.parent)
+                                        .and_then(|p| matrices_mundo.get(&p))
+                                        .and_then(|m| glass_core::mat4_inverse_affine(*m));
+                                    (id, pos, inv)
+                                })
+                                .collect();
+                            let posiciones_mundo: Vec<[f32; 3]> =
+                                datos.iter().map(|d| d.1).collect();
+                            let pivote = calcular_pivote_multi(
+                                &posiciones_mundo,
+                                ids.len() - 1,
+                                self.pivot_mode,
+                            );
+                            let pos_mundo = Some(posiciones_mundo[ids.len() - 1]);
+                            let inv_padre = datos.last().map(|d| d.2).unwrap_or(None);
                             let avance = |dir: [f32; 3]| -> f32 {
-                                match pos_mundo {
-                                    Some(pm) => gizmo_3d::avance_arrastre_eje(
-                                        pm,
-                                        dir,
-                                        &view_proj,
-                                        rect,
-                                        delta,
-                                    ),
-                                    None => 0.0,
-                                }
+                                gizmo_3d::avance_arrastre_eje(
+                                    pivote,
+                                    dir,
+                                    &view_proj,
+                                    rect,
+                                    delta,
+                                )
                             };
                             let aplicar = |ent: &mut glass_core::EntityData, dm: [f32; 3]| {
                                 match pos_mundo {
@@ -1461,6 +1486,13 @@ impl ViewportPanel {
                                         ent.transform.position[2] += dm[2];
                                     }
                                 }
+                            };
+                            let _aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                                let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
+                                ent.transform.position = match inv {
+                                    Some(i) => glass_core::mat4_transform_point(i, nuevo),
+                                    None => nuevo,
+                                };
                             };
                             if let Some(ent) = state.entities.iter_mut().find(|e| e.id == target_id) {
                                 match self.gizmo_mode {
