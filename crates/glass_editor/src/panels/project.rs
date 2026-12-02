@@ -1082,13 +1082,16 @@ pub fn es_instanciable(nombre: &str, es_dir: bool) -> bool {
 
 /// ¿Puede este asset iniciar un arrastre desde el panel? Los
 /// instanciables van a la escena o la jerarquía; los `.physmat.json`
-/// van al campo Material de los colliders (E4). Los destinos
+/// van al campo Material de los colliders (E4); las imágenes
+/// (png/jpg/jpeg) van al campo Sprite de Image (C2). Los destinos
 /// discriminan por tipo: la escena y la jerarquía solo aceptan
 /// instanciables e `instanciar_asset` rechaza el resto con un
 /// error limpio, sin crear entidades.
 pub fn es_arrastrable(nombre: &str, es_dir: bool) -> bool {
     !es_dir
-        && (es_instanciable(nombre, es_dir) || glass_core::physics_material::es_physmat(nombre))
+        && (es_instanciable(nombre, es_dir)
+            || glass_core::physics_material::es_physmat(nombre)
+            || super::inspector::es_imagen(nombre))
 }
 
 /// Carga útil del arrastre de un asset del panel Proyecto hacia la escena o la jerarquía.
@@ -3340,7 +3343,7 @@ impl ProjectPanel {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn es_arrastrable_acepta_instanciables_y_physmat() {
+    fn es_arrastrable_acepta_instanciables_physmat_e_imagenes() {
         // Instanciables de siempre.
         assert!(es_arrastrable("a.glb", false));
         assert!(es_arrastrable("a.prefab.json", false));
@@ -3349,9 +3352,13 @@ mod tests {
         assert!(es_arrastrable("Hielo.PHYSMAT.JSON", false));
         // ...pero sigue sin ser instanciable en la escena.
         assert!(!es_instanciable("Hielo.physmat.json", false));
+        // Las imágenes se arrastran al campo Sprite de Image (C2).
+        assert!(es_arrastrable("a.png", false));
+        assert!(es_arrastrable("a.JPG", false));
+        assert!(es_arrastrable("a.jpeg", false));
+        assert!(!es_arrastrable(".png", false));
         // Otros assets y las carpetas no inician arrastre.
         assert!(!es_arrastrable("a.material.json", false));
-        assert!(!es_arrastrable("a.png", false));
         assert!(!es_arrastrable("Hielo.physmat.json", true));
     }
 
