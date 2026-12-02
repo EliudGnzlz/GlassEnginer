@@ -77,21 +77,19 @@ impl HierarchyPanel {
                 self.selection_anchor = Some(id);
             }
             ModoSeleccion::Toggle => {
+                // Corrección Análisis (buzon b895200): el Toggle NO mueve el
+                // ancla; solo Single la fija. La secuencia clic + Ctrl+clic
+                // + Mayús+clic debe dar 3, con el ancla en el clic simple.
                 if let Some(pos) = self.selected_entities.iter().position(|x| *x == id) {
                     self.selected_entities.remove(pos);
                     if self.selected_entities.is_empty() {
                         self.selected_entity = None;
-                        self.selection_anchor = None;
                     } else {
                         self.selected_entity = self.selected_entities.last().copied();
-                        if self.selection_anchor == Some(id) {
-                            self.selection_anchor = self.selected_entity;
-                        }
                     }
                 } else {
                     self.selected_entities.push(id);
                     self.selected_entity = Some(id);
-                    self.selection_anchor = Some(id);
                 }
             }
             ModoSeleccion::Range => {
@@ -105,7 +103,14 @@ impl HierarchyPanel {
     }
 
         fn aplicar_rango_visible(&mut self, ids: Vec<u64>, primaria: u64) {
-        self.selected_entities = ids;
+        // Corrección Análisis (buzon b895200): el rango con Mayús se SUMA
+        // a la selección vigente en vez de sustituirla; la primaria queda
+        // al final, como antes.
+        for id in ids {
+            if id != primaria && !self.selected_entities.contains(&id) {
+                self.selected_entities.push(id);
+            }
+        }
         self.selected_entities.retain(|id| *id != primaria);
         self.selected_entities.push(primaria);
         self.selected_entity = Some(primaria);
@@ -1373,7 +1378,45 @@ mod preset_physics_tests {
         panel.aplicar_seleccion(2, ModoSeleccion::Toggle);
         assert!(panel.selected_entities.is_empty());
         assert_eq!(panel.selected_entity, None);
-        assert_eq!(panel.selection_anchor, None);
+        // El ancla NO se mueve con el Toggle: queda en el clic simple (1).
+        assert_eq!(panel.selection_anchor, Some(1));
+    }
+
+    #[test]
+    fn toggle_no_mueve_el_ancla() {
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(1, ModoSeleccion::Single);
+        panel.aplicar_seleccion(2, ModoSeleccion::Toggle);
+        assert_eq!(panel.selection_anchor, Some(1));
+        panel.aplicar_seleccion(1, ModoSeleccion::Toggle);
+        assert_eq!(panel.selection_anchor, Some(1));
+    }
+
+    #[test]
+    fn secuencia_d6_clic_ctrl_mayus_da_tres() {
+        // D6 (corrección Análisis, buzon b895200): clic + Ctrl+clic +
+        // Mayús+clic selecciona 3, con el ancla en el clic simple.
+        let mut panel = HierarchyPanel {
+            ultimo_orden_visible: vec![1, 2, 3],
+            ..Default::default()
+        };
+        panel.aplicar_seleccion(1, ModoSeleccion::Single);
+        panel.aplicar_seleccion(2, ModoSeleccion::Toggle);
+        panel.aplicar_rango_desde_ancla(3);
+        assert_eq!(panel.selected_entities, vec![1, 2, 3]);
+        assert_eq!(panel.selected_entity, Some(3));
+        assert_eq!(panel.selection_anchor, Some(1));
+    }
+
+    #[test]
+    fn rango_visible_se_suma_sin_duplicar() {
+        let mut panel = HierarchyPanel::default();
+        panel.aplicar_seleccion(10, ModoSeleccion::Single);
+        panel.aplicar_seleccion(20, ModoSeleccion::Toggle);
+        panel.aplicar_rango_visible(vec![20, 30, 40], 40);
+        assert_eq!(panel.selected_entities, vec![10, 20, 30, 40]);
+        assert_eq!(panel.selected_entity, Some(40));
+        assert_eq!(panel.selection_anchor, Some(10));
     }
 
     #[test]
@@ -1408,6 +1451,9 @@ mod preset_physics_tests {
         let mut panel = HierarchyPanel {
             ultimo_orden_visible: vec![10, 11, 12, 13],
             selection_anchor: Some(11),
+            // Sin selección previa: el Default trae [3] y el rango se suma.
+            selected_entities: vec![],
+            selected_entity: None,
             ..Default::default()
         };
         panel.aplicar_rango_desde_ancla(13);
