@@ -668,6 +668,45 @@ impl LauncherPanel {
                         });
                     ui.add_space(10.0);
                 }
+                if let Some(msg) = &self.status_message {
+                    // Banda de estado: `status_message` se asigna desde
+                    // las acciones (errores de lanzamiento, descargas,
+                    // complementos...) y hasta ahora ningún código lo
+                    // pintaba: el fallo quedaba invisible para el
+                    // usuario. Se muestra sobre el contenido, en verde
+                    // si es un éxito (✅) y en ámbar si es un aviso, con
+                    // una ✕ para descartarlo.
+                    let msg = msg.clone();
+                    let mut descartar = false;
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(24, 0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let color = if msg.starts_with('✅') {
+                                    OK_GREEN
+                                } else {
+                                    Color32::from_rgb(176, 124, 0)
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&msg).size(12.5).color(color),
+                                    )
+                                    .wrap(),
+                                );
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text("Descartar el aviso")
+                                    .clicked()
+                                {
+                                    descartar = true;
+                                }
+                            });
+                        });
+                    if descartar {
+                        self.status_message = None;
+                    }
+                    ui.add_space(10.0);
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
