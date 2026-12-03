@@ -1375,6 +1375,9 @@ pub struct ProjectPanel {
     importaciones_encoladas: Vec<(Vec<PathBuf>, PathBuf)>,
     /// Cola consumida por `EditorApp`: cargar escena.
     pub pending_scene_load: Option<PathBuf>,
+    /// Cola consumida por `EditorApp`: escenas recién convertidas por
+    /// una importación, para calentar la caché con sus modelos.
+    pub pending_warm_scenes: Vec<PathBuf>,
     /// Cola consumida por `EditorApp`: instanciar prefab.
     pub pending_prefab_instantiate: Option<PathBuf>,
     /// Cola consumida por `EditorApp`: reconvertir un .blend/.fbx a .glb
@@ -1441,6 +1444,7 @@ impl ProjectPanel {
             importando: Vec::new(),
             importaciones_encoladas: Vec::new(),
             pending_scene_load: None,
+            pending_warm_scenes: Vec::new(),
             pending_prefab_instantiate: None,
             pending_conversion: None,
         pending_material_renombrado: None,
@@ -2151,6 +2155,13 @@ impl ProjectPanel {
                                 Ok(resultado) => {
                                     self.refrescar();
                                     self.set_info(resultado.resumen.clone());
+                                    // La app calienta la caché con los
+                                    // modelos de las escenas convertidas.
+                                    self.pending_warm_scenes = resultado
+                                        .escenas
+                                        .iter()
+                                        .map(|(_, ruta)| ruta.clone())
+                                        .collect();
                                     self.informe_paquete = Some(resultado);
                                 }
                                 Err(e) => self.set_error(e),

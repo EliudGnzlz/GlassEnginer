@@ -2690,6 +2690,23 @@ struct GlassEngineApp {
     /// diálogo se retoma (o se abandona) la vuelta al Hub pendiente.
     #[cfg(feature = "editor")]
     esperando_save_as: bool,
+    /// Igual que `esperando_save_as`, pero la espera es de la apertura
+    /// de escena retenida por la guarda de cambios sin guardar: al
+    /// cerrarse «Save Scene As» se abre la escena pendiente si la
+    /// actual quedó guardada, o se abandona si sigue sucia.
+    #[cfg(feature = "editor")]
+    esperando_save_as_apertura: bool,
+    /// Apertura directa de escena ya decidida por la guarda (Guardar /
+    /// No guardar): se aplica en `apply_pending_scene_load`, donde la
+    /// app tiene `&mut self` entero (en el bloque que consume la
+    /// decisión el layout está tomado prestado).
+    #[cfg(feature = "editor")]
+    apertura_directa_pendiente: Option<std::path::PathBuf>,
+    /// Igual que `apertura_directa_pendiente`, pero la apertura
+    /// retenida era una petición de la cola del `SceneManager`: se
+    /// repone con `request_load` en `apply_pending_scene_load`.
+    #[cfg(feature = "editor")]
+    apertura_cola_pendiente: Option<String>,
     /// Último autoguardado (o arranque): el intervalo se mide desde aquí
     /// y se reinicia en cada guardado hecho por la app.
     #[cfg(feature = "editor")]
@@ -4478,6 +4495,12 @@ impl GlassEngineApp {
             #[cfg(feature = "editor")]
             esperando_save_as: false,
             #[cfg(feature = "editor")]
+            esperando_save_as_apertura: false,
+            #[cfg(feature = "editor")]
+            apertura_directa_pendiente: None,
+            #[cfg(feature = "editor")]
+            apertura_cola_pendiente: None,
+            #[cfg(feature = "editor")]
             ultimo_autoguardado: std::time::Instant::now(),
             #[cfg(feature = "editor")]
             precarga_hecha: false,
@@ -5314,6 +5337,33 @@ impl GlassEngineApp {
             }
             Err(e) => log::error!("No se pudo crear el proyecto '{}': {}", name, e),
         }
+    }
+
+    /// Apertura directa de escena pedida por el usuario (diálogo de
+    /// archivos): pasa por la guarda de cambios sin guardar — con la
+    /// escena sucia en modo Edición, la apertura se retiene y se pide
+    /// decisión en vez de perder los cambios en silencio.
+    #[cfg(feature = "editor")]
+    fn abrir_escena_directa(&mut self, scene_path: &str) {
+        #[cfg(feature = "editor")]
+        {
+            let en_edicion =
+                self.editor_layout.viewport.play_state == glass_editor::PlayState::Edit;
+            let sucia = en_edicion
+                && !self.editor_layout.apertura_sin_guarda
+                && self.editor_layout.apertura_pendiente.is_none()
+                && matches!(self.scene_state.lock(), Ok(sc) if self.editor_layout.escena_sucia(&sc));
+            if sucia {
+                self.editor_layout.apertura_pendiente =
+                    Some(glass_editor::AperturaPendiente::Directa(
+                        std::path::PathBuf::from(scene_path),
+                    ));
+                self.editor_layout.dialogo_guardar_apertura = true;
+                return;
+            }
+            self.editor_layout.apertura_sin_guarda = false;
+        }
+        self.open_scene_file(scene_path);
     }
 
     /// Abre una escena desde un archivo .scene.json por la misma vía
@@ -6371,7 +6421,120 @@ fn lanzar_hub_al_salir() {
         }
     }
 
+    /// Calienta la caché tras importar un paquete: carga de golpe los
+    /// modelos que referencian las escenas recién convertidas, para que
+    /// al abrirlas ya estén en memoria y no aparezcan por goteo. Lee
+    /// solo los `mesh.model` de cada `.scene.json`; los modelos que ya
+    /// están en caché se saltan.
+    #[cfg(feature = "editor")]
+    fn calentar_cache_de_escenas(&mut self, escenas: &[std::path::PathBuf]) {
+        let mut stems: Vec<String> = Vec::new();
+        let mut vistos = std::collections::HashSet::new();
+        for ruta_escena in escenas {
+            let Ok(texto) = std::fs::read_to_string(ruta_escena) else {
+                continue;
+            };
+            let Ok(valor) = serde_json::from_str::<serde_json::Value>(&texto) else {
+                continue;
+            };
+            let Some(entidades) = valor.as_array() else {
+                continue;
+            };
+            for ent in entidades {
+                if let Some(modelo) = ent
+                    .get("mesh")
+                    .and_then(|m| m.get("model"))
+                    .and_then(|m| m.as_str())
+                {
+                    if !modelo.is_empty() && vistos.insert(modelo.to_string()) {
+                        stems.push(modelo.to_string());
+                    }
+                }
+            }
+        }
+        if stems.is_empty() {
+            return;
+        }
+        let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
+        let mut raices: Vec<std::path::PathBuf> =
+            raices_assets_busqueda(raiz_proyecto, &self.scene_manager, &self.raiz_motor);
+        let modelos_motor = self.raiz_motor.join("assets").join("models");
+        if !raices.contains(&modelos_motor) {
+            raices.insert(1.min(raices.len()), modelos_motor);
+        }
+        let raices_ref: Vec<&std::path::Path> = raices.iter().map(|p| p.as_path()).collect();
+        let mut a_cargar: Vec<std::path::PathBuf> = Vec::new();
+        for stem in &stems {
+            let en_cache = self
+                .asset_cache
+                .read()
+                .map(|c| c.bounds(stem).is_some())
+                .unwrap_or(false);
+            if en_cache {
+                continue;
+            }
+            if let Some(ruta) = glass_renderer::watcher::resolver_glb_por_stem(&raices_ref, stem)
+            {
+                a_cargar.push(ruta);
+            }
+        }
+        // Como en la carga en bloque de una escena: parseo CPU en
+        // paralelo y subida a GPU en serie.
+        let parseados: Vec<(std::path::PathBuf, glass_renderer::mesh::LoadedModel)> =
+            if a_cargar.len() > 1 {
+                let hilos = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .min(a_cargar.len());
+                let trozo = a_cargar.len().div_ceil(hilos);
+                std::thread::scope(|s| {
+                    let mut handles = Vec::new();
+                    for parte in a_cargar.chunks(trozo) {
+                        handles.push(s.spawn(move || {
+                            parte
+                                .iter()
+                                .filter_map(|ruta| {
+                                    Self::parsear_modelo_glb(ruta)
+                                        .map(|m| (ruta.clone(), m))
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap_or_default())
+                        .collect()
+                })
+            } else {
+                a_cargar
+                    .iter()
+                    .filter_map(|ruta| {
+                        Self::parsear_modelo_glb(ruta).map(|m| (ruta.clone(), m))
+                    })
+                    .collect()
+            };
+        let cargados = parseados.len();
+        for (ruta, model) in &parseados {
+            self.insertar_modelo_cargado(ruta, model);
+        }
+        log::info!(
+            "AssetCache: caché calentada tras la importación: {} modelos nuevos de {} referenciados por {} escena(s)",
+            cargados,
+            stems.len(),
+            escenas.len()
+        );
+    }
+
     fn check_asset_reloads(&mut self) {
+        // Calentado de caché tras una importación (el panel deja las
+        // escenas convertidas en su cola al terminar de importar).
+        #[cfg(feature = "editor")]
+        {
+            let escenas = std::mem::take(&mut self.editor_layout.project.pending_warm_scenes);
+            if !escenas.is_empty() {
+                self.calentar_cache_de_escenas(&escenas);
+            }
+        }
         self.drenar_peticiones_conversion();
         // El cuerpo original (bucle `for ev in events`) vive en
         // procesar_eventos_recarga; así el paso bajo demanda corre siempre
@@ -6380,18 +6543,43 @@ fn lanzar_hub_al_salir() {
 
         // Recarga bajo demanda: evict_idle expulsa los modelos ociosos y nada
         // los recargaba al volver a una escena que los referencia (se veía el
-        // cubo de respaldo para siempre). Se carga como máximo 1 por frame.
+        // cubo de respaldo para siempre). Se cargan TODOS los que falten en
+        // la misma pasada (antes era 1 por frame: una escena con cientos de
+        // modelos distintos tardaba cientos de frames en poblarse y se veía
+        // llena de cajas). El coste es un tirón único al abrir la escena, el
+        // mismo que ya paga su lectura; el marcado en recarga_bajo_demanda
+        // garantiza un único intento por stem y escena, así que las pasadas
+        // siguientes solo recorren la lista sin recargar nada.
         let referenciados: Vec<String> = match self.scene_state.lock() {
-            Ok(estado) => estado
-                .entities
-                .iter()
-                .filter_map(|ent| ent.mesh.as_ref())
-                .filter(|mesh| !mesh.model.is_empty())
-                .map(|mesh| mesh.model.clone())
-                .collect(),
+            Ok(estado) => {
+                let mut vistos = std::collections::HashSet::new();
+                estado
+                    .entities
+                    .iter()
+                    .filter_map(|ent| ent.mesh.as_ref())
+                    .filter(|mesh| !mesh.model.is_empty())
+                    .map(|mesh| mesh.model.clone())
+                    .filter(|stem| vistos.insert(stem.clone()))
+                    .collect()
+            }
             Err(_) => Vec::new(),
         };
-for stem in &referenciados {
+        // Las raíces de búsqueda se calculan una sola vez por pasada (antes
+        // se reconstruían por stem).
+        #[cfg(feature = "editor")]
+        let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
+        #[cfg(not(feature = "editor"))]
+        let raiz_proyecto: Option<&std::path::Path> = None;
+        let mut raices: Vec<std::path::PathBuf> =
+            raices_assets_busqueda(raiz_proyecto, &self.scene_manager, &self.raiz_motor);
+        let modelos_motor = self.raiz_motor.join("assets").join("models");
+        if !raices.contains(&modelos_motor) {
+            raices.insert(1.min(raices.len()), modelos_motor);
+        }
+        let raices_ref: Vec<&std::path::Path> = raices.iter().map(|p| p.as_path()).collect();
+        // Fase 1 (resolución): qué stems faltan y dónde está su .glb.
+        let mut a_cargar: Vec<std::path::PathBuf> = Vec::new();
+        for stem in &referenciados {
             if self.recarga_bajo_demanda.contains(stem) {
                 continue;
             }
@@ -6405,34 +6593,67 @@ for stem in &referenciados {
             }
             // Esta vía no solo deshace expulsiones: también carga stems
             // nunca cargados (p. ej. modelos de un proyecto abierto tras
-            // la precarga). El marcado en recarga_bajo_demanda de abajo
-            // garantiza un único intento por stem y escena, así que
-            // ampliar la puerta no introduce reintentos por frame.
-            #[cfg(feature = "editor")]
-            let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
-            #[cfg(not(feature = "editor"))]
-            let raiz_proyecto: Option<&std::path::Path> = None;
-            let mut raices: Vec<std::path::PathBuf> = raices_assets_busqueda(raiz_proyecto, &self.scene_manager, &self.raiz_motor);
-            let modelos_motor = self.raiz_motor.join("assets").join("models");
-            if !raices.contains(&modelos_motor) {
-                raices.insert(1.min(raices.len()), modelos_motor);
-            }
-            let raices_ref: Vec<&std::path::Path> =
-                raices.iter().map(|p| p.as_path()).collect();
+            // la precarga).
             let ruta = glass_renderer::watcher::resolver_glb_por_stem(&raices_ref, stem);
             // Marcado antes de cargar: un .glb corrupto no se reintenta cada frame.
             self.recarga_bajo_demanda.insert(stem.clone());
             match ruta {
                 Some(ruta) => {
                     log::info!("AssetCache: recarga bajo demanda de '{}' desde {:?}", stem, ruta);
-                    self.cargar_modelo_desde_glb(&ruta);
                     self.modelos_expulsados.remove(stem);
+                    a_cargar.push(ruta);
                 }
                 None => {
                     log::warn!("AssetCache: '{}' sin .glb localizable para recarga bajo demanda", stem);
                 }
             }
-            break;
+        }
+        // Fase 2 (carga): el parseo CPU va en paralelo entre los núcleos
+        // disponibles (leer + parsear no toca la GPU ni `self`) y la
+        // subida a GPU va en serie en este hilo, agrupada en la misma
+        // pasada.
+        let parseados: Vec<(std::path::PathBuf, glass_renderer::mesh::LoadedModel)> =
+            if a_cargar.len() > 1 {
+                let hilos = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .min(a_cargar.len());
+                let trozo = a_cargar.len().div_ceil(hilos);
+                std::thread::scope(|s| {
+                    let mut handles = Vec::new();
+                    for parte in a_cargar.chunks(trozo) {
+                        handles.push(s.spawn(move || {
+                            parte
+                                .iter()
+                                .filter_map(|ruta| {
+                                    Self::parsear_modelo_glb(ruta)
+                                        .map(|m| (ruta.clone(), m))
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap_or_default())
+                        .collect()
+                })
+            } else {
+                a_cargar
+                    .iter()
+                    .filter_map(|ruta| {
+                        Self::parsear_modelo_glb(ruta).map(|m| (ruta.clone(), m))
+                    })
+                    .collect()
+            };
+        let cargados_en_pasada = parseados.len();
+        for (ruta, model) in &parseados {
+            self.insertar_modelo_cargado(ruta, model);
+        }
+        if cargados_en_pasada > 1 {
+            log::info!(
+                "AssetCache: carga en bloque de la escena: {} modelos cargados en una pasada",
+                cargados_en_pasada
+            );
         }
     }
 
@@ -6481,107 +6702,126 @@ for stem in &referenciados {
         }
     }
 
+    /// Fase CPU de la carga de un .glb: leer el archivo y parsearlo.
+    /// No toca la GPU ni `self`: puede correr en hilos trabajadores
+    /// durante una carga en bloque.
+    fn parsear_modelo_glb(
+        path: &std::path::Path,
+    ) -> Option<glass_renderer::mesh::LoadedModel> {
+        let bytes = std::fs::read(path).ok()?;
+        MeshLoader::load_model_from_glb_bytes(&bytes).ok()
+    }
+
     /// Carga un modelo .glb completo en la caché (malla GPU, materiales,
     /// imágenes, geometría CPU, skin y texturas). Secuencia compartida por la
     /// recarga en caliente y la recarga bajo demanda.
     fn cargar_modelo_desde_glb(&mut self, path: &std::path::Path) {
-        if let (Some(renderer), Some(vk_ctx)) = (&self.renderer, &self.vulkan_context) {
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Ok(model) = MeshLoader::load_model_from_glb_bytes(&bytes) {
-                    let upload_res = {
-                        let mut alloc = renderer.allocator.lock().unwrap();
-                        MeshLoader::upload_to_gpu(
-                            &renderer.device,
-                            &mut alloc,
-                            &model.vertices,
-                            &model.indices,
-                            vk_ctx.graphics_queue,
-                            renderer.command_pool,
-                        )
-                    };
+        if let Some(model) = Self::parsear_modelo_glb(path) {
+            self.insertar_modelo_cargado(path, &model);
+        }
+    }
 
-                    if let Ok(gpu_mesh) = upload_res {
-                        let stem = path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("unnamed");
-                        let mut alloc = renderer.allocator.lock().unwrap();
-                        let mut cache = self.asset_cache.write().unwrap();
-                        let primary = model.primary_material().cloned();
-                        cache.insert_mesh(
-                            &renderer.device,
-                            &mut alloc,
-                            stem,
-                            gpu_mesh,
-                        );
-                        // La recarga también refresca materiales e
-                        // imágenes: si el .blend cambió el material,
-                        // el editor debe ver el nuevo, no el viejo.
-                        cache.insert_model_data(
-                            stem,
-                            model.materials.clone(),
-                            primary,
-                            model.images.clone(),
-                            model.primitive_ranges.clone(),
-                            model.objects.clone(),
-                        );
-                        // Geometría CPU retenida (Fase 1.5): los
-                        // colliders de malla la leen al reconstruir
-                        // la física; sin esto se pierde al subir a GPU.
-                        cache.insert_geometry(stem, &model);
-                        self.upload_skin_if_any(renderer, vk_ctx, &mut alloc, &mut cache, &model, stem);
-                        // Y las texturas GPU de todos los
-                        // materiales: se resuben y los sets del
-                        // modelo se reapuntan a las nuevas vistas.
-                        if let Some(layout) = renderer.pbr_pipeline.descriptor_set_layout {
-                            let mut uploaded: Vec<usize> = Vec::new();
-                            for mat in &model.materials {
-                                for idx in [mat.base_color_image, mat.emissive_image]
-                                    .into_iter()
-                                    .flatten()
-                                {
-                                    if !uploaded.contains(&idx) {
-                                        uploaded.push(idx);
-                                        if let Some(img) = model.images.get(idx) {
-                                            cache.insert_texture(
-                                                &renderer.device,
-                                                &mut alloc,
-                                                TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
-                                                stem,
-                                                idx,
-                                                img,
-                                            );
-                                        }
-                                    }
+    /// Fase GPU de la carga: sube un modelo ya parseado y lo inserta en
+    /// la caché (malla, materiales, imágenes, geometría CPU, skin y
+    /// texturas).
+    fn insertar_modelo_cargado(
+        &mut self,
+        path: &std::path::Path,
+        model: &glass_renderer::mesh::LoadedModel,
+    ) {
+        if let (Some(renderer), Some(vk_ctx)) = (&self.renderer, &self.vulkan_context) {
+            let upload_res = {
+                let mut alloc = renderer.allocator.lock().unwrap();
+                MeshLoader::upload_to_gpu(
+                    &renderer.device,
+                    &mut alloc,
+                    &model.vertices,
+                    &model.indices,
+                    vk_ctx.graphics_queue,
+                    renderer.command_pool,
+                )
+            };
+
+            if let Ok(gpu_mesh) = upload_res {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unnamed");
+                let mut alloc = renderer.allocator.lock().unwrap();
+                let mut cache = self.asset_cache.write().unwrap();
+                let primary = model.primary_material().cloned();
+                cache.insert_mesh(
+                    &renderer.device,
+                    &mut alloc,
+                    stem,
+                    gpu_mesh,
+                );
+                // La recarga también refresca materiales e
+                // imágenes: si el .blend cambió el material,
+                // el editor debe ver el nuevo, no el viejo.
+                cache.insert_model_data(
+                    stem,
+                    model.materials.clone(),
+                    primary,
+                    model.images.clone(),
+                    model.primitive_ranges.clone(),
+                    model.objects.clone(),
+                );
+                // Geometría CPU retenida (Fase 1.5): los
+                // colliders de malla la leen al reconstruir
+                // la física; sin esto se pierde al subir a GPU.
+                cache.insert_geometry(stem, &model);
+                self.upload_skin_if_any(renderer, vk_ctx, &mut alloc, &mut cache, &model, stem);
+                // Y las texturas GPU de todos los
+                // materiales: se resuben y los sets del
+                // modelo se reapuntan a las nuevas vistas.
+                if let Some(layout) = renderer.pbr_pipeline.descriptor_set_layout {
+                    let mut uploaded: Vec<usize> = Vec::new();
+                    for mat in &model.materials {
+                        for idx in [mat.base_color_image, mat.emissive_image]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if !uploaded.contains(&idx) {
+                                uploaded.push(idx);
+                                if let Some(img) = model.images.get(idx) {
+                                    cache.insert_texture(
+                                        &renderer.device,
+                                        &mut alloc,
+                                        TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
+                                        stem,
+                                        idx,
+                                        img,
+                                    );
                                 }
                             }
                         }
-                        // Mapas de datos del modelo (M2), igual que
-                        // en la carga inicial.
+                    }
+                }
+                // Mapas de datos del modelo (M2), igual que
+                // en la carga inicial.
+                {
+                    let mut datos: Vec<usize> = Vec::new();
+                    for mat in &model.materials {
+                        for idx in [
+                            mat.normal_image,
+                            mat.metallic_roughness_image,
+                            mat.occlusion_image,
+                        ]
+                        .into_iter()
+                        .flatten()
                         {
-                            let mut datos: Vec<usize> = Vec::new();
-                            for mat in &model.materials {
-                                for idx in [
-                                    mat.normal_image,
-                                    mat.metallic_roughness_image,
-                                    mat.occlusion_image,
-                                ]
-                                .into_iter()
-                                .flatten()
-                                {
-                                    if !datos.contains(&idx) {
-                                        datos.push(idx);
-                                        if let Some(glass_renderer::mesh::ImagenModelo::Rgba(img)) = model.images.get(idx) {
-                                            cache.insert_data_texture(
-                                                &renderer.device,
-                                                &mut alloc,
-                                                glass_renderer::asset_cache::DataUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool },
-                                                stem,
-                                                idx,
-                                                img,
-                                            );
-                                        }
-                                    }
+                            if !datos.contains(&idx) {
+                                datos.push(idx);
+                                if let Some(glass_renderer::mesh::ImagenModelo::Rgba(img)) = model.images.get(idx) {
+                                    cache.insert_data_texture(
+                                        &renderer.device,
+                                        &mut alloc,
+                                        glass_renderer::asset_cache::DataUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool },
+                                        stem,
+                                        idx,
+                                        img,
+                                    );
                                 }
                             }
                         }
@@ -6839,6 +7079,25 @@ for stem in &referenciados {
     /// 4. Se instancian los scripts que declara la escena nueva.
     fn apply_pending_scene_load(&mut self) {
 
+        // Apertura directa retenida por la guarda de cambios sin guardar
+        // y ya decidida (Guardar / No guardar): se abre ahora, con la
+        // app entera disponible.
+        #[cfg(feature = "editor")]
+        if let Some(ruta) = self.apertura_directa_pendiente.take() {
+            self.open_scene_file(&ruta.to_string_lossy());
+        }
+
+        // Apertura de la cola retenida por la guarda y ya decidida: se
+        // repone como petición y la aplica el flujo normal de abajo
+        // (la escena ya está guardada, o `apertura_sin_guarda` la deja
+        // pasar si el usuario eligió «No guardar»).
+        #[cfg(feature = "editor")]
+        if let Some(clave) = self.apertura_cola_pendiente.take() {
+            if let Ok(mut m) = self.scene_manager.lock() {
+                let _ = m.request_load(&clave);
+            }
+        }
+
         // Fase C: apertura de prefab pedida desde el Inspector; se aplica
         // en esta misma ventana de fin de frame que las cargas de escena
         // (nadie está recorriendo las entidades). Si además hay una carga
@@ -6854,6 +7113,32 @@ for stem in &referenciados {
             };
             if !manager.has_pending() {
                 return;
+            }
+            // Guarda de cambios sin guardar (solo editor, en modo
+            // Edición): aplicar esta carga sustituiría la escena actual;
+            // si tiene cambios, la petición se cancela y se retiene
+            // hasta que el usuario decida (Guardar / No guardar /
+            // Cancelar). Cubre todas las vías que encolan: panel
+            // Proyecto, menú «Open Scene» y cualquier otra. En Play no
+            // se guarda nada: las cargas de runtime pasan directas.
+            #[cfg(feature = "editor")]
+            {
+                let en_edicion =
+                    self.editor_layout.viewport.play_state == glass_editor::PlayState::Edit;
+                let sucia = en_edicion
+                    && matches!(self.scene_state.lock(), Ok(sc) if self.editor_layout.escena_sucia(&sc));
+                if sucia
+                    && !self.editor_layout.apertura_sin_guarda
+                    && self.editor_layout.apertura_pendiente.is_none()
+                {
+                    let pedida = manager.pending_request().unwrap_or("?").to_string();
+                    manager.cancel_pending();
+                    self.editor_layout.apertura_pendiente =
+                        Some(glass_editor::AperturaPendiente::Cola(pedida));
+                    self.editor_layout.dialogo_guardar_apertura = true;
+                    return;
+                }
+                self.editor_layout.apertura_sin_guarda = false;
             }
             // Solo al aplicar una carga de verdad se reinicia el conjunto
             // de stems ya intentados por la recarga bajo demanda. Limpiarlo
@@ -8397,7 +8682,7 @@ let resueltos = if body.has_collider {
                     self.abrir_proyecto(&path);
                 }
                 AccionApertura::OpenSceneFile(ruta) => {
-                    self.open_scene_file(&ruta.to_string_lossy());
+                    self.abrir_escena_directa(&ruta.to_string_lossy());
                 }
             }
         }
@@ -12493,6 +12778,128 @@ self.salir_del_proceso = true;
             // vive en el SceneManager y siempre es el de la escena en
             // curso — defecto S1.)
             let en_edicion = editor_layout.viewport.play_state == glass_editor::PlayState::Edit;
+            // --- Guarda de apertura: decisión ante cambios sin guardar ---
+            // Espejo del bloque de cierre de abajo, pero la salida es
+            // abrir la escena retenida (`apertura_pendiente`): directa →
+            // `apertura_directa_pendiente` (se aplica en
+            // `apply_pending_scene_load`); del panel → se repone en su
+            // cola, ya con la escena limpia o con `apertura_sin_guarda`.
+            if let Some(decision) = editor_layout.decision_apertura.take() {
+                match decision {
+                    glass_editor::DecisionCierre::Guardar => {
+                        if let Some(resultado_prefab) =
+                            editor_layout.guardar_prefab_en_edicion(scene_state)
+                        {
+                            match resultado_prefab {
+                                Ok(()) => {
+                                    self.ultimo_autoguardado = std::time::Instant::now();
+                                    match editor_layout.apertura_pendiente.take() {
+                                        Some(glass_editor::AperturaPendiente::Directa(ruta)) => {
+                                            self.apertura_directa_pendiente = Some(ruta)
+                                        }
+                                        Some(glass_editor::AperturaPendiente::Cola(clave)) => {
+                                            self.apertura_cola_pendiente = Some(clave)
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                Err(_) => {
+                                    // El error ya está en status_message.
+                                    editor_layout.apertura_pendiente = None;
+                                }
+                            }
+                        } else if let Some(ruta) = scene_manager
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.active_file().map(|p| p.to_path_buf()))
+                        {
+                            let resultado = match scene_state.lock() {
+                                Ok(sc) => {
+                                    let r = sc
+                                        .save_to_json(&ruta.to_string_lossy())
+                                        .map_err(|e| format!("{e:?}"));
+                                    if r.is_ok() {
+                                        editor_layout.marcar_guardada(&sc);
+                                    }
+                                    r
+                                }
+                                Err(_) => Err("mutex de la escena envenenado".to_string()),
+                            };
+                            match resultado {
+                                Ok(()) => {
+                                    self.ultimo_autoguardado = std::time::Instant::now();
+                                    match editor_layout.apertura_pendiente.take() {
+                                        Some(glass_editor::AperturaPendiente::Directa(ruta)) => {
+                                            self.apertura_directa_pendiente = Some(ruta)
+                                        }
+                                        Some(glass_editor::AperturaPendiente::Cola(clave)) => {
+                                            self.apertura_cola_pendiente = Some(clave)
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                Err(e) => {
+                                    // Se queda en la escena actual y lo avisa.
+                                    log::error!(
+                                        "No se pudo guardar la escena en {}: {e}",
+                                        ruta.display()
+                                    );
+                                    editor_layout.status_message = Some((
+                                        format!("No se pudo guardar la escena: {e}"),
+                                        std::time::Instant::now(),
+                                    ));
+                                    editor_layout.apertura_pendiente = None;
+                                }
+                            }
+                        } else {
+                            // Sin archivo: «Save Scene As»; al cerrarse,
+                            // el bloque de espera de abajo retoma la
+                            // apertura si la escena quedó guardada.
+                            editor_layout.save_as_name = match scene_manager.lock() {
+                                Ok(m) => m.active_scene_name().to_string(),
+                                Err(_) => "SampleScene".to_string(),
+                            };
+                            editor_layout.show_save_as_dialog = true;
+                            self.esperando_save_as_apertura = true;
+                        }
+                    }
+                    glass_editor::DecisionCierre::NoGuardar => {
+                        editor_layout.apertura_sin_guarda = true;
+                        match editor_layout.apertura_pendiente.take() {
+                            Some(glass_editor::AperturaPendiente::Directa(ruta)) => {
+                                self.apertura_directa_pendiente = Some(ruta)
+                            }
+                            Some(glass_editor::AperturaPendiente::Cola(clave)) => {
+                                self.apertura_cola_pendiente = Some(clave)
+                            }
+                            None => {}
+                        }
+                    }
+                    glass_editor::DecisionCierre::Cancelar => {
+                        editor_layout.apertura_pendiente = None;
+                    }
+                }
+            }
+            if self.esperando_save_as_apertura && !editor_layout.show_save_as_dialog {
+                self.esperando_save_as_apertura = false;
+                // Guardado hecho → se abre la retenida; si la escena
+                // sigue sucia, el «Save Scene As» se canceló y la
+                // apertura se abandona (como un Cancelar).
+                let sucia_ap = matches!(scene_state.lock(), Ok(sc) if editor_layout.escena_sucia(&sc));
+                if !sucia_ap {
+                    match editor_layout.apertura_pendiente.take() {
+                        Some(glass_editor::AperturaPendiente::Directa(ruta)) => {
+                            self.apertura_directa_pendiente = Some(ruta)
+                        }
+                        Some(glass_editor::AperturaPendiente::Cola(clave)) => {
+                            self.apertura_cola_pendiente = Some(clave)
+                        }
+                        None => {}
+                    }
+                } else {
+                    editor_layout.apertura_pendiente = None;
+                }
+            }
             if let Some(decision) = editor_layout.decision_cierre.take() {
                 match decision {
                     glass_editor::DecisionCierre::Guardar => {

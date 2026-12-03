@@ -189,6 +189,17 @@ pub input_axes_edit: Option<Vec<glass_scripting::input_axes::InputAxisDef>>,
     pub dialogo_guardar_cierre: bool,
     /// Decisión del usuario en ese diálogo; la consume la app.
     pub decision_cierre: Option<DecisionCierre>,
+    /// Diálogo «cambios sin guardar» abierto ante una apertura de
+    /// escena (abrir otra escena no pierde la actual en silencio).
+    pub dialogo_guardar_apertura: bool,
+    /// Decisión del usuario en ese diálogo; la consume la app.
+    pub decision_apertura: Option<DecisionCierre>,
+    /// Apertura de escena retenida por la guarda, a la espera de la
+    /// decisión; la consume la app al resolver el diálogo.
+    pub apertura_pendiente: Option<AperturaPendiente>,
+    /// La próxima apertura retenida no vuelve a pasar por la guarda
+    /// (tras un «No guardar»: el usuario ya descartó los cambios).
+    pub apertura_sin_guarda: bool,
     /// Historial de deshacer/rehacer por instantáneas (módulo `undo`).
     pub undo_history: crate::undo::UndoHistory,
     /// Nombre de la escena activa visto en el último frame: si
@@ -276,6 +287,10 @@ impl EditorDockingLayout {
             show_preferences_dialog: false,
             dialogo_guardar_cierre: false,
             decision_cierre: None,
+            dialogo_guardar_apertura: false,
+            decision_apertura: None,
+            apertura_pendiente: None,
+            apertura_sin_guarda: false,
             undo_history: crate::undo::UndoHistory::new(),
             undo_escena: String::new(),
             undo_suspendido: false,
@@ -412,6 +427,17 @@ pub enum DecisionCierre {
     Guardar,
     NoGuardar,
     Cancelar,
+}
+
+/// Apertura de escena retenida por la guarda de cambios sin guardar,
+/// con la vía de aplicación al resolver: `Directa` se abre con
+/// `open_scene_file` (diálogo de archivos) y `Cola` se repone como
+/// petición en la cola del `SceneManager` (panel Proyecto, menú
+/// «Open Scene» y cualquier otra vía que encole una carga).
+#[derive(Debug, Clone)]
+pub enum AperturaPendiente {
+    Directa(std::path::PathBuf),
+    Cola(String),
 }
 
 impl EditorDockingLayout {
@@ -1794,6 +1820,10 @@ impl EditorDockingLayout {
         // la misma vía que usan el menú de escenas y el menú
         // Assets → Instantiate Prefab.
         if let Some(ruta) = self.project.pending_scene_load.take() {
+            // La guarda de cambios sin guardar vive en la app, al
+            // aplicar la carga encolada (`apply_pending_scene_load`):
+            // así cubre también el menú «Open Scene» y cualquier otra
+            // vía que encole, no solo este panel.
             let archivo = ruta
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -2087,6 +2117,31 @@ impl EditorDockingLayout {
                         if ui.button("Cancelar").clicked() {
                             self.decision_cierre = Some(DecisionCierre::Cancelar);
                             self.dialogo_guardar_cierre = false;
+                        }
+                    });
+                });
+        }
+
+        if self.dialogo_guardar_apertura {
+            egui::Window::new("⚠ Cambios sin guardar")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.label("La escena tiene cambios sin guardar. ¿Quieres guardarlos antes de abrir la otra escena?");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("💾 Guardar").clicked() {
+                            self.decision_apertura = Some(DecisionCierre::Guardar);
+                            self.dialogo_guardar_apertura = false;
+                        }
+                        if ui.button("No guardar").clicked() {
+                            self.decision_apertura = Some(DecisionCierre::NoGuardar);
+                            self.dialogo_guardar_apertura = false;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            self.decision_apertura = Some(DecisionCierre::Cancelar);
+                            self.dialogo_guardar_apertura = false;
                         }
                     });
                 });
