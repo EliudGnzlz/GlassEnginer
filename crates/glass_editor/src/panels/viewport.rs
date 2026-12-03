@@ -346,6 +346,16 @@ pub struct ViewportPanel {
     // caché y la vacía. Sin esto, la entidad nacía con el cubo de
     // respaldo y nadie cargaba su modelo hasta recargar la escena.
     pub pending_carga: Option<std::path::PathBuf>,
+    /// Raíz de Assets del proyecto abierto (la copia el docking desde
+    /// el proyecto, como `mesh_tool.assets_root`): resuelve los sprites
+    /// que el overlay de UI pinta. Por defecto "assets" (la misma raíz
+    /// relativa que usa el runtime).
+    pub assets_root: std::path::PathBuf,
+    /// Sprites del overlay ya horneados con su tinte (clave = ruta del
+    /// sprite + tinte): `None` = el archivo no se pudo cargar (no se
+    /// reintenta cada frame; el Inspector ya muestra «Missing: <ruta>»).
+    pub sprites_overlay:
+        std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
 }
 
 impl Default for ViewportPanel {
@@ -388,6 +398,8 @@ impl Default for ViewportPanel {
             collider_activo: None,
             pending_conversion: None,
             pending_carga: None,
+            assets_root: std::path::PathBuf::from("assets"),
+            sprites_overlay: std::collections::HashMap::new(),
         }
     }
 }
@@ -2524,7 +2536,16 @@ impl ViewportPanel {
                     }
                 }
             }
-            Self::render_in_game_canvas_ui(ui, rect, &scene.entities, &rects, false, *selected_entity_id);
+            Self::render_in_game_canvas_ui(
+                ui,
+                rect,
+                &scene.entities,
+                &rects,
+                false,
+                *selected_entity_id,
+                &self.assets_root,
+                &mut self.sprites_overlay,
+            );
         }
 
         // Arrastre de autorado en la Escena, sin deseleccionar al fallar (el picking 3D decide).
@@ -2695,6 +2716,8 @@ impl ViewportPanel {
                         &rects,
                         self.play_state == PlayState::Playing,
                         *selected_entity_id,
+                        &self.assets_root,
+                        &mut self.sprites_overlay,
                     );
                 }
 
@@ -2983,6 +3006,8 @@ impl ViewportPanel {
         rects: &std::collections::HashMap<u64, [f32; 4]>,
         playing: bool,
         seleccionada: Option<u64>,
+        assets_root: &std::path::Path,
+        sprites: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
     ) {
         for ent in entities {
             if !ent.active {
@@ -3024,11 +3049,37 @@ impl ViewportPanel {
                         if ui.put(elem_rect, b).clicked() {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
-                    }                } else if ent.ui_image.is_some() {
+                    }                } else if let Some(img) = &ent.ui_image {
                     // U9-P1: el fondo efectivo respeta el style_extra
                     // (antes se pintaba img.color directo).
                     let col_img = color32_lineal(fondo_efectivo_overlay(ent));
                     ui.painter().rect_filled(elem_rect, 0.0, col_img);
+                    // MAGENTA: el sprite horneado con su tinte, sobre el
+                    // fondo (en Play el runtime lo pinta; el overlay solo
+                    // pintaba el tinte y la imagen se veía blanca en
+                    // Edit). Sin sprite o sin archivo, queda el fondo.
+                    if let Some((tex, tamano)) = textura_sprite_overlay(
+                        ui,
+                        assets_root,
+                        &img.sprite,
+                        img.color,
+                        sprites,
+                    ) {
+                        let rect_sprite = rect_imagen_overlay(
+                            elem_rect,
+                            img.preserve_aspect,
+                            (tamano.0 as f32, tamano.1 as f32),
+                        );
+                        ui.painter().image(
+                            tex.id(),
+                            rect_sprite,
+                            egui::Rect::from_min_max(
+                                egui::pos2(0.0, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            ),
+                            egui::Color32::WHITE,
+                        );
+                    }
                 } else if let Some(txt) = &ent.ui_text {
                     // E2: si este texto es la etiqueta de un botón (su
                     // padre lleva ui_button), contrasta con el relleno
@@ -3139,6 +3190,112 @@ fn color32_lineal(c: [f32; 4]) -> egui::Color32 {
         (glass_ui::parser::lineal_a_srgb(c[2].clamp(0.0, 1.0)) * 255.0).round() as u8,
         (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
     )
+}
+
+/// Clave de caché de un sprite horneado: la ruta más el tinte lineal
+/// (el horneado depende de ambos; un cambio de tinte re-hornea).
+fn clave_sprite_overlay(sprite: &str, tinte: [f32; 4]) -> String {
+    format!(
+        "{}|{:.4},{:.4},{:.4},{:.4}",
+        sprite, tinte[0], tinte[1], tinte[2], tinte[3]
+    )
+}
+
+/// Hornea un sprite RGBA (bytes sRGB, como los decodifica `image`) con
+/// su tinte lineal al espacio que pinta Play (MAGENTA): el runtime
+/// muestrea el texel como UNORM, lo multiplica por el tinte lineal y el
+/// framebuffer sRGB lo codifica al escribir. El overlay pinta bytes tal
+/// cual (C3), así que el horneado aplica esa misma cuenta por texel:
+/// RGB = sRGB_encode(texel × tinte), alfa = texel × tinte sin
+/// codificar. Con tinte blanco, un texel (254,0,253) sale (255,0,254),
+/// exactamente lo medido en Play en MG1. Los canales se limitan a
+/// [0,1] antes de codificar.
+fn hornear_sprite_overlay(rgba: &[u8], tinte: [f32; 4]) -> Vec<u8> {
+    let tinte = [
+        tinte[0].clamp(0.0, 1.0),
+        tinte[1].clamp(0.0, 1.0),
+        tinte[2].clamp(0.0, 1.0),
+        tinte[3].clamp(0.0, 1.0),
+    ];
+    let n = rgba.len() / 4;
+    let mut horneado = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let base = i * 4;
+        for c in 0..3 {
+            let lineal = (rgba[base + c] as f32 / 255.0) * tinte[c];
+            horneado.push(
+                (glass_ui::parser::lineal_a_srgb(lineal.clamp(0.0, 1.0)) * 255.0).round()
+                    as u8,
+            );
+        }
+        horneado.push(((rgba[base + 3] as f32) * tinte[3]).round() as u8);
+    }
+    horneado
+}
+
+/// Rect donde se pinta un sprite dentro del rect de su elemento
+/// (MAGENTA): la misma fórmula de `preserve_aspect` del pintor
+/// (`pintor.rs`): sin él, todo el rect; con él, el rect inscrito
+/// centrado a la escala que cabe (la menor de ancho/alto).
+fn rect_imagen_overlay(
+    rect: egui::Rect,
+    preserve_aspect: bool,
+    tamano: (f32, f32),
+) -> egui::Rect {
+    if !preserve_aspect || tamano.0 <= 0.0 || tamano.1 <= 0.0 {
+        return rect;
+    }
+    let escala = (rect.width() / tamano.0).min(rect.height() / tamano.1);
+    let nw = tamano.0 * escala;
+    let nh = tamano.1 * escala;
+    egui::Rect::from_min_size(
+        egui::pos2(
+            rect.min.x + (rect.width() - nw) / 2.0,
+            rect.min.y + (rect.height() - nh) / 2.0,
+        ),
+        egui::vec2(nw, nh),
+    )
+}
+
+/// Textura egui de un sprite para el overlay (MAGENTA), con caché por
+/// (sprite, tinte). Carga a resolución completa (sin miniatura: el
+/// overlay pinta el sprite tal cual, como Play) y lo hornea con su
+/// tinte; `None` si el sprite está vacío o el archivo no se puede leer
+/// o decodificar (el fondo ya pintado queda como fallback y el
+/// Inspector muestra «Missing: <ruta>», C2). Devuelve también el
+/// tamaño en px, que necesita `preserve_aspect`.
+fn textura_sprite_overlay(
+    ui: &mut egui::Ui,
+    assets_root: &std::path::Path,
+    sprite: &str,
+    tinte: [f32; 4],
+    cache: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
+) -> Option<(egui::TextureHandle, (u32, u32))> {
+    if sprite.is_empty() {
+        return None;
+    }
+    let clave = clave_sprite_overlay(sprite, tinte);
+    if let Some(cached) = cache.get(&clave) {
+        return cached.clone();
+    }
+    let textura = std::fs::read(assets_root.join(sprite))
+        .ok()
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .map(|img| {
+            let rgba = img.to_rgba8();
+            let (w, h) = (rgba.width(), rgba.height());
+            let horneado = hornear_sprite_overlay(rgba.as_raw(), tinte);
+            let color =
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &horneado);
+            let tex = ui.ctx().load_texture(
+                format!("sprite_overlay_{}", clave),
+                color,
+                egui::TextureOptions::LINEAR,
+            );
+            (tex, (w, h))
+        });
+    cache.insert(clave, textura.clone());
+    textura
 }
 
 /// Color de la etiqueta sobre un fondo: texto oscuro sobre fondos claros,
@@ -3329,6 +3486,61 @@ mod tests {
         // por defecto [0.16, 0.18, 0.22]; el overlay debe pintar eso.
         let col = super::color32_lineal([0.16, 0.18, 0.22, 1.0]);
         assert_eq!((col.r(), col.g(), col.b(), col.a()), (111, 118, 129, 255));
+    }
+
+    #[test]
+    fn hornear_sprite_overlay_tinte_blanco_reproduce_play() {
+        // MG1: test_icon.png (254,0,253,255) con tinte blanco en Play
+        // mide (255,0,254): el horneado aplica la misma cuenta.
+        let rgba = [254u8, 0, 253, 255];
+        let horneado = super::hornear_sprite_overlay(&rgba, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(horneado, vec![255u8, 0, 254, 255]);
+    }
+
+    #[test]
+    fn hornear_sprite_overlay_tinte_medio() {
+        // Texel gris medio (128) con tinte 0.5 lineal:
+        // sRGB_encode(128/255 × 0.5) × 255 ≈ 137 (calculado a mano).
+        let rgba = [128u8, 128, 128, 255];
+        let horneado = super::hornear_sprite_overlay(&rgba, [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(horneado, vec![137u8, 137, 137, 255]);
+    }
+
+    #[test]
+    fn hornear_sprite_overlay_alfa_sin_codificar() {
+        // El alfa se multiplica en lineal, sin corrección gamma:
+        // 200 × 0.5 = 100.
+        let rgba = [10u8, 20, 30, 200];
+        let horneado = super::hornear_sprite_overlay(&rgba, [1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(horneado[3], 100u8);
+    }
+
+    #[test]
+    fn rect_imagen_overlay_preserve_aspect_centra() {
+        // Misma fórmula que el pintor: rect 100×100, imagen 200×100
+        // → escala 0.5, inscrita 100×50 centrada (y = 25).
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let r = super::rect_imagen_overlay(rect, true, (200.0, 100.0));
+        assert_eq!(r.min, egui::pos2(0.0, 25.0));
+        assert_eq!(r.max, egui::pos2(100.0, 75.0));
+    }
+
+    #[test]
+    fn rect_imagen_overlay_sin_preserve_aspect_devuelve_rect() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 100.0));
+        assert_eq!(
+            super::rect_imagen_overlay(rect, false, (200.0, 100.0)),
+            rect
+        );
+    }
+
+    #[test]
+    fn clave_sprite_overlay_cambia_con_el_tinte() {
+        let a = super::clave_sprite_overlay("textures/test_icon.png", [1.0, 1.0, 1.0, 1.0]);
+        let b = super::clave_sprite_overlay("textures/test_icon.png", [1.0, 0.5, 1.0, 1.0]);
+        let c = super::clave_sprite_overlay("textures/test_icon.png", [1.0, 1.0, 1.0, 1.0]);
+        assert_ne!(a, b);
+        assert_eq!(a, c);
     }
 
     #[test]

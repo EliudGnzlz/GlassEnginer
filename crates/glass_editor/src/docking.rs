@@ -1193,6 +1193,9 @@ impl EditorDockingLayout {
         // Assets del proyecto abierto: los mismos que muestra el panel
         // Proyecto.
         self.mesh_tool.assets_root = self.project.assets_root.clone();
+        // El viewport resuelve los sprites del overlay de UI contra la
+        // misma raíz (MAGENTA: sin ella el sprite no se pinta en Edit).
+        self.viewport.assets_root = self.project.assets_root.clone();
 
         // --- 1. BARRA DE MENÚS PRINCIPAL ESTILO UNITY / UNREAL ---
         ui.horizontal(|ui| {
