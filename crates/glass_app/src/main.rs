@@ -10532,6 +10532,10 @@ for name in wanted {
             let excluir_mesh: Option<u64> = None;
             let mut scene_batches: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
             let mut game_batches: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
+            // Mallas con el flag wireframe: viajan aparte y el
+            // renderer las dibuja con el pipeline de líneas.
+            let mut scene_wireframe: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
+            let mut game_wireframe: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
             let mut scene_skinned: Vec<glass_renderer::SkinnedDrawItem> = Vec::new();
             let mut game_skinned: Vec<glass_renderer::SkinnedDrawItem> = Vec::new();
             // Contorno de selección con piel de la vista de Escena (editor).
@@ -11847,7 +11851,12 @@ for name in wanted {
                                     }
                                     Some((format!("outline:{}", g), color_c, ancho))
                                 });
-                            if vis_scene { scene_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
+                            // El flag wireframe de la malla decide el
+                            // lote: las de líneas viajan aparte y el
+                            // renderer las pasa por el pipeline
+                            // POLYGON_MODE_LINE.
+                            let es_wireframe = ent.mesh.as_ref().map(|m| m.wireframe).unwrap_or(false);
+                            if vis_scene { (if es_wireframe { &mut scene_wireframe } else { &mut scene_batches }).push((ent_mesh, glass_renderer::MeshPushConstants {
                                 mvp: mvp_scene,
                                 model,
                                 light_dir,
@@ -11893,7 +11902,7 @@ for name in wanted {
 
                             if let Some(vp_game) = vp_game_opt.filter(|_| vis_game) {
                                 let mvp_game = matmul(&vp_game, &model);
-                                game_batches.push((ent_mesh, glass_renderer::MeshPushConstants {
+                                (if es_wireframe { &mut game_wireframe } else { &mut game_batches }).push((ent_mesh, glass_renderer::MeshPushConstants {
                                     mvp: mvp_game,
                                     model,
                                     light_dir,
@@ -12624,7 +12633,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             } else {
                 Vec::new()
             };
-            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), particle_vps })?;
+            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), particle_vps, scene_wireframe: &scene_wireframe, game_wireframe: Some(&game_wireframe) })?;
 
             // Post-procesado de las vistas renderizadas (sin post
             // activo, estas llamadas no hacen nada). La vista de juego

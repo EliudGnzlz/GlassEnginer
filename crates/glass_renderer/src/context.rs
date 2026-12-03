@@ -613,6 +613,20 @@ impl VulkanContext {
             "Compresión BC de texturas: {}",
             if bc_ok { "activada" } else { "no soportada; texturas en RGBA8" }
         );
+        // Modo wireframe de las mallas (POLYGON_MODE_LINE): es un
+        // feature del dispositivo (fillModeNonSolid); se activa si
+        // está soportado y se avisa al módulo de pipelines, que sin
+        // él no crea el pipeline de líneas y el flag de la malla se
+        // degrada a relleno normal.
+        let wireframe_ok = supported_features.fill_mode_non_solid != vk::FALSE;
+        if wireframe_ok {
+            device_features.fill_mode_non_solid = vk::TRUE;
+            crate::pipeline::set_fill_mode_non_solid(true);
+        }
+        log::info!(
+            "Wireframe (fillModeNonSolid): {}",
+            if wireframe_ok { "activado" } else { "no soportado; el flag se dibuja relleno" }
+        );
 
         let device_create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_create_infos)

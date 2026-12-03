@@ -1,6 +1,21 @@
 use ash::vk;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
+
+/// Soporte del dispositivo para `fillModeNonSolid` (lo fija el
+/// contexto al crear el dispositivo lógico): sin él no se puede
+/// crear el pipeline wireframe (POLYGON_MODE_LINE) y el flag de
+/// la malla se degrada a relleno.
+static FILL_MODE_NON_SOLID: AtomicBool = AtomicBool::new(false);
+
+pub fn set_fill_mode_non_solid(soportado: bool) {
+    FILL_MODE_NON_SOLID.store(soportado, Ordering::Relaxed);
+}
+
+pub fn fill_mode_non_solid() -> bool {
+    FILL_MODE_NON_SOLID.load(Ordering::Relaxed)
+}
 
 #[derive(Error, Debug)]
 pub enum PipelineError {
@@ -352,7 +367,23 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
+    }
+
+    /// Gemelo WIREFRAME de `new_mesh_pipeline`: mismo vértice, mismo
+    /// layout y mismos sets; el fragmento es el plano del modo
+    /// wireframe y el rasterizador va en POLYGON_MODE_LINE, así la
+    /// malla se dibuja por sus aristas. Exige el feature
+    /// fillModeNonSolid del dispositivo (el llamador lo comprueba
+    /// con `fill_mode_non_solid()` antes de crearla).
+    pub fn new_mesh_pipeline_wireframe(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::LINE)
     }
 
 
@@ -368,7 +399,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None, None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
 
     }
 
@@ -382,7 +413,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None, None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
     }
 
     /// Variante opaca con cull elegible: la familia de materiales PBR
@@ -396,7 +427,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, Some(cull_mode), None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL)
     }
 
     /// Variante transparente (mezcla por alfa) con cull elegible.
@@ -408,7 +439,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, Some(cull_mode), None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL)
     }
 
     /// Variante de mezcla personalizada (aditiva, multiplicativa…):
@@ -440,6 +471,7 @@ impl GraphicsPipeline {
             Some(cull_mode),
             None,
             Some((src_color, dst_color)),
+            vk::PolygonMode::FILL,
         )
 
     }
@@ -463,7 +495,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode), None, None)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode), None, None, vk::PolygonMode::FILL)
 
     }
 
@@ -506,7 +538,7 @@ impl GraphicsPipeline {
             None,
             spec,
             None,
-
+            vk::PolygonMode::FILL,
         )
     }
 
@@ -525,6 +557,7 @@ impl GraphicsPipeline {
         cull_override: Option<vk::CullModeFlags>,
         spec: Option<GraphSpecConstants>,
         mezcla_factores: Option<(vk::BlendFactor, vk::BlendFactor)>,
+        polygon_mode: vk::PolygonMode,
 
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
@@ -682,7 +715,7 @@ impl GraphicsPipeline {
         let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
             .depth_clamp_enable(false)
             .rasterizer_discard_enable(false)
-            .polygon_mode(vk::PolygonMode::FILL)
+            .polygon_mode(polygon_mode)
             .line_width(1.0)
             .cull_mode(cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)

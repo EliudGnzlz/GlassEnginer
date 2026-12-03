@@ -19,6 +19,10 @@ const FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/triangle.frag.sp
 const MESH_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/mesh.vert.spv");
 const MESH_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/mesh.frag.spv");
 const PBR_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr.vert.spv");
+/// Fragmento del modo wireframe de malla: color plano del objeto
+/// para el pipeline gemelo en POLYGON_MODE_LINE.
+const MESH_WIREFRAME_FRAG_SPV: &[u8] =
+    include_bytes!("../../../assets/shaders/mesh_wireframe.frag.spv");
 /// Fragmento de recorte alfa para la profundidad de grafos con la
 /// propiedad especial `alpha_clip` (Fase 2S).
 const DEPTH_CLIP_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/depth_clip.frag.spv");
@@ -68,6 +72,11 @@ pub struct FrameDraws<'a> {
     pub shadow_casters: Option<&'a ShadowCasters<'a>>,
     pub scene_portal_draws: &'a [PortalDrawItem<'a>],
     pub game_portal_draws: Option<&'a [PortalDrawItem<'a>]>,
+    /// Mallas con el flag wireframe de cada vista: se dibujan con el
+    /// pipeline de líneas tras las opacas (o rellenas si el
+    /// dispositivo no soporta el modo).
+    pub scene_wireframe: &'a [MeshDrawItem<'a>],
+    pub game_wireframe: Option<&'a [MeshDrawItem<'a>]>,
     /// Quads de canvas en modo ScreenSpaceCamera / WorldSpace de la
     /// vista de JUEGO (vacío si ningún canvas está en esos modos).
     /// Solo la vista de juego los dibuja: la vista de Escena no
@@ -992,6 +1001,12 @@ pub struct GlassRenderer {
     /// que `pbr_pipeline`, con el binding 1 por instancia.
     pub pbr_pipeline_instanced: GraphicsPipeline,
     pub pbr_pipeline_instanced_legacy: GraphicsPipeline,
+    /// Gemelos WIREFRAME del PBR (POLYGON_MODE_LINE, fragmento plano):
+    /// dibujan las mallas con `MeshData.wireframe`. `None` si el
+    /// dispositivo no soporta fillModeNonSolid — entonces esas
+    /// mallas se dibujan rellenas por el camino normal.
+    pub mesh_wireframe_pipeline: Option<GraphicsPipeline>,
+    pub mesh_wireframe_pipeline_legacy: Option<GraphicsPipeline>,
     /// Pipeline de mallas con piel (bloque de skinning): ver
     /// `pipeline::GraphicsPipeline::new_skinned_pipeline`.
     pub skinned_pipeline: GraphicsPipeline,
@@ -1751,6 +1766,18 @@ impl GlassRenderer {
         // el vertex lee model/object_color/lm_params del binding 1.
         let pbr_pipeline_instanced = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: None })?;
         let pbr_pipeline_instanced_legacy = GraphicsPipeline::new_mesh_pipeline_instanced(device.clone(), final_offscreen.render_pass, PBR_INSTANCED_VERT_SPV, PBR_INSTANCED_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: None })?;
+        // Gemelos wireframe del PBR: solo si el dispositivo soporta
+        // fillModeNonSolid (activado en el contexto); sin él quedan
+        // None y el flag de la malla se dibuja relleno.
+        let (mesh_wireframe_pipeline, mesh_wireframe_pipeline_legacy) =
+            if crate::pipeline::fill_mode_non_solid() {
+                (
+                    Some(GraphicsPipeline::new_mesh_pipeline_wireframe(device.clone(), offscreen.render_pass, PBR_VERT_SPV, MESH_WIREFRAME_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?),
+                    Some(GraphicsPipeline::new_mesh_pipeline_wireframe(device.clone(), final_offscreen.render_pass, PBR_VERT_SPV, MESH_WIREFRAME_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?),
+                )
+            } else {
+                (None, None)
+            };
         let skinned_pipeline = GraphicsPipeline::new_skinned_pipeline(device.clone(), offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
         let skinned_pipeline_legacy = GraphicsPipeline::new_skinned_pipeline(device.clone(), final_offscreen.render_pass, PBR_SKINNED_VERT_SPV, PBR_LEGACY_FRAG_SPV, MeshPipelineLayouts { shadow: Some(shadow_set_layout), point_lights: Some(point_lights_layout), lm: Some((lm_tex_layout, lm_data_layout)), ibl: Some(ibl_layout), scene: None, material_maps: Some(material_maps_layout) })?;
 
@@ -2678,6 +2705,8 @@ impl GlassRenderer {
             mesh_pipeline_legacy,
             pbr_pipeline_legacy,
             pbr_pipeline_instanced_legacy,
+            mesh_wireframe_pipeline,
+            mesh_wireframe_pipeline_legacy,
             skinned_pipeline_legacy,
             shadow,
             point_shadows,
@@ -5334,6 +5363,10 @@ impl GlassRenderer {
         // ítems agrupados se saltan en el bucle por ítem y se dibujan
         // tras él, una draw por grupo. None = todo por ítem.
         instancing: Option<&ViewInstancing>,
+        // Mallas con el flag wireframe de la vista: se dibujan al
+        // final de las opacas con el pipeline de líneas (o rellenas
+        // con su pipeline normal si el dispositivo no lo soporta).
+        wireframe_meshes: &[MeshDrawItem],
     ) {
         unsafe {
             // Con post: el 3D va al objetivo HDR y los pipelines son
@@ -5394,7 +5427,7 @@ impl GlassRenderer {
             }];
             self.device.cmd_set_scissor(cmd, 0, &scissor);
 
-            if !meshes.is_empty() || !skinned.is_empty() || !portal_draws.is_empty() {
+            if !meshes.is_empty() || !skinned.is_empty() || !portal_draws.is_empty() || !wireframe_meshes.is_empty() {
                 // Texturas de escena de ESTA vista. En legacy (sin post) el
                 // target es el offscreen final y su layout/uso difiere: no
                 // se corta, la pasada queda exactamente como hoy.
@@ -5672,6 +5705,69 @@ impl GlassRenderer {
                         );
                         self.device
                             .cmd_draw_indexed(cmd, d.range.1, 1, d.range.0, 0, 0);
+                    }
+                }
+                // Mallas con el flag wireframe: tras las opacas, con
+                // el pipeline de líneas (POLYGON_MODE_LINE) y el
+                // color propio de cada malla. Sin el pipeline (el
+                // dispositivo no soporta fillModeNonSolid) cada ítem
+                // se dibuja relleno con su pipeline normal: el flag
+                // se degrada, no desaparece la malla.
+                if !wireframe_meshes.is_empty() {
+                    let pipe_linea = if legacy {
+                        self.mesh_wireframe_pipeline_legacy.as_ref()
+                    } else {
+                        self.mesh_wireframe_pipeline.as_ref()
+                    };
+                    let mut bound_wf: *const GraphicsPipeline = std::ptr::null();
+                    for (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, _cola) in wireframe_meshes.iter() {
+                        let pipe = match pipe_linea {
+                            Some(p) => p,
+                            None => self.pipeline_for(shader_name, legacy),
+                        };
+                        if !std::ptr::eq(bound_wf, pipe) {
+                            self.device.cmd_bind_pipeline(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                pipe.pipeline,
+                            );
+                            bound_wf = pipe;
+                            self.frame_pipeline_binds
+                                .set(self.frame_pipeline_binds.get() + 1);
+                        }
+                        if *tex_set != vk::DescriptorSet::null() && pipe.descriptor_set_layout.is_some() {
+                            self.device.cmd_bind_descriptor_sets(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                pipe.layout,
+                                0,
+                                &[*tex_set],
+                                &[],
+                            );
+                        }
+                        self.bind_graph_globals(cmd, pipe, *props_set);
+                        self.bind_shadow_set(cmd, pipe, es_escena);
+                        self.bind_point_lights_set(cmd, pipe, *light_slot);
+                        self.bind_lightmap_sets(cmd, pipe);
+                        self.bind_ibl_set(cmd, pipe);
+                        self.bind_scene_set(cmd, pipe, es_escena);
+                        self.bind_material_maps_set(cmd, pipe, *maps_set);
+                        let push_bytes = bytemuck::bytes_of(push_consts);
+                        self.device.cmd_push_constants(
+                            cmd,
+                            pipe.layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            push_bytes,
+                        );
+                        self.device
+                            .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
+                        self.device
+                            .cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
+                        self.device
+                            .cmd_draw_indexed(cmd, range.1, 1, range.0, 0, 0);
+                        self.frame_draw_calls
+                            .set(self.frame_draw_calls.get() + 1);
                     }
                 }
                 if !skinned.is_empty() {
@@ -6011,6 +6107,8 @@ impl GlassRenderer {
             game_portal_draws,
             game_canvas_quads,
             particle_vps,
+            scene_wireframe,
+            game_wireframe,
         } = draws;
         unsafe {
             self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
@@ -6106,6 +6204,7 @@ impl GlassRenderer {
                     particle_vps.map(|(vp, _)| (vp, false)),
                     true,
                     scene_instancing.as_ref(),
+                    scene_wireframe,
                 );
             }
 
@@ -6140,6 +6239,7 @@ impl GlassRenderer {
                     particle_vps.map(|(_, vp)| (vp, true)),
                     false,
                     game_instancing.as_ref(),
+                    game_wireframe.unwrap_or(&[]),
                 );
             }
 
@@ -6196,9 +6296,9 @@ impl GlassRenderer {
             // Se clona la referencia al objetivo para no pelear
             // con el préstamo de &self de record_view_pass.
             let target_a = &self.portal_targets[0];
-            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], &[], false, false, None, false, None);
+            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], &[], false, false, None, false, None, &[]);
             let target_b = &self.portal_targets[1];
-            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], &[], false, false, None, false, None);
+            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], &[], false, false, None, false, None, &[]);
 
             self.device.end_command_buffer(cmd)?;
             let command_buffers = [cmd];
@@ -6237,6 +6337,8 @@ impl GlassRenderer {
             game_portal_draws: None,
             game_canvas_quads: None,
             particle_vps: None,
+            scene_wireframe: &[],
+            game_wireframe: None,
         })
     }
 
