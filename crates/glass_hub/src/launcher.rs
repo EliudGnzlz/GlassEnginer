@@ -716,9 +716,22 @@ impl LauncherPanel {
         {
             self.lanzar_comprobacion_dotnet(&req_dotnet);
         }
-        if !self.dep_aviso_cerrado
-            && (self.dep_trabajando.is_some() || self.dep_estado.is_some())
-        {
+        // La barra SOLO aparece con un problema (refinamiento del
+        // principal, 2026-12-03): si .NET está instalado y verificado,
+        // la comprobación es silenciosa y no se muestra nada, ni la
+        // línea verde de «todo bien». Durante una recomprobación el
+        // estado-problema anterior se mantiene, así que la barra no
+        // parpadea: sigue visible con su spinner hasta el resultado.
+        let dep_problema = matches!(
+            self.dep_estado,
+            Some(
+                glass_launcher::dependencias::EstadoDotnet::SinDotnet
+                    | glass_launcher::dependencias::EstadoDotnet::SinNet8 { .. }
+                    | glass_launcher::dependencias::EstadoDotnet::ConflictoDotnetRoot { .. }
+                    | glass_launcher::dependencias::EstadoDotnet::Error(_)
+            )
+        );
+        if !self.dep_aviso_cerrado && dep_problema {
             egui::Panel::bottom("aviso_dependencias")
                 .frame(
                     egui::Frame::new()
@@ -1658,7 +1671,10 @@ impl LauncherPanel {
         let mut descargar = false;
         let mut cerrar = false;
 
-        ui.horizontal(|ui| {
+        // Con ajuste de línea: en Linux el estado de problema trae el
+        // comando de instalación y la fila entera no cabe a 1280 px;
+        // sin wrap la ✕ quedaba fuera de la ventana.
+        ui.horizontal_wrapped(|ui| {
             if let Some(texto) = self.dep_trabajando.clone() {
                 ui.spinner();
                 ui.label(RichText::new(texto).size(12.5).color(TEXT_DIM));
