@@ -52,7 +52,6 @@ const DIRECTOS: &[(&str, &str)] = &[
 /// claro, en vez de descubrirse por el error crudo del compilador;
 /// la lista crece solo con medición, nunca por suposición.
 const AUSENTES: &[(&str, &str)] = &[
-    ("LayerMask", "LayerMask: el motor aún no tiene máscaras de capas"),
     ("ScriptableObject", "ScriptableObject: el motor aún no tiene ese tipo de activo"),
     ("AnimationCurve", "AnimationCurve: el motor aún no tiene curvas de animación"),
     ("ParticleSystem", "partículas de Unity: el motor aún no tiene ese sistema"),
@@ -971,10 +970,11 @@ fn sintaxis_rota_no_resuelve() {
         // La detección aparte los nombra, una vez por sistema, con
         // el motivo en claro. UnityEvent ya NO está en la lista: la
         // fachada lo tiene desde F1 (UnityEngine.Events), así que el
-        // campo de la línea 5 no produce marca.
+        // campo de la línea 5 no produce marca; LayerMask tampoco
+        // (fachada F3), así que el de la línea 7 tampoco.
         let marcas = sistemas_ausentes(texto);
         let elementos: Vec<&str> = marcas.iter().map(|m| m.elemento.as_str()).collect();
-        assert_eq!(elementos, ["ParticleSystem", "LayerMask"]);
+        assert_eq!(elementos, ["ParticleSystem"]);
         assert!(marcas
             .iter()
             .all(|m| m.motivo.contains("aún no") || m.motivo.contains("no tiene")));

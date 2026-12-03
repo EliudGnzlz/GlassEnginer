@@ -92,6 +92,7 @@ public static class RuntimeBridge
     private static ColliderGetSharedMaterialDelegate? _colliderGetSharedMaterial;
     private static ColliderSetSharedMaterialDelegate? _colliderSetSharedMaterial;
     private static ColliderGetMaterialDelegate? _colliderGetMaterial;
+    private static CastRayMaskedDelegate? _castRayMasked;
     private static CharacterRaycastDelegate? _characterRaycast;
     private static CharacterClosestPointDelegate? _characterClosestPoint;
     private static CharacterClosestPointOnBoundsDelegate? _characterClosestPointOnBounds;
@@ -581,6 +582,8 @@ public static class RuntimeBridge
         public IntPtr ColliderGetSharedMaterial;
         public IntPtr ColliderSetSharedMaterial;
         public IntPtr ColliderGetMaterial;
+        // Añadido AL FINAL (fachada F3): raycast con máscara de capas.
+        public IntPtr CastRayMasked;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -696,6 +699,8 @@ public static class RuntimeBridge
             _colliderSetSharedMaterial = Marshal.GetDelegateForFunctionPointer<ColliderSetSharedMaterialDelegate>(callbacks->ColliderSetSharedMaterial);
         if (callbacks->ColliderGetMaterial != IntPtr.Zero)
             _colliderGetMaterial = Marshal.GetDelegateForFunctionPointer<ColliderGetMaterialDelegate>(callbacks->ColliderGetMaterial);
+        if (callbacks->CastRayMasked != IntPtr.Zero)
+            _castRayMasked = Marshal.GetDelegateForFunctionPointer<CastRayMaskedDelegate>(callbacks->CastRayMasked);
         if (callbacks->CharacterRaycast != IntPtr.Zero)
             _characterRaycast = Marshal.GetDelegateForFunctionPointer<CharacterRaycastDelegate>(callbacks->CharacterRaycast);
         if (callbacks->CharacterClosestPoint != IntPtr.Zero)
@@ -2292,6 +2297,37 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             origin.X, origin.Y, origin.Z,
             direction.X, direction.Y, direction.Z,
             maxDistance, excludeEntityId,
+            out hitEntityId,
+            out float px, out float py, out float pz,
+            out float nx, out float ny, out float nz,
+            out hitDistance);
+        if (ok)
+        {
+            hitPoint = new Vector3(px, py, pz);
+            hitNormal = new Vector3(nx, ny, nz);
+        }
+        return ok;
+    }
+
+    /// <summary>
+    /// Raycast con máscara de capas (fachada F3, el `layerMask` de
+    /// Unity): solo golpea colliders cuya capa esté en la máscara.
+    /// Devuelve false sin impacto o sin callback enlazado (una
+    /// fachada anterior a F3 no lo trae: en ese caso no hay filtro
+    /// posible y se devuelve false, nunca un impacto sin filtrar).
+    /// </summary>
+    public static bool CastRayMasked(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance)
+    {
+        hitEntityId = 0;
+        hitPoint = Vector3.Zero;
+        hitNormal = Vector3.Zero;
+        hitDistance = 0f;
+        if (_castRayMasked is null) return false;
+        bool ok = _castRayMasked(
+            origin.X, origin.Y, origin.Z,
+            direction.X, direction.Y, direction.Z,
+            maxDistance, mask, excludeEntityId,
             out hitEntityId,
             out float px, out float py, out float pz,
             out float nx, out float ny, out float nz,

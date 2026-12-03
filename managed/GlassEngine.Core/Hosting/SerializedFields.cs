@@ -129,6 +129,10 @@ internal static class SerializedFields
         // los clips en los datos serializados.
         if (tipo == typeof(AudioClip))
             return null;
+        // Fachada F3: LayerMask se convierte desde sus bits (número
+        // JSON u objeto con m_Bits, la forma de Unity).
+        if (tipo == typeof(LayerMask))
+            return null;
         if (tipo.IsArray)
         {
             if (tipo.GetArrayRank() != 1)
@@ -176,6 +180,17 @@ internal static class SerializedFields
             return valor.ValueKind == JsonValueKind.String
                 ? new AudioClip(valor.GetString()!)
                 : null;
+        }
+
+        // Fachada F3: LayerMask desde sus bits (número u objeto m_Bits).
+        if (tipo == typeof(LayerMask))
+        {
+            if (valor.ValueKind == JsonValueKind.Number)
+                return new LayerMask { value = valor.GetInt32() };
+            if (valor.ValueKind == JsonValueKind.Object
+                && valor.TryGetProperty("m_Bits", out JsonElement bits))
+                return new LayerMask { value = bits.GetInt32() };
+            return new LayerMask { value = 0 };
         }
 
         switch (Type.GetTypeCode(tipo))

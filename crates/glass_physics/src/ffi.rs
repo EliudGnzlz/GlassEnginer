@@ -600,6 +600,83 @@ pub extern "C" fn glass_physics_body_handle(entity_id: u64) -> u64 {
     0
 }
 
+/// Raycast con máscara de capas (fachada F3: el `layerMask` de
+/// Unity). Misma forma y salidas que `glass_physics_cast_ray`, con
+/// la máscara de bits de capas aceptadas tras `max_dist`; el mundo
+/// ya filtraba por grupos con `cast_ray_masked`.
+///
+/// # Safety
+/// Cada puntero de salida debe ser null o apuntar a memoria válida
+/// y escribible para un valor de su tipo durante la llamada (la
+/// función comprueba cada null antes de escribir).
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_cast_ray_masked(
+    origin_x: f32,
+    origin_y: f32,
+    origin_z: f32,
+    dir_x: f32,
+    dir_y: f32,
+    dir_z: f32,
+    max_dist: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_entity: *mut u64,
+    out_point_x: *mut f32,
+    out_point_y: *mut f32,
+    out_point_z: *mut f32,
+    out_normal_x: *mut f32,
+    out_normal_y: *mut f32,
+    out_normal_z: *mut f32,
+    out_distance: *mut f32,
+) -> bool {
+    if !all_finite(&[
+        origin_x, origin_y, origin_z, dir_x, dir_y, dir_z, max_dist,
+    ]) {
+        log::error!("glass_physics_cast_ray_masked: valores no finitos; sin impacto");
+        return false;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            if let Some(hit) = world.cast_ray_masked(
+                [origin_x, origin_y, origin_z],
+                [dir_x, dir_y, dir_z],
+                max_dist,
+                mask,
+                exclude_entity,
+            ) {
+                unsafe {
+                    if !out_entity.is_null() {
+                        *out_entity = hit.entity_id;
+                    }
+                    if !out_point_x.is_null() {
+                        *out_point_x = hit.point[0];
+                    }
+                    if !out_point_y.is_null() {
+                        *out_point_y = hit.point[1];
+                    }
+                    if !out_point_z.is_null() {
+                        *out_point_z = hit.point[2];
+                    }
+                    if !out_normal_x.is_null() {
+                        *out_normal_x = hit.normal[0];
+                    }
+                    if !out_normal_y.is_null() {
+                        *out_normal_y = hit.normal[1];
+                    }
+                    if !out_normal_z.is_null() {
+                        *out_normal_z = hit.normal[2];
+                    }
+                    if !out_distance.is_null() {
+                        *out_distance = hit.distance;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Barrido de esfera contra los colliders del mundo (auditoría C5:
 /// las consultas extendidas de la Fase 1 solo existían por MCP; esto
 /// las abre a los scripts C#). Misma forma y salidas que el raycast.

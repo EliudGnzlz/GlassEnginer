@@ -194,6 +194,8 @@ struct PhysicsBridgeCallbacks {
     collider_get_shared_material: *const c_void,
     collider_set_shared_material: *const c_void,
     collider_get_material: *const c_void,
+    // Añadido AL FINAL (fachada F3): raycast con máscara de capas.
+    cast_ray_masked: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -780,6 +782,7 @@ impl ScriptHost {
     collider_get_shared_material: glass_physics::glass_collider_get_shared_material as *const c_void,
     collider_set_shared_material: glass_physics::glass_collider_set_shared_material as *const c_void,
     collider_get_material: glass_physics::glass_collider_get_material as *const c_void,
+    cast_ray_masked: glass_physics::glass_physics_cast_ray_masked as *const c_void,
             };
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);

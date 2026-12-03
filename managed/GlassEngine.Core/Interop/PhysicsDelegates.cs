@@ -119,6 +119,28 @@ public delegate bool CastRayDelegate(
     out float hitNormalZ,
     out float hitDistance);
 
+// Raycast con máscara de capas (fachada F3): espejo exacto de
+// `glass_physics_cast_ray_masked`; la máscara va tras maxDistance.
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate bool CastRayMaskedDelegate(
+    float originX,
+    float originY,
+    float originZ,
+    float dirX,
+    float dirY,
+    float dirZ,
+    float maxDistance,
+    uint mask,
+    ulong excludeEntityId,
+    out ulong hitEntityId,
+    out float hitPointX,
+    out float hitPointY,
+    out float hitPointZ,
+    out float hitNormalX,
+    out float hitNormalY,
+    out float hitNormalZ,
+    out float hitDistance);
+
 // Barrido de esfera (auditoría C5): espejo exacto de
 // `glass_physics_cast_sphere` en glass_physics/src/ffi.rs.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
