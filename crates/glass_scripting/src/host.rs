@@ -47,6 +47,8 @@ struct AudioBridgeCallbacks {
     // Añadidos AL FINAL: pausa y reanudación por fuente.
     pause: *const c_void,
     resume: *const c_void,
+    // Añadido AL FINAL (fachada F2): metadatos de un clip cargado.
+    clip_info: *const c_void,
 }
 
 type InitParticleBridgeFn = unsafe extern "system" fn(
@@ -634,6 +636,7 @@ impl ScriptHost {
                 play_3d_on_bus: glass_audio::glass_audio_play_3d_on_bus as *const c_void,
                 pause: glass_audio::glass_audio_pause as *const c_void,
                 resume: glass_audio::glass_audio_resume as *const c_void,
+                clip_info: glass_audio::glass_audio_clip_info as *const c_void,
             };
             unsafe {
                 init_audio_fn(&audio_callbacks as *const AudioBridgeCallbacks);

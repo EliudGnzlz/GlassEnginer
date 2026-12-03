@@ -26,3 +26,7 @@ public delegate void SetListenerTransformDelegate(float posX, float posY, float 
     public delegate void StopAudioDelegate(ulong handle);
     public delegate void PauseAudioDelegate(ulong handle);
     public delegate void ResumeAudioDelegate(ulong handle);
+
+// Fachada F2: espejo de glass_audio_clip_info (metadatos del clip).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate bool AudioClipInfoDelegate(IntPtr clipNameUtf8, out float durationSecs, out ulong samples, out uint channels, out uint frequency);

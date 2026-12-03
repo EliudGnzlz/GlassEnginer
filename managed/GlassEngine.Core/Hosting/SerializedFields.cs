@@ -124,6 +124,11 @@ internal static class SerializedFields
     {
         if (tipo.IsEnum || EsEscalar(tipo) || EsMatematicaUnity(tipo))
             return null;
+        // Fachada F2: un campo AudioClip se convierte desde el nombre
+        // del recurso (cadena JSON), que es como el motor referencia
+        // los clips en los datos serializados.
+        if (tipo == typeof(AudioClip))
+            return null;
         if (tipo.IsArray)
         {
             if (tipo.GetArrayRank() != 1)
@@ -163,6 +168,14 @@ internal static class SerializedFields
             if (valor.ValueKind == JsonValueKind.String)
                 return Enum.Parse(tipo, valor.GetString()!, ignoreCase: false);
             return Enum.ToObject(tipo, Convertir(valor, Enum.GetUnderlyingType(tipo), warnOnce)!);
+        }
+
+        // Fachada F2: AudioClip desde el nombre del recurso.
+        if (tipo == typeof(AudioClip))
+        {
+            return valor.ValueKind == JsonValueKind.String
+                ? new AudioClip(valor.GetString()!)
+                : null;
         }
 
         switch (Type.GetTypeCode(tipo))

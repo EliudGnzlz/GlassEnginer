@@ -118,6 +118,15 @@ impl AudioBackend for KiraBackend {
         match StaticSoundData::from_cursor(Cursor::new(wav_bytes)) {
             Ok(data) => {
                 log::info!("glass_audio: Clip '{}' cargado ({:.2} s)", name, data.duration().as_secs_f32());
+                // Fachada F2: los metadatos quedan consultables por
+                // FFI (AudioClip.length y familia en C#). Kira
+                // decodifica a estéreo: 2 canales siempre.
+                crate::registrar_clip_info(name, crate::ClipInfo {
+                    duration_secs: data.duration().as_secs_f32(),
+                    sample_rate: data.sample_rate,
+                    channels: 2,
+                    samples: data.frames.len() as u64,
+                });
                 self.clips.insert(name.to_string(), data);
                 true
             }
@@ -357,8 +366,52 @@ impl NullBackend {
     }
 }
 
+/// Metadatos de un WAV RIFF leídos de su cabecera, sin decodificar:
+/// es lo que el backend nulo (sin hardware) puede registrar para que
+/// `AudioClip.length` y familia también respondan en headless
+/// (fachada F2). `None` si los bytes no son un WAV con fmt/data.
+fn info_de_wav(bytes: &[u8]) -> Option<crate::ClipInfo> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut fmt: Option<(u32, u32, u32)> = None; // (canales, sample_rate, block_align)
+    let mut data_len: Option<u64> = None;
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let cuerpo = pos + 8;
+        if id == b"fmt " && cuerpo + 16 <= bytes.len() {
+            let canales = u16::from_le_bytes(bytes[cuerpo + 2..cuerpo + 4].try_into().ok()?) as u32;
+            let rate = u32::from_le_bytes(bytes[cuerpo + 4..cuerpo + 8].try_into().ok()?);
+            let align = u16::from_le_bytes(bytes[cuerpo + 12..cuerpo + 14].try_into().ok()?) as u32;
+            fmt = Some((canales, rate, align));
+        } else if id == b"data" {
+            data_len = Some(size as u64);
+        }
+        // Los chunks RIFF se alinean a palabra (tamaño par).
+        pos = cuerpo + size + (size & 1);
+    }
+    let (canales, rate, align) = fmt?;
+    let datos = data_len?;
+    if rate == 0 || align == 0 {
+        return None;
+    }
+    let samples = datos / align as u64;
+    Some(crate::ClipInfo {
+        duration_secs: samples as f32 / rate as f32,
+        sample_rate: rate,
+        channels: canales,
+        samples,
+    })
+}
+
 impl AudioBackend for NullBackend {
     fn load_clip(&mut self, name: &str, wav_bytes: Vec<u8>) -> bool {
+        // Sin decodificador, los metadatos salen de la cabecera WAV.
+        if let Some(info) = info_de_wav(&wav_bytes) {
+            crate::registrar_clip_info(name, info);
+        }
         self.clips.insert(name.to_string(), wav_bytes.len());
         true
     }

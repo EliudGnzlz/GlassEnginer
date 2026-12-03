@@ -73,6 +73,47 @@ pub unsafe extern "C" fn glass_audio_play_3d(
     }
 }
 
+/// Consulta los metadatos de un clip ya cargado (fachada F2:
+/// `AudioClip.length/samples/channels/frequency` en C#). Devuelve
+/// `false` si el clip aún no se ha cargado o no existe; en ese caso
+/// las salidas no se tocan.
+///
+/// # Safety
+/// `clip_utf8` debe ser null o una cadena C válida; las salidas
+/// deben ser null o punteros escribibles válidos durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_clip_info(
+    clip_utf8: *const c_char,
+    out_duration_secs: *mut f32,
+    out_samples: *mut u64,
+    out_channels: *mut u32,
+    out_frequency: *mut u32,
+) -> bool {
+    if clip_utf8.is_null() {
+        return false;
+    }
+    let clip_str = match CStr::from_ptr(clip_utf8).to_str() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let Some(info) = crate::clip_info(clip_str) else {
+        return false;
+    };
+    if !out_duration_secs.is_null() {
+        *out_duration_secs = info.duration_secs;
+    }
+    if !out_samples.is_null() {
+        *out_samples = info.samples;
+    }
+    if !out_channels.is_null() {
+        *out_channels = info.channels;
+    }
+    if !out_frequency.is_null() {
+        *out_frequency = info.sample_rate;
+    }
+    true
+}
+
 /// Resuelve un nombre de bus del puente C# (auditoría C6): un nombre
 /// desconocido avisa y cae a Sfx (antes el bus ni siquiera cruzaba).
 fn bus_desde_puente(bus_utf8: *const c_char) -> BusId {

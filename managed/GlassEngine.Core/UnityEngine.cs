@@ -1156,9 +1156,90 @@ namespace UnityEngine
         public Vector3 size { get; set; } = Vector3.one;
     }
 
+    /// <summary>
+    /// Clip de audio (fachada F2). En este motor un clip ES su nombre:
+    /// el motor carga los recursos de audio del proyecto por nombre al
+    /// abrirlo y los decodifica en su hilo de audio. La clase envuelve
+    /// ese nombre con la superficie de Unity: `length`, `samples`,
+    /// `channels` y `frequency` leen los metadatos reales del clip ya
+    /// decodificado (0 si el clip aún no se ha cargado o no existe).
+    /// La conversión implícita desde string conserva el idioma por
+    /// nombre del motor: `fuente.clip = "beep_440"` sigue compilando.
+    /// </summary>
+    public class AudioClip : Object
+    {
+        private bool _infoCargada;
+        private float _length;
+        private int _samples;
+        private int _channels;
+        private int _frequency;
+
+        public AudioClip() { name = ""; }
+
+        public AudioClip(string nombre) { name = nombre ?? ""; }
+
+        public static implicit operator AudioClip(string nombre) => new(nombre);
+
+        private void CargarInfo()
+        {
+            if (_infoCargada)
+                return;
+            _infoCargada = true;
+            if (RuntimeBridge.AudioClipInfo(name, out float dur, out ulong muestras, out uint canales, out uint frec))
+            {
+                _length = dur;
+                _samples = muestras > int.MaxValue ? int.MaxValue : (int)muestras;
+                _channels = (int)canales;
+                _frequency = (int)frec;
+            }
+        }
+
+        /// <summary>Duración del clip en segundos (la real del recurso decodificado).</summary>
+        public float length { get { CargarInfo(); return _length; } }
+
+        /// <summary>Muestras por canal del clip decodificado.</summary>
+        public int samples { get { CargarInfo(); return _samples; } }
+
+        /// <summary>Canales del clip decodificado (el motor mezcla en estéreo: 2).</summary>
+        public int channels { get { CargarInfo(); return _channels; } }
+
+        /// <summary>Frecuencia de muestreo en Hz del clip decodificado.</summary>
+        public int frequency { get { CargarInfo(); return _frequency; } }
+
+        /// <summary>
+        /// Crea un clip declarado al estilo de Unity (nombre y
+        /// formato, sin PCM detrás): queda con sus metadatos
+        /// declarados; sonará solo si el motor tiene un recurso con
+        /// ese nombre. `SetData`/`GetData` no tienen equivalente en el
+        /// motor (no hay PCM accesible desde scripts) y no se ofrecen.
+        /// </summary>
+        public static AudioClip Create(string name, int lengthSamples, int channels, int frequency, bool stream)
+        {
+            var clip = new AudioClip(name)
+            {
+                _samples = Math.Max(0, lengthSamples),
+                _channels = channels,
+                _frequency = frequency,
+                _infoCargada = true,
+            };
+            clip._length = frequency > 0 ? (float)lengthSamples / frequency : 0f;
+            return clip;
+        }
+    }
+
     public class AudioSource : Component
     {
-        public string clip { get; set; } = "";
+        private AudioClip _clip;
+
+        /// <summary>El clip de la fuente (fachada F2: tipo AudioClip,
+        /// como en Unity; se sigue pudiendo asignar un string con el
+        /// nombre del recurso, por la conversión implícita).</summary>
+        public AudioClip clip
+        {
+            get => _clip;
+            set => _clip = value;
+        }
+
         public float volume { get; set; } = 1.0f;
         public float pitch { get; set; } = 1.0f;
         public bool loop { get; set; } = false;
@@ -1178,10 +1259,26 @@ namespace UnityEngine
                 Stop();
             }
 
-            if (!string.IsNullOrEmpty(clip))
+            if (_clip != null && !string.IsNullOrEmpty(_clip.name))
             {
-                _handle = RuntimeBridge.PlayAudio3D(clip, transform.position, volume, pitch, loop);
+                _handle = RuntimeBridge.PlayAudio3D(_clip.name, transform.position, volume, pitch, loop);
                 _paused = false;
+            }
+        }
+
+        /// <summary>
+        /// Reproduce un clip una vez por esta fuente sin tocar su
+        /// `clip` asignado, como en Unity. En el motor cada
+        /// reproducción es una voz independiente en la posición de la
+        /// fuente, que es el efecto neto del PlayOneShot de Unity.
+        /// </summary>
+        public void PlayOneShot(AudioClip clip) => PlayOneShot(clip, 1.0f);
+
+        public void PlayOneShot(AudioClip clip, float volumeScale)
+        {
+            if (clip != null && !string.IsNullOrEmpty(clip.name))
+            {
+                RuntimeBridge.PlayAudio3D(clip.name, transform.position, volume * volumeScale, pitch, false);
             }
         }
 
@@ -1216,6 +1313,15 @@ namespace UnityEngine
         public static void PlayClipAtPoint(string clipName, Vector3 position, float volume = 1.0f)
         {
             RuntimeBridge.PlayAudio3D(clipName, position, volume, 1.0f, false);
+        }
+
+        /// <summary>La sobrecarga de Unity con el clip como recurso (fachada F2).</summary>
+        public static void PlayClipAtPoint(AudioClip clip, Vector3 position, float volume = 1.0f)
+        {
+            if (clip != null && !string.IsNullOrEmpty(clip.name))
+            {
+                RuntimeBridge.PlayAudio3D(clip.name, position, volume, 1.0f, false);
+            }
         }
     }
     /// <summary>

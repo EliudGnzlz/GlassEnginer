@@ -40,6 +40,7 @@ public static class RuntimeBridge
     private static ResumeAudioDelegate? _resumeAudio;
     private static PlayAudio2DOnBusDelegate? _playAudio2DOnBus;
     private static PlayAudio3DOnBusDelegate? _playAudio3DOnBus;
+    private static AudioClipInfoDelegate? _audioClipInfo;
 
     private static PlayParticlesDelegate? _playParticles;
     private static StopParticlesDelegate? _stopParticles;
@@ -265,6 +266,8 @@ public static class RuntimeBridge
         // Añadidos AL FINAL: pausa y reanudación por fuente.
         public IntPtr Pause;
         public IntPtr Resume;
+        // Añadido AL FINAL (fachada F2): metadatos de un clip cargado.
+        public IntPtr ClipInfo;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitAudioBridge")]
@@ -291,6 +294,9 @@ public static class RuntimeBridge
 
         if (callbacks->Resume != IntPtr.Zero)
             _resumeAudio = Marshal.GetDelegateForFunctionPointer<ResumeAudioDelegate>(callbacks->Resume);
+
+        if (callbacks->ClipInfo != IntPtr.Zero)
+            _audioClipInfo = Marshal.GetDelegateForFunctionPointer<AudioClipInfoDelegate>(callbacks->ClipInfo);
 
         Log(2, "GlassEngine.Core AudioBridge inicializado exitosamente desde Rust.");
     }
@@ -378,6 +384,30 @@ public static class RuntimeBridge
     public static void ResumeAudio(ulong handle)
     {
         _resumeAudio?.Invoke(handle);
+    }
+
+    /// <summary>
+    /// Metadatos de un clip ya cargado por el motor (fachada F2, para
+    /// `AudioClip`): false si el clip aún no se ha cargado o no
+    /// existe, o si el puente no está vinculado.
+    /// </summary>
+    public static bool AudioClipInfo(string clipName, out float durationSecs, out ulong samples, out uint channels, out uint frequency)
+    {
+        durationSecs = 0f;
+        samples = 0;
+        channels = 0;
+        frequency = 0;
+        if (_audioClipInfo is null || string.IsNullOrEmpty(clipName))
+            return false;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(clipName);
+        try
+        {
+            return _audioClipInfo(utf8, out durationSecs, out samples, out channels, out frequency);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitParticleBridge")]

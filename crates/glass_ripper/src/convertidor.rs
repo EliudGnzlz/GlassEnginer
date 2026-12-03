@@ -53,7 +53,6 @@ const DIRECTOS: &[(&str, &str)] = &[
 /// la lista crece solo con medición, nunca por suposición.
 const AUSENTES: &[(&str, &str)] = &[
     ("LayerMask", "LayerMask: el motor aún no tiene máscaras de capas"),
-    ("AudioClip", "AudioClip: el motor aún no tiene ese tipo"),
     ("ScriptableObject", "ScriptableObject: el motor aún no tiene ese tipo de activo"),
     ("AnimationCurve", "AnimationCurve: el motor aún no tiene curvas de animación"),
     ("ParticleSystem", "partículas de Unity: el motor aún no tiene ese sistema"),
