@@ -8179,9 +8179,16 @@ fn lanzar_hub_al_salir() {
                 if self.editor_layout.console.clear_on_play {
                     self.editor_layout.console.logs.clear();
                 }
-                if let Ok(scene) = self.scene_state.lock() {
-                    self.play_snapshot = Some((*scene).clone());
-                }                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
+                // La foto normalmente ya la tomó render_frame antes
+                // del primer tick (ver el comentario allí); esto es el
+                // respaldo para cualquier vía que no pase por ese
+                // punto.
+                if self.play_snapshot.is_none() {
+                    if let Ok(scene) = self.scene_state.lock() {
+                        self.play_snapshot = Some((*scene).clone());
+                    }
+                }
+                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
                 // [RuntimeInitializeOnLoadMethod]: al entrar en Play la
@@ -9621,6 +9628,27 @@ let resueltos = if body.has_collider {
         let simulation_running = simulation_running
             || (self.editor_layout.viewport.play_state == glass_editor::PlayState::Paused
                 && std::mem::take(&mut self.editor_layout.viewport.step_once_requested));
+        // La foto de Play se toma AQUÍ, antes de que ningún script o
+        // paso de física de este frame toque la escena: la transición
+        // se detecta al final del frame (handle_play_transitions) y
+        // para entonces el primer lote del script ya corrió — la foto
+        // salía con lo spawneado incluido y el Stop «restauraba» una
+        // escena que nunca fue la autorada (defecto cazado por
+        // D3m3tr10: su escena de 5 entidades volvió de Play con
+        // 1.005). handle_play_transitions solo toma la foto si esta
+        // no existe (vías que no pasen por este punto).
+        #[cfg(feature = "editor")]
+        if !self.is_standalone
+            && self.play_snapshot.is_none()
+            && matches!(
+                play_transition(self.prev_play_state, self.editor_layout.viewport.play_state),
+                PlayTransition::EnterPlay
+            )
+        {
+            if let Ok(scene) = self.scene_state.lock() {
+                self.play_snapshot = Some((*scene).clone());
+            }
+        }
         // 1b. Driver de prueba del CC autorado (editor): mueve al personaje seleccionado con WASD antes del paso de física, como haría un script.
         // 2. Ejecutar paso de C# Scripting (.NET CoreCLR) — solo si simulación activa.
         // Antes del Update va la reconciliación de instanciación: crea los
