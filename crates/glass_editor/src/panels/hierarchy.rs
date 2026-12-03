@@ -739,11 +739,20 @@ impl HierarchyPanel {
                     });
                 }
 
-                // Espacio vacío restante del ScrollArea: arrastrar aquí desemparenta a la raíz
+                // Espacio vacío restante del ScrollArea: arrastrar aquí desemparenta a la raíz.
+                // El destino de soltado tiene una altura MÍNIMA (C6): cuando el árbol
+                // llena el panel, `remaining.y` cae a ~9 px y el guardián `> 10.0`
+                // dejaba de asignar el rectángulo, así que soltar en el fondo no
+                // hacía nada aunque hubiera una franja visible (verificado en el
+                // físico C6-3: dos soltados a y 536/540 sin efecto con el árbol
+                // lleno, y el mismo gesto funciona con la franja amplia).
+                // Asignar al menos 28 px alarga un poco el contenido desplazable;
+                // la franja visible sigue siendo la zona de soltado a raíz.
                 let remaining = ui.available_size();
-                if remaining.y > 10.0 {
+                let alto_zona = remaining.y.max(28.0);
+                {
                     let (_empty_rect, bg_resp) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), remaining.y),
+                        egui::vec2(ui.available_width(), alto_zona),
                         egui::Sense::click_and_drag(),
                     );
 
@@ -845,6 +854,30 @@ impl HierarchyPanel {
                                     pending_action = Some(HierarchyAction::InsertarRelativoSeleccion(ids, target_id, false));
                                 }
                             }
+                        }
+                    } else if let Some(mp) = mouse_pos {
+                        // Sin fila de destino: soltar dentro del panel (fuera de
+                        // las filas) desemparenta a raíz. Es el respaldo de la
+                        // zona vacía del ScrollArea: con el árbol lleno, esa zona
+                        // queda recortada por el viewport del ScrollArea y su
+                        // `hovered()` no se dispara aunque el puntero esté sobre
+                        // la franja visible (C6-3). El rectángulo del panel se
+                        // ensancha 10 px por abajo: su borde inferior (y≈530)
+                        // coincide con el borde de la última fila, así que sin el
+                        // ensanche no quedaba ni un píxel soltado (medido con
+                        // [C6-DBG]); el ensanche cubre el separador del dock, no
+                        // la tira de pestañas inferiores. Se excluye la
+                        // cabecera/búsqueda (y <= 140) para no desemparentar al
+                        // soltar sobre los controles.
+                        let mut zona_raiz = self.rect_ultimo;
+                        zona_raiz.max.y += 10.0;
+                        if mp.y > 140.0 && zona_raiz.contains(mp) {
+                            let ids = if self.seleccion_contiene(drag_id) && !self.selected_entities.is_empty() {
+                                self.selected_entities.clone()
+                            } else {
+                                vec![drag_id]
+                            };
+                            pending_action = Some(HierarchyAction::ReparentarSeleccion(ids, None));
                         }
                     }
                 }
