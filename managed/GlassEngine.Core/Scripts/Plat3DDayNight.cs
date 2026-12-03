@@ -159,7 +159,13 @@ namespace GlassEngine.Core.Scripts
                 intensity = Lerp(0.13f, 1.05f, t);
             }
 
-            Rotation = Quaternion.Euler(pitch, Yaw, 0f);
+            // Migración del bloque Euler (.72): antes era
+            // Quaternion.Euler(pitch, Yaw, 0) con la convención
+            // permutada (el «pitch» giraba sobre Y y el «yaw»
+            // sobre Z). Este producto por ejes reproduce ESA
+            // rotación exactamente, para que el recorrido del
+            // sol no cambie con la corrección de Euler.
+            Rotation = Quaternion.AngleAxis(Yaw, Vector3.forward) * Quaternion.AngleAxis(pitch, Vector3.up);
 
             if (_light != null)
             {

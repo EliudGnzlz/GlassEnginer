@@ -124,21 +124,17 @@ namespace UnityEngine
         }
 
         /// <summary>
-        /// Los ángulos de Euler (grados, 0–360) de esta rotación: la
-        /// inversa EXACTA de <see cref="Euler"/> tal como esta
-        /// fachada lo compone hoy, para que un script lea de vuelta
-        /// el mismo triplete que escribió. OJO (medido, 2026-12-03):
-        /// el Euler de esta fachada compone los ejes permutados
-        /// respecto a Unity — su «yaw» gira sobre Z, su «pitch»
-        /// sobre Y y su «roll» sobre X — mientras el motor compone
-        /// el Euler de escena en el orden estándar (x=X, y=Y, z=Z).
-        /// Es una divergencia previa a este paquete; corregir la
-        /// convención de Euler cambia el significado de cada script
-        /// existente y queda como decisión aparte. Esta propiedad se
-        /// limita a ser coherente con el Euler que hay: extrae con
-        /// la descomposición estándar y permuta el triplete
-        /// (y, z, x), que es la inversa medida de la composición
-        /// actual.
+        /// Los ángulos de Euler (grados, 0–360) de esta rotación en
+        /// la convención de Unity: la inversa exacta de
+        /// <see cref="Euler"/> (orden YXZ: yaw, pitch, roll), para
+        /// que un script lea de vuelta el mismo triplete que
+        /// escribió. La descomposición sale de la matriz con
+        /// pitch = asin(−m12), yaw = atan2(m02, m22) y
+        /// roll = atan2(m10, m11); en el bloqueo de gimbal
+        /// (|m12| ≈ 1) el roll se fija a 0 y el yaw absorbe el
+        /// resto, como en Unity. (Hasta la .71 esta propiedad era
+        /// la inversa de un Euler con los ejes permutados; el
+        /// bloque Euler de la .72 corrigió las dos caras a la vez.)
         /// </summary>
         public Vector3 eulerAngles
         {
@@ -148,29 +144,25 @@ namespace UnityEngine
                 if (len < 1e-8f) return Vector3.zero;
                 float qx = x / len, qy = y / len, qz = z / len, qw = w / len;
 
-                float m00 = 1f - 2f * (qy * qy + qz * qz);
+                float m02 = 2f * (qx * qz + qy * qw);
                 float m10 = 2f * (qx * qy + qz * qw);
                 float m11 = 1f - 2f * (qx * qx + qz * qz);
                 float m12 = 2f * (qy * qz - qx * qw);
-                float m20 = 2f * (qx * qz - qy * qw);
-                float m21 = 2f * (qy * qz + qx * qw);
                 float m22 = 1f - 2f * (qx * qx + qy * qy);
+                float m00 = 1f - 2f * (qy * qy + qz * qz);
+                float m20 = 2f * (qx * qz - qy * qw);
 
-                // Descomposición estándar (R = Rz·Ry·Rx): da (a, b, c)
-                // tal que el Euler de la fachada con (b, c, a)
-                // recompone esta misma rotación.
-                float sinB = Math.Clamp(-m20, -1f, 1f);
-                float b = MathF.Asin(sinB);
-                float a, c;
-                if (MathF.Abs(m20) < 0.999999f)
+                float pitch = MathF.Asin(Math.Clamp(-m12, -1f, 1f));
+                float yaw, roll;
+                if (MathF.Abs(m12) < 0.999999f)
                 {
-                    a = MathF.Atan2(m21, m22);
-                    c = MathF.Atan2(m10, m00);
+                    yaw = MathF.Atan2(m02, m22);
+                    roll = MathF.Atan2(m10, m11);
                 }
                 else
                 {
-                    a = MathF.Atan2(-m12, m11);
-                    c = 0f;
+                    yaw = MathF.Atan2(-m20, m00);
+                    roll = 0f;
                 }
 
                 static float A360(float rad)
@@ -178,11 +170,19 @@ namespace UnityEngine
                     float g = rad * (180f / MathF.PI) % 360f;
                     return g < 0f ? g + 360f : g;
                 }
-                return new Vector3(A360(b), A360(c), A360(a));
+                return new Vector3(A360(pitch), A360(yaw), A360(roll));
             }
             set => this = Euler(value.x, value.y, value.z);
         }
 
+        /// <summary>
+        /// Euler en la convención de Unity (bloque Euler, .72):
+        /// compone q = Qy(yaw) · Qx(pitch) · Qz(roll) — el pitch
+        /// gira sobre X, el yaw sobre Y y el roll sobre Z, como en
+        /// Unity. Hasta la .71 la fórmula devolvía las componentes
+        /// de este mismo cuaternión permutadas en ciclo (z, x, y),
+        /// así que cada eje giraba sobre el siguiente.
+        /// </summary>
         public static Quaternion Euler(float pitch, float yaw, float roll)
         {
             float p = pitch * 0.5f * (MathF.PI / 180f);
@@ -197,11 +197,25 @@ namespace UnityEngine
             float cosR = MathF.Cos(r);
 
             return new Quaternion(
-                sinR * cosP * cosY - cosR * sinP * sinY,
-                cosR * sinP * cosY + sinR * cosP * sinY,
-                cosR * cosP * sinY - sinR * sinP * cosY,
-                cosR * cosP * cosY + sinR * sinP * sinY
+                sinP * cosY * cosR + cosP * sinY * sinR,
+                cosP * sinY * cosR - sinP * cosY * sinR,
+                cosP * cosY * sinR - sinP * sinY * cosR,
+                cosP * cosY * cosR + sinP * sinY * sinR
             );
+        }
+
+        /// <summary>
+        /// Rotación de `angle` grados alrededor de `axis` (que no
+        /// tiene por qué venir normalizado), como en Unity. La
+        /// fachada no lo tenía (bloque Euler, .72).
+        /// </summary>
+        public static Quaternion AngleAxis(float angle, Vector3 axis)
+        {
+            float mag = axis.magnitude;
+            if (mag < 1e-8f) return identity;
+            float mitad = angle * 0.5f * (MathF.PI / 180f);
+            float s = MathF.Sin(mitad) / mag;
+            return new Quaternion(axis.x * s, axis.y * s, axis.z * s, MathF.Cos(mitad));
         }
 
         public static Quaternion operator *(Quaternion a, Quaternion b) => new(
