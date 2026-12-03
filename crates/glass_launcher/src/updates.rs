@@ -16,7 +16,7 @@ use sha2::Digest;
 pub const ENGINE_VERSION: &str = "0.10.18.1-beta";
 /// Identidad propia del Hub (la cáscara fija). Solo cambia cuando cambia
 /// el Hub; hoy coincide con la del motor.
-pub const HUB_VERSION: &str = "0.2.0";
+pub const HUB_VERSION: &str = "0.3.0";
 pub const DEFAULT_REPO: &str = "EliudGnzlz/GlassEnginer";
 pub const DEFAULT_API: &str = "https://api.github.com";
 
@@ -802,10 +802,12 @@ pub fn select_latest_hub_release(releases: &[ReleaseInfo]) -> Option<ReleaseInfo
         .map(|(_, r)| r.clone())
 }
 
-/// Devuelve la release del Hub más reciente publicada en `repo`.
-/// Espejo de `fetch_latest` con el selector del Hub (S9): misma
-/// petición a la lista de releases y mismos errores de transporte.
-pub fn fetch_latest_hub(api_base: &str, repo: &str) -> Result<ReleaseInfo, String> {
+/// La petición y la selección de `fetch_latest_hub`, con el «no
+/// hay ninguna release del Hub» como `None` en vez de error: para
+/// la comprobación de actualización ese caso es un estado normal
+/// (el Hub está al día por definición), no un fallo — la ley de
+/// avisos del Hub es que sean ligeros, no alarmantes.
+fn fetch_latest_hub_opt(api_base: &str, repo: &str) -> Result<Option<ReleaseInfo>, String> {
     let url = format!("{api_base}/repos/{repo}/releases?per_page=100");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(300)))
@@ -831,15 +833,25 @@ pub fn fetch_latest_hub(api_base: &str, repo: &str) -> Result<ReleaseInfo, Strin
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let releases: Vec<ReleaseInfo> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    select_latest_hub_release(&releases)
+    Ok(select_latest_hub_release(&releases))
+}
+
+/// Devuelve la release del Hub más reciente publicada en `repo`.
+/// Espejo de `fetch_latest` con el selector del Hub (S9): misma
+/// petición a la lista de releases y mismos errores de transporte.
+pub fn fetch_latest_hub(api_base: &str, repo: &str) -> Result<ReleaseInfo, String> {
+    fetch_latest_hub_opt(api_base, repo)?
         .ok_or_else(|| format!("No hay ninguna release del Hub publicada en '{repo}'."))
 }
 
-/// Comprobación de actualización del propio Hub contra `HUB_VERSION`.
-/// La comparación se hace entre VersionKey: `is_newer` no sirve aquí
-/// porque `tag_version` no sabe desnudar el prefijo `hub-v`.
-pub fn check_hub_update(api_base: &str, repo: &str) -> Result<UpdateCheck, String> {
-    let release = fetch_latest_hub(api_base, repo)?;
+/// Decide la comprobación del Hub a partir de la release más
+/// reciente encontrada (o ninguna). Sin ninguna release del Hub
+/// publicada no existe nada más nuevo que lo instalado: el
+/// resultado es «al día», nunca un error.
+fn hub_update_from(release: Option<ReleaseInfo>) -> Result<UpdateCheck, String> {
+    let Some(release) = release else {
+        return Ok(UpdateCheck::UpToDate);
+    };
     let version_release = hub_tag_version(&release.tag_name)?;
     let version_actual = tag_version(HUB_VERSION)?;
     if version_release > version_actual {
@@ -847,6 +859,13 @@ pub fn check_hub_update(api_base: &str, repo: &str) -> Result<UpdateCheck, Strin
     } else {
         Ok(UpdateCheck::UpToDate)
     }
+}
+
+/// Comprobación de actualización del propio Hub contra `HUB_VERSION`.
+/// La comparación se hace entre VersionKey: `is_newer` no sirve aquí
+/// porque `tag_version` no sabe desnudar el prefijo `hub-v`.
+pub fn check_hub_update(api_base: &str, repo: &str) -> Result<UpdateCheck, String> {
+    hub_update_from(fetch_latest_hub_opt(api_base, repo)?)
 }
 
 /// El asset del Hub para ESTA plataforma: en Linux el AppImage, en
@@ -2132,6 +2151,29 @@ mod tests {
             select_latest_engine_release(&releases).map(|r| r.tag_name),
             Some("v0.10.99".to_string())
         );
+    }
+
+    #[test]
+    fn sin_release_del_hub_es_al_dia_no_error() {
+        // El estado que veía el usuario como línea roja («No hay
+        // ninguna release del Hub publicada») es un estado normal:
+        // sin release no hay nada más nuevo que lo instalado.
+        assert!(matches!(
+            super::hub_update_from(None),
+            Ok(super::UpdateCheck::UpToDate)
+        ));
+        // Una release del Hub más vieja que el Hub instalado también
+        // es «al día»; solo una más nueva se ofrece.
+        let vieja = rel_con_tag("hub-v0.2.1", false);
+        assert!(matches!(
+            super::hub_update_from(Some(vieja)),
+            Ok(super::UpdateCheck::UpToDate)
+        ));
+        let nueva = rel_con_tag("hub-v0.4.0", false);
+        assert!(matches!(
+            super::hub_update_from(Some(nueva)),
+            Ok(super::UpdateCheck::Available(_))
+        ));
     }
 
     #[test]
