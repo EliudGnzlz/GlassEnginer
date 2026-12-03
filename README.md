@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.57-beta**.
+Versión actual: **0.10.25.58-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.57-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.57-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.56-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.56-beta)).
+- **Última versión:** [GlassEnginer v0.10.25.58-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.58-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.57-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.57-beta)).
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.57-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.57-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.57-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.58-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.58-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.58-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -29,7 +29,7 @@ Sistemas implementados hoy, verificados en el código:
 - Culling por frustum.
 - Texturas BC con compresión en GPU.
 - Sombras puntuales en atlas —4 cubos— y sombras de sol con PCF.
-- Sombras correctas también en la vista de escena del editor (las cascadas se ajustan a la cámara que mira, sin la cuña que salía al mover la vista), y luces Point/Spot/Area con interruptor de sombras propio: nacen encendidas como en Unity, con casilla en el Inspector y `Light.castShadow` en la API de C#.
+- Sombras correctas también en la vista de escena del editor (las cascadas se ajustan a la cámara que mira, sin la cuña que salía al mover la vista), y luces Point/Spot/Area con interruptor de sombras propio: nacen encendidas como en Unity, con casilla en el Inspector y `Light.castShadow` en la API de C#. La luz direccional también obedece su interruptor: con «Proyecta sombra» apagado, el sol deja de proyectar (antes el flag se ignoraba y la sombra salía siempre).
 - Niebla.
 - Post-procesado HDR con ACES, bloom y viñeta.
 - Ciclo día/noche en tiempo real.
@@ -209,7 +209,7 @@ Los `.spv` de `assets/shaders/` se incrustan en el binario al compilar, así que
 
 ## Estado del proyecto
 
-GlassEnginer **0.10.25.57-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.235 tests automatizados** pasan correctamente.
+GlassEnginer **0.10.25.58-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.236 tests automatizados** pasan correctamente.
 
 ## Licencia
 
