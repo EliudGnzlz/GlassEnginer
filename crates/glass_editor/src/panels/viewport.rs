@@ -414,6 +414,14 @@ pub struct CanvasViewState {
     pub pan: egui::Vec2,
     pub pan_activo: bool,
     pub pan_ultima: Option<egui::Pos2>,
+    /// Ajuste efectivo del último frame (H3): el deslizador y la
+    /// etiqueta muestran ESTE valor en modo ajuste, no el ajuste
+    /// pre-barra. `None` = la ventana aún no se ha dibujado nunca.
+    pub zoom_ajuste_ultimo: Option<f32>,
+    /// Altura que consumió la barra el último frame (H3): con ella el
+    /// área tras la barra se estima ANTES de dibujarla. 0.0 el primer
+    /// frame (entonces el ajuste es el pre-barra de H2).
+    pub alto_barra_ultimo: f32,
 }
 
 impl Default for CanvasViewState {
@@ -423,6 +431,8 @@ impl Default for CanvasViewState {
             pan: egui::Vec2::ZERO,
             pan_activo: false,
             pan_ultima: None,
+            zoom_ajuste_ultimo: None,
+            alto_barra_ultimo: 0.0,
         }
     }
 }
@@ -2736,12 +2746,27 @@ impl ViewportPanel {
             });
         }
 
-        let area_para_zoom = ui.available_rect_before_wrap();
+        // H3: el área tras la barra se estima ANTES de dibujarla
+        // restando la altura que la barra consumió el frame anterior
+        // (0.0 el primero: entonces el ajuste es el pre-barra de H2).
+        // Con ella, el deslizador, la etiqueta y el pan del zoom por
+        // deslizador trabajan en el marco post-barra, que es el real.
+        let total = ui.available_rect_before_wrap();
+        let area_estimada = egui::Rect::from_min_max(
+            egui::pos2(total.min.x, total.min.y + self.canvas_view.alto_barra_ultimo),
+            total.max,
+        );
         let z_fit_para_zoom =
-            zoom_ajuste(ref_w, ref_h, area_para_zoom.width(), area_para_zoom.height());
-        let z_para_zoom = self.canvas_view.zoom.unwrap_or(z_fit_para_zoom);
+            zoom_ajuste(ref_w, ref_h, area_estimada.width(), area_estimada.height());
+        // En modo ajuste, lo que se muestra es el ajuste efectivo del
+        // último frame (post-barra); el pre-barra solo es el valor del
+        // primer frame, cuando aún no hay medida.
+        let z_para_zoom = self
+            .canvas_view
+            .zoom
+            .unwrap_or(self.canvas_view.zoom_ajuste_ultimo.unwrap_or(z_fit_para_zoom));
         let pan_para_zoom = if self.canvas_view.zoom.is_none() {
-            pan_centrado(ref_w, ref_h, z_para_zoom, area_para_zoom)
+            pan_centrado(ref_w, ref_h, z_para_zoom, area_estimada)
         } else {
             self.canvas_view.pan
         };
@@ -2755,8 +2780,8 @@ impl ViewportPanel {
             );
             if respuesta.changed() {
                 let centro_relativo = egui::pos2(
-                    area_para_zoom.center().x - area_para_zoom.min.x,
-                    area_para_zoom.center().y - area_para_zoom.min.y,
+                    area_estimada.center().x - area_estimada.min.x,
+                    area_estimada.center().y - area_estimada.min.y,
                 );
                 self.canvas_view.pan =
                     zoom_alrededor(centro_relativo, pan_para_zoom, z_para_zoom, z_efectivo);
@@ -2769,8 +2794,14 @@ impl ViewportPanel {
         });
 
         let area = ui.available_rect_before_wrap();
+        // H3: medir lo que la barra consumió de verdad este frame y el
+        // ajuste efectivo, para que el frame siguiente los muestre exactos.
+        self.canvas_view.alto_barra_ultimo = total.height() - area.height();
         let z_fit = zoom_ajuste(ref_w, ref_h, area.width(), area.height());
         let mut z = self.canvas_view.zoom.unwrap_or(z_fit);
+        if self.canvas_view.zoom.is_none() {
+            self.canvas_view.zoom_ajuste_ultimo = Some(z);
+        }
         let mut pan = if self.canvas_view.zoom.is_none() {
             pan_centrado(ref_w, ref_h, z, area)
         } else {
@@ -4424,5 +4455,9 @@ mod tests {
         assert_eq!(estado.pan, egui::Vec2::ZERO);
         assert!(!estado.pan_activo);
         assert!(estado.pan_ultima.is_none());
+        // H3: sin medida previa, el ajuste mostrado es «ninguno» y la
+        // altura de barra es 0 (el primer frame usa el pre-barra).
+        assert!(estado.zoom_ajuste_ultimo.is_none());
+        assert!((estado.alto_barra_ultimo - 0.0).abs() < 1e-6);
     }
 }
