@@ -6,6 +6,22 @@ namespace GlassEngine.Core.Interop;
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int GetTransformDelegate(ulong entityId, out TransformData transform);
 
+// Puente de jerarquía (F-Dungeon): padre y transform de mundo.
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate ulong GetParentDelegate(ulong entityId);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetParentDelegate(ulong entityId, ulong parentId);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int GetWorldTransformDelegate(ulong entityId, out TransformData transform);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetWorldTransformDelegate(ulong entityId, ref TransformData transform);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int GetChildCountDelegate(ulong entityId);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate ulong GetChildDelegate(ulong entityId, uint index);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int GetEntityNameDelegate(ulong entityId, IntPtr buffer, int capacity);
+
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int SetTransformDelegate(ulong entityId, ref TransformData transform);
 

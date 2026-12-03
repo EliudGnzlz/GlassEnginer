@@ -8,7 +8,10 @@ use netcorehost::{
     pdcstring::PdCString,
 };
 use thiserror::Error;
-use crate::bindings::{get_transform, set_transform, log_message};
+use crate::bindings::{
+    get_child, get_child_count, get_entity_name, get_parent, get_transform, get_world_transform,
+    log_message, set_parent, set_transform, set_world_transform,
+};
 
 #[derive(Error, Debug)]
 pub enum ScriptError {
@@ -29,6 +32,25 @@ pub enum ScriptError {
 }
 
 type InitBridgeFn = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void);
+// Puente de jerarquía (F-Dungeon): padre/mundo/hijos/nombre
+// de las entidades. Viaja como UN puntero a struct (patrón UI /
+// materiales de la casa): netcorehost no resuelve como FnPtr una
+// fn `extern "system"` de 7 punteros sueltos (medido: E0277 al
+// pasar de 6 a 7). Un managed anterior no lo trae y el host sigue
+// sin él (la fachada cae a raíz/local).
+#[repr(C)]
+struct HierarchyBridgeCallbacks {
+    get_parent: *const c_void,
+    set_parent: *const c_void,
+    get_world_transform: *const c_void,
+    set_world_transform: *const c_void,
+    get_child_count: *const c_void,
+    get_child: *const c_void,
+    get_entity_name: *const c_void,
+}
+
+/// Inicializador managed del puente de jerarquía (`InitHierarchyBridge`).
+type InitHierarchyBridgeFn = unsafe extern "system" fn(*const HierarchyBridgeCallbacks);
 // El puente de audio viaja como STRUCT de callbacks (como el de
 // física): la resolución de delegados de netcorehost tiene un tope
 // de aridad que los 7 punteros sueltos superaban (auditoría C6).
@@ -196,6 +218,8 @@ struct PhysicsBridgeCallbacks {
     collider_get_material: *const c_void,
     // Añadido AL FINAL (fachada F3): raycast con máscara de capas.
     cast_ray_masked: *const c_void,
+    // Añadido AL FINAL (fachada F-Dungeon): solape de caja orientada.
+    overlap_box: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -623,6 +647,26 @@ impl ScriptHost {
             );
         }
 
+        if let Ok(init_hierarchy_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitHierarchyBridgeFn>(
+                bridge_type,
+                pdcstr!("InitHierarchyBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Hierarchy FFI...");
+            unsafe {
+                init_hierarchy_fn(&HierarchyBridgeCallbacks {
+                    get_parent: get_parent as *const c_void,
+                    set_parent: set_parent as *const c_void,
+                    get_world_transform: get_world_transform as *const c_void,
+                    set_world_transform: set_world_transform as *const c_void,
+                    get_child_count: get_child_count as *const c_void,
+                    get_child: get_child as *const c_void,
+                    get_entity_name: get_entity_name as *const c_void,
+                });
+            }
+        }
+
         if let Ok(init_audio_fn) = loader.get_function_with_unmanaged_callers_only::<InitAudioBridgeFn>(
             bridge_type,
             pdcstr!("InitAudioBridge"),
@@ -783,6 +827,7 @@ impl ScriptHost {
     collider_set_shared_material: glass_physics::glass_collider_set_shared_material as *const c_void,
     collider_get_material: glass_physics::glass_collider_get_material as *const c_void,
     cast_ray_masked: glass_physics::glass_physics_cast_ray_masked as *const c_void,
+    overlap_box: glass_physics::glass_physics_overlap_box as *const c_void,
             };
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);

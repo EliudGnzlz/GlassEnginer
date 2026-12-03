@@ -971,6 +971,71 @@ impl SceneBridge for EngineSceneBridge {
         }
     }
 
+    // --- Jerarquía (F-Dungeon): la escena ya compone matrices de
+    // mundo por la cadena de padres; aquí se expone al scripting.
+
+    fn get_parent(&self, entity_id: u64) -> Option<u64> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        ent.parent
+    }
+
+    fn get_children(&self, entity_id: u64) -> Vec<u64> {
+        let state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        // Por barrido sobre el orden de escena: siempre coherente
+        // con los `parent` guardados, sin depender de que la lista
+        // de hijos de cada entidad esté sincronizada.
+        state
+            .entities
+            .iter()
+            .filter(|e| e.parent == Some(entity_id))
+            .map(|e| e.id)
+            .collect()
+    }
+
+    fn get_entity_name(&self, entity_id: u64) -> Option<String> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        Some(ent.name.clone())
+    }
+
+    fn set_parent(&self, entity_id: u64, parent_id: Option<u64>) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        state.reparent(entity_id, parent_id)
+    }
+
+    fn get_world_transform(&self, entity_id: u64) -> Option<TransformFfi> {
+        let state = self.scene_state.lock().ok()?;
+        if !state.entities.iter().any(|e| e.id == entity_id) {
+            return None;
+        }
+        let m = state.compute_world_matrix(entity_id);
+        Some(TransformFfi {
+            position: glass_core::math::mat4_translation(m),
+            rotation: glass_core::math::mat4_to_quat(m),
+            scale: glass_core::math::mat4_scale(m),
+        })
+    }
+
+    fn set_world_transform(
+        &self,
+        entity_id: u64,
+        position: [f32; 3],
+        rotation_quat: [f32; 4],
+    ) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        state.set_world_transform(entity_id, position, rotation_quat)
+    }
+
     /// Todos los transforms de la escena de una vez (bloque «FFI por
     /// lotes»): la misma conversión que `get_transform` (Euler de la
     /// escena -> cuaternión de la frontera) pero con UNA sola

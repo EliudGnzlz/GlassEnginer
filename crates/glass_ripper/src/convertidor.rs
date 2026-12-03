@@ -60,7 +60,6 @@ const AUSENTES: &[(&str, &str)] = &[
     ("NavMesh", "NavMesh: el motor no tiene la navegación de Unity"),
     ("NavMeshAgent", "NavMesh: el motor no tiene la navegación de Unity"),
     ("AnimatorControllerParameterType", "AnimatorControllerParameterType: el motor aún no lo tiene"),
-    ("QueryTriggerInteraction", "QueryTriggerInteraction: el motor aún no lo tiene"),
     ("ForceMode", "ForceMode: el motor aún no lo tiene"),
 ];
 

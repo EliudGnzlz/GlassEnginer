@@ -162,7 +162,7 @@ fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path) -> String {
   <!-- Generado por GlassEngine: no editar a mano, se reescribe en cada compilación. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

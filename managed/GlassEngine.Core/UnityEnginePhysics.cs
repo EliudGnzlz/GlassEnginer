@@ -101,5 +101,52 @@ namespace UnityEngine
         {
             return Raycast(ray.origin, ray.direction, out _, maxDistance, layerMask);
         }
+
+        // --- Solapes de caja (fachada F-Dungeon) ---
+
+        /// <summary>Envuelve el id de una entidad golpeada en su Collider de fachada.</summary>
+        private static Collider EnvolverCollider(ulong entityId)
+        {
+            var go = GameObject.GetOrCreate(entityId);
+            return go.GetComponent<Collider>() ?? new Collider { gameObject = go };
+        }
+
+        public static Collider[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+        {
+            ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapBox(
+                new InteropVector3(center.x, center.y, center.z),
+                new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
+                new GlassEngine.Core.Interop.Quaternion(rotation.x, rotation.y, rotation.z, rotation.w),
+                unchecked((uint)layerMask.value), 0);
+            var resultado = new Collider[ids.Length];
+            for (int i = 0; i < ids.Length; i++)
+                resultado[i] = EnvolverCollider(ids[i]);
+            return resultado;
+        }
+
+        public static Collider[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation)
+            => OverlapBox(center, halfExtents, rotation, (LayerMask)(-1));
+
+        /// <summary>
+        /// Como OverlapBox pero escribiendo en el búfer del llamante;
+        /// devuelve cuántos colliders se escribieron (la forma que
+        /// usa el Dungeon: OverlapBoxNonAlloc).
+        /// </summary>
+        public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents, Collider[] results, Quaternion rotation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+        {
+            if (results is null || results.Length == 0) return 0;
+            ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapBox(
+                new InteropVector3(center.x, center.y, center.z),
+                new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
+                new GlassEngine.Core.Interop.Quaternion(rotation.x, rotation.y, rotation.z, rotation.w),
+                unchecked((uint)layerMask.value), 0);
+            int n = Math.Min(ids.Length, results.Length);
+            for (int i = 0; i < n; i++)
+                results[i] = EnvolverCollider(ids[i]);
+            return n;
+        }
+
+        public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents, Collider[] results, Quaternion rotation)
+            => OverlapBoxNonAlloc(center, halfExtents, results, rotation, (LayerMask)(-1));
     }
 }

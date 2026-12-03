@@ -84,6 +84,65 @@ pub trait SceneBridge: Send + Sync + 'static {
     fn get_transform(&self, entity_id: u64) -> Option<TransformFfi>;
     fn set_transform(&self, entity_id: u64, transform: TransformFfi) -> bool;
 
+    /// Padre de la entidad en la jerarquía de la escena (paquete
+    /// F-Dungeon: la fachada gana Transform.parent/SetParent).
+    /// `None` = raíz o entidad inexistente. Por defecto sin
+    /// jerarquía: un puente sin escena jerárquica responde raíz.
+    fn get_parent(&self, _entity_id: u64) -> Option<u64> {
+        None
+    }
+
+    /// Hijos directos de la entidad, en orden de escena (F-Dungeon:
+    /// Transform.Find/GetChild/GetComponentsInChildren). Por
+    /// defecto, ninguno.
+    fn get_children(&self, _entity_id: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Nombre real de la entidad en la escena (F-Dungeon): los
+    /// wrappers que la fachada crea al enumerar la jerarquía
+    /// necesitan el nombre verdadero, no «Entity».
+    fn get_entity_name(&self, _entity_id: u64) -> Option<String> {
+        None
+    }
+
+    /// Reparenta la entidad (`None` = raíz). Devuelve `false` si la
+    /// entidad o el padre no existen o el cambio crearía un ciclo.
+    fn set_parent(&self, _entity_id: u64, _parent_id: Option<u64>) -> bool {
+        false
+    }
+
+    /// Transform de la entidad compuesto en espacio de MUNDO
+    /// (posición, rotación y escala a través de la cadena de
+    /// padres). Por defecto, el local: sin jerarquía coinciden.
+    fn get_world_transform(&self, entity_id: u64) -> Option<TransformFfi> {
+        self.get_transform(entity_id)
+    }
+
+    /// Escribe posición y rotación en espacio de MUNDO (la escena
+    /// las convierte a local). Por defecto cae al `set_transform`
+    /// local: sin jerarquía coinciden.
+    fn set_world_transform(
+        &self,
+        entity_id: u64,
+        position: [f32; 3],
+        rotation_quat: [f32; 4],
+    ) -> bool {
+        // Sin jerarquía, mundo = local: se conserva la escala actual.
+        let scale = self
+            .get_transform(entity_id)
+            .map(|t| t.scale)
+            .unwrap_or([1.0, 1.0, 1.0]);
+        self.set_transform(
+            entity_id,
+            TransformFfi {
+                position,
+                rotation: rotation_quat,
+                scale,
+            },
+        )
+    }
+
     /// Encola una carga de escena para el final del frame actual, siguiendo la
     /// semántica diferida de `SceneManager.LoadScene` de Unity: el llamante
     /// retorna de inmediato y la escena cambia cuando el frame termina, nunca a
@@ -607,6 +666,64 @@ pub(crate) fn read_entity_transform(entity_id: u64) -> Option<TransformFfi> {
 pub(crate) fn write_entity_transform(entity_id: u64, transform: TransformFfi) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.set_transform(entity_id, transform)
+    } else {
+        false
+    }
+}
+
+/// Padre de la entidad (F-Dungeon); `None` = raíz o inexistente.
+pub(crate) fn read_entity_parent(entity_id: u64) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_parent(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Hijos directos de la entidad (F-Dungeon), en orden de escena.
+pub(crate) fn read_entity_children(entity_id: u64) -> Vec<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_children(entity_id)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Nombre real de la entidad (F-Dungeon).
+pub(crate) fn read_entity_name(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_entity_name(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Reparenta la entidad (F-Dungeon); `None` = raíz.
+pub(crate) fn write_entity_parent(entity_id: u64, parent_id: Option<u64>) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.set_parent(entity_id, parent_id)
+    } else {
+        false
+    }
+}
+
+/// Transform de mundo de la entidad (F-Dungeon).
+pub(crate) fn read_entity_world_transform(entity_id: u64) -> Option<TransformFfi> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_world_transform(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Escribe posición y rotación de mundo de la entidad (F-Dungeon).
+pub(crate) fn write_entity_world_transform(
+    entity_id: u64,
+    position: [f32; 3],
+    rotation_quat: [f32; 4],
+) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.set_world_transform(entity_id, position, rotation_quat)
     } else {
         false
     }

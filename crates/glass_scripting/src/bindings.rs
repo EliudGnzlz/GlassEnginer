@@ -333,6 +333,90 @@ pub unsafe extern "C" fn set_transform(entity_id: u64, input: *const TransformFf
     }
 }
 
+/// Padre de la entidad (F-Dungeon): 0 = raíz o entidad inexistente
+/// (los ids de entidad nunca son 0).
+pub extern "C" fn get_parent(entity_id: u64) -> u64 {
+    crate::bridge::read_entity_parent(entity_id).unwrap_or(0)
+}
+
+/// Número de hijos directos de la entidad (F-Dungeon).
+pub extern "C" fn get_child_count(entity_id: u64) -> i32 {
+    crate::bridge::read_entity_children(entity_id).len() as i32
+}
+
+/// Id del hijo `index` de la entidad (F-Dungeon); 0 si no existe.
+pub extern "C" fn get_child(entity_id: u64, index: u32) -> u64 {
+    crate::bridge::read_entity_children(entity_id)
+        .get(index as usize)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Nombre real de la entidad (F-Dungeon), con el patrón de búfer
+/// de la casa (consulta de tamaño con cap 0 o puntero nulo).
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para `cap` bytes.
+pub unsafe extern "C" fn get_entity_name(
+    entity_id: u64,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    match crate::bridge::read_entity_name(entity_id) {
+        Some(name) => unsafe { copy_str_to_buf(&name, out, cap) },
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Reparenta la entidad (F-Dungeon): `parent_id` 0 = raíz.
+/// # Safety
+/// Sin punteros: solo ids.
+pub extern "C" fn set_parent(entity_id: u64, parent_id: u64) -> i32 {
+    let parent = if parent_id == 0 { None } else { Some(parent_id) };
+    if crate::bridge::write_entity_parent(entity_id, parent) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+/// Transform de MUNDO de la entidad (F-Dungeon).
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para un
+/// `TransformFfi` (la función comprueba el null).
+pub unsafe extern "C" fn get_world_transform(entity_id: u64, out: *mut TransformFfi) -> i32 {
+    if out.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    match crate::bridge::read_entity_world_transform(entity_id) {
+        Some(t) => {
+            unsafe { *out = t };
+            BRIDGE_OK
+        }
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Escribe posición y rotación en espacio de MUNDO (F-Dungeon); la
+/// escala local no se toca (la escena convierte a local).
+/// # Safety
+/// `input` debe ser null o apuntar a un `TransformFfi` válido (la
+/// función comprueba el null); solo se leen position y rotation.
+pub unsafe extern "C" fn set_world_transform(entity_id: u64, input: *const TransformFfi) -> i32 {
+    if input.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let transform = unsafe { *input };
+    if crate::bridge::write_entity_world_transform(
+        entity_id,
+        transform.position,
+        transform.rotation,
+    ) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
 /// Exporta el lote COMPLETO de transforms en un solo cruce FFI.
 ///
 /// `ids` y `data` son arrays paralelos cuyo tamaño en elementos es

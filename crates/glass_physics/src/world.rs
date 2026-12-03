@@ -3698,6 +3698,85 @@ pub fn registrar_slots_colliders(
         entities
     }
 
+    /// Como `overlap_box`, pero la caja va ROTADA por el cuaternión
+    /// dado (fachada F-Dungeon: `Physics.OverlapBox` de Unity acepta
+    /// orientación). Con identidad equivale a `overlap_box`.
+    pub fn overlap_box_rot(
+        &mut self,
+        center: [f32; 3],
+        half_extents: [f32; 3],
+        rotation_quat: [f32; 4],
+        mask: u32,
+        exclude_entity: u64,
+    ) -> Vec<u64> {
+        use rapier3d::na::{Quaternion, Translation3};
+
+        if !center.iter().all(|v| v.is_finite())
+            || !half_extents.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !rotation_quat.iter().all(|v| v.is_finite())
+        {
+            return Vec::new();
+        }
+
+        self.query_pipeline.update(&self.collider_set);
+
+        let excluded_rb = if exclude_entity != 0 {
+            self.get_body_by_entity(exclude_entity)
+                .and_then(|bh| self.get_rapier_handle(bh))
+                .map(|(rh, _)| rh)
+        } else {
+            None
+        };
+        let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
+            match (excluded_rb, collider.parent()) {
+                (Some(ex), Some(parent)) => parent != ex,
+                _ => true,
+            }
+        };
+        let filter = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::all(),
+                Group::from_bits_truncate(mask),
+            ))
+            .predicate(&pred)
+            .exclude_sensors();
+
+        let rot = UnitQuaternion::from_quaternion(Quaternion::new(
+            rotation_quat[3],
+            rotation_quat[0],
+            rotation_quat[1],
+            rotation_quat[2],
+        ));
+        let shape_pos = Isometry::from_parts(
+            Translation3::new(center[0], center[1], center[2]),
+            rot,
+        );
+        let cuboid = Cuboid::new(Vector::new(
+            half_extents[0],
+            half_extents[1],
+            half_extents[2],
+        ));
+
+        let mut entities = Vec::new();
+        self.query_pipeline.intersections_with_shape(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &shape_pos,
+            &cuboid,
+            filter,
+            |handle| {
+                if let Some(entity_id) = self.entity_of_collider(handle) {
+                    entities.push(entity_id);
+                }
+                true
+            },
+        );
+
+        entities.sort_unstable();
+        entities.dedup();
+        entities
+    }
+
 }
 
 /// Parámetros de un barrido de cápsula (eje Y) en `cast_capsule`:

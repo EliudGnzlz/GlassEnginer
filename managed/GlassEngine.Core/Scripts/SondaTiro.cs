@@ -13,7 +13,7 @@ namespace GlassEngine.Core.Scripts
     public class SondaTiro : GlassBehaviour
     {
         private ArmaDef _pistola;
-        private readonly Random _rng = new Random(12345);
+        private readonly System.Random _rng = new System.Random(12345);
         private float _t;
         private int _disparos;
 

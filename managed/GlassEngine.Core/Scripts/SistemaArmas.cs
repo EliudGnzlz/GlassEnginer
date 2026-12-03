@@ -100,7 +100,7 @@ namespace GlassEngine.Core.Scripts
         }
 
         /// <summary>Desvía la dirección dentro de un cono uniforme de semiángulo 'grados'.</summary>
-        public static Vector3 AplicarDispersion(Vector3 dir, float grados, Random rng)
+        public static Vector3 AplicarDispersion(Vector3 dir, float grados, System.Random rng)
         {
             Vector3 d = Normalizar(dir);
             if (grados <= 0f || rng == null) return d;
@@ -129,7 +129,7 @@ namespace GlassEngine.Core.Scripts
         }
 
         /// <summary>Resuelve un gatillazo. Devuelve el número de disparos efectivos.</summary>
-        public static int Disparar(ArmaDef arma, Vector3 origen, Vector3 direccion, Random rng)
+        public static int Disparar(ArmaDef arma, Vector3 origen, Vector3 direccion, System.Random rng)
         {
             if (arma == null) return 0;
 

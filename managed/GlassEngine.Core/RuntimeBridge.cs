@@ -31,6 +31,16 @@ public static class RuntimeBridge
     private static SetTransformDelegate? _setTransform;
     private static LogMessageDelegate? _logMessage;
 
+    // Puente de jerarquía (F-Dungeon): un host anterior no lo vincula
+    // y las envolturas caen a raíz/local, como un managed anterior.
+    private static GetParentDelegate? _getParent;
+    private static SetParentDelegate? _setParent;
+    private static GetWorldTransformDelegate? _getWorldTransform;
+    private static SetWorldTransformDelegate? _setWorldTransform;
+    private static GetChildCountDelegate? _getChildCount;
+    private static GetChildDelegate? _getChild;
+    private static GetEntityNameDelegate? _getEntityName;
+
     private static PlayAudio2DDelegate? _playAudio2D;
     private static PlayAudio3DDelegate? _playAudio3D;
     private static SetAudioSourcePositionDelegate? _setAudioSourcePos;
@@ -93,6 +103,7 @@ public static class RuntimeBridge
     private static ColliderSetSharedMaterialDelegate? _colliderSetSharedMaterial;
     private static ColliderGetMaterialDelegate? _colliderGetMaterial;
     private static CastRayMaskedDelegate? _castRayMasked;
+    private static OverlapBoxDelegate? _overlapBox;
     private static CharacterRaycastDelegate? _characterRaycast;
     private static CharacterClosestPointDelegate? _characterClosestPoint;
     private static CharacterClosestPointOnBoundsDelegate? _characterClosestPointOnBounds;
@@ -584,6 +595,8 @@ public static class RuntimeBridge
         public IntPtr ColliderGetMaterial;
         // Añadido AL FINAL (fachada F3): raycast con máscara de capas.
         public IntPtr CastRayMasked;
+        // Añadido AL FINAL (fachada F-Dungeon): solape de caja orientada.
+        public IntPtr OverlapBox;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -701,6 +714,8 @@ public static class RuntimeBridge
             _colliderGetMaterial = Marshal.GetDelegateForFunctionPointer<ColliderGetMaterialDelegate>(callbacks->ColliderGetMaterial);
         if (callbacks->CastRayMasked != IntPtr.Zero)
             _castRayMasked = Marshal.GetDelegateForFunctionPointer<CastRayMaskedDelegate>(callbacks->CastRayMasked);
+        if (callbacks->OverlapBox != IntPtr.Zero)
+            _overlapBox = Marshal.GetDelegateForFunctionPointer<OverlapBoxDelegate>(callbacks->OverlapBox);
         if (callbacks->CharacterRaycast != IntPtr.Zero)
             _characterRaycast = Marshal.GetDelegateForFunctionPointer<CharacterRaycastDelegate>(callbacks->CharacterRaycast);
         if (callbacks->CharacterClosestPoint != IntPtr.Zero)
@@ -1451,6 +1466,19 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return ReadNativeString((buf, cap) => _materialLastError(buf, cap));
 
     }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct HierarchyBridgeCallbacks
+{
+    // Orden idéntico a la struct HierarchyBridgeCallbacks de Rust (host.rs).
+    public IntPtr GetParent;
+    public IntPtr SetParent;
+    public IntPtr GetWorldTransform;
+    public IntPtr SetWorldTransform;
+    public IntPtr GetChildCount;
+    public IntPtr GetChild;
+    public IntPtr GetEntityName;
+}
 
 [StructLayout(LayoutKind.Sequential)]
 public struct MaterialBridgeCallbacks
@@ -3225,6 +3253,41 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    /// <summary>
+    /// Entidades cuyos colliders intersectan la caja orientada
+    /// (F-Dungeon). Mismo patrón de búfer creciente que OverlapSphere.
+    /// </summary>
+    public static ulong[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, uint mask, ulong excludeEntityId)
+    {
+        if (_overlapBox is null) return Array.Empty<ulong>();
+        int capacidad = 256;
+        while (true)
+        {
+            var buffer = new ulong[capacidad];
+            var handle = System.Runtime.InteropServices.GCHandle.Alloc(buffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                int n = _overlapBox(center.X, center.Y, center.Z,
+                    halfExtents.X, halfExtents.Y, halfExtents.Z,
+                    rotation.X, rotation.Y, rotation.Z, rotation.W,
+                    mask, excludeEntityId,
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
+                if (n <= 0) return Array.Empty<ulong>();
+                if (n < buffer.Length || capacidad >= 65536)
+                {
+                    var result = new ulong[n];
+                    Array.Copy(buffer, result, n);
+                    return result;
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+            capacidad *= 4;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "InitBridge")]
     public static void InitBridge(IntPtr getTransformFn, IntPtr setTransformFn, IntPtr logFn)
     {
@@ -3257,6 +3320,70 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
 
         return _setTransform(entityId, ref transform);
+    }
+
+    // Rust pasa UN puntero a la struct HierarchyBridgeCallbacks
+    // (patrón UI/materiales): netcorehost no resuelve una fn de 7
+    // punteros sueltos. El orden de la struct es el de host.rs.
+    [UnmanagedCallersOnly(EntryPoint = "InitHierarchyBridge")]
+    public static void InitHierarchyBridge(IntPtr callbacksPtr)
+    {
+        if (callbacksPtr == IntPtr.Zero) return;
+        var cb = Marshal.PtrToStructure<HierarchyBridgeCallbacks>(callbacksPtr);
+        if (cb.GetParent != IntPtr.Zero)
+            _getParent = Marshal.GetDelegateForFunctionPointer<GetParentDelegate>(cb.GetParent);
+        if (cb.SetParent != IntPtr.Zero)
+            _setParent = Marshal.GetDelegateForFunctionPointer<SetParentDelegate>(cb.SetParent);
+        if (cb.GetWorldTransform != IntPtr.Zero)
+            _getWorldTransform = Marshal.GetDelegateForFunctionPointer<GetWorldTransformDelegate>(cb.GetWorldTransform);
+        if (cb.SetWorldTransform != IntPtr.Zero)
+            _setWorldTransform = Marshal.GetDelegateForFunctionPointer<SetWorldTransformDelegate>(cb.SetWorldTransform);
+        if (cb.GetChildCount != IntPtr.Zero)
+            _getChildCount = Marshal.GetDelegateForFunctionPointer<GetChildCountDelegate>(cb.GetChildCount);
+        if (cb.GetChild != IntPtr.Zero)
+            _getChild = Marshal.GetDelegateForFunctionPointer<GetChildDelegate>(cb.GetChild);
+        if (cb.GetEntityName != IntPtr.Zero)
+            _getEntityName = Marshal.GetDelegateForFunctionPointer<GetEntityNameDelegate>(cb.GetEntityName);
+    }
+
+    /// <summary>Nombre real de la entidad en la escena; null si no hay puente o no existe.</summary>
+    public static string? GetEntityName(ulong entityId)
+    {
+        if (_getEntityName is null) return null;
+        return ReadNativeString((buf, cap) => _getEntityName(entityId, buf, (int)cap));
+    }
+
+    /// <summary>Número de hijos directos de la entidad.</summary>
+    public static int GetChildCount(ulong entityId)
+        => _getChildCount?.Invoke(entityId) ?? 0;
+
+    /// <summary>Id del hijo `index` de la entidad; 0 si no existe.</summary>
+    public static ulong GetChild(ulong entityId, int index)
+        => index < 0 ? 0 : (_getChild?.Invoke(entityId, (uint)index) ?? 0);
+
+    /// <summary>Padre de la entidad; 0 = raíz, sin puente o inexistente.</summary>
+    public static ulong GetParent(ulong entityId)
+        => _getParent?.Invoke(entityId) ?? 0;
+
+    /// <summary>Reparenta la entidad; parentId 0 = raíz. 0 = éxito.</summary>
+    public static int SetParent(ulong entityId, ulong parentId)
+        => _setParent?.Invoke(entityId, parentId) ?? -1;
+
+    /// <summary>Transform compuesto en espacio de mundo.</summary>
+    public static int GetWorldTransform(ulong entityId, out TransformData transform)
+    {
+        if (_getWorldTransform is null)
+            return GetTransform(entityId, out transform);
+        return _getWorldTransform(entityId, out transform);
+    }
+
+    /// <summary>Escribe posición y rotación en espacio de mundo (la
+    /// escala del TransformData no se usa: la escena la conserva).</summary>
+    public static int SetWorldTransform(ulong entityId, ref TransformData transform)
+    {
+        if (_setWorldTransform is null)
+            return SetTransform(entityId, ref transform);
+        return _setWorldTransform(entityId, ref transform);
     }
 
     public static void Log(int level, string message)

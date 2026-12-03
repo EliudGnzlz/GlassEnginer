@@ -176,6 +176,25 @@ public delegate int OverlapSphereDelegate(
     IntPtr outEntities,
     uint capacity);
 
+// Solape de caja orientada (fachada F-Dungeon): espejo de
+// `glass_physics_overlap_box`. El cuaternión viaja x, y, z, w.
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int OverlapBoxDelegate(
+    float centerX,
+    float centerY,
+    float centerZ,
+    float halfX,
+    float halfY,
+    float halfZ,
+    float quatX,
+    float quatY,
+    float quatZ,
+    float quatW,
+    uint mask,
+    ulong excludeEntityId,
+    IntPtr outEntities,
+    uint capacity);
+
 // Entidad → handle de cuerpo (Fase 9): espejo de
 // `glass_physics_body_handle`. Devuelve 0 si no hay cuerpo.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

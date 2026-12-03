@@ -796,6 +796,58 @@ pub unsafe extern "C" fn glass_physics_overlap_sphere(
     0
 }
 
+/// Solape de caja orientada (fachada F-Dungeon:
+/// `Physics.OverlapBox`). El cuaternión viaja en orden x, y, z, w.
+///
+/// # Safety
+/// `out_entities` debe ser null o apuntar a memoria válida y
+/// escribible para al menos `capacity` valores `u64` durante la
+/// llamada (la función comprueba el null).
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_overlap_box(
+    center_x: f32,
+    center_y: f32,
+    center_z: f32,
+    half_x: f32,
+    half_y: f32,
+    half_z: f32,
+    quat_x: f32,
+    quat_y: f32,
+    quat_z: f32,
+    quat_w: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_entities: *mut u64,
+    capacity: u32,
+) -> i32 {
+    if !all_finite(&[
+        center_x, center_y, center_z, half_x, half_y, half_z, quat_x, quat_y, quat_z, quat_w,
+    ]) || out_entities.is_null()
+    {
+        log::error!("glass_physics_overlap_box: argumentos no válidos");
+        return -1;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            let found = world.overlap_box_rot(
+                [center_x, center_y, center_z],
+                [half_x, half_y, half_z],
+                [quat_x, quat_y, quat_z, quat_w],
+                mask,
+                exclude_entity,
+            );
+            let n = found.len().min(capacity as usize);
+            unsafe {
+                for (i, id) in found.iter().take(n).enumerate() {
+                    *out_entities.add(i) = *id;
+                }
+            }
+            return n as i32;
+        }
+    }
+    0
+}
+
 // ── CharacterController (bloque CC): personajes kinemáticos ─────────
 // Espejo de los delegates de PhysicsDelegates.cs (Character*Delegate).
 

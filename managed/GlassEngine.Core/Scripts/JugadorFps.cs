@@ -26,7 +26,7 @@ namespace GlassEngine.Core.Scripts
         private int[] _municion = Array.Empty<int>();
         private float _tiempoDesdeDisparo = float.MaxValue;
         private bool _mira;
-        private readonly Random _rng = new Random();
+        private readonly System.Random _rng = new System.Random();
 
         // Estado de entrada entre frames.
         private bool _ratonInicializado;

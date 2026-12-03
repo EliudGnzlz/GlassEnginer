@@ -35,7 +35,7 @@ namespace GlassEngine.Core.Scripts
         private float _tiempoDesdeDisparo = float.MaxValue;
         private bool _mira;
         private bool _tercera;
-        private readonly Random _rng = new Random();
+        private readonly System.Random _rng = new System.Random();
 
         private bool _ratonInicializado;
         private float _ratonX, _ratonY;

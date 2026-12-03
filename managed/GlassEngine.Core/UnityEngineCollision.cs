@@ -4,6 +4,87 @@ using System.Collections.Generic;
 namespace UnityEngine;
 
     /// <summary>
+    /// Caja alineada a los ejes en espacio de mundo (la de Unity):
+    /// centro y tamaño, con min/max y extents derivados.
+    /// </summary>
+    public struct Bounds
+    {
+        private Vector3 _centro;
+        private Vector3 _tamano;
+
+        public Bounds(Vector3 center, Vector3 size)
+        {
+            _centro = center;
+            _tamano = new Vector3(Mathf.Abs(size.x), Mathf.Abs(size.y), Mathf.Abs(size.z));
+        }
+
+        public Vector3 center { get => _centro; set => _centro = value; }
+        public Vector3 size { get => _tamano; set => _tamano = value; }
+        public Vector3 extents { get => _tamano * 0.5f; set => _tamano = value * 2f; }
+        public Vector3 min { get => _centro - extents; set => SetMinMax(value, max); }
+        public Vector3 max { get => _centro + extents; set => SetMinMax(min, value); }
+
+        public void SetMinMax(Vector3 min, Vector3 max)
+        {
+            _centro = (min + max) * 0.5f;
+            _tamano = new Vector3(
+                Mathf.Abs(max.x - min.x),
+                Mathf.Abs(max.y - min.y),
+                Mathf.Abs(max.z - min.z));
+        }
+
+        public bool Contains(Vector3 point)
+            => point.x >= min.x && point.x <= max.x
+            && point.y >= min.y && point.y <= max.y
+            && point.z >= min.z && point.z <= max.z;
+
+        public bool Intersects(Bounds other)
+            => min.x <= other.max.x && max.x >= other.min.x
+            && min.y <= other.max.y && max.y >= other.min.y
+            && min.z <= other.max.z && max.z >= other.min.z;
+
+        public void Encapsulate(Vector3 point)
+        {
+            Vector3 nuevoMin = new(
+                Mathf.Min(min.x, point.x), Mathf.Min(min.y, point.y), Mathf.Min(min.z, point.z));
+            Vector3 nuevoMax = new(
+                Mathf.Max(max.x, point.x), Mathf.Max(max.y, point.y), Mathf.Max(max.z, point.z));
+            SetMinMax(nuevoMin, nuevoMax);
+        }
+
+        /// <summary>
+        /// Bounds de mundo de una caja LOCAL (centro y tamaño en el
+        /// espacio del transform): transforma las 8 esquinas con la
+        /// escala de mundo, la rotación y la posición del transform.
+        /// </summary>
+        internal static Bounds DesdeCajaLocal(Transform t, Vector3 centroLocal, Vector3 tamanoLocal)
+        {
+            Vector3 escala = t.lossyScale;
+            Vector3 mitad = new(
+                tamanoLocal.x * escala.x * 0.5f,
+                tamanoLocal.y * escala.y * 0.5f,
+                tamanoLocal.z * escala.z * 0.5f);
+            Vector3 centroMundo = t.position + t.rotation * new Vector3(
+                centroLocal.x * escala.x, centroLocal.y * escala.y, centroLocal.z * escala.z);
+            Vector3 min = new(float.MaxValue, float.MaxValue, float.MaxValue);
+            Vector3 max = new(float.MinValue, float.MinValue, float.MinValue);
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 esquina = new(
+                    (i & 1) == 0 ? -mitad.x : mitad.x,
+                    (i & 2) == 0 ? -mitad.y : mitad.y,
+                    (i & 4) == 0 ? -mitad.z : mitad.z);
+                Vector3 p = centroMundo + t.rotation * esquina;
+                min = new Vector3(Mathf.Min(min.x, p.x), Mathf.Min(min.y, p.y), Mathf.Min(min.z, p.z));
+                max = new Vector3(Mathf.Max(max.x, p.x), Mathf.Max(max.y, p.y), Mathf.Max(max.z, p.z));
+            }
+            return new Bounds((min + max) * 0.5f, max - min);
+        }
+
+        public override string ToString() => $"Center: {center}, Extents: {extents}";
+    }
+
+    /// <summary>
     /// Base de collider de la fachada. Las formas concretas (BoxCollider,
     /// SphereCollider, CapsuleCollider, MeshCollider) derivan de ella, de modo
     /// que GetComponent&lt;Collider&gt;() devuelve la primera forma añadida.
@@ -12,6 +93,13 @@ namespace UnityEngine;
     {
         /// <summary>Si es true, el collider solo detecta solapes (trigger).</summary>
         public bool isTrigger { get; set; }
+
+        /// <summary>
+        /// La caja de mundo del collider. La base no tiene forma:
+        /// tamaño cero en la posición. Cada forma la calcula de su
+        /// centro y su tamaño, como Unity.
+        /// </summary>
+        public virtual Bounds bounds => new(transform.position, Vector3.zero);
     }
 
     /// <summary>Collider esférico. Defectos de Unity: centro cero, radio 0.5.</summary>
@@ -19,6 +107,19 @@ namespace UnityEngine;
     {
         public Vector3 center { get; set; } = Vector3.zero;
         public float radius { get; set; } = 0.5f;
+
+        public override Bounds bounds
+        {
+            get
+            {
+                Vector3 escala = transform.lossyScale;
+                float r = radius * Mathf.Max(Mathf.Abs(escala.x),
+                    Mathf.Max(Mathf.Abs(escala.y), Mathf.Abs(escala.z)));
+                Vector3 centroMundo = transform.position + transform.rotation * new Vector3(
+                    center.x * escala.x, center.y * escala.y, center.z * escala.z);
+                return new Bounds(centroMundo, new Vector3(r * 2f, r * 2f, r * 2f));
+            }
+        }
     }
 
     /// <summary>

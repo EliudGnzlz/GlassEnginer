@@ -27,6 +27,7 @@ namespace UnityEngine
         public static Vector2 right => new(1f, 0f);
 
         public float magnitude => MathF.Sqrt(x * x + y * y);
+        public float sqrMagnitude => x * x + y * y;
         public Vector2 normalized => magnitude > 1e-5f ? this / magnitude : zero;
 
         public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.x + b.x, a.y + b.y);
@@ -114,6 +115,74 @@ namespace UnityEngine
 
         public static Quaternion identity => new(0f, 0f, 0f, 1f);
 
+        /// <summary>La inversa: conjugada entre la norma al cuadrado.</summary>
+        public static Quaternion Inverse(Quaternion q)
+        {
+            float n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (n2 < 1e-12f) return identity;
+            return new Quaternion(-q.x / n2, -q.y / n2, -q.z / n2, q.w / n2);
+        }
+
+        /// <summary>
+        /// Los ángulos de Euler (grados, 0–360) de esta rotación: la
+        /// inversa EXACTA de <see cref="Euler"/> tal como esta
+        /// fachada lo compone hoy, para que un script lea de vuelta
+        /// el mismo triplete que escribió. OJO (medido, 2026-12-03):
+        /// el Euler de esta fachada compone los ejes permutados
+        /// respecto a Unity — su «yaw» gira sobre Z, su «pitch»
+        /// sobre Y y su «roll» sobre X — mientras el motor compone
+        /// el Euler de escena en el orden estándar (x=X, y=Y, z=Z).
+        /// Es una divergencia previa a este paquete; corregir la
+        /// convención de Euler cambia el significado de cada script
+        /// existente y queda como decisión aparte. Esta propiedad se
+        /// limita a ser coherente con el Euler que hay: extrae con
+        /// la descomposición estándar y permuta el triplete
+        /// (y, z, x), que es la inversa medida de la composición
+        /// actual.
+        /// </summary>
+        public Vector3 eulerAngles
+        {
+            get
+            {
+                float len = MathF.Sqrt(x * x + y * y + z * z + w * w);
+                if (len < 1e-8f) return Vector3.zero;
+                float qx = x / len, qy = y / len, qz = z / len, qw = w / len;
+
+                float m00 = 1f - 2f * (qy * qy + qz * qz);
+                float m10 = 2f * (qx * qy + qz * qw);
+                float m11 = 1f - 2f * (qx * qx + qz * qz);
+                float m12 = 2f * (qy * qz - qx * qw);
+                float m20 = 2f * (qx * qz - qy * qw);
+                float m21 = 2f * (qy * qz + qx * qw);
+                float m22 = 1f - 2f * (qx * qx + qy * qy);
+
+                // Descomposición estándar (R = Rz·Ry·Rx): da (a, b, c)
+                // tal que el Euler de la fachada con (b, c, a)
+                // recompone esta misma rotación.
+                float sinB = Math.Clamp(-m20, -1f, 1f);
+                float b = MathF.Asin(sinB);
+                float a, c;
+                if (MathF.Abs(m20) < 0.999999f)
+                {
+                    a = MathF.Atan2(m21, m22);
+                    c = MathF.Atan2(m10, m00);
+                }
+                else
+                {
+                    a = MathF.Atan2(-m12, m11);
+                    c = 0f;
+                }
+
+                static float A360(float rad)
+                {
+                    float g = rad * (180f / MathF.PI) % 360f;
+                    return g < 0f ? g + 360f : g;
+                }
+                return new Vector3(A360(b), A360(c), A360(a));
+            }
+            set => this = Euler(value.x, value.y, value.z);
+        }
+
         public static Quaternion Euler(float pitch, float yaw, float roll)
         {
             float p = pitch * 0.5f * (MathF.PI / 180f);
@@ -188,7 +257,19 @@ namespace UnityEngine
         public static Color white => new(1f, 1f, 1f, 1f);
         public static Color black => new(0f, 0f, 0f, 1f);
         public static Color yellow => new(1f, 0.92f, 0.016f, 1f);
+        public static Color cyan => new(0f, 1f, 1f, 1f);
+        public static Color magenta => new(1f, 0f, 1f, 1f);
+        public static Color grey => new(0.5f, 0.5f, 0.5f, 1f);
+        public static Color gray => grey;
         public static Color clear => new(0f, 0f, 0f, 0f);
+
+        // Aritmética por escalar, como Unity (la usa p. ej.
+        // Gizmos.color *= 0.5f en el Dungeon).
+        public static Color operator *(Color c, float f) => new(c.r * f, c.g * f, c.b * f, c.a * f);
+        public static Color operator *(float f, Color c) => c * f;
+        public static Color operator /(Color c, float f) => new(c.r / f, c.g / f, c.b / f, c.a / f);
+        public static Color operator +(Color a, Color b) => new(a.r + b.r, a.g + b.g, a.b + b.b, a.a + b.a);
+        public static Color operator -(Color a, Color b) => new(a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a);
     }
 
     public static class Mathf
@@ -206,6 +287,15 @@ namespace UnityEngine
         public static float Abs(float f) => MathF.Abs(f);
         public static float Max(float a, float b) => MathF.Max(a, b);
         public static float Min(float a, float b) => MathF.Min(a, b);
+
+        // Sobrecargas de enteros (F-Dungeon): sin ellas, Max(1, n)
+        // ligaba con la de flotantes y el resultado no cabía en un
+        // int (CS0266 medido en BranchManager del Dungeon).
+        public static int Abs(int value) => Math.Abs(value);
+        public static int Max(int a, int b) => Math.Max(a, b);
+        public static int Min(int a, int b) => Math.Min(a, b);
+        public static int Clamp(int value, int min, int max) => Math.Clamp(value, min, max);
+        public static int Sign(int value) => Math.Sign(value);
 
         // Conversiones a entero (las usa el código de juego de NeoFPS,
         // p. ej. ShieldManager; RoundToInt redondea al par, como Unity).
@@ -370,6 +460,19 @@ namespace UnityEngine
                 go.transform.position = position;
                 go.transform.rotation = rotation;
             }
+            return res;
+        }
+
+        /// <summary>
+        /// Como la de posición y rotación, dejando la copia hija del
+        /// padre dado conservando su transform de mundo (la forma de
+        /// Unity que usa el Dungeon para poblar contenedores).
+        /// </summary>
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation, Transform parent) where T : Object
+        {
+            var res = Instantiate(original, position, rotation);
+            if (res is GameObject go && parent is not null)
+                go.transform.SetParent(parent, true);
             return res;
         }
 
@@ -576,6 +679,42 @@ namespace UnityEngine
         public ulong EntityId => gameObject.EntityId;
 
         public T? GetComponent<T>() where T : Component => gameObject.GetComponent<T>();
+
+        public T[] GetComponents<T>() where T : Component => gameObject.GetComponents<T>();
+
+        /// <summary>El primer T de esta entidad o de un descendiente (recorrido en profundidad).</summary>
+        public T? GetComponentInChildren<T>(bool includeInactive = false) where T : Component
+        {
+            var todos = GetComponentsInChildren<T>(includeInactive);
+            return todos.Length > 0 ? todos[0] : null;
+        }
+
+        /// <summary>
+        /// Todos los T de esta entidad y sus descendientes (por el
+        /// puente de jerarquía), en profundidad y orden de escena.
+        /// </summary>
+        public T[] GetComponentsInChildren<T>(bool includeInactive = false) where T : Component
+        {
+            var lista = new System.Collections.Generic.List<T>();
+            RecogerEnDescendientes(EntityId, includeInactive, lista);
+            return lista.ToArray();
+        }
+
+        private static void RecogerEnDescendientes<T>(
+            ulong entityId, bool includeInactive, System.Collections.Generic.List<T> lista)
+            where T : Component
+        {
+            var go = GameObject.GetOrCreateConNombreReal(entityId);
+            if (includeInactive || go.activeInHierarchy)
+                lista.AddRange(go.GetComponents<T>());
+            int n = RuntimeBridge.GetChildCount(entityId);
+            for (int i = 0; i < n; i++)
+            {
+                ulong hijo = RuntimeBridge.GetChild(entityId, i);
+                if (hijo != 0)
+                    RecogerEnDescendientes(hijo, includeInactive, lista);
+            }
+        }
     }
 
     public class Behaviour : Component
@@ -606,7 +745,98 @@ namespace UnityEngine
         // entidad no está en la caché (p. ej. creada a mitad de
         // frame), se usa la ruta FFI clásica por entidad, con los
         // mismos valores de reserva de siempre.
+        //
+        // Espacios (F-Dungeon): la escena guarda el transform LOCAL
+        // y compone el de mundo por la cadena de padres. `position` y
+        // `rotation` son de MUNDO, como en Unity: sin padre coinciden
+        // con el local (la ruta de siempre, con caché); con padre se
+        // resuelven por el puente de jerarquía. `localPosition`,
+        // `localRotation` y `localScale` son siempre el local.
+        private bool TienePadre => RuntimeBridge.GetParent(EntityId) != 0;
+
         public Vector3 position
+        {
+            get
+            {
+                if (TienePadre)
+                {
+                    if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
+                        return w.Position;
+                    return Vector3.zero;
+                }
+                if (TransformCache.TryRead(EntityId, out TransformData tc))
+                    return tc.Position;
+                if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
+                    return t.Position;
+                return Vector3.zero;
+            }
+            set
+            {
+                if (TienePadre)
+                {
+                    if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
+                    {
+                        w.Position = value;
+                        RuntimeBridge.SetWorldTransform(EntityId, ref w);
+                    }
+                    return;
+                }
+                if (TransformCache.TryRead(EntityId, out TransformData tc))
+                {
+                    tc.Position = value;
+                    TransformCache.Write(EntityId, tc);
+                    return;
+                }
+                if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
+                {
+                    t.Position = value;
+                    RuntimeBridge.SetTransform(EntityId, ref t);
+                }
+            }
+        }
+
+        public Quaternion rotation
+        {
+            get
+            {
+                if (TienePadre)
+                {
+                    if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
+                        return w.Rotation;
+                    return Quaternion.identity;
+                }
+                if (TransformCache.TryRead(EntityId, out TransformData tc))
+                    return tc.Rotation;
+                if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
+                    return t.Rotation;
+                return Quaternion.identity;
+            }
+            set
+            {
+                if (TienePadre)
+                {
+                    if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
+                    {
+                        w.Rotation = value;
+                        RuntimeBridge.SetWorldTransform(EntityId, ref w);
+                    }
+                    return;
+                }
+                if (TransformCache.TryRead(EntityId, out TransformData tc))
+                {
+                    tc.Rotation = value;
+                    TransformCache.Write(EntityId, tc);
+                    return;
+                }
+                if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
+                {
+                    t.Rotation = value;
+                    RuntimeBridge.SetTransform(EntityId, ref t);
+                }
+            }
+        }
+
+        public Vector3 localPosition
         {
             get
             {
@@ -632,7 +862,7 @@ namespace UnityEngine
             }
         }
 
-        public Quaternion rotation
+        public Quaternion localRotation
         {
             get
             {
@@ -688,6 +918,92 @@ namespace UnityEngine
         public Vector3 up => rotation * Vector3.up;
         public Vector3 right => rotation * Vector3.right;
 
+        /// <summary>Escala compuesta en mundo (la del padre incluida).</summary>
+        public Vector3 lossyScale
+        {
+            get
+            {
+                if (TienePadre && RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
+                    return w.Scale;
+                return localScale;
+            }
+        }
+
+        public Vector3 eulerAngles
+        {
+            get => rotation.eulerAngles;
+            set => rotation = Quaternion.Euler(value.x, value.y, value.z);
+        }
+
+        public Vector3 localEulerAngles
+        {
+            get => localRotation.eulerAngles;
+            set => localRotation = Quaternion.Euler(value.x, value.y, value.z);
+        }
+
+        // --- Jerarquía (F-Dungeon) ---
+
+        public Transform? parent
+        {
+            get
+            {
+                ulong pid = RuntimeBridge.GetParent(EntityId);
+                return pid == 0 ? null : GameObject.GetOrCreateConNombreReal(pid).transform;
+            }
+            set => SetParent(value, true);
+        }
+
+        public void SetParent(Transform? newParent) => SetParent(newParent, true);
+
+        public void SetParent(Transform? newParent, bool worldPositionStays)
+        {
+            ulong pid = newParent?.EntityId ?? 0;
+            if (!worldPositionStays)
+            {
+                RuntimeBridge.SetParent(EntityId, pid);
+                return;
+            }
+            // Conservar el mundo: capturar el mundo por el puente,
+            // reparentar y escribir el LOCAL equivalente por la
+            // caché (el camino de escritura de la casa: lo nativo
+            // directo quedaría pisado por el flush de fin de frame
+            // y el mundo leído en el mismo frame saldría mezclado —
+            // medido en el físico de F-Dungeon).
+            Vector3 wPos = position;
+            Quaternion wRot = rotation;
+            Vector3 wScale = lossyScale;
+            if (RuntimeBridge.SetParent(EntityId, pid) != 0)
+                return;
+            if (newParent is null)
+            {
+                localPosition = wPos;
+                localRotation = wRot;
+                localScale = wScale;
+                return;
+            }
+            if (RuntimeBridge.GetWorldTransform(newParent.EntityId, out TransformData pw) != 0)
+            {
+                localPosition = wPos;
+                localRotation = wRot;
+                localScale = wScale;
+                return;
+            }
+            Quaternion inv = Quaternion.Inverse(pw.Rotation);
+            Vector3 resta = wPos - pw.Position;
+            Vector3 girada = inv * resta;
+            // Ojo: TransformData es el struct de Interop y su
+            // Vector3 es System.Numerics (X/Y/Z en mayúscula).
+            localPosition = new Vector3(
+                pw.Scale.X != 0f ? girada.x / pw.Scale.X : girada.x,
+                pw.Scale.Y != 0f ? girada.y / pw.Scale.Y : girada.y,
+                pw.Scale.Z != 0f ? girada.z / pw.Scale.Z : girada.z);
+            localRotation = inv * wRot;
+            localScale = new Vector3(
+                pw.Scale.X != 0f ? wScale.x / pw.Scale.X : wScale.x,
+                pw.Scale.Y != 0f ? wScale.y / pw.Scale.Y : wScale.y,
+                pw.Scale.Z != 0f ? wScale.z / pw.Scale.Z : wScale.z);
+        }
+
         public void Translate(Vector3 translation)
         {
             position += translation;
@@ -695,7 +1011,87 @@ namespace UnityEngine
 
         public void Rotate(Vector3 eulers)
         {
-            rotation = rotation * Quaternion.Euler(eulers.x, eulers.y, eulers.z);
+            // Rotación en espacio propio sobre el transform LOCAL
+            // (para una raíz coincide con lo de siempre).
+            localRotation = localRotation * Quaternion.Euler(eulers.x, eulers.y, eulers.z);
+        }
+
+        public void Rotate(float xAngle, float yAngle, float zAngle)
+            => Rotate(new Vector3(xAngle, yAngle, zAngle));
+
+        public void Rotate(Vector3 eulers, Space relativeTo)
+        {
+            if (relativeTo == Space.Self)
+            {
+                Rotate(eulers);
+                return;
+            }
+            // En mundo: la rotación de mundo se premultiplica y el
+            // local se recompone a través del rotation setter.
+            rotation = Quaternion.Euler(eulers.x, eulers.y, eulers.z) * rotation;
+        }
+
+        public void Rotate(float xAngle, float yAngle, float zAngle, Space relativeTo)
+            => Rotate(new Vector3(xAngle, yAngle, zAngle), relativeTo);
+
+        // --- Hijos (F-Dungeon): lectura por el puente de jerarquía ---
+
+        public int childCount => RuntimeBridge.GetChildCount(EntityId);
+
+        public Transform? GetChild(int index)
+        {
+            ulong id = RuntimeBridge.GetChild(EntityId, index);
+            return id == 0 ? null : GameObject.GetOrCreateConNombreReal(id).transform;
+        }
+
+        /// <summary>
+        /// Busca un descendiente por nombre; admite rutas con '/'
+        /// ("a/b") como Unity. Null si no está.
+        /// </summary>
+        public Transform? Find(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            Transform actual = this;
+            foreach (string tramo in path.Split('/'))
+            {
+                if (tramo.Length == 0) continue;
+                Transform? siguiente = null;
+                int n = actual.childCount;
+                for (int i = 0; i < n; i++)
+                {
+                    Transform? hijo = actual.GetChild(i);
+                    // El nombre vive en el GameObject: el `name` del
+                    // propio Transform es el del componente y no
+                    // coincide (medido en el físico de F-Dungeon).
+                    if (hijo is not null && hijo.gameObject.name == tramo)
+                    {
+                        siguiente = hijo;
+                        break;
+                    }
+                }
+                if (siguiente is null) return null;
+                actual = siguiente;
+            }
+            return actual;
+        }
+
+        /// <summary>Transforma un punto de local a mundo.</summary>
+        public Vector3 TransformPoint(Vector3 point)
+        {
+            Vector3 escala = lossyScale;
+            return position + rotation * new Vector3(
+                point.x * escala.x, point.y * escala.y, point.z * escala.z);
+        }
+
+        /// <summary>Transforma un punto de mundo a local.</summary>
+        public Vector3 InverseTransformPoint(Vector3 point)
+        {
+            Vector3 escala = lossyScale;
+            Vector3 sinRotar = Quaternion.Inverse(rotation) * (point - position);
+            return new Vector3(
+                escala.x != 0f ? sinRotar.x / escala.x : 0f,
+                escala.y != 0f ? sinRotar.y / escala.y : 0f,
+                escala.z != 0f ? sinRotar.z / escala.z : 0f);
         }
     }
 
@@ -788,6 +1184,19 @@ namespace UnityEngine
                 return existing;
             var go = new GameObject(name, entityId);
             return go;
+        }
+
+        /// <summary>
+        /// Como GetOrCreate, pero el wrapper nace con el nombre REAL
+        /// de la entidad en la escena (por el puente de jerarquía):
+        /// sin esto, Find("Hijo") comparaba contra «Entity».
+        /// </summary>
+        internal static GameObject GetOrCreateConNombreReal(ulong entityId)
+        {
+            if (_entityMap.TryGetValue(entityId, out var existing))
+                return existing;
+            string nombre = RuntimeBridge.GetEntityName(entityId) ?? "Entity";
+            return GetOrCreate(entityId, nombre);
         }
 
         /// <summary>
@@ -974,8 +1383,39 @@ namespace UnityEngine
             {
                 if (c is T match) return match;
             }
+            // Los scripts vivos de la entidad no siempre pasan por
+            // AddComponent: el huésped los registra al crearlos. Sin
+            // esta caída, GetComponent<OtroScript> devolvía null
+            // aunque el script estuviera tickando en la misma
+            // entidad (Unity lo devuelve).
+            foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
+            {
+                if (host.Wrapped is T scriptMatch) return scriptMatch;
+            }
             return null;
         }
+
+        /// <summary>Todos los componentes T de la entidad (añadidos y scripts vivos).</summary>
+        public T[] GetComponents<T>() where T : Component
+        {
+            var lista = new System.Collections.Generic.List<T>();
+            foreach (var c in _components)
+            {
+                if (c is T match) lista.Add(match);
+            }
+            foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
+            {
+                if (host.Wrapped is T scriptMatch && !lista.Contains(scriptMatch))
+                    lista.Add(scriptMatch);
+            }
+            return lista.ToArray();
+        }
+
+        public T[] GetComponentsInChildren<T>(bool includeInactive = false) where T : Component
+            => transform.GetComponentsInChildren<T>(includeInactive);
+
+        public T? GetComponentInChildren<T>(bool includeInactive = false) where T : Component
+            => transform.GetComponentInChildren<T>(includeInactive);
     }
 
     public class MonoBehaviour : Behaviour
@@ -1177,6 +1617,8 @@ namespace UnityEngine
     {
         public Vector3 center { get; set; } = Vector3.zero;
         public Vector3 size { get; set; } = Vector3.one;
+
+        public override Bounds bounds => Bounds.DesdeCajaLocal(transform, center, size);
     }
 
     /// <summary>
