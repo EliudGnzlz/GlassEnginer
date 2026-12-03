@@ -196,7 +196,7 @@ impl CanvasPanel {
                     .collect();
 
                 if elementos.is_empty() {
-                    ui.label("(sin elementos: añade el primero con los botones)");
+                    ui.label("(sin elementos: añade el primero desde la estantería 🧰 Herramientas UI)");
                 } else {
                     for (id, profundidad, nombre) in &elementos {
                         let texto = format!("{}{}", "  ".repeat(*profundidad), nombre);
@@ -207,70 +207,174 @@ impl CanvasPanel {
                 }
 
                 // Padre de los nuevos elementos: la selección si está dentro del canvas activo.
-                let padre = match *seleccion {
-                    Some(sel) if es_igual_o_descendiente(&scene, sel, activo) => sel,
-                    _ => activo,
-                };
 
-                ui.horizontal(|ui| {
-                    if ui.button("➕ Texto").clicked() {
-                        accion = Some(AccionCanvas::Texto { padre });
-                    }
-                    if ui.button("➕ Botón").clicked() {
-                        accion = Some(AccionCanvas::Boton { padre });
-                    }
-                    if ui.button("➕ Panel").clicked() {
-                        accion = Some(AccionCanvas::Panel { padre });
-                    }
-                    if ui.button("➕ Imagen").clicked() {
-                        accion = Some(AccionCanvas::Imagen { padre });
-                    }
-                    if ui.button("➕ InputField").clicked() {
-                        accion = Some(AccionCanvas::InputField { padre });
-                    }
-                });
             }
         }
 
         // Ejecutar la acción pedida con un lock breve.
         if let Some(accion) = accion {
-            let Ok(mut scene) = scene_state.lock() else {
-                return;
-            };
-            match accion {
-                AccionCanvas::Canvas => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::Canvas);
-                    *seleccion = Some(id);
-                    self.canvas_elegido = Some(id);
-                }
-                AccionCanvas::Texto { padre } => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIText);
-                    let _ = scene.reparent(id, Some(padre));
-                    *seleccion = Some(id);
-                }
-                AccionCanvas::Boton { padre } => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIButton);
-                    let _ = scene.reparent(id, Some(padre));
-                    *seleccion = Some(id);
-                }
-                AccionCanvas::Panel { padre } => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIPanel);
-                    let _ = scene.reparent(id, Some(padre));
-                    *seleccion = Some(id);
-                }
-                AccionCanvas::Imagen { padre } => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIImage);
-                    let _ = scene.reparent(id, Some(padre));
-                    *seleccion = Some(id);
-                }
-                AccionCanvas::InputField { padre } => {
-                    let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIInputField);
-                    let _ = scene.reparent(id, Some(padre));
-                    *seleccion = Some(id);
-                }
+            self.ejecutar_accion(accion, scene_state, seleccion);
+        }
+    }
+
+    fn ejecutar_accion(
+        &mut self,
+        accion: AccionCanvas,
+        scene_state: &Arc<Mutex<SceneState>>,
+        seleccion: &mut Option<u64>,
+    ) {
+        let Ok(mut scene) = scene_state.lock() else {
+            return;
+        };
+        match accion {
+            AccionCanvas::Canvas => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::Canvas);
+                *seleccion = Some(id);
+                self.canvas_elegido = Some(id);
+            }
+            AccionCanvas::Texto { padre } => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIText);
+                let _ = scene.reparent(id, Some(padre));
+                *seleccion = Some(id);
+            }
+            AccionCanvas::Boton { padre } => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIButton);
+                let _ = scene.reparent(id, Some(padre));
+                *seleccion = Some(id);
+            }
+            AccionCanvas::Panel { padre } => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIPanel);
+                let _ = scene.reparent(id, Some(padre));
+                *seleccion = Some(id);
+            }
+            AccionCanvas::Imagen { padre } => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIImage);
+                let _ = scene.reparent(id, Some(padre));
+                *seleccion = Some(id);
+            }
+            AccionCanvas::InputField { padre } => {
+                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIInputField);
+                let _ = scene.reparent(id, Some(padre));
+                *seleccion = Some(id);
             }
         }
     }
+
+    pub fn render_shelf(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene_state: &Arc<Mutex<SceneState>>,
+        seleccion: &mut Option<u64>,
+    ) {
+        ui.heading("🧰 Herramientas UI");
+
+        let (activo, nombre) = {
+            let Ok(scene) = scene_state.lock() else {
+                return;
+            };
+            let activo = canvas_activo(&scene, *seleccion, self.canvas_elegido);
+            let nombre = activo
+                .and_then(|id| scene.get_entity(id))
+                .map(|entidad| entidad.name.clone())
+                .unwrap_or_default();
+            (activo, nombre)
+        };
+
+        let Some(activo) = activo else {
+            ui.label("Sin Canvas: crea uno para empezar.");
+            let crear = ui
+                .add_sized([36.0, 36.0], egui::Button::new("➕"))
+                .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
+                .clicked();
+            for boton in botones_estanteria() {
+                let _ = ui
+                    .add_enabled(
+                        false,
+                        egui::Button::new(boton.glifo).min_size(egui::vec2(36.0, 36.0)),
+                    )
+                    .on_hover_text(format!(
+                        "{} (crea primero un Canvas)",
+                        boton.tooltip
+                    ));
+            }
+            if crear {
+                self.ejecutar_accion(AccionCanvas::Canvas, scene_state, seleccion);
+            }
+            return;
+        };
+
+        ui.label(nombre);
+
+        let mut accion = None;
+        {
+            let Ok(scene) = scene_state.lock() else {
+                return;
+            };
+            for boton in botones_estanteria() {
+                if ui
+                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo))
+                    .on_hover_text(boton.tooltip)
+                    .clicked()
+                {
+                    let padre = padre_para_nuevo(&scene, *seleccion, activo);
+                    accion = Some(match boton.preset {
+                        EntityPreset::UIText => AccionCanvas::Texto { padre },
+                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
+                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
+                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
+                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
+                        _ => continue,
+                    });
+                }
+            }
+        }
+        if let Some(accion) = accion {
+            self.ejecutar_accion(accion, scene_state, seleccion);
+        }
+    }
+}
+
+fn padre_para_nuevo(scene: &SceneState, seleccion: Option<u64>, activo: u64) -> u64 {
+    match seleccion {
+        Some(sel) if es_igual_o_descendiente(scene, sel, activo) => sel,
+        _ => activo,
+    }
+}
+
+pub struct BotonEstanteria {
+    pub glifo: &'static str,
+    pub tooltip: &'static str,
+    pub preset: EntityPreset,
+}
+
+fn botones_estanteria() -> [BotonEstanteria; 5] {
+    [
+        BotonEstanteria {
+            glifo: "T",
+            tooltip: "Texto (TMP): añade un texto al Canvas activo",
+            preset: EntityPreset::UIText,
+        },
+        BotonEstanteria {
+            glifo: "🔘",
+            tooltip: "Botón: añade un botón interactivo al Canvas activo",
+            preset: EntityPreset::UIButton,
+        },
+        BotonEstanteria {
+            glifo: "▭",
+            tooltip: "Panel: añade un panel contenedor al Canvas activo",
+            preset: EntityPreset::UIPanel,
+        },
+        BotonEstanteria {
+            glifo: "🖼",
+            tooltip: "Imagen: añade una imagen (Sprite) al Canvas activo",
+            preset: EntityPreset::UIImage,
+        },
+        BotonEstanteria {
+            glifo: "⌨",
+            tooltip: "InputField: añade un campo de entrada de texto al Canvas activo",
+            preset: EntityPreset::UIInputField,
+        },
+    ]
 }
 
 fn es_canvas(scene: &SceneState, id: u64) -> bool {
@@ -438,5 +542,134 @@ mod tests {
         let suelta = scene.create_entity("Suelta".into(), Vec::new());
         assert_eq!(canvas_activo(&scene, Some(suelta), None), None);
         assert!(elementos_ui(&scene, suelta).is_empty());
+    }
+
+    #[test]
+    fn padre_para_nuevo_seleccion_dentro_del_canvas() {
+        let mut scene = super::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let texto = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::UIText,
+        );
+        let _ = scene.reparent(texto, Some(canvas));
+        assert_eq!(
+            super::padre_para_nuevo(&scene, Some(texto), canvas),
+            texto
+        );
+    }
+
+    #[test]
+    fn padre_para_nuevo_seleccion_fuera_cae_al_canvas() {
+        let mut scene = super::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let suelta = scene.create_entity("Suelta".into(), Vec::new());
+        assert_eq!(
+            super::padre_para_nuevo(&scene, Some(suelta), canvas),
+            canvas
+        );
+    }
+
+    #[test]
+    fn padre_para_nuevo_sin_seleccion_es_el_canvas() {
+        let mut scene = super::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        assert_eq!(super::padre_para_nuevo(&scene, None, canvas), canvas);
+    }
+
+    #[test]
+    fn botones_estanteria_cinco_con_glifos_y_tooltips() {
+        let botones = super::botones_estanteria();
+        assert_eq!(botones.len(), 5);
+
+        let mut glifos = std::collections::HashSet::new();
+        let mut tooltips = std::collections::HashSet::new();
+        for boton in &botones {
+            assert!(!boton.glifo.is_empty());
+            assert!(!boton.tooltip.is_empty());
+            assert!(glifos.insert(boton.glifo));
+            assert!(tooltips.insert(boton.tooltip));
+        }
+
+        assert!(matches!(&botones[0].preset, super::EntityPreset::UIText));
+        assert!(matches!(&botones[1].preset, super::EntityPreset::UIButton));
+        assert!(matches!(&botones[2].preset, super::EntityPreset::UIPanel));
+        assert!(matches!(&botones[3].preset, super::EntityPreset::UIImage));
+        assert!(matches!(&botones[4].preset, super::EntityPreset::UIInputField));
+    }
+
+    #[test]
+    fn ejecutar_accion_texto_crea_hijo_del_canvas_y_selecciona() {
+        let mut scene = super::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let mut panel = super::CanvasPanel::new();
+        let mut seleccion = None;
+
+        panel.ejecutar_accion(
+            super::AccionCanvas::Texto { padre: canvas },
+            &scene_state,
+            &mut seleccion,
+        );
+
+        let id = seleccion.expect("debe seleccionar el texto creado");
+        let scene = scene_state.lock().unwrap();
+        let entidad = scene.get_entity(id).expect("el texto debe existir");
+        assert_eq!(entidad.parent, Some(canvas));
+        assert!(entidad.rect_transform.is_some());
+    }
+
+    #[test]
+    fn ejecutar_accion_boton_crea_hijo_del_canvas_y_selecciona() {
+        let mut scene = super::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let mut panel = super::CanvasPanel::new();
+        let mut seleccion = None;
+
+        panel.ejecutar_accion(
+            super::AccionCanvas::Boton { padre: canvas },
+            &scene_state,
+            &mut seleccion,
+        );
+
+        let id = seleccion.expect("debe seleccionar el botón creado");
+        let scene = scene_state.lock().unwrap();
+        let entidad = scene.get_entity(id).expect("el botón debe existir");
+        assert_eq!(entidad.parent, Some(canvas));
+        assert!(entidad.rect_transform.is_some());
+        assert!(entidad.ui_button.is_some());
+    }
+
+    #[test]
+    fn ejecutar_accion_canvas_crea_canvas_y_lo_elige() {
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(
+            super::SceneState::default(),
+        ));
+        let mut panel = super::CanvasPanel::new();
+        let mut seleccion = None;
+
+        panel.ejecutar_accion(super::AccionCanvas::Canvas, &scene_state, &mut seleccion);
+
+        let id = seleccion.expect("debe seleccionar el canvas creado");
+        let scene = scene_state.lock().unwrap();
+        let entidad = scene.get_entity(id).expect("el canvas debe existir");
+        assert!(entidad.canvas.is_some());
+        assert_eq!(panel.canvas_elegido, Some(id));
     }
 }

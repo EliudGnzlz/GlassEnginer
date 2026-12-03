@@ -18,6 +18,7 @@ pub enum EditorTab {
     ShaderGraph,
     MeshForge,
     CanvasUi,
+    UiTools,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1483,6 +1484,7 @@ impl EditorDockingLayout {
                     (EditorTab::Project, "📁 Proyecto / Assets"),
                     (EditorTab::ShaderGraph, "🎨 Grafo de Shaders"),
                     (EditorTab::CanvasUi, "🖼 Canvas / UI"),
+                    (EditorTab::UiTools, "🧰 Herramientas UI"),
                 ] {
                     let mut ver = self.tab_visible(&tab);
                     if ui.checkbox(&mut ver, etiqueta).changed() {
@@ -1661,6 +1663,7 @@ impl EditorDockingLayout {
         if self.hierarchy.abrir_panel_canvas {
             self.hierarchy.abrir_panel_canvas = false;
             self.set_tab_visible(EditorTab::CanvasUi, true);
+            self.set_tab_visible(EditorTab::UiTools, true);
         }
 
         let mut tab_viewer = EditorTabViewer {
@@ -2242,6 +2245,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             EditorTab::ShaderGraph => "🎨 Grafo de Shaders".into(),
             EditorTab::MeshForge => "🧊 MeshForge".into(),
             EditorTab::CanvasUi => "🖼 Canvas / UI".into(),
+            EditorTab::UiTools => "🧰 Herramientas UI".into(),
 
         }
     }
@@ -2370,6 +2374,9 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     self.canvas_sin_set,
                 );
             }
+            EditorTab::UiTools => {
+                self.canvas_ui.render_shelf(ui, self.scene_state, self.selected_entity_id);
+            }
         }
     }
 
@@ -2433,6 +2440,20 @@ mod tests_puerta_herramienta_3d {
 
         layout.set_tab_visible(super::EditorTab::CanvasUi, false);
         assert!(!layout.tab_visible(&super::EditorTab::CanvasUi));
+    }
+
+    #[test]
+    fn ui_tools_se_muestra_y_se_oculta_desde_window() {
+        let mut layout = super::EditorDockingLayout::new();
+        let tab = super::EditorTab::UiTools;
+
+        assert!(!layout.tab_visible(&tab));
+
+        layout.set_tab_visible(tab, true);
+        assert!(layout.tab_visible(&super::EditorTab::UiTools));
+
+        layout.set_tab_visible(super::EditorTab::UiTools, false);
+        assert!(!layout.tab_visible(&super::EditorTab::UiTools));
     }
 
     #[test]
