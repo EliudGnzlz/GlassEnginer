@@ -2650,6 +2650,11 @@ struct GlassEngineApp {
     /// recarga — cargar en frío a mitad del primer frame segfaultaba el
     /// driver (llvmpipe; verificado contra la base a19062a, 2026-11-18).
     modelos_expulsados: std::collections::HashSet<String>,
+    /// Modelos ya avisados como no encontrados en la escena actual: el
+    /// aviso de «modelo no encontrado» (log + consola del editor) sale
+    /// una vez por nombre y escena, no una vez por frame. Se limpia al
+    /// aplicarse una carga de escena, junto a `recarga_bajo_demanda`.
+    modelos_ausentes_avisados: std::collections::HashSet<String>,
     /// Instante del frame anterior para el reloj de la caché de
     /// activos: la ociosidad se mide en tiempo real (delta entre
     /// frames), no en frames contados (Bug I).
@@ -4476,6 +4481,7 @@ impl GlassEngineApp {
             lock_proyecto: None,
             recarga_bajo_demanda: std::collections::HashSet::new(),
             modelos_expulsados: std::collections::HashSet::new(),
+            modelos_ausentes_avisados: std::collections::HashSet::new(),
             reloj_expulsion_previo: None,
             reloj_expulsion_resto_ms: 0.0,
             #[cfg(feature = "editor")]
@@ -7147,6 +7153,7 @@ fn lanzar_hub_al_salir() {
             // y bloqueara la cola de recargas: el resto de modelos de la
             // escena nunca llegaba a cargar.
             self.recarga_bajo_demanda.clear();
+            self.modelos_ausentes_avisados.clear();
             let requested = manager.pending_request().unwrap_or("?").to_string();
             let mut scene = match self.scene_state.lock() {
                 Ok(s) => s,
@@ -10516,6 +10523,33 @@ for name in wanted {
                         // importados nunca llegaban a pantalla.
                         let model_key = ent.mesh.as_ref().map(|m| m.model.as_str()).filter(|s| !s.is_empty());
                         let using_model = model_key.map(|k| cache.meshes.contains_key(k)).unwrap_or(false);
+                        // Addendum 2 de escenas: la entidad NOMBRA un
+                        // modelo que no está cargado (falta el .glb o no
+                        // cargó). Sin esto, el cubo de respaldo se veía
+                        // como un cubo intencionado y el fallo era
+                        // invisible. Ahora: aviso una vez por nombre y
+                        // escena (log + consola del editor) y el cubo
+                        // se pinta magenta, inconfundible. Las entidades
+                        // sin nombre de modelo usan el cubo como
+                        // primitiva legítima y no se tocan.
+                        let modelo_ausente = model_key.is_some() && !using_model;
+                        if modelo_ausente {
+                            let nombre_modelo = model_key.unwrap();
+                            if self.modelos_ausentes_avisados.insert(nombre_modelo.to_string()) {
+                                log::warn!(
+                                    "Modelo no encontrado: '{nombre_modelo}' (entidad '{}'): se dibuja el cubo de respaldo en magenta.",
+                                    ent.name
+                                );
+                                #[cfg(feature = "editor")]
+                                self.editor_layout.empujar_consola(
+                                    format!(
+                                        "Modelo no encontrado: '{nombre_modelo}' en la entidad '{}'. Se dibuja el cubo de respaldo en magenta.",
+                                        ent.name
+                                    ),
+                                    "WARN",
+                                );
+                            }
+                        }
                         let ent_mesh: &glass_renderer::GpuMesh = model_key
                             .and_then(|k| cache.meshes.get(k))
                             .unwrap_or(cube_mesh);
@@ -10563,7 +10597,11 @@ for name in wanted {
                         cache.touch(if using_model { model_key.unwrap() } else { "cube" });
 
                         let mvp_scene = matmul(&vp_scene, &model);
-                        let obj_col = ent.mesh.as_ref().map(|m| [m.color[0], m.color[1], m.color[2], 1.0]).unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                        let obj_col = if modelo_ausente {
+                            [1.0, 0.0, 1.0, 1.0]
+                        } else {
+                            ent.mesh.as_ref().map(|m| [m.color[0], m.color[1], m.color[2], 1.0]).unwrap_or([0.8, 0.8, 0.8, 1.0])
+                        };
 
                         // ITERACIÓN 4: la presencia de luz se deriva de la escena,
                         // no de `light_color.w`. Ese componente quedó reservado
@@ -10846,13 +10884,20 @@ for name in wanted {
                                     .collect(),
                                 _ => Vec::new(),
                             };
-                            let activo_fb = resolver_material_rango(
-                                instancias_ent.get(&(ent.id, 0)),
-                                overrides_ent.get(&(ent.id, 0)).map(|s| s.as_str()),
-                                None,
-                                material_unico,
-                                &materiales_ent,
-                            );
+                            // Con el modelo ausente, ni el material
+                            // asignado tapa el aviso: el lote de respaldo
+                            // va en magenta sí o sí.
+                            let activo_fb = if modelo_ausente {
+                                None
+                            } else {
+                                resolver_material_rango(
+                                    instancias_ent.get(&(ent.id, 0)),
+                                    overrides_ent.get(&(ent.id, 0)).map(|s| s.as_str()),
+                                    None,
+                                    material_unico,
+                                    &materiales_ent,
+                                )
+                            };
                             let lote_fb: (_, _, _, _, _, _) = if let Some(mat) = activo_fb {
                                 let tex_set = if mat.texture.is_empty() {
                                     cache
