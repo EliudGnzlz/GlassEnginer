@@ -2819,6 +2819,12 @@ struct GlassEngineApp {
     pub mcp_stdio_thread: Option<std::thread::JoinHandle<()>>,
     asset_cache: Arc<RwLock<AssetCache>>,
     asset_watchers: Vec<AssetWatcher>,
+    /// Hash del contenido de cada modelo .glb ya cargado en la
+    /// caché, por ruta: la recarga en caliente compara antes de
+    /// parsear y se salta los eventos cuyo archivo no cambió
+    /// (la tormenta tras importar: el vigía emite varios eventos
+    /// por archivo y cada uno costaba un parseo + subida completos).
+    hashes_modelos: std::collections::HashMap<std::path::PathBuf, u64>,
     /// Raíces (canonizadas) ya vigiladas: abrir dos veces el mismo
     /// proyecto no debe duplicar vigías ni conversiones.
     asset_watchers_raices: Vec<std::path::PathBuf>,
@@ -4573,6 +4579,7 @@ impl GlassEngineApp {
             mcp_stdio_thread: None,
             asset_cache,
             asset_watchers: Vec::new(),
+            hashes_modelos: std::collections::HashMap::new(),
             asset_watchers_raices: Vec::new(),
             start_time: Instant::now(),
             script_host: ScriptHost::new(),
@@ -6521,7 +6528,7 @@ fn lanzar_hub_al_salir() {
         }
         // Como en la carga en bloque de una escena: parseo CPU en
         // paralelo y subida a GPU en serie.
-        let parseados: Vec<(std::path::PathBuf, glass_renderer::mesh::LoadedModel)> =
+        let parseados: Vec<(std::path::PathBuf, (glass_renderer::mesh::LoadedModel, u64))> =
             if a_cargar.len() > 1 {
                 let hilos = std::thread::available_parallelism()
                     .map(|n| n.get())
@@ -6555,8 +6562,8 @@ fn lanzar_hub_al_salir() {
                     .collect()
             };
         let cargados = parseados.len();
-        for (ruta, model) in &parseados {
-            self.insertar_modelo_cargado(ruta, model);
+        for (ruta, (model, hash)) in &parseados {
+            self.insertar_modelo_cargado(ruta, model, Some(*hash));
         }
         log::info!(
             "AssetCache: caché calentada tras la importación: {} modelos nuevos de {} referenciados por {} escena(s)",
@@ -6653,7 +6660,7 @@ fn lanzar_hub_al_salir() {
         // disponibles (leer + parsear no toca la GPU ni `self`) y la
         // subida a GPU va en serie en este hilo, agrupada en la misma
         // pasada.
-        let parseados: Vec<(std::path::PathBuf, glass_renderer::mesh::LoadedModel)> =
+        let parseados: Vec<(std::path::PathBuf, (glass_renderer::mesh::LoadedModel, u64))> =
             if a_cargar.len() > 1 {
                 let hilos = std::thread::available_parallelism()
                     .map(|n| n.get())
@@ -6687,8 +6694,8 @@ fn lanzar_hub_al_salir() {
                     .collect()
             };
         let cargados_en_pasada = parseados.len();
-        for (ruta, model) in &parseados {
-            self.insertar_modelo_cargado(ruta, model);
+        for (ruta, (model, hash)) in &parseados {
+            self.insertar_modelo_cargado(ruta, model, Some(*hash));
         }
         if cargados_en_pasada > 1 {
             log::info!(
@@ -6705,9 +6712,18 @@ fn lanzar_hub_al_salir() {
             .flat_map(|watcher| watcher.receiver.try_iter())
             .collect();
 
+        // El vigía emite varios eventos por el mismo archivo (la
+        // creación y cada modificación de una escritura por partes):
+        // por pasada solo se procesa la primera aparición de cada
+        // ruta; el resto son el mismo cambio.
+        let mut rutas_vistas: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
         for ev in events {
             match ev {
                 AssetReloadEvent::MeshReloaded(path) => {
+                    if !rutas_vistas.insert(path.clone()) {
+                        continue;
+                    }
                     log::info!("Procesando recarga en caliente de modelo: {:?}", path);
                     self.cargar_modelo_desde_glb(&path);
                 }
@@ -6745,30 +6761,62 @@ fn lanzar_hub_al_salir() {
 
     /// Fase CPU de la carga de un .glb: leer el archivo y parsearlo.
     /// No toca la GPU ni `self`: puede correr en hilos trabajadores
-    /// durante una carga en bloque.
+    /// durante una carga en bloque. Devuelve también el hash del
+    /// contenido leído, para el registro anti-tormenta.
     fn parsear_modelo_glb(
         path: &std::path::Path,
-    ) -> Option<glass_renderer::mesh::LoadedModel> {
+    ) -> Option<(glass_renderer::mesh::LoadedModel, u64)> {
         let bytes = std::fs::read(path).ok()?;
-        MeshLoader::load_model_from_glb_bytes(&bytes).ok()
+        let hash = Self::hash_contenido(&bytes);
+        MeshLoader::load_model_from_glb_bytes(&bytes)
+            .ok()
+            .map(|m| (m, hash))
+    }
+
+    /// Hash barato del contenido de un archivo de modelo: basta
+    /// para distinguir «mismo contenido» de «cambió» al decidir si
+    /// una recarga en caliente tiene trabajo que hacer.
+    fn hash_contenido(bytes: &[u8]) -> u64 {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write(bytes);
+        h.finish()
     }
 
     /// Carga un modelo .glb completo en la caché (malla GPU, materiales,
     /// imágenes, geometría CPU, skin y texturas). Secuencia compartida por la
-    /// recarga en caliente y la recarga bajo demanda.
+    /// recarga en caliente y la recarga bajo demanda. Si el contenido
+    /// es el ya cargado (hash idéntico), no hace nada: tras una
+    /// importación el vigía repite eventos por archivo y cada uno
+    /// costaba un parseo y una subida a GPU completos durante
+    /// minutos (la tormenta de recarga).
     fn cargar_modelo_desde_glb(&mut self, path: &std::path::Path) {
-        if let Some(model) = Self::parsear_modelo_glb(path) {
-            self.insertar_modelo_cargado(path, &model);
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let hash = Self::hash_contenido(&bytes);
+        if self.hashes_modelos.get(path) == Some(&hash) {
+            log::info!(
+                "Recarga omitida (contenido sin cambios): {:?}",
+                path
+            );
+            return;
+        }
+        if let Ok(model) = MeshLoader::load_model_from_glb_bytes(&bytes) {
+            self.insertar_modelo_cargado(path, &model, Some(hash));
         }
     }
 
     /// Fase GPU de la carga: sube un modelo ya parseado y lo inserta en
     /// la caché (malla, materiales, imágenes, geometría CPU, skin y
-    /// texturas).
+    /// texturas). Con `hash` (el del contenido del archivo), lo
+    /// registra al insertar con éxito para que la recarga en
+    /// caliente pueda saltarse los eventos sin cambio.
     fn insertar_modelo_cargado(
         &mut self,
         path: &std::path::Path,
         model: &glass_renderer::mesh::LoadedModel,
+        hash: Option<u64>,
     ) {
         if let (Some(renderer), Some(vk_ctx)) = (&self.renderer, &self.vulkan_context) {
             let upload_res = {
@@ -6867,6 +6915,12 @@ fn lanzar_hub_al_salir() {
                             }
                         }
                     }
+                }
+                // El modelo quedó cargado: su hash manda desde aquí
+                // (la recarga en caliente con el mismo contenido se
+                // salta entera).
+                if let Some(h) = hash {
+                    self.hashes_modelos.insert(path.to_path_buf(), h);
                 }
             }
         }
