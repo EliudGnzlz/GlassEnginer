@@ -49,6 +49,7 @@ fn main() {
     let mut n_editor = 0usize;
     let mut n_convertido = 0usize;
     let mut n_cuarentena = 0usize;
+    let mut n_explicados = 0usize;
     let mut grupos: BTreeMap<String, usize> = BTreeMap::new();
     for p in &resultados {
         match p.destino {
@@ -56,6 +57,12 @@ fn main() {
             DestinoScript::Convertido => n_convertido += 1,
             DestinoScript::Cuarentena => {
                 n_cuarentena += 1;
+                if p.marcas
+                    .iter()
+                    .any(|m| m.elemento != "compilación" && m.bloqueante)
+                {
+                    n_explicados += 1;
+                }
                 for m in &p.marcas {
                     if m.elemento == "compilación" {
                         let codigo = m
@@ -76,6 +83,7 @@ fn main() {
     println!("editor: {n_editor}");
     println!("convertidos: {n_convertido}");
     println!("cuarentena: {n_cuarentena}");
+    println!("cuarentena con explicación de sistema ausente: {n_explicados}");
     let mut vec: Vec<_> = grupos.iter().collect();
     vec.sort_by(|a, b| b.1.cmp(a.1));
     println!("\n== causas de cuarentena (código + símbolo) ==");

@@ -112,6 +112,9 @@ pub fn procesar_script(
                 marcas,
             },
             Err(errores) => {
+                // Primero la explicación en claro (sistemas que el
+                // motor aún no tiene), después el error crudo.
+                marcas.extend(crate::convertidor::sistemas_ausentes(texto));
                 for error in errores {
                     marcas.push(MarcaScript {
                         linea: 0,
@@ -165,7 +168,7 @@ pub fn procesar_scripts_lote(
         return resultados;
     }
     let errores = verificar(&lote);
-    for ((destino, _), p) in items.iter().zip(resultados.iter_mut()) {
+    for ((destino, texto), p) in items.iter().zip(resultados.iter_mut()) {
         if p.destino != DestinoScript::Convertido {
             continue;
         }
@@ -175,6 +178,11 @@ pub fn procesar_scripts_lote(
         if errores_archivo.is_empty() {
             continue;
         }
+        // Primero la explicación en claro (sistemas que el motor aún
+        // no tiene), después los errores crudos de este archivo.
+        let mut previas = crate::convertidor::sistemas_ausentes(texto);
+        previas.append(&mut p.marcas);
+        p.marcas = previas;
         for error in errores_archivo {
             p.marcas.push(MarcaScript {
                 linea: 0,
@@ -298,7 +306,7 @@ mod tests {
             ),
             (
                 "Assets/Malo.cs".to_string(),
-                "using UnityEngine;\npublic class Malo : MonoBehaviour {}\n".to_string(),
+                "using UnityEngine;\npublic class Malo : MonoBehaviour { public ParticleSystem humo; }\n".to_string(),
             ),
         ];
         let resultados = procesar_scripts_lote(&items, Some(&verificador));
@@ -312,6 +320,9 @@ mod tests {
             .marcas
             .iter()
             .any(|m| m.elemento == "compilación" && m.bloqueante));
+        // La explicación en claro va PRIMERO, antes del error crudo.
+        assert_eq!(resultados[1].marcas[0].elemento, "ParticleSystem");
+        assert!(resultados[1].marcas[0].motivo.contains("partículas"));
     }
 
     #[test]

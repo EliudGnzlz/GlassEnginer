@@ -46,6 +46,32 @@ const DIRECTOS: &[(&str, &str)] = &[
     ("Physics2D", MOTIVO_2D),
 ];
 
+/// Sistemas y tipos de Unity que el motor aún no tiene (medidos en
+/// CV-1 sobre NeoFPS, 2026-12-02: son las causas reales de error de
+/// compilación más frecuentes). Nombrarlos bloquea con el motivo en
+/// claro, en vez de descubrirse por el error crudo del compilador;
+/// la lista crece solo con medición, nunca por suposición.
+const AUSENTES: &[(&str, &str)] = &[
+    ("UnityEvent", "eventos de Unity (UnityEvent): el motor aún no tiene ese sistema"),
+    ("UnityAction", "eventos de Unity (UnityAction): el motor aún no tiene ese sistema"),
+    ("LayerMask", "LayerMask: el motor aún no tiene máscaras de capas"),
+    ("AudioClip", "AudioClip: el motor aún no tiene ese tipo"),
+    ("ScriptableObject", "ScriptableObject: el motor aún no tiene ese tipo de activo"),
+    ("AnimationCurve", "AnimationCurve: el motor aún no tiene curvas de animación"),
+    ("ParticleSystem", "partículas de Unity: el motor aún no tiene ese sistema"),
+    ("Vector2Int", "Vector2Int: el motor aún no tiene vectores enteros"),
+    ("Vector3Int", "Vector3Int: el motor aún no tiene vectores enteros"),
+    ("Color32", "Color32: el motor aún no tiene ese tipo"),
+    ("Sprite", "Sprite: el motor aún no tiene ese tipo"),
+    ("CanvasGroup", "CanvasGroup: la UI del motor aún no lo tiene"),
+    ("Terrain", "Terrain: el motor no tiene los terrenos de Unity"),
+    ("NavMesh", "NavMesh: el motor no tiene la navegación de Unity"),
+    ("NavMeshAgent", "NavMesh: el motor no tiene la navegación de Unity"),
+    ("AnimatorControllerParameterType", "AnimatorControllerParameterType: el motor aún no lo tiene"),
+    ("QueryTriggerInteraction", "QueryTriggerInteraction: el motor aún no lo tiene"),
+    ("ForceMode", "ForceMode: el motor aún no lo tiene"),
+];
+
 /// Convierte un script C# de Unity según el contrato U4.
 ///
 /// Un `using UnityEditor` en una rama ACTIVA tras el preprocesador
@@ -115,6 +141,37 @@ pub fn convertir_script(ruta_relativa: &str, texto: &str) -> ResultadoScript {
         marcas,
         es_editor: false,
     }
+}
+
+/// Sistemas ausentes que un script nombra, con el motivo en claro:
+/// una marca por sistema, en su primera línea efectiva.
+///
+/// NO se usa para bloquear en la conversión: hacerlo sacaría el
+/// script del conjunto que se compila en lote y los scripts que
+/// referencian sus tipos caerían en cascada por errores que no son
+/// suyos (medido en CV-3 sobre NeoFPS: 474 → 175 convertidos). Su
+/// sitio es explicar la cuarentena cuando la compilación falla:
+/// quien procesa el script adjunta estas marcas a las del error.
+pub fn sistemas_ausentes(texto: &str) -> Vec<MarcaScript> {
+    let (lineas, _) = partir_lineas(texto);
+    let Ok(pre) = preprocesar(&lineas) else {
+        return Vec::new();
+    };
+    let mut marcas: Vec<MarcaScript> = Vec::new();
+    let mut enmascarador = Enmascarador::default();
+    for (num, linea) in &pre.lineas {
+        let enmascarada = enmascarador.enmascarar(linea);
+        let cs: Vec<char> = enmascarada.chars().collect();
+        for (palabra, _, _) in identificadores(&cs) {
+            if let Some(&(nombre, motivo)) = AUSENTES.iter().find(|e| e.0 == palabra) {
+                if !marcas.iter().any(|m| m.elemento == nombre) {
+                    marcas.push(marca(*num, nombre, motivo, true));
+                }
+            }
+        }
+    }
+    marcas.sort_by_key(|m| m.linea);
+    marcas
 }
 
 fn marca(linea: usize, elemento: &str, motivo: &str, bloqueante: bool) -> MarcaScript {
@@ -903,6 +960,34 @@ fn sintaxis_rota_no_resuelve() {
         let r2 = convertir_script("Assets/A.cs", texto2);
         assert_eq!(r2.codigo.as_deref(), Some(texto2));
         assert!(bloqueantes(&r2).is_empty());
+    }
+
+    #[test]
+    fn sistemas_ausentes_se_detectan_sin_bloquear_la_conversion() {
+        let texto = "using UnityEngine;\nusing UnityEngine.Events;\npublic class A : MonoBehaviour\n{\n    public UnityEvent alDisparar;\n    public ParticleSystem humo;\n    LayerMask capas;\n}\n";
+        // La conversión NO bloquea por ellos (bloquear sacaría el
+        // script del lote y tumbaría en cascada a sus referentes).
+        let r = convertir_script("Assets/A.cs", texto);
+        assert_eq!(r.codigo.as_deref(), Some(texto));
+        assert!(bloqueantes(&r).is_empty(), "{:?}", r.marcas);
+
+        // La detección aparte los nombra, una vez por sistema, con
+        // el motivo en claro.
+        let marcas = sistemas_ausentes(texto);
+        let elementos: Vec<&str> = marcas.iter().map(|m| m.elemento.as_str()).collect();
+        assert_eq!(elementos, ["UnityEvent", "ParticleSystem", "LayerMask"]);
+        assert!(marcas
+            .iter()
+            .all(|m| m.motivo.contains("aún no") || m.motivo.contains("no tiene")));
+        assert_eq!(marcas[0].linea, 5);
+
+        // En comentarios y cadenas no cuenta (van enmascarados).
+        let texto2 = "public class A : MonoBehaviour\n{\n    // ParticleSystem y UnityEvent aquí no cuentan\n    string s = \"LayerMask\";\n}\n";
+        assert!(sistemas_ausentes(texto2).is_empty());
+
+        // Un identificador que solo lo contiene como parte no cuenta.
+        let texto3 = "public class A : MonoBehaviour\n{\n    MiParticleSystemPropio humo;\n}\n";
+        assert!(sistemas_ausentes(texto3).is_empty());
     }
 
     #[test]
