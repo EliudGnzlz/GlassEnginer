@@ -456,6 +456,32 @@ pub fn renombrar(ruta: &Path, nuevo_nombre: &str) -> Result<PathBuf, String> {
     Ok(destino)
 }
 
+/// Decisión del renombrado en línea: qué hace cada tecla/clic.
+/// Enter confirma SOLO con el campo enfocado; Escape cancela SOLO con el
+/// campo enfocado; los botones ✓/✖ mandan siempre; Cancelar gana si coinciden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccionRenombrado {
+    Nada,
+    Confirmar,
+    Cancelar,
+}
+
+pub fn accion_renombrado(
+    tiene_foco: bool,
+    enter: bool,
+    escape: bool,
+    clic_confirmar: bool,
+    clic_cancelar: bool,
+) -> AccionRenombrado {
+    if clic_cancelar || (tiene_foco && escape) {
+        AccionRenombrado::Cancelar
+    } else if clic_confirmar || (tiene_foco && enter) {
+        AccionRenombrado::Confirmar
+    } else {
+        AccionRenombrado::Nada
+    }
+}
+
 /// Nombre de material (sin extensión) de una ruta `.material.json`.
 pub fn nombre_material_asset(ruta: &Path) -> Option<String> {
     const SUFIJO: &str = ".material.json";
@@ -1092,13 +1118,16 @@ pub fn es_instanciable(nombre: &str, es_dir: bool) -> bool {
 
 /// ¿Puede este asset iniciar un arrastre desde el panel? Los
 /// instanciables van a la escena o la jerarquía; los `.physmat.json`
-/// van al campo Material de los colliders (E4). Los destinos
+/// van al campo Material de los colliders (E4); las imágenes
+/// (png/jpg/jpeg) van al campo Sprite de Image (C2). Los destinos
 /// discriminan por tipo: la escena y la jerarquía solo aceptan
 /// instanciables e `instanciar_asset` rechaza el resto con un
 /// error limpio, sin crear entidades.
 pub fn es_arrastrable(nombre: &str, es_dir: bool) -> bool {
     !es_dir
-        && (es_instanciable(nombre, es_dir) || glass_core::physics_material::es_physmat(nombre))
+        && (es_instanciable(nombre, es_dir)
+            || glass_core::physics_material::es_physmat(nombre)
+            || super::inspector::es_imagen(nombre))
 }
 
 /// Carga útil del arrastre de un asset del panel Proyecto hacia la escena o la jerarquía.
@@ -2225,13 +2254,32 @@ impl ProjectPanel {
                                 resp.request_focus();
                                 self.rename_focus = false;
                             }
-                            let enter = resp.lost_focus()
+                            // Enter en un TextEdit de una línea hace que
+                            // pierda el foco en el mismo frame (egui:
+                            // surrender_focus al pulsar Enter) y Escape
+                            // limpia el foco (memory: focused_widget = None):
+                            // `has_focus()` es falso justo cuando se pulsa la
+                            // tecla, así que Enter nunca confirmaba y Escape
+                            // nunca cancelaba (físico U7-F). `tenia_foco`
+                            // cubre ambos casos: el campo tenía el foco
+                            // cuando se pulsó la tecla.
+                            let tenia_foco = resp.has_focus() || resp.lost_focus();
+                            let enter = tenia_foco
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.button("✓").clicked() || enter {
-                                confirmar = true;
-                            }
-                            if ui.button("✖").clicked() {
-                                cancelar = true;
+                            let escape = tenia_foco
+                                && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            let clic_confirmar = ui.button("✓").clicked();
+                            let clic_cancelar = ui.button("✖").clicked();
+                            match accion_renombrado(
+                                tenia_foco,
+                                enter,
+                                escape,
+                                clic_confirmar,
+                                clic_cancelar,
+                            ) {
+                                AccionRenombrado::Confirmar => confirmar = true,
+                                AccionRenombrado::Cancelar => cancelar = true,
+                                AccionRenombrado::Nada => {}
                             }
                         });
                         if confirmar {
@@ -2240,8 +2288,7 @@ impl ProjectPanel {
                         if cancelar {
                             cancelar_renombrado = true;
                         }
-                        continue;
-                    }
+                        continue;                    }
 
                     // --- Fila normal ---
                     let seleccionada = self.seleccion.as_deref() == Some(ruta.as_path());
@@ -3414,7 +3461,7 @@ impl ProjectPanel {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn es_arrastrable_acepta_instanciables_y_physmat() {
+    fn es_arrastrable_acepta_instanciables_physmat_e_imagenes() {
         // Instanciables de siempre.
         assert!(es_arrastrable("a.glb", false));
         assert!(es_arrastrable("a.prefab.json", false));
@@ -3423,9 +3470,13 @@ mod tests {
         assert!(es_arrastrable("Hielo.PHYSMAT.JSON", false));
         // ...pero sigue sin ser instanciable en la escena.
         assert!(!es_instanciable("Hielo.physmat.json", false));
+        // Las imágenes se arrastran al campo Sprite de Image (C2).
+        assert!(es_arrastrable("a.png", false));
+        assert!(es_arrastrable("a.JPG", false));
+        assert!(es_arrastrable("a.jpeg", false));
+        assert!(!es_arrastrable(".png", false));
         // Otros assets y las carpetas no inician arrastre.
         assert!(!es_arrastrable("a.material.json", false));
-        assert!(!es_arrastrable("a.png", false));
         assert!(!es_arrastrable("Hielo.physmat.json", true));
     }
 
@@ -4739,5 +4790,66 @@ mod tests_renombrado_material {
         assert_eq!(n, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_accion_renombrado {
+    use super::*;
+
+    #[test]
+    fn enter_con_foco_confirma() {
+        assert_eq!(
+            accion_renombrado(true, true, false, false, false),
+            AccionRenombrado::Confirmar
+        );
+    }
+
+    #[test]
+    fn enter_sin_foco_no_confirma() {
+        assert_eq!(
+            accion_renombrado(false, true, false, false, false),
+            AccionRenombrado::Nada
+        );
+    }
+
+    #[test]
+    fn escape_con_foco_cancela() {
+        assert_eq!(
+            accion_renombrado(true, false, true, false, false),
+            AccionRenombrado::Cancelar
+        );
+    }
+
+    #[test]
+    fn escape_sin_foco_no_cancela() {
+        assert_eq!(
+            accion_renombrado(false, false, true, false, false),
+            AccionRenombrado::Nada
+        );
+    }
+
+    #[test]
+    fn clic_confirmar_manda_sin_foco() {
+        assert_eq!(
+            accion_renombrado(false, false, false, true, false),
+            AccionRenombrado::Confirmar
+        );
+    }
+
+    #[test]
+    fn clic_cancelar_manda_sin_foco() {
+        assert_eq!(
+            accion_renombrado(false, false, false, false, true),
+            AccionRenombrado::Cancelar
+        );
+    }
+
+    #[test]
+    fn cancelar_gana_sobre_confirmar() {
+        assert_eq!(
+            accion_renombrado(true, true, true, true, true),
+            AccionRenombrado::Cancelar
+        );
     }
 }

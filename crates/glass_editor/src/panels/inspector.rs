@@ -891,6 +891,133 @@ pub fn listar_physmats(assets_root: &Path) -> Vec<String> {
     referencias
 }
 
+/// Indica si `nombre` tiene extensión de imagen (png, jpg o jpeg),
+/// sin distinguir mayúsculas y usando solo el nombre de archivo.
+pub fn es_imagen(nombre: &str) -> bool {
+    let ruta = Path::new(nombre);
+    let Some(nombre_archivo) = ruta.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(stem) = ruta.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(ext) = ruta.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if stem.is_empty() || (nombre_archivo.starts_with('.') && stem == nombre_archivo) {
+        return false;
+    }
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")
+}
+
+/// Lista las imágenes de `assets_root`, con referencias relativas y
+/// separadores '/'.
+pub fn listar_imagenes(assets_root: &Path) -> Vec<String> {
+    fn recorrer(dir: &Path, root: &Path, referencias: &mut Vec<String>) {
+        let Ok(entradas) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            if ruta.is_dir() {
+                recorrer(&ruta, root, referencias);
+            } else if let Some(nombre) = ruta.file_name().and_then(|n| n.to_str()) {
+                if es_imagen(nombre) {
+                    referencias.push(referencia_physmat(&ruta, root));
+                }
+            }
+        }
+    }
+
+    let mut referencias = Vec::new();
+    recorrer(assets_root, assets_root, &mut referencias);
+    referencias.sort();
+    referencias.dedup();
+    referencias
+}
+
+/// Convierte una ruta arrastrada en referencia relativa a `assets_root`
+/// si es una imagen dentro de la raíz.
+pub fn ref_de_arrastre_imagen(ruta: &Path, assets_root: &Path) -> Option<String> {
+    if !es_imagen(ruta.file_name()?.to_str()?) {
+        return None;
+    }
+    let ruta = ruta.canonicalize().ok()?;
+    let assets_root = assets_root.canonicalize().ok()?;
+    let relativa = ruta.strip_prefix(assets_root).ok()?;
+    Some(relativa.to_string_lossy().replace('\\', "/"))
+}
+
+/// Selector de Sprite del componente Image, con respaldo de ruta manual.
+pub fn campo_sprite_imagen(
+    ui: &mut Ui,
+    id_salt: &str,
+    sprite: &mut String,
+    disponibles: &[String],
+    assets_root: &Path,
+) -> bool {
+    const ROJO: Color32 = Color32::from_rgb(235, 90, 90);
+    const VERDE: Color32 = Color32::from_rgb(80, 200, 120);
+
+    let estado = estado_referencia(sprite.as_str(), disponibles, assets_root);
+    let texto = if sprite.is_empty() {
+        RichText::new("<Sin imagen>").italics()
+    } else if matches!(estado, EstadoRef::Missing) {
+        RichText::new(format!("Missing: {}", sprite.as_str())).color(ROJO)
+    } else {
+        RichText::new(sprite.as_str())
+    };
+
+    let mut cambio = false;
+    let mut elegido = sprite.clone();
+    let respuesta = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(texto)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut elegido, String::new(), "<Sin imagen>");
+            if !sprite.is_empty() && matches!(estado, EstadoRef::Missing) {
+                // Entrada informativa, no seleccionable.
+                ui.label(RichText::new(format!("Missing: {}", sprite.as_str())).color(ROJO));
+            }
+            for disponible in disponibles {
+                ui.selectable_value(&mut elegido, disponible.clone(), disponible.as_str());
+            }
+        })
+        .response;
+
+    if elegido != *sprite {
+        *sprite = elegido;
+        cambio = true;
+    }
+
+    // Realce durante el arrastre: verde si se aceptaría, rojo si no.
+    if let Some(payload) = respuesta.dnd_hover_payload::<ArrastreAsset>() {
+        let color = if ref_de_arrastre_imagen(&payload.ruta, assets_root).is_some() {
+            VERDE
+        } else {
+            ROJO
+        };
+        ui.painter().rect_stroke(
+            respuesta.rect,
+            2.0,
+            egui::Stroke::new(2.0, color),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    // Soltada: solo se acepta si da una referencia válida y distinta.
+    if let Some(payload) = respuesta.dnd_release_payload::<ArrastreAsset>() {
+        if let Some(nueva) = ref_de_arrastre_imagen(&payload.ruta, assets_root) {
+            if nueva != *sprite {
+                *sprite = nueva;
+                cambio = true;
+            }
+        }
+        // None: soltada rechazada, se ignora.
+    }
+
+    cambio
+}
+
 /// Estado de una referencia a `.physmat.json` para el campo Material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EstadoRef {
@@ -1583,6 +1710,10 @@ pub struct InspectorPanel {
     /// la raíz de Assets.
     physmat_disponibles: Vec<String>,
     physmat_disponibles_root: Option<PathBuf>,
+    /// Imágenes del proyecto para el selector de Sprite del componente
+    /// Image; se recargan al cambiar la raíz de Assets.
+    imagenes_disponibles: Vec<String>,
+    imagenes_disponibles_root: Option<PathBuf>,
     /// Candado de escala proporcional del Transform y a qué entidad
     /// pertenece (se suelta al cambiar la selección).
     escala_bloqueada: bool,
@@ -1624,6 +1755,9 @@ pub struct InspectorPanel {
     material_guardado: Option<glass_core::MaterialData>,
     /// Error de la última escritura del archivo.
     material_error_guardado: Option<String>,
+    /// (nombre, motivo) del último aviso de variante sin resolver emitido;
+    /// para avisar una sola vez por selección/cambio.
+    ultimo_aviso_variante: Option<(String, String)>,
     /// (nombre del material, valor nuevo) pendiente de refresco en caliente;
     /// lo consume la app.
     pub pending_material_refresh: Option<(String, glass_core::MaterialData)>,
@@ -1660,6 +1794,7 @@ impl InspectorPanel {
         material_error: None,
         material_guardado: None,
         material_error_guardado: None,
+        ultimo_aviso_variante: None,
         pending_material_refresh: None,
         material_preview_tex: None,
         material_preview_albedo: None,
@@ -1668,6 +1803,8 @@ impl InspectorPanel {
             portapapeles_collider: None,
             physmat_disponibles: Vec::new(),
             physmat_disponibles_root: None,
+            imagenes_disponibles: Vec::new(),
+            imagenes_disponibles_root: None,
             escala_bloqueada: false,
             escala_bloqueada_para: None,
             inspector_fijado: false,
@@ -1921,6 +2058,35 @@ impl InspectorPanel {
         }
     }
 
+    /// True solo si este (nombre, motivo) no es el último aviso emitido.
+    pub fn debe_emitir_aviso_variante(
+        ultimo: &Option<(String, String)>,
+        nombre: &str,
+        motivo: &str,
+    ) -> bool {
+        ultimo.as_ref() != Some(&(nombre.to_string(), motivo.to_string()))
+    }
+
+    /// True si la variante redefine explícitamente `campo` en sus overrides.
+    pub fn es_override(
+        overrides: &Option<serde_json::Map<String, serde_json::Value>>,
+        campo: &str,
+    ) -> bool {
+        overrides
+            .as_ref()
+            .is_some_and(|mapa| mapa.contains_key(campo))
+    }
+
+    /// Marca de una fila de valores resueltos: lo que la variante redefine
+    /// frente a lo que hereda de la base.
+    pub fn marca_resuelto(es_override: bool) -> &'static str {
+        if es_override {
+            "(override)"
+        } else {
+            "(heredado)"
+        }
+    }
+
     pub fn render_material(
         &mut self,
         ui: &mut Ui,
@@ -1969,8 +2135,10 @@ impl InspectorPanel {
             }
         } else {
             // Preview (antes del préstamo mutable de material_valor):
+            // Preview (antes del préstamo mutable de material_valor):
             // si es una variante, se usa el material resuelto.
             let mut aviso_variante: Option<String> = None;
+            let mut material_resuelto: Option<glass_core::MaterialData> = None;
             let albedo_preview = if let Some(valor) = self.material_valor.as_ref() {
                 let es_variante = valor
                     .variant_of
@@ -1995,17 +2163,31 @@ impl InspectorPanel {
                         cargar,
                         &mut Vec::new(),
                     ) {
-                        Ok(resuelto) => Some(resuelto.albedo),
+                        Ok(resuelto) => {
+                            self.ultimo_aviso_variante = None;
+                            let albedo = resuelto.albedo;
+                            material_resuelto = Some(resuelto);
+                            Some(albedo)
+                        }
                         Err(e) => {
-                            log::warn!(
-                                "Variante del material '{}' sin resolver para la preview: {e}",
-                                nombre
-                            );
+                            if Self::debe_emitir_aviso_variante(
+                                &self.ultimo_aviso_variante,
+                                &nombre,
+                                &e,
+                            ) {
+                                log::warn!(
+                                    "Variante del material '{}' sin resolver para la preview: {e}",
+                                    nombre
+                                );
+                                self.ultimo_aviso_variante =
+                                    Some((nombre.clone(), e.clone()));
+                            }
                             aviso_variante = Some(e);
                             Some(valor.albedo)
                         }
                     }
                 } else {
+                    self.ultimo_aviso_variante = None;
                     Some(valor.albedo)
                 }
             } else {
@@ -2464,6 +2646,77 @@ impl InspectorPanel {
                     valor.shader_properties.len()
                 ));
 
+                // Valores resueltos de la variante (solo lectura): lo que el
+                // material renderiza de verdad, con la marca de lo que la
+                // variante redefine frente a lo que hereda de la base.
+                if let Some(resuelto) = material_resuelto.as_ref() {
+                    ui.separator();
+                    ui.strong("Valores resueltos");
+                    let marca = |campo: &str| {
+                        Self::marca_resuelto(Self::es_override(&valor.variant_overrides, campo))
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Albedo:");
+                        ui.label(format!(
+                            "({:.2}, {:.2}, {:.2}, {:.2})",
+                            resuelto.albedo[0],
+                            resuelto.albedo[1],
+                            resuelto.albedo[2],
+                            resuelto.albedo[3]
+                        ));
+                        ui.weak(marca("albedo"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Textura:");
+                        ui.label(if resuelto.texture.is_empty() {
+                            "(sin textura)".to_string()
+                        } else {
+                            resuelto.texture.clone()
+                        });
+                        ui.weak(marca("texture"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Metálico:");
+                        ui.label(format!("{:.2}", resuelto.metallic));
+                        ui.weak(marca("metallic"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rugosidad:");
+                        ui.label(format!("{:.2}", resuelto.roughness));
+                        ui.weak(marca("roughness"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Emisivo:");
+                        ui.label(format!(
+                            "({:.2}, {:.2}, {:.2})",
+                            resuelto.emissive[0],
+                            resuelto.emissive[1],
+                            resuelto.emissive[2]
+                        ));
+                        ui.weak(marca("emissive"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Intensidad emisiva:");
+                        ui.label(format!("{:.2}", resuelto.emissive_intensity));
+                        ui.weak(marca("emissive_intensity"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Tiling:");
+                        ui.label(format!("({:.2}, {:.2})", resuelto.tiling[0], resuelto.tiling[1]));
+                        ui.weak(marca("tiling"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Offset:");
+                        ui.label(format!("({:.2}, {:.2})", resuelto.offset[0], resuelto.offset[1]));
+                        ui.weak(marca("offset"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Transparente:");
+                        ui.label(if resuelto.transparent { "sí" } else { "no" });
+                        ui.weak(marca("transparent"));
+                    });
+                }
+
             }
             if consolidar {
                 self.guardar_material_si_cambio(ruta, nombre.as_str());
@@ -2530,6 +2783,11 @@ impl InspectorPanel {
         if self.physmat_disponibles_root.as_deref() != Some(assets_root) {
             self.physmat_disponibles = listar_physmats(assets_root);
             self.physmat_disponibles_root = Some(assets_root.to_path_buf());
+        }
+
+        if self.imagenes_disponibles_root.as_deref() != Some(assets_root) {
+            self.imagenes_disponibles = listar_imagenes(assets_root);
+            self.imagenes_disponibles_root = Some(assets_root.to_path_buf());
         }
         self.collider_activo = None;
         ui.horizontal(|ui| {
@@ -7065,7 +7323,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_text.is_some()));
                     if todas_tienen_text {
-                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, style_prim) = {
+                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, raycast_prim, style_prim) = {
                             let p = entity
                                 .ui_text
                                 .as_ref()
@@ -7076,6 +7334,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 p.color,
                                 p.font.clone(),
                                 p.align.clone(),
+                                p.raycast_target,
                                 p.style_extra.clone(),
                             )
                         };
@@ -7085,6 +7344,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_comun = true;
                         let mut fuente_comun = true;
                         let mut align_comun = true;
+                        let mut raycast_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref t) = me.ui_text {
@@ -7103,6 +7363,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if t.align != align_prim {
                                         align_comun = false;
                                     }
+                                    if t.raycast_target != raycast_prim {
+                                        raycast_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -7112,6 +7375,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_local = color_prim;
                         let mut fuente_local = fuente_prim.clone();
                         let mut align_local = align_prim.clone();
+                        let mut raycast_local = raycast_prim;
                         let mut style_local = style_prim.clone();
                         let mut align_editado = false;
 
@@ -7174,6 +7438,10 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
                             });
+                            ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
+                            if !raycast_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
                             if dueno_estilo == "Text" {
                                 bloque_estilo_css(ui, &mut style_local);
                             } else if !dueno_estilo.is_empty() {
@@ -7193,6 +7461,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_color = color_comun && color_local != color_prim;
                         let cambio_fuente = fuente_comun && fuente_local != fuente_prim;
                         let cambio_align = align_editado;
+                        let cambio_raycast = raycast_local != raycast_prim;
                         let cambio_style = dueno_estilo == "Text" && style_local != style_prim;
 
                         if let Some(t) = entity.ui_text.as_mut() {
@@ -7210,6 +7479,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_align {
                                 t.align = align_local.clone();
+                            }
+                            if cambio_raycast {
+                                t.raycast_target = raycast_local;
                             }
                             if cambio_style {
                                 t.style_extra = style_local.clone();
@@ -7232,6 +7504,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_align {
                                         t.align = align_local.clone();
+                                    }
+                                    if cambio_raycast {
+                                        t.raycast_target = raycast_local;
                                     }
                                     if cambio_style {
                                         t.style_extra = style_local.clone();
@@ -7283,6 +7558,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             }
                         });
+                        ui.checkbox(&mut txt.raycast_target, "Raycast Target (recibe clics)");
                         if dueno_estilo == "Text" {
                             bloque_estilo_css(ui, &mut txt.style_extra);
                         } else if !dueno_estilo.is_empty() {
@@ -7370,9 +7646,17 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Color Botón:");
                                 if color_comun {
-                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    ui.add_enabled_ui(
+                                        estilos_efectivos.background_color.is_none(),
+                                        |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        },
+                                    );
                                 } else {
                                     ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                             });
                             ui.horizontal(|ui| {
@@ -7440,7 +7724,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
                         ui.horizontal(|ui| {
                             ui.label("Color Botón:");
-                            ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                            });
+                            if estilos_efectivos.background_color.is_some() {
+                                ui.label(RichText::new("controlado por estilo").small().italics());
+                            }
                         });
                         ui.horizontal(|ui| {
                             ui.label("On Click Event:");
@@ -7488,17 +7777,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_image.is_some()));
                     if todas_tienen_img {
-                        let (sprite_prim, color_prim, aspecto_prim, style_prim) = {
+                        let (sprite_prim, color_prim, aspecto_prim, raycast_prim, style_prim) = {
                             let p = entity
                                 .ui_image
                                 .as_ref()
                                 .expect("la sección solo se muestra si la primaria tiene Image");
-                            (p.sprite.clone(), p.color, p.preserve_aspect, p.style_extra.clone())
+                            (p.sprite.clone(), p.color, p.preserve_aspect, p.raycast_target, p.style_extra.clone())
                         };
 
                         let mut sprite_comun = true;
                         let mut color_comun = true;
                         let mut aspecto_comun = true;
+                        let mut raycast_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref img) = me.ui_image {
@@ -7511,6 +7801,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if img.preserve_aspect != aspecto_prim {
                                         aspecto_comun = false;
                                     }
+                                    if img.raycast_target != raycast_prim {
+                                        raycast_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -7518,12 +7811,20 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut sprite_local = sprite_prim.clone();
                         let mut color_local = color_prim;
                         let mut aspecto_local = aspecto_prim;
+                        let mut raycast_local = raycast_prim;
                         let mut style_local = style_prim.clone();
 
                         seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Sprite:");
                                 if sprite_comun {
+                                    campo_sprite_imagen(
+                                        ui,
+                                        "sprite_imagen_multi",
+                                        &mut sprite_local,
+                                        &self.imagenes_disponibles,
+                                        assets_root,
+                                    );
                                     ui.text_edit_singleline(&mut sprite_local);
                                 } else {
                                     ui.label(RichText::new("—").italics());
@@ -7533,13 +7834,25 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Tinte:");
                                 if color_comun {
-                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    ui.add_enabled_ui(
+                                        estilos_efectivos.background_color.is_none(),
+                                        |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        },
+                                    );
                                 } else {
                                     ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                             });
                             ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
                             if !aspecto_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
+                            if !raycast_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
                             bloque_estilo_css(ui, &mut style_local);
@@ -7549,6 +7862,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_sprite = sprite_comun && sprite_local != sprite_prim;
                         let cambio_color = color_comun && color_local != color_prim;
                         let cambio_aspecto = aspecto_local != aspecto_prim;
+                        let cambio_raycast = raycast_local != raycast_prim;
                         let cambio_style = style_local != style_prim;
 
                         if let Some(img) = entity.ui_image.as_mut() {
@@ -7560,6 +7874,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_aspecto {
                                 img.preserve_aspect = aspecto_local;
+                            }
+                            if cambio_raycast {
+                                img.raycast_target = raycast_local;
                             }
                             if cambio_style {
                                 img.style_extra = style_local.clone();
@@ -7577,6 +7894,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if cambio_aspecto {
                                         img.preserve_aspect = aspecto_local;
                                     }
+                                    if cambio_raycast {
+                                        img.raycast_target = raycast_local;
+                                    }
                                     if cambio_style {
                                         img.style_extra = style_local.clone();
                                     }
@@ -7588,14 +7908,27 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Sprite:");
-                            ui.text_edit_singleline(&mut img.sprite);
+                            campo_sprite_imagen(
+                                ui,
+                                "sprite_imagen",
+                                &mut img.sprite,
+                                &self.imagenes_disponibles,
+                                assets_root,
+                            );
                         });
+                        ui.text_edit_singleline(&mut img.sprite);
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                         ui.horizontal(|ui| {
                             ui.label("Tinte:");
-                            ui.color_edit_button_rgba_unmultiplied(&mut img.color);
+                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                ui.color_edit_button_rgba_unmultiplied(&mut img.color);
+                            });
+                            if estilos_efectivos.background_color.is_some() {
+                                ui.label(RichText::new("controlado por estilo").small().italics());
+                            }
                         });
                         ui.checkbox(&mut img.preserve_aspect, "Preserve Aspect (encajar sin deformar)");
+                        ui.checkbox(&mut img.raycast_target, "Raycast Target (recibe clics)");
                         bloque_estilo_css(ui, &mut img.style_extra);
                     });
                     ui.separator();
@@ -10804,9 +11137,9 @@ mod tests {
     }
     use super::{
         aplicar_acciones_colliders, aplicar_datos, direccion_capsula, direccion_capsula_valida,
-        escala_proporcional, estado_instancia_prefab, estado_referencia, extraer_componente,
-        instalar_componente, listar_physmats, localizar_anadida, ref_de_arrastre,
-        referencias_a_physmat,
+        es_imagen, escala_proporcional, estado_instancia_prefab, estado_referencia,
+        extraer_componente, instalar_componente, listar_imagenes, listar_physmats,
+        localizar_anadida, ref_de_arrastre, ref_de_arrastre_imagen, referencias_a_physmat,
         scan_model_names_in, spec_virtual, tamano_convertido, valores_comunes, AccionCollider, EstadoInstanciaPrefab,
         EstadoRef, TipoComponente,
     };
@@ -11826,6 +12159,64 @@ mod tests {
         let valores: &[[f32; 3]] = &[];
         assert_eq!(valores_comunes(valores), [None, None, None]);
     }
+
+    #[test]
+    fn listar_imagenes_recorre_y_filtra() {
+        let raiz = temp_dir("c2_listar");
+        std::fs::create_dir_all(raiz.join("textures")).unwrap();
+        std::fs::create_dir_all(raiz.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(raiz.join("vacia")).unwrap();
+        std::fs::write(raiz.join("textures/a.png"), b"x").unwrap();
+        std::fs::write(raiz.join("textures/B.JPG"), b"x").unwrap();
+        std::fs::write(raiz.join("sub/deep/c.jpeg"), b"x").unwrap();
+        std::fs::write(raiz.join("notas.txt"), b"x").unwrap();
+        std::fs::write(raiz.join("escena.scene.json"), b"x").unwrap();
+        std::fs::write(raiz.join("mat.physmat.json"), b"x").unwrap();
+
+        assert_eq!(
+            listar_imagenes(&raiz),
+            vec![
+                "sub/deep/c.jpeg".to_string(),
+                "textures/B.JPG".to_string(),
+                "textures/a.png".to_string(),
+            ]
+        );
+
+        std::fs::remove_dir_all(&raiz).unwrap();
+    }
+
+    #[test]
+    fn es_imagen_casos() {
+        assert!(es_imagen("a.png"));
+        assert!(es_imagen("b.JPG"));
+        assert!(es_imagen("c.jpeg"));
+        assert!(es_imagen("d.JPEG"));
+        assert!(!es_imagen("e.txt"));
+        assert!(!es_imagen("f.png.bak"));
+        assert!(!es_imagen("g"));
+        assert!(!es_imagen(".png"));
+    }
+
+    #[test]
+    fn ref_de_arrastre_imagen_casos() {
+        let raiz = temp_dir("c2_arrastre");
+        std::fs::create_dir_all(raiz.join("textures")).unwrap();
+        std::fs::write(raiz.join("textures/a.png"), b"x").unwrap();
+        std::fs::write(raiz.join("notas.txt"), b"x").unwrap();
+
+        assert_eq!(
+            ref_de_arrastre_imagen(&raiz.join("textures/a.png"), &raiz),
+            Some("textures/a.png".to_string())
+        );
+        assert_eq!(
+            ref_de_arrastre_imagen(&raiz.join("notas.txt"), &raiz),
+            None
+        );
+        let fuera = std::env::temp_dir().join(format!("c2_fuera_{}.png", std::process::id()));
+        assert_eq!(ref_de_arrastre_imagen(&fuera, &raiz), None);
+
+        std::fs::remove_dir_all(&raiz).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -11904,5 +12295,57 @@ mod tests_material_editor {
         assert_eq!(leido, contenido);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_aviso_variante {
+    use super::*;
+
+    #[test]
+    fn debe_emitir_sin_ultimo() {
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&None, "oro", "ciclo"));
+    }
+
+    #[test]
+    fn debe_emitir_mismo_nombre_y_motivo_no() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(!InspectorPanel::debe_emitir_aviso_variante(&ultimo, "oro", "ciclo"));
+    }
+
+    #[test]
+    fn debe_emitir_mismo_nombre_otro_motivo_si() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&ultimo, "oro", "falta base"));
+    }
+
+    #[test]
+    fn debe_emitir_otro_nombre_mismo_motivo_si() {
+        let ultimo = Some(("oro".to_string(), "ciclo".to_string()));
+        assert!(InspectorPanel::debe_emitir_aviso_variante(&ultimo, "plata", "ciclo"));
+    }
+
+    #[test]
+    fn es_override_casos() {
+        assert!(!InspectorPanel::es_override(&None, "albedo"));
+        let mut mapa = serde_json::Map::new();
+        mapa.insert(
+            "albedo".to_string(),
+            serde_json::Value::Array(vec![
+                serde_json::Value::from(1.0),
+                serde_json::Value::from(0.0),
+                serde_json::Value::from(0.0),
+                serde_json::Value::from(1.0),
+            ]),
+        );
+        let overrides = Some(mapa);
+        assert!(InspectorPanel::es_override(&overrides, "albedo"));
+        assert!(!InspectorPanel::es_override(&overrides, "metallic"));
+    }
+
+    #[test]
+    fn marca_resuelto_textos() {
+        assert_eq!(InspectorPanel::marca_resuelto(true), "(override)");
+        assert_eq!(InspectorPanel::marca_resuelto(false), "(heredado)");
     }
 }

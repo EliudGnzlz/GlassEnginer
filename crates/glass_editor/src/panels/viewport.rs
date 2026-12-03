@@ -260,9 +260,12 @@ pub struct ViewportPanel {
     pub game_height: f32,
     pub game_resolution: GameResolution,
     pub play_state: PlayState,
-    pub gizmo_mode: GizmoMode,
-    pub pivot_mode: PivotMode,
+    /// Pedido de avance de un frame (botón Step) estando en pausa; lo
+    /// consume main.rs y se limpia al usarlo.
+    pub step_once_requested: bool,
+    pub gizmo_mode: GizmoMode,    pub pivot_mode: PivotMode,
     pub coord_space: CoordSpace,
+    pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
     // Cámara de editor
     pub editor_cam_yaw: f32,
@@ -285,9 +288,18 @@ pub struct ViewportPanel {
     // saca el puntero del segmento antes de ese frame y la captura se
     // perdía en silencio).
     pub press_axis: GizmoAxis,
+    // Resto sin aplicar del imán de rejilla: lo que `snap_dm` descartó en
+    // el frame anterior. Se acumula entre frames de un mismo arrastre para
+    // que un arrastre lento también avance (sin resto, un delta por frame
+    // menor que medio paso redondeaba siempre a la misma línea y el objeto
+    // se quedaba congelado). Se pone a cero al empezar y al soltar.
+    pub resto_snap: [f32; 3],
     // Arrastre de autorado UI en la GameView (V4c): mover o redimensionar
     // con el asa. None cuando no hay arrastre en curso.
     pub ui_drag: Option<ArrastreUi>,
+    // true cuando el último pulsado primario cayó sobre un elemento UI o su asa;
+    // persiste hasta el siguiente pulsado; lo lee el picking 3D en el frame del soltado.
+    pub ui_pulsado: bool,
     // Rect [x, y, ancho, alto] en puntos egui donde se pinta el juego en la
     // pestaña Game; None si aún no se ha dibujado.
     pub game_view_rect: Option<[f32; 4]>,
@@ -311,6 +323,11 @@ pub struct ViewportPanel {
     /// características por modelo), calculados por la app desde la
     /// geometría retenida; la firma evita recalcular sin cambios.
     pub mesh_wireframes: std::collections::HashMap<String, AristasMalla>,
+    /// Vértices locales de las mallas de la escena (solo posiciones, por
+    /// modelo), copiados por la app desde la geometría retenida: los usa el
+    /// snap a vértice (U6-B). Se actualizan solo cuando cambia el número de
+    /// vértices, como los alambres.
+    pub mesh_geometry: std::collections::HashMap<String, Vec<[f32; 3]>>,
     /// ¿El componente de collider (o el Character Controller) de la
     /// entidad seleccionada está EXPANDIDO en el Inspector? Solo
     /// entonces se dibuja su contorno: seleccionar ya no basta
@@ -342,9 +359,10 @@ impl Default for ViewportPanel {
             game_height: 720.0,
             game_resolution: GameResolution::Aspect16_9,
             play_state: PlayState::Edit,
-            gizmo_mode: GizmoMode::Translate,
-            pivot_mode: PivotMode::Pivot,
+            step_once_requested: false,
+            gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
             coord_space: CoordSpace::Global,
+            overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
             editor_cam_yaw: 0.0,
             editor_cam_pitch: 0.25,
@@ -356,7 +374,9 @@ impl Default for ViewportPanel {
             selected_camera_id: None,
             active_drag_axis: GizmoAxis::None,
             press_axis: GizmoAxis::None,
+            resto_snap: [0.0; 3],
             ui_drag: None,
+            ui_pulsado: false,
             game_view_rect: None,
             fly_speed: 10.0,
             fly_active: false,
@@ -364,6 +384,7 @@ impl Default for ViewportPanel {
             rect_escena: egui::Rect::NOTHING,
             mesh_bounds: std::collections::HashMap::new(),
             mesh_wireframes: std::collections::HashMap::new(),
+            mesh_geometry: std::collections::HashMap::new(),
             collider_activo: None,
             pending_conversion: None,
             pending_carga: None,
@@ -550,6 +571,9 @@ impl ViewportPanel {
                 if i.key_pressed(egui::Key::R) { self.gizmo_mode = GizmoMode::Scale; }
                 if i.key_pressed(egui::Key::T) { self.gizmo_mode = GizmoMode::Rect; }
                 if i.key_pressed(egui::Key::Y) { self.gizmo_mode = GizmoMode::Transform; }
+                if i.key_pressed(egui::Key::Backtick) && i.modifiers.ctrl {
+                    self.overlays_visibles = !self.overlays_visibles;
+                }
             });
         }
 
@@ -606,6 +630,8 @@ impl ViewportPanel {
             egui::Area::new(egui::Id::new("ortho_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-330.0, 6.0))
                 .show(ui.ctx(), |ui| {
+                    // Sin esto, egui parte el texto en dos líneas.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let texto = if self.ortho { "Orto" } else { "Persp" };
                     let hover = if self.ortho {
                         "Vista ortográfica: clic para pasar a perspectiva"
@@ -615,8 +641,7 @@ impl ViewportPanel {
                     if ui.button(texto).on_hover_text(hover).clicked() {
                         self.ortho = !self.ortho;
                         ui.ctx().request_repaint();
-                    }
-                });
+                    }                });
             egui::Area::new(egui::Id::new("frame_stats_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-226.0, 6.0))
                 .show(ui.ctx(), |ui| {
@@ -641,7 +666,7 @@ impl ViewportPanel {
                                     .text("Tamaño"),
                             );
                         });
-                        ui.checkbox(&mut self.gizmos.show_grid, "Rejilla");
+
                         ui.checkbox(
                             &mut self.gizmos.show_nameplates,
                             "Nombres de objetos",
@@ -691,6 +716,104 @@ impl ViewportPanel {
             }
 
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
+            if self.overlays_visibles {
+                let (pos_tools, pos_ajustes, pos_rejilla) =
+                    posiciones_overlays_scene(rect.width(), rect.height());
+
+                egui::Area::new(egui::Id::new("tools_escena"))
+                    .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(36.0);
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let btn_size = egui::vec2(28.0, 24.0);
+                        let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
+                            let selected = self.gizmo_mode == mode;
+                            let resp = ui.add_sized(
+                                btn_size,
+                                egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
+                            );
+                            if resp.clicked() {
+                                self.gizmo_mode = mode;
+                            }
+                            resp.on_hover_text(tip);
+                        };
+
+                        tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
+                        tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
+                        tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
+                        tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
+                        tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
+                        tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
+                        ui.add_space(4.0);
+                    });
+
+                egui::Area::new(egui::Id::new("tool_settings_escena"))
+                    .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(96.0);
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+
+                        let pivot_label = match self.pivot_mode {
+                            PivotMode::Pivot => "🌐 Pivot",
+                            PivotMode::Center => "🌐 Center",
+                        };
+                        let pivot_resp = ui.add_sized(
+                            egui::vec2(88.0, 24.0),
+                            egui::Button::new(pivot_label),
+                        );
+                        if pivot_resp.on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
+                            self.pivot_mode = match self.pivot_mode {
+                                PivotMode::Pivot => PivotMode::Center,
+                                PivotMode::Center => PivotMode::Pivot,
+                            };
+                        }
+
+                        let space_label = match self.coord_space {
+                            CoordSpace::Global => "🧭 Global",
+                            CoordSpace::Local => "🧭 Local",
+                        };
+                        let space_resp = ui.add_sized(
+                            egui::vec2(88.0, 24.0),
+                            egui::Button::new(space_label),
+                        );
+                        if space_resp.on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
+                            self.coord_space = match self.coord_space {
+                                CoordSpace::Global => CoordSpace::Local,
+                                CoordSpace::Local => CoordSpace::Global,
+                            };
+                        }
+                        ui.add_space(4.0);
+                    });
+
+                let rejilla_antes = self.gizmos.clone();
+                egui::Area::new(egui::Id::new("grid_snap_escena"))
+                    .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))                    .show(ui.ctx(), |ui| {
+                        ui.vertical(|ui| {
+                            ui.add_sized(
+                                egui::vec2(150.0, 24.0),
+                                egui::Checkbox::new(&mut self.gizmos.show_grid, "Rejilla"),
+                            );
+                            ui.add_sized(
+                                egui::vec2(150.0, 24.0),
+                                egui::Checkbox::new(&mut self.gizmos.snap_enabled, "Imán"),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("Tamaño");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.gizmos.grid_size)
+                                        .speed(0.1)
+                                        .range(0.1..=10.0),
+                                );
+                            });
+                        });
+                    });
+                if self.gizmos != rejilla_antes {
+                    let _ = self.gizmos.save();
+                }
+            }
+
             egui::Area::new(egui::Id::new("gizmo_ejes_escena"))
                 .fixed_pos(rect.right_top() + egui::vec2(-100.0, 44.0))
                 .show(ui.ctx(), |ui| {
@@ -1434,7 +1557,7 @@ impl ViewportPanel {
             }
 
             // Selección por Raycasting al hacer clic en Scene View (¡HABILITADO EN EDIT Y PLAY!)
-                        if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) {
+                        if !malla_activa && response.clicked() && hovered_gizmo_axis == GizmoAxis::None && self.gizmo_mode != GizmoMode::View && !ui.input(|i| i.modifiers.alt) && !self.ui_pulsado {
                 let command = ui.input(|i| i.modifiers.command);
                 let shift = ui.input(|i| i.modifiers.shift);
                 if let Some(pos) = mouse_pos {
@@ -1483,7 +1606,8 @@ impl ViewportPanel {
                 && response.drag_started()
                 && ui.input(|i| i.pointer.primary_down())
                 && self.gizmo_mode != GizmoMode::View
-                && !ui.input(|i| i.modifiers.alt) {
+                && !ui.input(|i| i.modifiers.alt)
+                && !self.ui_pulsado {
                     let eje = if hovered_gizmo_axis != GizmoAxis::None {
                         hovered_gizmo_axis
                     } else {
@@ -1491,17 +1615,21 @@ impl ViewportPanel {
                     };
                     if eje != GizmoAxis::None {
                         self.active_drag_axis = eje;
+                        self.resto_snap = [0.0; 3];
                     }
                 }
 
             if response.drag_stopped() {
                 self.active_drag_axis = GizmoAxis::None;
                 self.press_axis = GizmoAxis::None;
+                self.resto_snap = [0.0; 3];
             }
 
-            if response.dragged() {
+            if response.dragged() && self.ui_drag.is_none() {
                 let delta = response.drag_delta();
                 let is_shift = ui.input(|i| i.modifiers.shift);
+                let ctrl = ui.input(|i| i.modifiers.ctrl);
+                let tecla_v = ui.input(|i| i.key_down(egui::Key::V));
                 let primary_down = ui.input(|i| i.pointer.primary_down());
                 let secondary_down = ui.input(|i| i.pointer.secondary_down());
                 let middle_down = ui.input(|i| i.pointer.middle_down());
@@ -1556,6 +1684,66 @@ impl ViewportPanel {
                                 ids.len() - 1,
                                 self.pivot_mode,
                             );
+                            // Snap a vértice (tecla V mantenida, modos
+                            // Translate/Transform): el vértice de las
+                            // entidades arrastradas más cercano al ratón
+                            // salta al vértice más cercano de otra malla,
+                            // dentro de UMBRAL_SNAP_VERTICE. Sin vértice
+                            // en rango, None y el arrastre sigue normal.
+                            let dm_vertice: Option<[f32; 3]> = if tecla_v
+                                && matches!(
+                                    self.gizmo_mode,
+                                    GizmoMode::Translate | GizmoMode::Transform
+                                ) {
+                                let ids_set: std::collections::HashSet<u64> =
+                                    ids.iter().copied().collect();
+                                let verts_arrastre =
+                                    gizmo_3d::vertices_mundo_entidades(
+                                        &state.entities,
+                                        &matrices_mundo,
+                                        &self.mesh_geometry,
+                                        &ids_set,
+                                    );
+                                let otros: std::collections::HashSet<u64> = state
+                                    .entities
+                                    .iter()
+                                    .map(|e| e.id)
+                                    .filter(|id| !ids_set.contains(id))
+                                    .collect();
+                                let verts_otros =
+                                    gizmo_3d::vertices_mundo_entidades(
+                                        &state.entities,
+                                        &matrices_mundo,
+                                        &self.mesh_geometry,
+                                        &otros,
+                                    );
+                                mouse_pos.and_then(|raton| {
+                                    let agarre =
+                                        gizmo_3d::vertice_mas_cercano_pantalla(
+                                            &verts_arrastre,
+                                            |p| {
+                                                gizmo_3d::world_to_screen(
+                                                    p, &view_proj, rect,
+                                                )
+                                                .map(|q| [q.x, q.y])
+                                            },
+                                            [raton.x, raton.y],
+                                        )?;
+                                    let destino =
+                                        gizmo_3d::vertice_mas_cercano_mundo(
+                                            &verts_otros,
+                                            agarre,
+                                            gizmo_3d::UMBRAL_SNAP_VERTICE,
+                                        )?;
+                                    Some([
+                                        destino[0] - agarre[0],
+                                        destino[1] - agarre[1],
+                                        destino[2] - agarre[2],
+                                    ])
+                                })
+                            } else {
+                                None
+                            };
                             let avance = |dir: [f32; 3]| -> f32 {
                                 gizmo_3d::avance_arrastre_eje(
                                     pivote,
@@ -1565,7 +1753,23 @@ impl ViewportPanel {
                                     delta,
                                 )
                             };
+                            // Con V mantenida manda el snap a vértice: el
+                            // imán de rejilla no aplica durante ese arrastre.
+                            let paso_snap = if tecla_v {
+                                0.0
+                            } else if snap_activo(self.gizmos.snap_enabled, ctrl) {
+                                self.gizmos.grid_size
+                            } else {
+                                0.0
+                            };
                             let aplicar_multi = |ent: &mut glass_core::EntityData, dm: [f32; 3], pos: [f32; 3], inv: Option<[f32; 16]>| {
+                                // Snap a vértice: si hay delta de vértice,
+                                // sustituye al delta del eje (es el mismo
+                                // para todas las entidades arrastradas).
+                                let dm = dm_vertice.unwrap_or(dm);
+                                // El imán de rejilla ya se aplicó una vez
+                                // por frame en el brazo, desde el pivote
+                                // (ver `snap_con_resto`).
                                 let nuevo = [pos[0] + dm[0], pos[1] + dm[1], pos[2] + dm[2]];
                                 ent.transform.position = match inv {
                                     Some(i) => glass_core::mat4_transform_point(i, nuevo),
@@ -1577,25 +1781,28 @@ impl ViewportPanel {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [a, 0.0, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, a, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, 0.0, a], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
@@ -1641,6 +1848,7 @@ impl ViewportPanel {
                                                         cam_right[2] * kx + cam_up[2] * ky,
                                                     ]
                                                 };
+                                                let dm = snap_con_resto(pivote, dm, paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
                                                         aplicar_multi(e, dm, *pos, *inv);
@@ -1832,25 +2040,28 @@ impl ViewportPanel {
                                         match self.active_drag_axis {
                                             GizmoAxis::X => {
                                                 let a = avance([1.0, 0.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [a, 0.0, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [a, 0.0, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Y => {
                                                 let a = avance([0.0, 1.0, 0.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, a, 0.0], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, a, 0.0], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
                                             GizmoAxis::Z => {
                                                 let a = avance([0.0, 0.0, 1.0]);
+                                                let dm = snap_con_resto(pivote, [0.0, 0.0, a], paso_snap, &mut self.resto_snap);
                                                 for (id, pos, inv) in &datos {
                                                     if let Some(e) = state.entities.iter_mut().find(|e| e.id == *id) {
-                                                        aplicar_multi(e, [0.0, 0.0, a], *pos, *inv);
+                                                        aplicar_multi(e, dm, *pos, *inv);
                                                     }
                                                 }
                                             }
@@ -2256,7 +2467,79 @@ impl ViewportPanel {
                     );
                 }
             }
+            // C1: overlay UI del Canvas en la vista Escena.
+            self.overlay_ui_escena(ui, rect, scene_state, selected_entity_id);
         });
+    }
+
+    fn overlay_ui_escena(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        scene_state: &Arc<Mutex<SceneState>>,
+        selected_entity_id: &mut Option<u64>,
+    ) {
+        // Solo en edición: en Play la UI la lleva el runtime (paridad con la GameView).
+        if self.play_state != PlayState::Edit {
+            return;
+        }
+
+        // Derivar + colocar con el mismo patrón que render_game_tab: solo el primer documento (multi-Canvas fuera de alcance). Si no hay Canvas, rects queda vacío.
+        let (doc_opt, colocado_opt, rects) = match scene_state.lock() {
+            Ok(scene) => {
+                let docs = glass_ui::derivacion::derivar_documentos(&scene);
+                match docs.into_iter().next() {
+                    Some(doc) => {
+                        let colocado = glass_ui::api::colocar_documento(
+                            &doc,
+                            glass_ui::api::Viewport {
+                                ancho: rect.width(),
+                                alto: rect.height(),
+                            },
+                        );
+                        let rects = glass_ui::api::rects_colocados(&doc, &colocado);
+                        (Some(doc), Some(colocado), rects)
+                    }
+                    None => (None, None, std::collections::HashMap::new()),
+                }
+            }
+            Err(_) => (None, None, std::collections::HashMap::new()),
+        };
+
+        // Pintar el overlay (elementos + marco de selección + asa) y el marco del Canvas raíz (contorno gris claro 1.5 px, estilo Unity) sobre la textura 3D. El marco usa el rect colocado del nodo raíz: `doc.nodos.get(doc.canvas_raiz)` -> `rects.get(&nodo.entidad)` -> Rect desde (rect.min.x + r[0], rect.min.y + r[1]) con tamaño (r[2], r[3]).
+        if let Ok(scene) = scene_state.lock() {
+            if let Some(doc) = doc_opt.as_ref() {
+                if let Some(nodo_raiz) = doc.nodos.get(doc.canvas_raiz) {
+                    if let Some(r) = rects.get(&nodo_raiz.entidad) {
+                        let marco = egui::Rect::from_min_size(
+                            egui::pos2(rect.min.x + r[0], rect.min.y + r[1]),
+                            egui::vec2(r[2], r[3]),
+                        );
+                        ui.painter().rect_stroke(
+                            marco,
+                            0.0,
+                            egui::Stroke::new(1.5, egui::Color32::from_rgb(200, 200, 200)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
+            }
+            Self::render_in_game_canvas_ui(ui, rect, &scene.entities, &rects, false, *selected_entity_id);
+        }
+
+        // Arrastre de autorado en la Escena, sin deseleccionar al fallar (el picking 3D decide).
+        self.manejar_arrastre_ui(
+            ui,
+            rect,
+            scene_state,
+            selected_entity_id,
+            ContextoArrastreUi {
+                doc: doc_opt.as_ref(),
+                colocado: colocado_opt.as_ref(),
+                rects: &rects,
+            },
+            false,
+        );
     }
 
     /// Renderiza la pestaña de Game View (Aspect Ratios de Unity, Letterboxing/Pillarboxing centrado)
@@ -2430,6 +2713,7 @@ impl ViewportPanel {
                             colocado: colocado_opt.as_ref(),
                             rects: &rects,
                         },
+                        true,
                     );
                 }
             } else {
@@ -2511,12 +2795,8 @@ impl ViewportPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         selected_entity_id: &mut Option<u64>,
         ctx: ContextoArrastreUi<'_>,
+        deseleccionar_al_fallar: bool,
     ) {
-        let response = ui.interact(
-            game_rect,
-            egui::Id::new("game_view_ui_drag"),
-            egui::Sense::click_and_drag(),
-        );
         let pos_local = ui
             .input(|i| i.pointer.hover_pos())
             .map(|p| [p.x - game_rect.min.x, p.y - game_rect.min.y]);
@@ -2537,8 +2817,17 @@ impl ViewportPanel {
         }
 
         // Pulsar: la decisión de captura se toma en el momento de pulsar
-        // (como el gizmo 3D), no cuando egui declara el arrastre.
-        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+        // (como el gizmo 3D), no cuando egui declara el arrastre. La pulsación
+        // se lee del estado global del puntero: este manejador NO crea un
+        // `ui.interact` propio, porque egui concede el clic/arrastre al
+        // widget registrado más arriba y ese interact robaría la pulsación a
+        // la respuesta del viewport 3D (el picking por raycasting moriría en
+        // escenas sin Canvas: C1-6).
+        let dentro = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| game_rect.contains(p));
+        if dentro && ui.input(|i| i.pointer.primary_pressed()) {
+            self.ui_pulsado = false;
             if let (Some([px, py]), Some(doc)) = (pos_local, ctx.doc) {
                 let s = doc
                     .nodos
@@ -2576,6 +2865,7 @@ impl ViewportPanel {
                                     escala: s,
                                 });
                                 iniciado = true;
+                                self.ui_pulsado = true;
                             }
                         }
                     }
@@ -2603,11 +2893,15 @@ impl ViewportPanel {
                                         padre_ref,
                                         escala: s,
                                     });
+                                    self.ui_pulsado = true;
                                 }
                             }
                             None => {
-                                *selected_entity_id = None;
+                                if deseleccionar_al_fallar {
+                                    *selected_entity_id = None;
+                                }
                                 self.ui_drag = None;
+                                self.ui_pulsado = false;
                             }
                         }
                     }
@@ -2617,7 +2911,11 @@ impl ViewportPanel {
         }
 
         // Arrastrar: escribir el RectTransform en vivo, solo si cambia.
-        if response.dragged() {
+        // El arrastre se gobierna por el estado capturado al pulsar + el
+        // botón primario sostenido: este manejador no crea un `ui.interact`
+        // (ver la nota de arriba), así que no existe una `response` de la
+        // que leer `dragged()`.
+        if self.ui_drag.is_some() && ui.input(|i| i.pointer.primary_down()) {
             if let Some(arr) = self.ui_drag.clone() {
                 if let Some([px, py]) = pos_local {
                     let delta_pantalla =
@@ -2697,16 +2995,15 @@ impl ViewportPanel {
                     egui::vec2(r[2], r[3]),
                 );
 
-                if let Some(btn) = &ent.ui_button {
-                    let col = Color32::from_rgba_unmultiplied(
-                        (btn.target_graphic_color[0] * 255.0) as u8,
-                        (btn.target_graphic_color[1] * 255.0) as u8,
-                        (btn.target_graphic_color[2] * 255.0) as u8,
-                        (btn.target_graphic_color[3] * 255.0) as u8,
-                    );
+                if ent.ui_button.is_some() {
+                    // U9-P1: el fondo efectivo respeta el style_extra
+                    // (background-color manda sobre el tinte).
+                    let col_relleno = fondo_efectivo_overlay(ent);
+                    let col = color32_lineal(col_relleno);
                     // D1: sin `ui_text` propio no hay etiqueta (la lleva
                     // el hijo); nunca se inventa «Button».
                     let label = ent.ui_text.as_ref().map(|t| t.text.as_str()).unwrap_or("");
+                    let color_texto = color_texto_sobre(col_relleno);
                     if playing {
                         // En Play el clic lo despacha la ruta runtime del Canvas;
                         // aquí solo se pinta para no consumir el evento en egui.
@@ -2718,23 +3015,36 @@ impl ViewportPanel {
                                 egui::Align2::CENTER_CENTER,
                                 label,
                                 egui::FontId::proportional(16.0),
-                                Color32::WHITE,
+                                color_texto,
                             );
                         }
                     } else {
-                        let b = egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                        let b = egui::Button::new(RichText::new(label).color(color_texto))
                             .fill(col);
                         if ui.put(elem_rect, b).clicked() {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
-                    }
+                    }                } else if ent.ui_image.is_some() {
+                    // U9-P1: el fondo efectivo respeta el style_extra
+                    // (antes se pintaba img.color directo).
+                    let col_img = color32_lineal(fondo_efectivo_overlay(ent));
+                    ui.painter().rect_filled(elem_rect, 0.0, col_img);
                 } else if let Some(txt) = &ent.ui_text {
-                    let col = Color32::from_rgba_unmultiplied(
-                        (txt.color[0] * 255.0) as u8,
-                        (txt.color[1] * 255.0) as u8,
-                        (txt.color[2] * 255.0) as u8,
-                        (txt.color[3] * 255.0) as u8,
-                    );
+                    // E2: si este texto es la etiqueta de un botón (su
+                    // padre lleva ui_button), contrasta con el relleno
+                    // del botón; si no, respeta su color propio.
+                    // U9-P1: el relleno del padre es el fondo efectivo
+                    // (respeta su style_extra, como el pintor en Play).
+                    let relleno_padre_boton = ent.parent.and_then(|id_padre| {
+                        entities.iter().find(|e| e.id == id_padre).and_then(|padre| {
+                            if padre.ui_button.is_some() {
+                                Some(fondo_efectivo_overlay(padre))
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    let col = color_texto_etiqueta_hijo(txt.color, relleno_padre_boton);
                     ui.painter().text(
                         elem_rect.min,
                         egui::Align2::LEFT_TOP,
@@ -2776,8 +3086,157 @@ impl ViewportPanel {
 
 /// Pivote del gizmo para la selección: en modo Pivot, la posición de
 /// mundo de la primaria; en modo Center, el centroide de todas.
-fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {
-    if posiciones.is_empty() {
+fn posiciones_overlays_scene(ancho: f32, alto: f32) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let y_ajustes = 184.0_f32.min(alto - 60.0);
+    ([6.0, 6.0], [6.0, y_ajustes], [ancho - 166.0, 132.0])
+}
+
+fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] {
+    imagen.unwrap_or(boton)
+}
+
+/// Fondo efectivo de una entidad UI para el overlay de edición (U9-P1):
+/// la cascada de glass_ui fusiona el `style_extra` DESPUÉS de la capa de
+/// componente, así que un `background-color` en el estilo manda sobre el
+/// tinte (`img.color`) y sobre el color del botón. El overlay pintaba el
+/// tinte directo y mentía cuando había estilo (C7-5: con Fondo rojo el
+/// Panel seguía verde pálido en Escena mientras Play pintaba rojo). La
+/// fuente del estilo sigue la misma precedencia que el Inspector
+/// (`estilos_efectivos`: Imagen > Texto > Botón). Solo la capa base: el
+/// overlay no resuelve pseudo-estados.
+fn fondo_efectivo_overlay(ent: &glass_core::scene::EntityData) -> [f32; 4] {
+    let estilo = ent
+        .ui_image
+        .as_ref()
+        .map(|i| i.style_extra.as_str())
+        .or_else(|| ent.ui_text.as_ref().map(|t| t.style_extra.as_str()))
+        .or_else(|| ent.ui_button.as_ref().map(|b| b.style_extra.as_str()))
+        .unwrap_or("");
+    if let Some(fondo) =
+        glass_ui::parser::parsear_estilo_extra(estilo).base.background_color
+    {
+        return fondo;
+    }
+    color_relleno_overlay(
+        ent.ui_image.as_ref().map(|i| i.color),
+        ent.ui_button
+            .as_ref()
+            .map(|b| b.target_graphic_color)
+            .unwrap_or([1.0, 1.0, 1.0, 1.0]),
+    )
+}
+
+/// Lineal [f32;4] → `Color32` sRGB: los colores guardados de la UI son
+/// lineales (el popup del Inspector los muestra en sRGB y el runtime los
+/// convierte al pintar); el overlay los volcaba con `* 255` sin convertir
+/// y se veían más oscuros que en Play (C3: morado (128,0,255) → (52,0,255)
+/// en Escena y en la pestaña Juego, mientras Play pintaba (128,0,255)).
+/// El alfa no lleva corrección gamma: pasa tal cual.
+fn color32_lineal(c: [f32; 4]) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        (glass_ui::parser::lineal_a_srgb(c[0].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (glass_ui::parser::lineal_a_srgb(c[1].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (glass_ui::parser::lineal_a_srgb(c[2].clamp(0.0, 1.0)) * 255.0).round() as u8,
+        (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Color de la etiqueta sobre un fondo: texto oscuro sobre fondos claros,
+/// blanco sobre fondos oscuros (luminancia rec. 601, umbral 0.6).
+fn color_texto_sobre(fondo: [f32; 4]) -> egui::Color32 {
+    let lum = 0.299 * fondo[0] + 0.587 * fondo[1] + 0.114 * fondo[2];
+    if lum > 0.6 {
+        egui::Color32::from_rgb(20, 20, 20)
+    } else {
+        egui::Color32::WHITE
+    }
+}
+
+/// Color de la etiqueta cuando el texto de un botón vive en un hijo
+/// (migración D1: el botón ya no lleva `ui_text` propio). Si el texto
+/// tiene padre botón, el color contrasta con el relleno del botón;
+/// en cualquier otro caso se respeta el color propio del texto.
+fn color_texto_etiqueta_hijo(
+    color_propio: [f32; 4],
+    relleno_padre_boton: Option<[f32; 4]>,
+) -> egui::Color32 {
+    match relleno_padre_boton {
+        Some(fondo) => color_texto_sobre(fondo),
+        None => color32_lineal(color_propio),
+    }
+}
+/// Redondea un valor a múltiplos de `paso`. Con paso no positivo devuelve el
+/// valor tal cual.
+fn snap_valor(v: f32, paso: f32) -> f32 {
+    if paso <= 0.0 {
+        v
+    } else {
+        (v / paso).round() * paso
+    }
+}
+
+/// Delta con snap por posición: redondea la posición resultante
+/// (`pos + dm`) a múltiplos de `paso`, solo en las componentes que el delta
+/// mueve (las de `dm == 0.0` se quedan a cero). Con paso no positivo
+/// devuelve `dm` tal cual.
+fn snap_dm(pos: [f32; 3], dm: [f32; 3], paso: f32) -> [f32; 3] {
+    if paso <= 0.0 {
+        return dm;
+    }
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        out[i] = if dm[i] == 0.0 {
+            0.0
+        } else {
+            snap_valor(pos[i] + dm[i], paso) - pos[i]
+        };
+    }
+    out
+}
+
+/// El imán está activo cuando su interruptor está encendido, salvo que Ctrl
+/// se mantenga durante el arrastre, que lo invierte (como Unity).
+fn snap_activo(encendido: bool, ctrl: bool) -> bool {
+    encendido ^ ctrl
+}
+/// Snap con resto acumulado: suma al delta de este frame lo que el imán
+/// descartó en los anteriores, aplica `snap_dm` al total y guarda en
+/// `resto` lo que sobra para el próximo frame. Así un arrastre lento
+/// avanza línea a línea en vez de congelarse (el defecto era aplicar el
+/// snap al delta por frame: desde la rejilla, un delta menor que medio
+/// paso redondeaba siempre a la misma línea).
+fn snap_con_resto(
+    pos: [f32; 3],
+    dm: [f32; 3],
+    paso: f32,
+    resto: &mut [f32; 3],
+) -> [f32; 3] {
+    let total = [dm[0] + resto[0], dm[1] + resto[1], dm[2] + resto[2]];
+    let aplicado = snap_dm(pos, total, paso);
+    *resto = [
+        total[0] - aplicado[0],
+        total[1] - aplicado[1],
+        total[2] - aplicado[2],
+    ];
+    aplicado
+}
+
+/// El botón Step solo avanza un frame estando en pausa.
+pub fn paso_habilitado(estado: PlayState) -> bool {
+    estado == PlayState::Paused
+}
+
+/// Tinte de la barra superior según el modo de ejecución: ámbar rojizo
+/// oscuro en Play, ámbar apagado en Pausa, sin tinte en Edición.
+pub fn color_tinte_playmode(estado: PlayState) -> Option<egui::Color32> {
+    match estado {
+        PlayState::Playing => Some(egui::Color32::from_rgb(94, 38, 20)),
+        PlayState::Paused => Some(egui::Color32::from_rgb(74, 58, 20)),
+        PlayState::Edit => None,
+    }
+}
+
+fn calcular_pivote_multi(posiciones: &[[f32; 3]], indice_primaria: usize, modo: PivotMode) -> [f32; 3] {    if posiciones.is_empty() {
         return [0.0, 0.0, 0.0];
     }
     match modo {
@@ -2832,6 +3291,360 @@ pub fn direcciones_ejes_2d(yaw: f32, pitch: f32) -> [(f32, f32); 3] {
 #[cfg(test)]
 mod tests {
     use super::fmt_miles;
+
+    #[test]
+    fn color_relleno_overlay_prefiere_imagen_blanca_sobre_boton_azul() {
+        let imagen = [1.0, 1.0, 1.0, 1.0];
+        let boton = [61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_relleno_overlay_sin_imagen_usa_boton() {
+        let boton = [61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0];
+        let resultado = super::color_relleno_overlay(None, boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            boton.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color32_lineal_morado_c3_igual_que_en_play() {
+        // Físico C3: sRGB (128,0,255) guardado como lineal 0.2158605
+        // debe volver a (128,0,255) en el overlay, como pinta Play.
+        let col = super::color32_lineal([0.2158605, 0.0, 1.0, 1.0]);
+        assert_eq!((col.r(), col.g(), col.b(), col.a()), (128, 0, 255, 255));
+    }
+
+    #[test]
+    fn color32_lineal_boton_por_defecto_igual_que_el_popup() {
+        // El popup del Inspector muestra R111 G118 B129 para el color
+        // por defecto [0.16, 0.18, 0.22]; el overlay debe pintar eso.
+        let col = super::color32_lineal([0.16, 0.18, 0.22, 1.0]);
+        assert_eq!((col.r(), col.g(), col.b(), col.a()), (111, 118, 129, 255));
+    }
+
+    #[test]
+    fn color32_lineal_extremos_y_alfa() {
+        let blanco = super::color32_lineal([1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(
+            (blanco.r(), blanco.g(), blanco.b(), blanco.a()),
+            (255, 255, 255, 255)
+        );
+        let negro = super::color32_lineal([0.0, 0.0, 0.0, 0.0]);
+        assert_eq!((negro.r(), negro.g(), negro.b(), negro.a()), (0, 0, 0, 0));
+        // El alfa no lleva corrección gamma: 0.5 → 128.
+        let medio = super::color32_lineal([1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(medio.a(), 128);
+    }
+
+    #[test]
+    fn color_relleno_overlay_imagen_arbitraria_manda_sobre_boton() {
+        let imagen = [0.2, 0.4, 0.6, 0.8];
+        let boton = [0.9, 0.1, 0.3, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_relleno_overlay_imagen_alfa_cero_sigue_mandando() {
+        let imagen = [0.2, 0.4, 0.6, 0.0];
+        let boton = [1.0, 0.0, 0.0, 1.0];
+        let resultado = super::color_relleno_overlay(Some(imagen), boton);
+
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_estilo_manda_sobre_tinte() {
+        // U9-P1 (C7-5): con background-color en el style_extra, el
+        // overlay pinta el estilo, no el tinte.
+        let mut ent = glass_core::scene::EntityData::new(1, "Panel".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            style_extra: "background-color: #ff0000;".into(),
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        // #ff0000 en lineal es [1,0,0,1].
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [1.0, 0.0, 0.0, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_sin_estilo_usa_tinte() {
+        // U9-P1: sin style_extra, el comportamiento no cambia.
+        let mut ent = glass_core::scene::EntityData::new(1, "Panel".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.0, 1.0, 0.0, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_sin_imagen_usa_boton() {
+        // U9-P1: sin imagen ni estilo, cae al color del botón.
+        let mut ent = glass_core::scene::EntityData::new(1, "Button".into(), vec![]);
+        ent.ui_button = Some(glass_core::scene::UIButtonData {
+            target_graphic_color: [0.25, 0.55, 0.85, 1.0],
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.25, 0.55, 0.85, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_fuente_estilo_imagen_antes_que_texto() {
+        // U9-P1: la fuente del estilo es el primer componente
+        // presente (Imagen > Texto > Botón), igual que el Inspector:
+        // si la Imagen trae style_extra vacío, el estilo del Texto
+        // NO se consulta.
+        let mut ent = glass_core::scene::EntityData::new(1, "Button".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        ent.ui_text = Some(glass_core::scene::UITextData {
+            style_extra: "background-color: #ff0000;".into(),
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.0, 1.0, 0.0, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_fondo_blanco_oscuro() {
+        assert_eq!(
+            super::color_texto_sobre([1.0, 1.0, 1.0, 1.0]),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_fondo_negro_blanco() {
+        assert_eq!(
+            super::color_texto_sobre([0.0, 0.0, 0.0, 1.0]),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_boton_azul_blanco() {
+        assert_eq!(
+            super::color_texto_sobre([61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0]),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_sobre_gris_claro_oscuro() {
+        assert_eq!(
+            super::color_texto_sobre([0.8, 0.8, 0.8, 1.0]),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_boton_blanco_oscuro() {
+        assert_eq!(
+            super::color_texto_etiqueta_hijo([1.0, 1.0, 1.0, 1.0], Some([1.0, 1.0, 1.0, 1.0])),
+            egui::Color32::from_rgb(20, 20, 20)
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_boton_azul_blanco() {
+        assert_eq!(
+            super::color_texto_etiqueta_hijo(
+                [1.0, 1.0, 1.0, 1.0],
+                Some([61.0 / 255.0, 141.0 / 255.0, 217.0 / 255.0, 1.0])
+            ),
+            egui::Color32::WHITE
+        );
+    }
+
+    #[test]
+    fn color_texto_etiqueta_hijo_sin_padre_respeta_color_propio() {
+        // C3: el color propio lineal se convierte a sRGB como en Play
+        // (antes se volcaba con `* 255` y se veía más oscuro).
+        assert_eq!(
+            super::color_texto_etiqueta_hijo([0.7, 0.75, 0.85, 1.0], None),
+            egui::Color32::from_rgba_unmultiplied(218, 225, 237, 255)
+        );
+    }
+
+    #[test]    fn posiciones_overlays_scene_dentro_rect_normal() {
+        let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
+
+        assert!(herramientas[0] >= 0.0);
+        assert!(herramientas[1] >= 0.0);
+        assert!(herramientas[0] + 36.0 <= 745.0);
+        assert!(herramientas[1] + 172.0 <= 432.0);
+
+        assert!(ajustes[0] >= 0.0);
+        assert!(ajustes[1] >= 0.0);
+        assert!(ajustes[0] + 36.0 <= 745.0);
+        assert!(ajustes[1] + 60.0 <= 432.0);
+
+        assert!(rejilla[0] >= 0.0);
+        assert!(rejilla[1] >= 0.0);
+        assert!(rejilla[0] + 84.0 <= 745.0);
+        assert!(rejilla[1] + 30.0 <= 432.0);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_herramientas_esquina() {
+        let (herramientas, _, _) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(herramientas, [6.0, 6.0]);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_ajustes_debajo_herramientas() {
+        let (herramientas, ajustes, _) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(ajustes, [6.0, 184.0]);
+        assert!(ajustes[1] >= herramientas[1] + 172.0);
+    }
+
+    #[test]
+    fn posiciones_overlays_scene_rejilla_esquina_derecha() {
+        let (_, _, rejilla) = super::posiciones_overlays_scene(745.0, 432.0);
+        assert_eq!(rejilla[0], 745.0 - 166.0);
+        assert_eq!(rejilla[1], 132.0);
+    }
+
+    #[test]
+    fn snap_valor_redondea_a_multiplos() {
+        assert_eq!(super::snap_valor(2.3, 1.0), 2.0);
+        assert_eq!(super::snap_valor(2.7, 1.0), 3.0);
+        assert_eq!(super::snap_valor(1.2, 0.5), 1.0);
+        assert_eq!(super::snap_valor(1.3, 0.5), 1.5);
+        assert_eq!(super::snap_valor(2.3, 0.0), 2.3);
+    }
+
+    #[test]
+    fn snap_dm_solo_mueve_las_componentes_del_delta() {
+        // Eje X: solo X se redondea; Y y Z se quedan a cero.
+        assert_eq!(super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.0, 0.0], 1.0), [0.7, 0.0, 0.0]);
+        // Centro: las tres se redondean (comparación con tolerancia: f32).
+        let centro = super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.4, 0.6], 1.0);
+        for i in 0..3 {
+            assert!((centro[i] - [0.7, 0.8, 0.4][i]).abs() < 1e-6);
+        }
+        // Paso apagado: el delta pasa tal cual.
+        assert_eq!(super::snap_dm([0.3, 1.2, -0.4], [0.5, 0.4, 0.6], 0.0), [0.5, 0.4, 0.6]);
+        // Ya sobre la rejilla y delta pequeño: no se mueve.
+        assert_eq!(super::snap_dm([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn snap_activo_ctrl_invierte_el_iman() {
+        assert!(super::snap_activo(true, false));
+        assert!(!super::snap_activo(true, true));
+        assert!(!super::snap_activo(false, false));
+        assert!(super::snap_activo(false, true));
+    }
+
+    #[test]
+    fn snap_con_resto_acumula_hasta_cruzar_la_linea() {
+        // Tres deltas de 0.2 con paso 1.0 desde X=2.0: los dos primeros no
+        // cruzan la línea (el resto crece), el tercero salta a 3.0.
+        let mut resto = [0.0f32; 3];
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [0.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - 0.2).abs() < 1e-6);
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [0.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - 0.4).abs() < 1e-6);
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 1.0, &mut resto),
+            [1.0, 0.0, 0.0]
+        );
+        assert!((resto[0] - -0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snap_con_resto_paso_cero_no_acumula() {
+        let mut resto = [0.0f32; 3];
+        assert_eq!(
+            super::snap_con_resto([2.0, 1.0, 0.0], [0.2, 0.0, 0.0], 0.0, &mut resto),
+            [0.2, 0.0, 0.0]
+        );
+        assert_eq!(resto, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn paso_habilitado_solo_en_pausa() {
+        assert!(super::paso_habilitado(super::PlayState::Paused));
+        assert!(!super::paso_habilitado(super::PlayState::Edit));
+        assert!(!super::paso_habilitado(super::PlayState::Playing));
+    }
+
+    #[test]
+    fn color_tinte_playmode_por_estado() {
+        assert_eq!(super::color_tinte_playmode(super::PlayState::Edit), None);
+        assert_eq!(
+            super::color_tinte_playmode(super::PlayState::Playing),
+            Some(egui::Color32::from_rgb(94, 38, 20))
+        );
+        assert_eq!(
+            super::color_tinte_playmode(super::PlayState::Paused),
+            Some(egui::Color32::from_rgb(74, 58, 20))
+        );
+        assert_ne!(
+            super::color_tinte_playmode(super::PlayState::Playing),
+            super::color_tinte_playmode(super::PlayState::Paused)
+        );
+    }
+
+    #[test]    fn posiciones_overlays_scene_dentro_rect_pequeno() {
+        let (herramientas, ajustes, rejilla) = super::posiciones_overlays_scene(300.0, 200.0);
+
+        assert!(herramientas[0] >= 0.0);
+        assert!(herramientas[1] >= 0.0);
+        assert!(herramientas[0] + 36.0 <= 300.0);
+        assert!(herramientas[1] + 172.0 <= 200.0);
+
+        assert!(ajustes[0] >= 0.0);
+        assert!(ajustes[1] >= 0.0);
+        assert!(ajustes[0] + 36.0 <= 300.0);
+        assert!(ajustes[1] + 60.0 <= 200.0);
+
+        assert!(rejilla[0] >= 0.0);
+        assert!(rejilla[1] >= 0.0);
+        assert!(rejilla[0] + 84.0 <= 300.0);
+        assert!(rejilla[1] + 30.0 <= 200.0);
+    }
 
     #[test]
     fn snap_eje_x() {
@@ -3027,5 +3840,12 @@ mod tests {
         let center = super::calcular_pivote_multi(&posiciones, 0, super::PivotMode::Center);
         assert_eq!(pivot, [7.0, 3.0, -1.0]);
         assert_eq!(center, [7.0, 3.0, -1.0]);
+    }
+
+    #[test]
+    fn ui_pulsado_por_defecto_es_falso() {
+        let panel = super::ViewportPanel::default();
+        assert!(!panel.ui_pulsado);
+        assert!(panel.ui_drag.is_none());
     }
 }

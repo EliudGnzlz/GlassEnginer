@@ -8,6 +8,7 @@ pub use glass_launcher::plugins;
 pub use glass_launcher::updates;
 pub mod tool_prefs;
 pub mod gizmo_prefs;
+pub mod layout_prefs;
 pub mod undo;
 
 pub use docking::{AperturaPendiente, DecisionCierre, EditorDockingLayout, EditorTab};

@@ -15,7 +15,7 @@
 
 use crate::documento::{Documento, TipoGraphic};
 
-pub use crate::interaccion::RastreadorClic;
+pub use crate::interaccion::{RastreadorClic, UMBRAL_CLIC_PX};
 use crate::estilos::StyleProps;
 
 /// Tamaño del viewport en píxeles físicos (1280×720 en los tests).

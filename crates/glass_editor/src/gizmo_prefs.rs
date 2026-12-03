@@ -16,6 +16,10 @@ fn default_true() -> bool {
 fn default_icon_scale() -> f32 {
     1.0
 }
+/// Tamaño por defecto de la celda de la rejilla: 1.0 unidad de mundo.
+fn default_grid_size() -> f32 {
+    1.0
+}
 
 /// Preferencias persistentes de los gizmos de la vista de escena.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +28,14 @@ pub struct GizmoPrefs {
     /// donde el ruido visual estorba.
     #[serde(default = "default_true")]
     pub show_grid: bool,
+    /// Imán de rejilla: al arrastrar con el gizmo de traslación, la posición
+    /// salta a múltiplos de `grid_size`. Apagado por defecto, como en Unity.
+    #[serde(default)]
+    pub snap_enabled: bool,
+    /// Tamaño de la celda de la rejilla en unidades de mundo. Es el paso del
+    /// imán y el espaciado de las líneas menores dibujadas. Por defecto 1.0.
+    #[serde(default = "default_grid_size")]
+    pub grid_size: f32,
     /// Etiquetas con el nombre de la entidad sobre cada objeto.
     #[serde(default = "default_true")]
     pub show_nameplates: bool,
@@ -67,6 +79,8 @@ impl Default for GizmoPrefs {
     fn default() -> Self {
         Self {
             show_grid: true,
+            snap_enabled: false,
+            grid_size: 1.0,
             show_nameplates: true,
             icons_3d: true,
             icon_scale: 1.0,
@@ -140,6 +154,8 @@ mod tests {
         let ruta = dir.join("anidado").join("gizmo_prefs.json");
         let prefs = GizmoPrefs {
             show_grid: false,
+            snap_enabled: true,
+            grid_size: 2.5,
             show_nameplates: false,
             icons_3d: false,
             icon_scale: 2.5,
@@ -166,6 +182,8 @@ mod tests {
         let prefs = GizmoPrefs::load_from(&ruta);
         assert_eq!(prefs, GizmoPrefs::default());
         assert!(prefs.show_grid);
+        assert!(!prefs.snap_enabled);
+        assert_eq!(prefs.grid_size, 1.0);
         assert!(prefs.show_nameplates);
         assert!(prefs.icons_3d);
         assert_eq!(prefs.icon_scale, 1.0);

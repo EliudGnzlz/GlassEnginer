@@ -12,7 +12,12 @@ pub struct ConsolePanel {
     pub filter_info: bool,
     pub filter_warn: bool,
     pub filter_err: bool,
-    // Explorador real de assets (Iteración 4): el panel ya no inventa
+    /// Agrupar líneas idénticas consecutivas con contador ×N (Unity: Collapse).
+    pub collapse: bool,
+    /// Limpiar la consola al entrar en Play (Unity: Clear on Play).
+    pub clear_on_play: bool,
+    /// Pausar la simulación si llega un ERROR mientras se juega (Unity: Error Pause).
+    pub error_pause: bool,    // Explorador real de assets (Iteración 4): el panel ya no inventa
     // entradas, sino que lee el sistema de archivos.
     pub assets_path: std::path::PathBuf,
     pub current_dir: std::path::PathBuf,
@@ -39,7 +44,9 @@ impl Default for ConsolePanel {
             filter_info: true,
             filter_warn: true,
             filter_err: true,
-            assets_path: assets_path.clone(),
+            collapse: false,
+            clear_on_play: true,
+            error_pause: true,            assets_path: assets_path.clone(),
             current_dir: assets_path,
             asset_entries: Vec::new(),
         };
@@ -48,14 +55,41 @@ impl Default for ConsolePanel {
     }
 }
 
-impl ConsolePanel {
-    pub fn render_console_only(&mut self, ui: &mut Ui) {
+/// Agrupa líneas CONSECUTIVAS con el mismo (mensaje, nivel) y devuelve
+/// (mensaje, nivel, veces). Una línea distinta rompe el grupo; el mismo
+/// mensaje con distinto nivel o en posiciones no consecutivas no se agrupa.
+pub fn agrupar_logs<'a>(logs: &'a [(String, &'static str)]) -> Vec<(&'a str, &'static str, usize)> {
+    let mut grupos: Vec<(&str, &'static str, usize)> = Vec::new();
+    for (msg, nivel) in logs {
+        if let Some(ultimo) = grupos.last_mut() {
+            if ultimo.0 == msg.as_str() && ultimo.1 == *nivel {
+                ultimo.2 += 1;
+                continue;
+            }
+        }
+        grupos.push((msg.as_str(), *nivel, 1));
+    }
+    grupos
+}
+
+/// True solo si el log es un ERROR, Error Pause está activo y se está jugando.
+pub fn debe_pausar_por_error(nivel: &str, error_pause: bool, jugando: bool) -> bool {
+    nivel == "ERROR" && error_pause && jugando
+}
+
+impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading("📋 Consola");
             ui.separator();
             ui.checkbox(&mut self.filter_info, "ℹ Info");
             ui.checkbox(&mut self.filter_warn, "⚠ Advertencias");
             ui.checkbox(&mut self.filter_err, "⛔ Errores");
+            ui.checkbox(&mut self.collapse, "Collapse")
+                .on_hover_text("Agrupar líneas idénticas consecutivas con contador ×N");
+            ui.checkbox(&mut self.clear_on_play, "Clear on Play")
+                .on_hover_text("Limpiar la consola al entrar en Play");
+            ui.checkbox(&mut self.error_pause, "Error Pause")
+                .on_hover_text("Pausar la simulación si llega un ERROR mientras se juega");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("🗑 Limpiar").clicked() {
@@ -69,24 +103,51 @@ impl ConsolePanel {
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for (msg, level) in &self.logs {
-                    let (badge, color) = match *level {
-                        "ERROR" => ("⛔ [ERROR]", egui::Color32::from_rgb(255, 100, 100)),
-                        "WARN" => ("⚠ [WARN]", egui::Color32::from_rgb(255, 200, 80)),
-                        _ => ("ℹ [INFO]", egui::Color32::from_rgb(150, 200, 255)),
-                    };
+                if self.collapse {
+                    for (msg, level, veces) in agrupar_logs(&self.logs) {
+                        let (badge, color) = match level {
+                            "ERROR" => ("⛔ [ERROR]", egui::Color32::from_rgb(255, 100, 100)),
+                            "WARN" => ("⚠ [WARN]", egui::Color32::from_rgb(255, 200, 80)),
+                            _ => ("ℹ [INFO]", egui::Color32::from_rgb(150, 200, 255)),
+                        };
 
-                    let show = match *level {
-                        "ERROR" => self.filter_err,
-                        "WARN" => self.filter_warn,
-                        _ => self.filter_info,
-                    };
+                        let show = match level {
+                            "ERROR" => self.filter_err,
+                            "WARN" => self.filter_warn,
+                            _ => self.filter_info,
+                        };
 
-                    if show {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(color, badge);
-                            ui.label(msg);
-                        });
+                        if show {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(color, badge);
+                                if veces > 1 {
+                                    ui.label(format!("{msg}  (×{veces})"));
+                                } else {
+                                    ui.label(msg);
+                                }
+                            });
+                        }
+                    }
+                } else {
+                    for (msg, level) in &self.logs {
+                        let (badge, color) = match *level {
+                            "ERROR" => ("⛔ [ERROR]", egui::Color32::from_rgb(255, 100, 100)),
+                            "WARN" => ("⚠ [WARN]", egui::Color32::from_rgb(255, 200, 80)),
+                            _ => ("ℹ [INFO]", egui::Color32::from_rgb(150, 200, 255)),
+                        };
+
+                        let show = match *level {
+                            "ERROR" => self.filter_err,
+                            "WARN" => self.filter_warn,
+                            _ => self.filter_info,
+                        };
+
+                        if show {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(color, badge);
+                                ui.label(msg);
+                            });
+                        }
                     }
                 }
             });
@@ -96,8 +157,7 @@ impl ConsolePanel {
     ///
     /// ITERACIÓN 4: antes esta pestaña mostraba cinco entradas **inventadas**
     /// (`triangle.vert`, `soundtrack.ogg`, ...) que no existían en disco, así
-    /// que el panel mentía al usuario. Ahora se lee el sistema de archivos de
-    /// verdad y los menús contextuales operan sobre rutas reales.
+    /// que el panel mentía al usuario. Ahora se lee el sistema de archivos de    /// verdad y los menús contextuales operan sobre rutas reales.
     pub fn render_project_only(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading("📁 Proyecto / Assets");
@@ -299,5 +359,77 @@ impl ConsolePanel {
             BottomTab::Console => self.render_console_only(ui),
             BottomTab::Project => self.render_project_only(ui),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agrupar_logs_vacio() {
+        let logs: Vec<(String, &'static str)> = Vec::new();
+        assert!(agrupar_logs(&logs).is_empty());
+    }
+
+    #[test]
+    fn agrupar_logs_sin_repetidos() {
+        let logs = vec![
+            ("A".to_string(), "INFO"),
+            ("B".to_string(), "INFO"),
+            ("C".to_string(), "WARN"),
+        ];
+        assert_eq!(
+            agrupar_logs(&logs),
+            vec![("A", "INFO", 1), ("B", "INFO", 1), ("C", "WARN", 1)]
+        );
+    }
+
+    #[test]
+    fn agrupar_logs_agrupa_consecutivos() {
+        let logs = vec![
+            ("A".to_string(), "INFO"),
+            ("A".to_string(), "INFO"),
+            ("A".to_string(), "INFO"),
+            ("B".to_string(), "INFO"),
+        ];
+        assert_eq!(
+            agrupar_logs(&logs),
+            vec![("A", "INFO", 3), ("B", "INFO", 1)]
+        );
+    }
+
+    #[test]
+    fn agrupar_logs_no_agrupa_no_consecutivos() {
+        let logs = vec![
+            ("A".to_string(), "INFO"),
+            ("B".to_string(), "INFO"),
+            ("A".to_string(), "INFO"),
+        ];
+        assert_eq!(
+            agrupar_logs(&logs),
+            vec![("A", "INFO", 1), ("B", "INFO", 1), ("A", "INFO", 1)]
+        );
+    }
+
+    #[test]
+    fn agrupar_logs_distinto_nivel_no_agrupa() {
+        let logs = vec![
+            ("A".to_string(), "INFO"),
+            ("A".to_string(), "ERROR"),
+        ];
+        assert_eq!(
+            agrupar_logs(&logs),
+            vec![("A", "INFO", 1), ("A", "ERROR", 1)]
+        );
+    }
+
+    #[test]
+    fn debe_pausar_por_error_casos() {
+        assert!(debe_pausar_por_error("ERROR", true, true));
+        assert!(!debe_pausar_por_error("ERROR", false, true));
+        assert!(!debe_pausar_por_error("ERROR", true, false));
+        assert!(!debe_pausar_por_error("INFO", true, true));
+        assert!(!debe_pausar_por_error("WARN", true, true));
     }
 }

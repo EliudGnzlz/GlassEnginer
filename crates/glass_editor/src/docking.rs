@@ -1,8 +1,8 @@
 use crate::panels::{
-    ConsolePanel, CoordSpace, GizmoMode, HierarchyPanel, InspectorPanel, MeshToolPanel, PivotMode,
+    ConsolePanel, HierarchyPanel, InspectorPanel, MeshToolPanel,
     PlayState, ProjectPanel, ShaderGraphEditorPanel, ViewportPanel,
     CanvasPanel,};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabIndex, TabPath, TabViewer};
 use glass_core::SceneManager;
 use glass_mcp::SceneState;
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ pub enum EditorTab {
     ShaderGraph,
     MeshForge,
     CanvasUi,
+    UiTools,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,34 @@ pub fn destino_supr(toque: ToqueSupr, hay_asset: bool, hay_entidad: bool) -> Sup
         ToqueSupr::Entidad if hay_entidad => SuprDestino::Entidad,
         _ => SuprDestino::Nada,
     }
+}
+
+// La zona de agarre del divisor pasa de 3 px a 13 px (1.0 de línea + 12.0 de agarre);
+// el ancho visible sigue en 1.0.
+pub const ANCHO_AGARRE_DIVISOR: f32 = 12.0;
+
+// Deriva del tema egui activo (como hacía `show_inside` por defecto) y solo ensancha
+// el agarre del divisor.
+pub fn estilo_dock(estilo_egui: &egui::Style) -> egui_dock::Style {
+    let mut estilo = egui_dock::Style::from_egui(estilo_egui);
+    estilo.separator.extra_interact_width = ANCHO_AGARRE_DIVISOR;
+    estilo
+}
+
+pub fn hoja_bajo_cursor(
+    estado: &DockState<EditorTab>,
+    pos: egui::Pos2,
+) -> Option<(NodePath, Vec<EditorTab>, TabIndex)> {
+    estado
+        .iter_leaves()
+        .find(|(_, hoja)| hoja.rect().contains(pos))
+        .map(|(path, hoja)| (path, hoja.tabs.clone(), hoja.active))
+}
+
+pub fn estado_maximizado(pestanas: Vec<EditorTab>, activa: TabIndex) -> DockState<EditorTab> {
+    let mut estado = DockState::new(pestanas);
+    let _ = estado.set_active_tab(TabPath::from((NodePath::MAIN_ROOT, activa)));
+    estado
 }
 
 /// Aviso persistente que se pinta como banda horizontal en la parte superior del editor.
@@ -131,6 +160,7 @@ pub struct EditorDockingLayout {
     /// Panel de edición de Canvas y UI.
     pub canvas_ui: CanvasPanel,
     pub dock_state: DockState<EditorTab>,
+    pub maximizado_guardado: Option<DockState<EditorTab>>,
     pub current_preset: LayoutPreset,
     /// Espacio de trabajo activo: el editor de siempre o el de herramientas.
     pub espacio: EspacioTrabajo,
@@ -246,6 +276,10 @@ impl EditorDockingLayout {
     }
 
     pub fn new() -> Self {
+        // El preset guardado se lee UNA vez y se usa tanto en el literal
+        // como en apply_preset: así el arranque no reescribe el archivo
+        // (apply_preset solo guarda si el preset cambia).
+        let preset_guardado = crate::layout_prefs::cargar_preset();
         let mut slf = Self {
             hierarchy: HierarchyPanel::new(),
             viewport: ViewportPanel::default(),
@@ -264,7 +298,8 @@ impl EditorDockingLayout {
             mesh_tool: MeshToolPanel::new(),
             canvas_ui: CanvasPanel::new(),
             dock_state: DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]),
-            current_preset: LayoutPreset::Default,
+            maximizado_guardado: None,
+            current_preset: preset_guardado,
             espacio: EspacioTrabajo::Editor,
             herramienta_activa: "meshforge".to_string(),
             request_launcher: false,
@@ -302,7 +337,7 @@ impl EditorDockingLayout {
             supr_sel_asset_prev: None,
             supr_ultimo_toque: ToqueSupr::Ninguno,
         };
-        slf.apply_preset(LayoutPreset::Default);
+        slf.apply_preset(preset_guardado);
         slf
     }
 
@@ -316,7 +351,16 @@ impl EditorDockingLayout {
     }
 
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
-        self.current_preset = preset;
+        // El preset reconstruye el layout; el estado maximizado guardado queda obsoleto.
+        self.maximizado_guardado = None;
+        // Guardar solo si el preset CAMBIA: sin el guarda, cada construcción
+        // (incluidos los tests) reescribía el archivo aunque el valor fuera
+        // el mismo que ya estaba guardado. El match siempre se ejecuta (un
+        // «Restablecer» debe reconstruir el layout aunque el preset no cambie).
+        if preset != self.current_preset {
+            self.current_preset = preset;
+            let _ = crate::layout_prefs::guardar_preset(preset);
+        }
         match preset {
             LayoutPreset::Default => {
                 let mut state = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
@@ -760,8 +804,15 @@ impl EditorDockingLayout {
             let sobra = logs.len() - TOPE;
             logs.drain(0..sobra);
         }
+        // Error Pause (U7-B): un ERROR mientras se juega pausa la simulación.
+        if crate::panels::console::debe_pausar_por_error(
+            nivel,
+            self.console.error_pause,
+            self.viewport.play_state == PlayState::Playing,
+        ) {
+            self.viewport.play_state = PlayState::Paused;
+        }
     }
-
     /// Pinta una banda de aviso (fondo rojo, título y cuerpo, «✕» a
     /// la derecha) sobre una franja de altura exacta reservada con
     /// `allocate_exact_size`: un `Frame::show` a este nivel se
@@ -981,15 +1032,17 @@ impl EditorDockingLayout {
             self.save_scene_to(scene_state, scene_manager, None);
         }
         // Deshacer / rehacer de la escena. Con un campo de texto
-        // enfocado, las teclas son del campo (que tiene su propio
-        // deshacer), no de la escena.
-        let texto_enfocado = ui.ctx().memory(|m| m.focused().is_some());
+        // editando (TextEdit o DragValue en modo texto, que usan
+        // TextEditState internamente), las teclas son del campo (que tiene
+        // su propio deshacer); con cualquier otro widget enfocado
+        // (checkbox, botón, slider), mandan los atajos de la escena.
+        let texto_editando = ui.ctx().text_edit_focused();
         // R5-D2: el grafo se queda Ctrl+Z/Y solo cuando su pestaña es la
         // activa de la hoja con foco. Se lee del estado del dock
         // (`find_active_focused`), nunca del render del panel: el panel
         // no se dibuja cuando su pestaña está oculta. Si la malla manda
-        // o hay texto enfocado, el atajo no es de nadie aquí.
-        let grafo_manda = !texto_enfocado
+        // o hay texto editando, el atajo no es de nadie aquí.
+        let grafo_manda = !texto_editando
             && !malla_manda
             && matches!(
                 self.dock_state.find_active_focused(),
@@ -998,7 +1051,7 @@ impl EditorDockingLayout {
         if grafo_manda {
             self.shader_graph.atajo_deshacer_rehacer(ui.ctx());
         }
-        if !texto_enfocado && !malla_manda && !grafo_manda {
+        if atajos_escena_activos(texto_editando, malla_manda) && !grafo_manda {
             let (deshacer, rehacer) = ui.input(|i| {
                 (
                     i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
@@ -1012,6 +1065,25 @@ impl EditorDockingLayout {
             }
             if rehacer && self.apply_history(scene_state, true) {
                 selected_id = self.hierarchy.selected_entity;
+            }
+            let maximizar = ui.input(|i| {
+                i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Space)
+            });
+            if maximizar {
+                // Shift+Espacio maximiza el panel bajo el cursor (estilo Unity); repetirlo
+                // restaura el layout guardado. Sin panel bajo el cursor no hace nada.
+                if let Some(guardado) = self.maximizado_guardado.take() {
+                    self.dock_state = guardado;
+                } else if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    if let Some((_, pestanas, activa)) = hoja_bajo_cursor(&self.dock_state, pos) {
+                        let nuevo = estado_maximizado(pestanas, activa);
+                        self.maximizado_guardado =
+                            Some(std::mem::replace(&mut self.dock_state, nuevo));
+                    }
+                }
             }
             // Enrutado de Supr entre las dos selecciones (entidad y
             // asset): los toques se detectan por cambio de valor,
@@ -1437,6 +1509,10 @@ impl EditorDockingLayout {
                             let id = sc.create_entity("Canvas".into(), vec!["Transform".into(), "RectTransform".into(), "Canvas".into()]);
                             self.hierarchy.selected_entity = Some(id);
                         }
+                        // U9-P2: como el camino de la jerarquía
+                        // (`nota_creacion`), crear el Canvas auto-abre
+                        // las pestañas Canvas UI + Herramientas UI.
+                        self.hierarchy.abrir_panel_canvas = true;
                         ui.close();
                     }
                     if ui.button("🔤 Text (TMP)").clicked() {
@@ -1520,6 +1596,7 @@ impl EditorDockingLayout {
                     (EditorTab::Project, "📁 Proyecto / Assets"),
                     (EditorTab::ShaderGraph, "🎨 Grafo de Shaders"),
                     (EditorTab::CanvasUi, "🖼 Canvas / UI"),
+                    (EditorTab::UiTools, "🧰 Herramientas UI"),
                 ] {
                     let mut ver = self.tab_visible(&tab);
                     if ui.checkbox(&mut ver, etiqueta).changed() {
@@ -1579,9 +1656,15 @@ impl EditorDockingLayout {
         // Solo en el espacio Editor: en «Herramientas» esos controles
         // (gizmo, pivote, reproducción) no tienen vista sobre la que actuar.
         if espacio == EspacioTrabajo::Editor {
+        let tinte_playmode = crate::panels::viewport::color_tinte_playmode(self.viewport.play_state)
+            .unwrap_or(egui::Color32::TRANSPARENT);
+        egui::Frame::new()
+            .fill(tinte_playmode)
+            .inner_margin(egui::Margin::ZERO)
+            .outer_margin(egui::Margin::ZERO)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-
             // 0. Botón de acceso al Hub / Lanzador de Proyectos
             if self.hub_disponible
                 && ui
@@ -1593,52 +1676,6 @@ impl EditorDockingLayout {
             }
 
             ui.separator();
-
-            // 1. Herramientas de Edición en Iconos Cuadrados (Unity Tools: Q, W, E, R, T, Y)
-            let btn_size = egui::vec2(28.0, 24.0);
-            let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
-                let selected = self.viewport.gizmo_mode == mode;
-                let resp = ui.add_sized(
-                    btn_size,
-                    egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
-                );
-                if resp.clicked() {
-                    self.viewport.gizmo_mode = mode;
-                }
-                resp.on_hover_text(tip);
-            };
-
-            tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
-            tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
-            tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
-            tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
-            tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
-            tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
-
-            ui.separator();
-
-            // 2. Modos de Pivote y Coordenadas estilo Unity
-            let pivot_label = match self.viewport.pivot_mode {
-                PivotMode::Pivot => "🌐 Pivot",
-                PivotMode::Center => "🌐 Center",
-            };
-            if ui.button(pivot_label).on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
-                self.viewport.pivot_mode = match self.viewport.pivot_mode {
-                    PivotMode::Pivot => PivotMode::Center,
-                    PivotMode::Center => PivotMode::Pivot,
-                };
-            }
-
-            let space_label = match self.viewport.coord_space {
-                CoordSpace::Global => "🧭 Global",
-                CoordSpace::Local => "🧭 Local",
-            };
-            if ui.button(space_label).on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
-                self.viewport.coord_space = match self.viewport.coord_space {
-                    CoordSpace::Global => CoordSpace::Local,
-                    CoordSpace::Local => CoordSpace::Global,
-                };
-            }
 
             ui.separator();
 
@@ -1690,9 +1727,18 @@ impl EditorDockingLayout {
                 self.viewport.play_state = PlayState::Edit;
             }
 
+            // Paso único: avanza un frame de simulación estando en pausa.
+            if ui
+                .add_enabled(is_paused, egui::Button::new("⏭ Paso"))
+                .on_hover_text("Avanzar un frame de simulación")
+                .clicked()
+            {
+                self.viewport.step_once_requested = true;
+            }
+
             // 4. Selector de Diseños (Layouts) y Resolución a la derecha
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("📐 Diseño ▾", |ui| {
+                ui.menu_button(format!("📐 {} ▾", crate::layout_prefs::nombre_preset(self.current_preset)), |ui| {
                     if ui.button("Default (Estándar Unity)").clicked() {
                         self.apply_preset(LayoutPreset::Default);
                         ui.close();
@@ -1720,8 +1766,8 @@ impl EditorDockingLayout {
                 ui.label(format!("📐 {:.0}x{:.0}", self.viewport.width, self.viewport.height));
             });
         });
+        });
         }
-
         ui.separator();
 
         // --- ÁREA CENTRAL DE DOCKING DINÁMICO ---
@@ -1729,6 +1775,7 @@ impl EditorDockingLayout {
         if self.hierarchy.abrir_panel_canvas {
             self.hierarchy.abrir_panel_canvas = false;
             self.set_tab_visible(EditorTab::CanvasUi, true);
+            self.set_tab_visible(EditorTab::UiTools, true);
         }
 
         let mut tab_viewer = EditorTabViewer {
@@ -1810,7 +1857,9 @@ impl EditorDockingLayout {
                 self.set_tab_visible(EditorTab::MeshForge, true);
             }
         } else {
+            let estilo = estilo_dock(ui.style().as_ref());
             DockArea::new(&mut self.dock_state)
+                .style(estilo)
                 .show_inside(ui, &mut tab_viewer);
         }
 
@@ -2359,6 +2408,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             EditorTab::ShaderGraph => "🎨 Grafo de Shaders".into(),
             EditorTab::MeshForge => "🧊 MeshForge".into(),
             EditorTab::CanvasUi => "🖼 Canvas / UI".into(),
+            EditorTab::UiTools => "🧰 Herramientas UI".into(),
 
         }
     }
@@ -2487,6 +2537,9 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     self.canvas_sin_set,
                 );
             }
+            EditorTab::UiTools => {
+                self.canvas_ui.render_shelf(ui, self.scene_state, self.selected_entity_id);
+            }
         }
     }
 
@@ -2550,6 +2603,20 @@ mod tests_puerta_herramienta_3d {
 
         layout.set_tab_visible(super::EditorTab::CanvasUi, false);
         assert!(!layout.tab_visible(&super::EditorTab::CanvasUi));
+    }
+
+    #[test]
+    fn ui_tools_se_muestra_y_se_oculta_desde_window() {
+        let mut layout = super::EditorDockingLayout::new();
+        let tab = super::EditorTab::UiTools;
+
+        assert!(!layout.tab_visible(&tab));
+
+        layout.set_tab_visible(tab, true);
+        assert!(layout.tab_visible(&super::EditorTab::UiTools));
+
+        layout.set_tab_visible(super::EditorTab::UiTools, false);
+        assert!(!layout.tab_visible(&super::EditorTab::UiTools));
     }
 
     #[test]
@@ -2674,3 +2741,118 @@ fn es_ruta_material(ruta: &std::path::Path) -> bool {
         .is_some_and(|n| n.ends_with(".material.json"))
 }
 
+/// Los atajos de escena (deshacer/rehacer) mandan salvo que un campo de
+/// texto esté editando o la herramienta de malla tenga el control.
+pub fn atajos_escena_activos(texto_editando: bool, malla_manda: bool) -> bool {
+    !texto_editando && !malla_manda
+}
+
+#[cfg(test)]
+mod tests_atajos {
+    use super::*;
+
+    #[test]
+    fn atajos_activos_sin_texto_ni_malla() {
+        assert!(atajos_escena_activos(false, false));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_texto_editando() {
+        assert!(!atajos_escena_activos(true, false));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_malla_al_mando() {
+        assert!(!atajos_escena_activos(false, true));
+    }
+
+    #[test]
+    fn atajos_bloqueados_con_ambos() {
+        assert!(!atajos_escena_activos(true, true));
+    }
+}
+
+#[cfg(test)]
+mod tests_maximizar {
+    use super::*;
+
+    #[test]
+    fn hoja_bajo_cursor_encuentra_la_hoja() {
+        let mut estado = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
+        estado.main_surface_mut().split_right(
+            NodeIndex::root(),
+            0.5,
+            vec![EditorTab::Hierarchy],
+        );
+        estado[NodePath::MAIN_ROOT.left_node()].set_rect(egui::Rect::from_min_size(
+            egui::Pos2::new(0.0, 0.0),
+            egui::Vec2::new(640.0, 720.0),
+        ));
+        estado[NodePath::MAIN_ROOT.right_node()].set_rect(egui::Rect::from_min_size(
+            egui::Pos2::new(640.0, 0.0),
+            egui::Vec2::new(640.0, 720.0),
+        ));
+
+        let (_, pestanas, activa) = hoja_bajo_cursor(&estado, egui::Pos2::new(700.0, 100.0))
+            .expect("debe encontrar la hoja derecha");
+        assert_eq!(pestanas, vec![EditorTab::Hierarchy]);
+        assert_eq!(activa, TabIndex(0));
+        assert!(hoja_bajo_cursor(&estado, egui::Pos2::new(2000.0, 2000.0)).is_none());
+    }
+
+    #[test]
+    fn estado_maximizado_respeta_la_activa() {
+        let estado = estado_maximizado(
+            vec![
+                EditorTab::SceneView,
+                EditorTab::GameView,
+                EditorTab::Console,
+            ],
+            TabIndex(2),
+        );
+        let mut hojas = estado.iter_leaves();
+        let (_, hoja) = hojas.next().expect("debe haber una hoja");
+        assert!(hojas.next().is_none());
+        assert_eq!(
+            hoja.tabs,
+            vec![
+                EditorTab::SceneView,
+                EditorTab::GameView,
+                EditorTab::Console
+            ]
+        );
+        assert_eq!(hoja.active, TabIndex(2));
+    }
+
+    #[test]
+    fn estado_maximizado_una_sola_pestaña() {
+        let estado = estado_maximizado(vec![EditorTab::Inspector], TabIndex(0));
+        let mut hojas = estado.iter_leaves();
+        let (_, hoja) = hojas.next().expect("debe haber una hoja");
+        assert!(hojas.next().is_none());
+        assert_eq!(hoja.tabs, vec![EditorTab::Inspector]);
+        assert_eq!(hoja.active, TabIndex(0));
+    }
+
+#[cfg(test)]
+mod tests_divisores {
+    use super::*;
+
+    #[test]
+    fn estilo_dock_agarrador_ancho() {
+        let estilo = estilo_dock(&egui::Style::default());
+        assert_eq!(estilo.separator.extra_interact_width, ANCHO_AGARRE_DIVISOR);
+        assert_eq!(estilo.separator.width, 1.0);
+    }
+
+    #[test]
+    fn estilo_dock_mas_ancho_que_el_defecto() {
+        assert!(
+            ANCHO_AGARRE_DIVISOR
+                > egui_dock::Style::default()
+                    .separator
+                    .extra_interact_width
+        );
+    }
+}
+}

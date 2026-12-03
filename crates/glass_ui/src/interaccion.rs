@@ -203,8 +203,12 @@ pub fn arrastre_soltar(
 /// cae en la misma entidad (o en un descendiente con botón), devuelve la
 /// `on_click_action` del botón. Si la entidad pulsada no tiene botón,
 /// burbujea por los ancestros hasta encontrar uno interactable.
+pub const UMBRAL_CLIC_PX: f32 = 10.0;
+
 pub struct RastreadorClic {
     pulsado: Option<u64>,
+    pulsacion: Option<[f32; 2]>,
+    umbral_px: f32,
 }
 
 impl Default for RastreadorClic {
@@ -216,7 +220,15 @@ impl Default for RastreadorClic {
 impl RastreadorClic {
     /// Crea un rastreador sin pulsación activa.
     pub fn new() -> Self {
-        Self { pulsado: None }
+        Self {
+            pulsado: None,
+            pulsacion: None,
+            umbral_px: UMBRAL_CLIC_PX,
+        }
+    }
+
+    pub fn set_umbral_px(&mut self, umbral_px: f32) {
+        self.umbral_px = umbral_px;
     }
 
     /// Registra la pulsación. Devuelve la entidad bajo el puntero, o None.
@@ -229,6 +241,7 @@ impl RastreadorClic {
     ) -> Option<u64> {
         let ent = hit_test(doc, colocado, x, y);
         self.pulsado = ent;
+        self.pulsacion = ent.map(|_| [x, y]);
         ent
     }
 
@@ -246,6 +259,13 @@ impl RastreadorClic {
         y: f32,
     ) -> Option<(u64, String)> {
         let ent_pulsada = self.pulsado.take()?;
+        let pulsacion = self.pulsacion.take()?;
+        let dx = x - pulsacion[0];
+        let dy = y - pulsacion[1];
+        if dx.hypot(dy) >= self.umbral_px {
+            return None;
+        }
+
         let ent_suelta = hit_test(doc, colocado, x, y)?;
 
         if ent_suelta != ent_pulsada {
@@ -267,6 +287,7 @@ impl RastreadorClic {
     /// Cancela un gesto a medias (p. ej. al cambiar de escena).
     pub fn cancelar(&mut self) {
         self.pulsado = None;
+        self.pulsacion = None;
     }
 
     /// Busca (entidad del botón, acción) del nodo o de su ancestro más
@@ -769,5 +790,93 @@ rect_mask2d: None,
         colocado_b.nodos.push(nc(2, 3, RectColocado { x: 600.0, y: 340.0, ancho: 80.0, alto: 20.0 }));
         assert_eq!(r.pulsar(&doc_b, &colocado_b, 640.0, 350.0), Some(3));
         assert_eq!(r.soltar(&doc_b, &colocado_b, 640.0, 350.0), Some((2, "StartGame".to_string())));
+    }
+
+    #[test]
+    fn umbral_clic_corto_dispara_accion() {
+        let (doc, colocado) = doc_boton(true);
+        let mut r = RastreadorClic::new();
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(
+            r.soltar(&doc, &colocado, 640.0, 360.0),
+            Some((2, "StartGame".to_string()))
+        );
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(
+            r.soltar(&doc, &colocado, 645.0, 360.0),
+            Some((2, "StartGame".to_string()))
+        );
+    }
+
+    #[test]
+    fn umbral_diez_px_no_dispara_accion() {
+        let (doc, colocado) = doc_boton(true);
+        let mut r = RastreadorClic::new();
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(r.soltar(&doc, &colocado, 650.0, 360.0), None);
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(r.soltar(&doc, &colocado, 650.0, 361.0), None);
+    }
+
+    #[test]
+    fn umbral_nueve_px_dispara_accion() {
+        let (doc, colocado) = doc_boton(true);
+        let mut r = RastreadorClic::new();
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(
+            r.soltar(&doc, &colocado, 649.0, 360.0),
+            Some((2, "StartGame".to_string()))
+        );
+    }
+
+    #[test]
+    fn umbral_configurable() {
+        let (doc, colocado) = doc_boton(true);
+        let mut r = RastreadorClic::new();
+        r.set_umbral_px(20.0);
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(
+            r.soltar(&doc, &colocado, 655.0, 360.0),
+            Some((2, "StartGame".to_string()))
+        );
+
+        assert_eq!(r.pulsar(&doc, &colocado, 640.0, 360.0), Some(2));
+        assert_eq!(r.soltar(&doc, &colocado, 665.0, 360.0), None);
+    }
+
+    #[test]
+    fn umbral_punto_de_pulsacion_desde_sesion_arrastre() {
+        let mut draggable_nodo = nodo_base(5, Some(0), vec![]);
+        draggable_nodo.drag = Some(UIDragData {
+            draggable: true,
+            accepts_drop: false,
+            on_begin_drag: "begin".to_string(),
+            on_drag_end: "end".to_string(),
+            on_drop: String::new(),
+        });
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![canvas_raiz(vec![1]), draggable_nodo],
+            avisos: vec![],
+        };
+        let r = RectColocado { x: 350.0, y: 250.0, ancho: 100.0, alto: 100.0 };
+        let colocado = DocumentoColocado {
+            nodos: vec![
+                nc(0, 1, RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 }),
+                nc(1, 5, r),
+            ],
+        };
+        let sesion = arrastre_pulsar(&doc, &colocado, 400.0, 300.0).expect("sesion");
+        let punto_pulsacion = [
+            sesion.origen_inicial[0] + sesion.agarre[0],
+            sesion.origen_inicial[1] + sesion.agarre[1],
+        ];
+        assert_eq!(punto_pulsacion, [400.0, 300.0]);
     }
 }

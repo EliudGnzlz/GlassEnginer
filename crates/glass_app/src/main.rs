@@ -7933,10 +7933,14 @@ fn lanzar_hub_al_salir() {
         let now = self.editor_layout.viewport.play_state;
         match play_transition(self.prev_play_state, now) {
             PlayTransition::EnterPlay => {
+                // Clear on Play (U7-B): la consola se limpia al entrar en
+                // Play (la reanudación desde Pausa no limpia).
+                if self.editor_layout.console.clear_on_play {
+                    self.editor_layout.console.logs.clear();
+                }
                 if let Ok(scene) = self.scene_state.lock() {
                     self.play_snapshot = Some((*scene).clone());
-                }
-                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
+                }                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
                 // El mundo de Play nace de la escena autorada TAL COMO ESTÁ
@@ -9224,6 +9228,30 @@ let resueltos = if body.has_collider {
                         if canvas_ok != Some(true) || !entidad_viva {
                             cancelar_suelta = true;
                         }
+                        // U4 (umbral 10 px): si el desplazamiento total desde la pulsación
+                        // es menor que el umbral, es un clic, no un arrastre: se cancela
+                        // la suelta por el camino existente (sin acción de soltar).
+                        if !cancelar_suelta {
+                            let entradas = crate::ui_v2::picking_ordenado(
+                                &scene,
+                                &self.canvas_fallback,
+                                selected_id,
+                                (off_w, off_h),
+                                mouse_render_x,
+                                mouse_render_y,
+                            );
+                            if let Some(primera) = entradas.first() {
+                                let pulsacion = [
+                                    session.origen_inicial[0] + session.agarre[0],
+                                    session.origen_inicial[1] + session.agarre[1],
+                                ];
+                                let dx = pulsacion[0] - primera.punto_px[0];
+                                let dy = pulsacion[1] - primera.punto_px[1];
+                                if dx.hypot(dy) < glass_ui::api::UMBRAL_CLIC_PX {
+                                    cancelar_suelta = true;
+                                }
+                            }
+                        }
                     }
                     if cancelar_suelta {
                         DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -9329,12 +9357,16 @@ let resueltos = if body.has_collider {
         #[cfg(not(feature = "editor"))]
         let simulation_running = true;
 
-        // Paso único pedido por el MCP estando en pausa: este frame
-        // corre un ciclo de simulación y el pedido se consume.
+        // Paso único pedido por el MCP o por el botón Step de la barra
+        // estando en pausa: este frame corre un ciclo de simulación y el
+        // pedido se consume.
         #[cfg(feature = "editor")]
         let simulation_running =
             simulation_running || std::mem::take(&mut self.paso_mcp_pendiente);
-
+        #[cfg(feature = "editor")]
+        let simulation_running = simulation_running
+            || (self.editor_layout.viewport.play_state == glass_editor::PlayState::Paused
+                && std::mem::take(&mut self.editor_layout.viewport.step_once_requested));
         // 1b. Driver de prueba del CC autorado (editor): mueve al personaje seleccionado con WASD antes del paso de física, como haría un script.
         // 2. Ejecutar paso de C# Scripting (.NET CoreCLR) — solo si simulación activa.
         // Antes del Update va la reconciliación de instanciación: crea los
@@ -12211,6 +12243,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     let verts = glass_editor::panels::gizmo_3d::vertices_rejilla(
                         viewport.editor_cam_center,
                         viewport.editor_cam_dist,
+                        viewport.gizmos.grid_size,
                     );
                     renderer.set_editor_grid_lines(vp_scene, &verts);
                 } else {
@@ -12650,6 +12683,34 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     }
                     viewport
                         .mesh_wireframes
+                        .retain(|stem, _| cache.geometries.contains_key(stem));
+                    // Vértices locales de las mallas de la escena para el
+                    // snap a vértice (U6-B): se copian solo cuando cambia
+                    // el número de vértices retenidos, como los alambres.
+                    for ent in &scene.entities {
+                        let Some(mesh) = ent.mesh.as_ref() else {
+                            continue;
+                        };
+                        let clave = if mesh.model.is_empty() {
+                            "cube"
+                        } else {
+                            mesh.model.as_str()
+                        };
+                        let Some((posiciones, _)) = cache.geometries.get(clave) else {
+                            continue;
+                        };
+                        let necesita = viewport
+                            .mesh_geometry
+                            .get(clave)
+                            .is_none_or(|v| v.len() != posiciones.len());
+                        if necesita {
+                            viewport
+                                .mesh_geometry
+                                .insert(clave.to_string(), posiciones.clone());
+                        }
+                    }
+                    viewport
+                        .mesh_geometry
                         .retain(|stem, _| cache.geometries.contains_key(stem));
                 }
             }
