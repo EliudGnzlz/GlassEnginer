@@ -7220,7 +7220,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_text.is_some()));
                     if todas_tienen_text {
-                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, style_prim) = {
+                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, raycast_prim, style_prim) = {
                             let p = entity
                                 .ui_text
                                 .as_ref()
@@ -7231,6 +7231,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 p.color,
                                 p.font.clone(),
                                 p.align.clone(),
+                                p.raycast_target,
                                 p.style_extra.clone(),
                             )
                         };
@@ -7240,6 +7241,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_comun = true;
                         let mut fuente_comun = true;
                         let mut align_comun = true;
+                        let mut raycast_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref t) = me.ui_text {
@@ -7258,6 +7260,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if t.align != align_prim {
                                         align_comun = false;
                                     }
+                                    if t.raycast_target != raycast_prim {
+                                        raycast_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -7267,6 +7272,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_local = color_prim;
                         let mut fuente_local = fuente_prim.clone();
                         let mut align_local = align_prim.clone();
+                        let mut raycast_local = raycast_prim;
                         let mut style_local = style_prim.clone();
                         let mut align_editado = false;
 
@@ -7329,6 +7335,10 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
                             });
+                            ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
+                            if !raycast_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
                             if dueno_estilo == "Text" {
                                 bloque_estilo_css(ui, &mut style_local);
                             } else if !dueno_estilo.is_empty() {
@@ -7348,6 +7358,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_color = color_comun && color_local != color_prim;
                         let cambio_fuente = fuente_comun && fuente_local != fuente_prim;
                         let cambio_align = align_editado;
+                        let cambio_raycast = raycast_local != raycast_prim;
                         let cambio_style = dueno_estilo == "Text" && style_local != style_prim;
 
                         if let Some(t) = entity.ui_text.as_mut() {
@@ -7365,6 +7376,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_align {
                                 t.align = align_local.clone();
+                            }
+                            if cambio_raycast {
+                                t.raycast_target = raycast_local;
                             }
                             if cambio_style {
                                 t.style_extra = style_local.clone();
@@ -7387,6 +7401,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_align {
                                         t.align = align_local.clone();
+                                    }
+                                    if cambio_raycast {
+                                        t.raycast_target = raycast_local;
                                     }
                                     if cambio_style {
                                         t.style_extra = style_local.clone();
@@ -7438,6 +7455,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             }
                         });
+                        ui.checkbox(&mut txt.raycast_target, "Raycast Target (recibe clics)");
                         if dueno_estilo == "Text" {
                             bloque_estilo_css(ui, &mut txt.style_extra);
                         } else if !dueno_estilo.is_empty() {
@@ -7525,9 +7543,17 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Color Botón:");
                                 if color_comun {
-                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    ui.add_enabled_ui(
+                                        estilos_efectivos.background_color.is_none(),
+                                        |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        },
+                                    );
                                 } else {
                                     ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                             });
                             ui.horizontal(|ui| {
@@ -7595,7 +7621,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
                         ui.horizontal(|ui| {
                             ui.label("Color Botón:");
-                            ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                            });
+                            if estilos_efectivos.background_color.is_some() {
+                                ui.label(RichText::new("controlado por estilo").small().italics());
+                            }
                         });
                         ui.horizontal(|ui| {
                             ui.label("On Click Event:");
@@ -7643,17 +7674,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_image.is_some()));
                     if todas_tienen_img {
-                        let (sprite_prim, color_prim, aspecto_prim, style_prim) = {
+                        let (sprite_prim, color_prim, aspecto_prim, raycast_prim, style_prim) = {
                             let p = entity
                                 .ui_image
                                 .as_ref()
                                 .expect("la sección solo se muestra si la primaria tiene Image");
-                            (p.sprite.clone(), p.color, p.preserve_aspect, p.style_extra.clone())
+                            (p.sprite.clone(), p.color, p.preserve_aspect, p.raycast_target, p.style_extra.clone())
                         };
 
                         let mut sprite_comun = true;
                         let mut color_comun = true;
                         let mut aspecto_comun = true;
+                        let mut raycast_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref img) = me.ui_image {
@@ -7666,6 +7698,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if img.preserve_aspect != aspecto_prim {
                                         aspecto_comun = false;
                                     }
+                                    if img.raycast_target != raycast_prim {
+                                        raycast_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -7673,6 +7708,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut sprite_local = sprite_prim.clone();
                         let mut color_local = color_prim;
                         let mut aspecto_local = aspecto_prim;
+                        let mut raycast_local = raycast_prim;
                         let mut style_local = style_prim.clone();
 
                         seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
@@ -7695,13 +7731,25 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.horizontal(|ui| {
                                 ui.label("Tinte:");
                                 if color_comun {
-                                    ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    ui.add_enabled_ui(
+                                        estilos_efectivos.background_color.is_none(),
+                                        |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        },
+                                    );
                                 } else {
                                     ui.label(RichText::new("—").italics());
+                                }
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                             });
                             ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
                             if !aspecto_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
+                            if !raycast_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
                             bloque_estilo_css(ui, &mut style_local);
@@ -7711,6 +7759,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_sprite = sprite_comun && sprite_local != sprite_prim;
                         let cambio_color = color_comun && color_local != color_prim;
                         let cambio_aspecto = aspecto_local != aspecto_prim;
+                        let cambio_raycast = raycast_local != raycast_prim;
                         let cambio_style = style_local != style_prim;
 
                         if let Some(img) = entity.ui_image.as_mut() {
@@ -7722,6 +7771,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_aspecto {
                                 img.preserve_aspect = aspecto_local;
+                            }
+                            if cambio_raycast {
+                                img.raycast_target = raycast_local;
                             }
                             if cambio_style {
                                 img.style_extra = style_local.clone();
@@ -7738,6 +7790,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_aspecto {
                                         img.preserve_aspect = aspecto_local;
+                                    }
+                                    if cambio_raycast {
+                                        img.raycast_target = raycast_local;
                                     }
                                     if cambio_style {
                                         img.style_extra = style_local.clone();
@@ -7762,9 +7817,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                         ui.horizontal(|ui| {
                             ui.label("Tinte:");
-                            ui.color_edit_button_rgba_unmultiplied(&mut img.color);
+                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                ui.color_edit_button_rgba_unmultiplied(&mut img.color);
+                            });
+                            if estilos_efectivos.background_color.is_some() {
+                                ui.label(RichText::new("controlado por estilo").small().italics());
+                            }
                         });
                         ui.checkbox(&mut img.preserve_aspect, "Preserve Aspect (encajar sin deformar)");
+                        ui.checkbox(&mut img.raycast_target, "Raycast Target (recibe clics)");
                         bloque_estilo_css(ui, &mut img.style_extra);
                     });
                     ui.separator();

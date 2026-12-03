@@ -1341,7 +1341,10 @@ mod preset_physics_tests {
         let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIPanel);
         let ent = scene.get_entity(id).expect("la entidad existe");
         let img = ent.ui_image.as_ref().expect("trae Image");
-        assert!(img.style_extra.contains("background-color: #ffffff"));
+        // C7 (defecto 5): visible por el tinte blanco, no por un
+        // background-color en el style_extra (que pisaba el Tinte).
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
         let rt = ent.rect_transform.as_ref().expect("trae RectTransform");
         assert_eq!(rt.size_delta, [200.0, 200.0]);
         assert_eq!(rt.anchor_min, [0.5, 0.5]);

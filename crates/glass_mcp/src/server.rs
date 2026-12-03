@@ -3971,7 +3971,7 @@ impl McpServer {
                     }
                 }
                 // El style se fusiona sobre el style_extra del preset
-                // (p. ej. el fondo blanco del Panel).
+                // (vacío desde C7: el blanco del Panel va en el tinte).
                 let mut warnings: Vec<String> = Vec::new();
                 if let Some(fragmento) = &fragmento_style {
                     if !fragmento.is_empty() {
@@ -7396,7 +7396,19 @@ mod tests_catchup {
         assert_eq!(d["name"], "Panel");
         assert_eq!(d["parent"], canvas);
         assert_eq!(d["rect_transform"]["size_delta"], json!([200.0, 200.0]));
-        assert_eq!(d["style_extra"], "background-color: #ffffff;");
+        // C7 (defecto 5): el preset ya no trae background-color en
+        // style_extra — el blanco va en el tinte (img.color).
+        assert_eq!(d["style_extra"], "");
+        let ent = srv
+            .scene
+            .lock()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == d["entity_id"].as_u64().unwrap())
+            .unwrap()
+            .clone();
+        assert_eq!(ent.ui_image.as_ref().unwrap().color, [1.0, 1.0, 1.0, 1.0]);
 
         let d = llamar_json(
             &srv,
@@ -7504,9 +7516,10 @@ mod tests_catchup {
 
     #[test]
     fn glass_ui_create_style_conserva_el_fondo_del_preset_y_avisa() {
-        // M4 (peces DeepSeek): el style se fusiona SOBRE el fondo blanco
-        // del preset (no lo borra salvo el campo pisado) y los avisos
-        // de la fusión llegan en la respuesta.
+        // M4 (peces DeepSeek) + C7: el style se fusiona sobre el
+        // style_extra del preset (vacío desde C7: el blanco del Panel
+        // va en el tinte, no en background-color) y los avisos de la
+        // fusión llegan en la respuesta.
         let srv = servidor();
         let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
         let canvas = d["entity_id"].as_u64().unwrap();
@@ -7516,7 +7529,7 @@ mod tests_catchup {
             "glass_ui_create",
             json!({ "preset": "Panel", "canvas_id": canvas, "style": { "opacity": 0.5 } }),
         );
-        assert_eq!(d["style_extra"], "background-color: #ffffff; opacity: 0.5;");
+        assert_eq!(d["style_extra"], "opacity: 0.5;");
         assert!(d["warnings"].as_array().unwrap().is_empty());
 
         let d = llamar_json(
@@ -7524,10 +7537,14 @@ mod tests_catchup {
             "glass_ui_create",
             json!({ "preset": "Panel", "canvas_id": canvas, "style": { "color-mal": "rojo" } }),
         );
-        assert!(d["style_extra"]
-            .as_str()
-            .unwrap()
-            .contains("background-color: #ffffff"));
+        assert!(
+            !d["style_extra"]
+                .as_str()
+                .unwrap()
+                .contains("background-color"),
+            "C7: el preset ya no trae background-color: {}",
+            d["style_extra"]
+        );
         assert!(
             d["warnings"].as_array().unwrap().iter().any(|w| w
                 .as_str()

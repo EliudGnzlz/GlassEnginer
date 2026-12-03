@@ -2772,25 +2772,23 @@ impl SceneState {
                     txt.text = "Button".into();
                 }
             }
-            // V4b: el pintor solo dibuja la imagen si hay sprite y el
-            // fondo solo sale de `background-color`; un panel recién
-            // creado con sprite vacío sería invisible. Por eso los
-            // presets con imagen ponen fondo blanco en el style_extra
-            // de su imagen (visible al crear; se cambia en el Inspector).
+            // C7 (defecto 5): el fondo blanco por defecto NO va en el
+            // style_extra. El blanco ya llega por `img.color`
+            // ([1,1,1,1] por defecto) a través de `capa_componente`
+            // (glass_ui/parser.rs), que lo mete como `background-color`
+            // resuelto, y el pintor lo pinta sin necesitar sprite
+            // (pintor.rs: fondo desde el estilo resuelto; el sprite es
+            // un segmento aparte). Ponerlo en el style_extra lo
+            // convertía en una anulación que pisaba cualquier «Tinte»
+            // que el usuario eligiera en el Inspector, en silencio.
             UiPreset::Panel | UiPreset::Imagen => {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [200.0, 200.0];
-                }
-                if let Some(img) = &mut ent.ui_image {
-                    img.style_extra = "background-color: #ffffff;".into();
                 }
             }
             UiPreset::GrupoFila => {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [400.0, 100.0];
-                }
-                if let Some(img) = &mut ent.ui_image {
-                    img.style_extra = "background-color: #ffffff;".into();
                 }
                 if let Some(lg) = &mut ent.layout_group {
                     lg.direction = "horizontal".into();
@@ -2803,9 +2801,6 @@ impl SceneState {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [200.0, 300.0];
                 }
-                if let Some(img) = &mut ent.ui_image {
-                    img.style_extra = "background-color: #ffffff;".into();
-                }
                 if let Some(lg) = &mut ent.layout_group {
                     lg.direction = "vertical".into();
                     lg.spacing = 8.0;
@@ -2817,16 +2812,10 @@ impl SceneState {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [400.0, 300.0];
                 }
-                if let Some(img) = &mut ent.ui_image {
-                    img.style_extra = "background-color: #ffffff;".into();
-                }
             }
             UiPreset::InputField => {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [200.0, 40.0];
-                }
-                if let Some(img) = &mut ent.ui_image {
-                    img.style_extra = "background-color: #ffffff;".into();
                 }
                 // Texto oscuro sobre fondo blanco, como Unity: el
                 // default del componente es blanco y sobre blanco no
@@ -4275,16 +4264,20 @@ mod tests {
         let ent = scene.get_entity(id).unwrap();
         assert!(ent.parent.is_none(), "create_ui_preset no emparenta");
         assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
-        assert!(ent
-            .ui_image
-            .as_ref()
-            .unwrap()
-            .style_extra
-            .contains("background-color: #ffffff"));
+        // C7 (defecto 5): el blanco por defecto va en el tinte, no en
+        // el style_extra — si quedara en el style_extra, la cascada lo
+        // convertiría en una anulación que pisaría cualquier Tinte.
+        let img = ent.ui_image.as_ref().unwrap();
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
 
         let id = scene.create_ui_preset(UiPreset::Imagen, None);
         let ent = scene.get_entity(id).unwrap();
         assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 200.0]);
+        // C7 (defecto 5): igual que el Panel — sin style_extra, tinte blanco.
+        let img = ent.ui_image.as_ref().unwrap();
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
 
         let id = scene.create_ui_preset(UiPreset::InputField, None);
         let ent = scene.get_entity(id).unwrap();
@@ -4300,16 +4293,28 @@ mod tests {
         let lg = ent.layout_group.as_ref().unwrap();
         assert_eq!(lg.direction, "horizontal");
         assert_eq!(lg.spacing, 8.0);
+        // C7 (defecto 5): igual que el Panel — sin style_extra, tinte blanco.
+        let img = ent.ui_image.as_ref().unwrap();
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
 
         let id = scene.create_ui_preset(UiPreset::GrupoColumna, None);
         let ent = scene.get_entity(id).unwrap();
         assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [200.0, 300.0]);
         assert_eq!(ent.layout_group.as_ref().unwrap().direction, "vertical");
+        // C7 (defecto 5): igual que el Panel — sin style_extra, tinte blanco.
+        let img = ent.ui_image.as_ref().unwrap();
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
 
         let id = scene.create_ui_preset(UiPreset::Rejilla, None);
         let ent = scene.get_entity(id).unwrap();
         assert_eq!(ent.rect_transform.as_ref().unwrap().size_delta, [400.0, 300.0]);
         assert!(ent.grid_layout_group.is_some());
+        // C7 (defecto 5): igual que el Panel — sin style_extra, tinte blanco.
+        let img = ent.ui_image.as_ref().unwrap();
+        assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
+        assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
     }
 
     #[test]
