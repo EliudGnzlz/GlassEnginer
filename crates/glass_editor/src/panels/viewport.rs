@@ -468,6 +468,22 @@ pub fn zoom_alrededor(punto: egui::Pos2, pan: egui::Vec2, z_viejo: f32, z_nuevo:
     )
 }
 
+/// Primer documento Overlay (H4): la Escena y la GameView solo aplanan el
+/// Overlay. Los documentos World y Camera los pinta el pase 3D en su sitio
+/// (sus quads van en FrameDraws.scene_canvas_quads); si se aplanaran aquí,
+/// la UI aparecería dos veces. Sin Overlay, None.
+fn primer_documento_overlay(
+    docs: Vec<glass_ui::documento::Documento>,
+) -> Option<glass_ui::documento::Documento> {
+    docs.into_iter().find(|doc| {
+        doc.nodos
+            .get(doc.canvas_raiz)
+            .and_then(|nodo| nodo.canvas.as_ref())
+            .map(|canvas| canvas.render_mode == glass_core::scene::MODO_OVERLAY)
+            .unwrap_or(false)
+    })
+}
+
 /// RectTransform de la entidad, clonado (V4c).
 fn rect_transform_de(
     scene_state: &Arc<Mutex<SceneState>>,
@@ -2560,11 +2576,11 @@ impl ViewportPanel {
             return;
         }
 
-        // Derivar + colocar con el mismo patrón que render_game_tab: solo el primer documento (multi-Canvas fuera de alcance). Si no hay Canvas, rects queda vacío.
+        // Derivar + colocar con el mismo patrón que render_game_tab: solo el primer documento Overlay (H4: los World y Camera los pinta el pase 3D en su sitio, no se aplanan). Si no hay Canvas, rects queda vacío.
         let (doc_opt, colocado_opt, rects) = match scene_state.lock() {
             Ok(scene) => {
                 let docs = glass_ui::derivacion::derivar_documentos(&scene);
-                match docs.into_iter().next() {
+                match primer_documento_overlay(docs) {
                     Some(doc) => {
                         let colocado = glass_ui::api::colocar_documento(
                             &doc,
@@ -3025,7 +3041,7 @@ impl ViewportPanel {
                     match scene_state.lock() {
                         Ok(scene) => {
                             let docs = glass_ui::derivacion::derivar_documentos(&scene);
-                            match docs.into_iter().next() {
+                            match primer_documento_overlay(docs) {
                                 Some(doc) => {
                                     let colocado = glass_ui::api::colocar_documento(
                                         &doc,
@@ -4459,5 +4475,63 @@ mod tests {
         // altura de barra es 0 (el primer frame usa el pre-barra).
         assert!(estado.zoom_ajuste_ultimo.is_none());
         assert!((estado.alto_barra_ultimo - 0.0).abs() < 1e-6);
+    }
+
+    // H4: la Escena y la GameView solo aplanan el Overlay.
+    fn nodo_doc(entidad: u64, modo: &str) -> glass_ui::documento::NodoDocumento {
+        let mut canvas = glass_core::scene::CanvasData::default();
+        canvas.render_mode = modo.into();
+        glass_ui::documento::NodoDocumento {
+            entidad,
+            nombre: format!("Canvas {}", entidad),
+            padre: None,
+            hijos: Vec::new(),
+            graphic: glass_ui::documento::TipoGraphic::Ninguno,
+            es_canvas: true,
+            es_canvas_raiz: true,
+            activo: true,
+            rect_transform: glass_core::scene::RectTransformData::default(),
+            canvas: Some(canvas),
+            imagen: None,
+            texto: None,
+            boton: None,
+            drag: None,
+            layout_group: None,
+            layout_element: None,
+            content_size_fitter: None,
+            grid_layout_group: None,
+            rect_mask2d: None,
+            style_extra: String::new(),
+            raycast_target: true,
+        }
+    }
+
+    fn doc_con_raiz(entidad: u64, modo: &str) -> glass_ui::documento::Documento {
+        glass_ui::documento::Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_doc(entidad, modo)],
+            avisos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn primer_documento_overlay_salta_world_y_camera() {
+        let docs = vec![
+            doc_con_raiz(10, glass_core::scene::MODO_WORLD),
+            doc_con_raiz(11, glass_core::scene::MODO_CAMERA),
+            doc_con_raiz(12, glass_core::scene::MODO_OVERLAY),
+        ];
+        let primero = super::primer_documento_overlay(docs).expect("debe haber Overlay");
+        assert_eq!(primero.nodos[primero.canvas_raiz].entidad, 12);
+    }
+
+    #[test]
+    fn primer_documento_overlay_sin_overlay_es_none() {
+        let docs = vec![
+            doc_con_raiz(10, glass_core::scene::MODO_WORLD),
+            doc_con_raiz(11, glass_core::scene::MODO_CAMERA),
+        ];
+        assert!(super::primer_documento_overlay(docs).is_none());
+        assert!(super::primer_documento_overlay(Vec::new()).is_none());
     }
 }

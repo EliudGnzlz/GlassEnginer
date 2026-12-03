@@ -3815,6 +3815,7 @@ fn pase_canvas_camera(
     vp_game: [f32; 16],
     viewport: (f32, f32),
     selected_id: Option<u64>,
+    vista_override: Option<([f32; 3], [f32; 3])>,
 ) -> Result<
     Vec<(
         glass_renderer::CanvasQuadDrawItem,
@@ -3867,9 +3868,12 @@ fn pase_canvas_camera(
         }
         Err(_) => return Ok(Vec::new()),
     };
-    let (vista_pos, vista_forward) = match &vista {
-        Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
-        None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+    let (vista_pos, vista_forward) = match vista_override {
+        Some((pos, fwd)) => (pos, fwd),
+        None => match &vista {
+            Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
+            None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        },
     };
     preparar_ui_estado(&mut ui, renderer, vk_ctx)?;
     let mut quads = Vec::new();
@@ -4054,6 +4058,7 @@ fn pase_canvas_world(
     vk_ctx: &VulkanContext,
     vp_game: [f32; 16],
     selected_id: Option<u64>,
+    vista_override: Option<([f32; 3], [f32; 3])>,
 ) -> Result<
     Vec<(
         glass_renderer::CanvasQuadDrawItem,
@@ -4074,12 +4079,18 @@ fn pase_canvas_world(
     // documentos, con UNA toma del lock.
     let (lista, vista, docs) = match ui.scene_state.lock() {
         Ok(scene) => {
+            // La matriz de mundo compone la cadena de padres (DUDA H4,
+            // resuelta por Rayo en el buzón: el pase COMPONE, no se deja
+            // como ANOTADO): el transform local NO es la posición del
+            // quad — un Canvas World hijo debe pintarse en su sitio de
+            // mundo y seguir a su padre al moverse.
+            let mundos = scene.compute_world_matrices();
             let lista: Vec<(
                 usize,
                 u64,
                 String,
                 glass_core::CanvasData,
-                glass_core::TransformData,
+                ([f32; 3], [f32; 4], [f32; 3]),
                 Option<glass_core::RectTransformData>,
             )> = crate::ui_v2::canvases_activos(&scene.entities)
                 .into_iter()
@@ -4087,12 +4098,27 @@ fn pase_canvas_world(
                     e.canvas.as_ref().unwrap().render_mode == MODO_WORLD
                 })
                 .map(|(i, e)| {
+                    // TRS de mundo desde la matriz compuesta; si el id
+                    // falta en el mapa (no debería), se cae al transform
+                    // local para seguir pintando.
+                    let trs_mundo = match mundos.get(&e.id) {
+                        Some(m) => (
+                            glass_core::math::mat4_translation(*m),
+                            glass_core::math::mat4_to_quat(*m),
+                            glass_core::math::mat4_scale(*m),
+                        ),
+                        None => (
+                            e.transform.position,
+                            e.transform.rotation_quat(),
+                            e.transform.scale,
+                        ),
+                    };
                     (
                         i,
                         e.id,
                         e.name.clone(),
                         e.canvas.clone().unwrap(),
-                        e.transform.clone(),
+                        trs_mundo,
                         e.rect_transform.clone(),
                     )
                 })
@@ -4104,13 +4130,16 @@ fn pase_canvas_world(
         }
         Err(_) => return Ok(Vec::new()),
     };
-    let (vista_pos, vista_forward) = match &vista {
-        Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
-        None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+    let (vista_pos, vista_forward) = match vista_override {
+        Some((pos, fwd)) => (pos, fwd),
+        None => match &vista {
+            Some(v) => (v.posicion, crate::ui_v2::forward_camara(v.rotacion)),
+            None => ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        },
     };
     preparar_ui_estado(&mut ui, renderer, vk_ctx)?;
     let mut quads = Vec::new();
-    for (indice, canvas_id, canvas_nombre, canvas, transform, rect_opt) in lista {
+    for (indice, canvas_id, canvas_nombre, canvas, (pos_mundo, rot_mundo, escala_mundo), rect_opt) in lista {
         // 2. Sin RectTransform no hay tamaño de autor: se avisa
         // (warn-on-change) y no se pinta (peces P3: Opus1-7). Si tenía
         // RT de cuando tenía rect, se destruye (P4c, pez DeepSeek #3).
@@ -4127,10 +4156,10 @@ fn pase_canvas_world(
         // Escala negativa: espejado con cara invertida (definido, se
         // emite y el cull BACK lo muestra desde detrás).
         // Si tenía RT, se destruye (P4c, pez DeepSeek #3).
-        if !transform.scale[0].is_finite()
-            || !transform.scale[1].is_finite()
-            || transform.scale[0] == 0.0
-            || transform.scale[1] == 0.0
+        if !escala_mundo[0].is_finite()
+            || !escala_mundo[1].is_finite()
+            || escala_mundo[0] == 0.0
+            || escala_mundo[1] == 0.0
         {
             destruir_rt_canvas(canvas_rts, renderer, canvas_id);
             continue;
@@ -4245,15 +4274,15 @@ fn pase_canvas_world(
             );
             continue;
         }
-        // 7. Quad: modelo por el Transform (pivote + escala), MVP con
+        // 7. Quad: modelo por el TRS de mundo (pivote + escala), MVP con
         // la VP de la vista de juego, clave de orden.
         let modelo = crate::ui_v2::modelo_quad_mundo(
-            transform.position,
-            transform.rotation_quat(),
+            pos_mundo,
+            rot_mundo,
             rect.pivot,
             rt_w as f32,
             rt_h as f32,
-            transform.scale,
+            escala_mundo,
         );
         let mvp = crate::ui_v2::mvp_quad_canvas(&vp_game, &modelo);
         // El centro del quad es la traslación del modelo (columna 3).
@@ -12303,6 +12332,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     vp_game,
                     viewport_juego,
                     selected_id,
+                    None,
                 )?;
                 quads.extend(pase_canvas_world(
                     EstadoPaseCamera {
@@ -12322,6 +12352,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     vk_ctx,
                     vp_game,
                     selected_id,
+                    None,
                 )?);
                 // D7: una sola lista Camera+World, ordenada por la
                 // clave (sorting_order, profundidad, índice). El
@@ -12336,7 +12367,86 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             } else {
                 Vec::new()
             };
-            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), particle_vps })?;
+            let scene_canvas_quads = {
+                // Solo existe con el editor: en la build de juego no
+                // hay `editor_layout` (la vista de Escena no existe;
+                // los quads de Escena son vacíos, como antes de H4).
+                #[cfg(feature = "editor")]
+                {
+                    let viewport_escena = (
+                        renderer.offscreen.extent.width as f32,
+                        renderer.offscreen.extent.height as f32,
+                    );
+                    let forward_editor = {
+                        let ed = &self.editor_layout.viewport;
+                        let dx = ed.editor_cam_center[0] - eye_scene[0];
+                        let dy = ed.editor_cam_center[1] - eye_scene[1];
+                        let dz = ed.editor_cam_center[2] - eye_scene[2];
+                        let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                        if len <= 1e-6 {
+                            [0.0, 0.0, -1.0]
+                        } else {
+                            [dx / len, dy / len, dz / len]
+                        }
+                    };
+                    let mut quads = pase_canvas_camera(
+                        EstadoPaseCamera {
+                            ui: EstadoUiPase {
+                                scene_state: &self.scene_state,
+                                ui_images_key: &mut self.ui_images_key,
+                                ui_images_map: &mut self.ui_images_map,
+                                ui_font_atlases: &mut self.ui_font_atlases,
+                                ui_font_failed: &mut self.ui_font_failed,
+                            },
+                            canvas_rts: &mut self.canvas_rts,
+                            canvas_fallback: &mut self.canvas_fallback,
+                            canvas_sin_rect: &mut self.canvas_sin_rect,
+                            canvas_sin_set: &mut self.canvas_sin_set,
+                        },
+                        renderer,
+                        vk_ctx,
+                        vp_scene,
+                        viewport_escena,
+                        selected_id,
+                        Some(([eye_scene[0], eye_scene[1], eye_scene[2]], forward_editor)),
+                    )?;
+                    quads.extend(pase_canvas_world(
+                        EstadoPaseCamera {
+                            ui: EstadoUiPase {
+                                scene_state: &self.scene_state,
+                                ui_images_key: &mut self.ui_images_key,
+                                ui_images_map: &mut self.ui_images_map,
+                                ui_font_atlases: &mut self.ui_font_atlases,
+                                ui_font_failed: &mut self.ui_font_failed,
+                            },
+                            canvas_rts: &mut self.canvas_rts,
+                            canvas_fallback: &mut self.canvas_fallback,
+                            canvas_sin_rect: &mut self.canvas_sin_rect,
+                            canvas_sin_set: &mut self.canvas_sin_set,
+                        },
+                        renderer,
+                        vk_ctx,
+                        vp_scene,
+                        selected_id,
+                        Some(([eye_scene[0], eye_scene[1], eye_scene[2]], forward_editor)),
+                    )?);
+                    // D7: una sola lista Camera+World, ordenada por la
+                    // clave (sorting_order, profundidad, índice). El
+                    // último en dibujarse queda encima (cull BACK +
+                    // LESS OR EQUAL: el orden de la lista decide el
+                    // solape).
+                    crate::ui_v2::ordenar_por_clave(&mut quads);
+                    quads
+                        .into_iter()
+                        .map(|(quad, _clave)| quad)
+                        .collect::<Vec<_>>()
+                }
+                #[cfg(not(feature = "editor"))]
+                {
+                    Vec::<glass_renderer::CanvasQuadDrawItem>::new()
+                }
+            };
+            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), scene_canvas_quads: Some(&scene_canvas_quads), particle_vps })?;
 
             // Post-procesado de las vistas renderizadas (sin post
             // activo, estas llamadas no hacen nada). La vista de juego
