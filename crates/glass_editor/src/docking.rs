@@ -1522,6 +1522,14 @@ impl EditorDockingLayout {
                     if ui.button("🔤 Text (TMP)").clicked() {
                         if let Ok(mut sc) = scene_state.lock() {
                             let id = sc.create_entity("Text (TMP)".into(), vec!["Transform".into(), "RectTransform".into(), "Text".into()]);
+                            if let Some(sel) = self.hierarchy.selected_entity {
+                                let padre = if sc.canvas_ancestro_de(sel).is_some() {
+                                    sel
+                                } else {
+                                    sc.canvas_para_elemento_ui(sel).unwrap_or(sel)
+                                };
+                                let _ = sc.reparent(id, Some(padre));
+                            }
                             self.hierarchy.selected_entity = Some(id);
                         }
                         ui.close();
@@ -1533,6 +1541,14 @@ impl EditorDockingLayout {
                                 if let Some(txt) = &mut ent.ui_text {
                                     txt.text = "Button".into();
                                 }
+                            }
+                            if let Some(sel) = self.hierarchy.selected_entity {
+                                let padre = if sc.canvas_ancestro_de(sel).is_some() {
+                                    sel
+                                } else {
+                                    sc.canvas_para_elemento_ui(sel).unwrap_or(sel)
+                                };
+                                let _ = sc.reparent(id, Some(padre));
                             }
                             self.hierarchy.selected_entity = Some(id);
                         }
