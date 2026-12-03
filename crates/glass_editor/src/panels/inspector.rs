@@ -493,7 +493,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // background-color.
     let mut fondo = estilos.background_color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
     ui.horizontal(|ui| {
-        ui.label("Fondo:");
+        etiqueta_fija(ui, "Fondo:");
         if ui.color_edit_button_rgba_unmultiplied(&mut fondo).changed() {
             *css = establecer_declaracion(css, "background-color", &color_a_css(fondo));
         }
@@ -506,7 +506,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
             let mut c0 = paradas[0];
             let mut c1 = paradas[1];
             ui.horizontal(|ui| {
-                ui.label("Degradado:");
+                etiqueta_fija(ui, "Degradado:");
                 let mut cambio = ui
                     .add(DragValue::new(&mut ang_css).speed(1.0).suffix("°"))
                     .changed();
@@ -531,7 +531,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // border: ancho + color.
     let (mut ancho_borde, mut color_borde) = estilos.border.unwrap_or((0.0, [0.0, 0.0, 0.0, 1.0]));
     ui.horizontal(|ui| {
-        ui.label("Borde:");
+        etiqueta_fija(ui, "Borde:");
         let mut cambio = ui
             .add(
                 DragValue::new(&mut ancho_borde)
@@ -553,7 +553,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // box-shadow: dx dy blur + color.
     let mut sombra = estilos.box_shadow;
     ui.horizontal(|ui| {
-        ui.label("Sombra:");
+        etiqueta_fija(ui, "Sombra:");
         let mut cambio = false;
         if let Some(s) = sombra.as_mut() {
             cambio |= ui.add(DragValue::new(&mut s.dx).speed(0.5).prefix("X: ").suffix(" px")).changed();
@@ -587,7 +587,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // opacity.
     let mut opacidad = estilos.opacity.unwrap_or(1.0);
     ui.horizontal(|ui| {
-        ui.label("Opacidad:");
+        etiqueta_fija(ui, "Opacidad:");
         if ui.add(DragValue::new(&mut opacidad).speed(0.01).range(0.0..=1.0)).changed() {
             *css = establecer_declaracion(css, "opacity", &format!("{opacidad:.2}"));
         }
@@ -596,7 +596,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // letter-spacing.
     let mut espaciado = estilos.letter_spacing.unwrap_or(0.0);
     ui.horizontal(|ui| {
-        ui.label("Espaciado letras:");
+        etiqueta_fija(ui, "Espaciado letras:");
         if ui.add(DragValue::new(&mut espaciado).speed(0.5).range(0.0..=50.0).suffix(" px")).changed() {
             *css = establecer_declaracion(css, "letter-spacing", &format!("{espaciado}px"));
         }
@@ -605,7 +605,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // text-overflow.
     let overflow_txt = estilos.text_overflow.unwrap_or(TextOverflow::Envolver);
     ui.horizontal(|ui| {
-        ui.label("Desbordamiento:");
+        etiqueta_fija(ui, "Desbordamiento:");
         let etiqueta = match overflow_txt {
             TextOverflow::Envolver => "Envolver",
             TextOverflow::Truncar => "Truncar",
@@ -629,7 +629,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     // overflow (visible/hidden): el parser lo guarda como texto.
     let overflow_oculto = estilos.overflow.as_deref() == Some("hidden");
     ui.horizontal(|ui| {
-        ui.label("Recorte:");
+        etiqueta_fija(ui, "Recorte:");
         let etiqueta = if overflow_oculto { "Oculto" } else { "Visible" };
         egui::ComboBox::from_id_salt("css_overflow")
             .selected_text(etiqueta)
@@ -669,7 +669,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
     let mut ratio_w = ratio;
     let mut ratio_h = 1.0f32;
     ui.horizontal(|ui| {
-        ui.label("Proporción:");
+        etiqueta_fija(ui, "Proporción:");
         let mut cambio = ui.add(DragValue::new(&mut ratio_w).speed(0.1).range(0.0..=100.0).prefix("W: ")).changed();
         cambio |= ui.add(DragValue::new(&mut ratio_h).speed(0.1).range(0.1..=100.0).prefix("H: ")).changed();
         if cambio && ratio_w > 0.0 {
@@ -1090,7 +1090,7 @@ pub fn campo_material_physmat(
 
     let mut cambiado = false;
     ui.horizontal(|ui| {
-        ui.label("Material");
+        etiqueta_fija(ui, "Material");
 
         let mut elegido = referencia.clone();
         let respuesta = egui::ComboBox::from_id_salt(id_salt)
@@ -1482,10 +1482,72 @@ pub fn menu_collider_spec(
     accion
 }
 
+/// Ancho fijo de la columna de etiquetas de las filas del Inspector:
+/// los controles de cada fila arrancan siempre en la misma x, sin
+/// bailar según lo que mida el texto de su etiqueta.
+pub const ANCHO_ETIQUETA_INSPECTOR: f32 = 156.0;
+
+/// Etiqueta de fila con la columna fija del Inspector: reserva
+/// siempre `ANCHO_ETIQUETA_INSPECTOR` y dibuja el texto a la
+/// izquierda, para que el control que sigue quede alineado con los
+/// de las demás filas de la tarjeta.
+pub fn etiqueta_fija(ui: &mut Ui, texto: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ANCHO_ETIQUETA_INSPECTOR, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(texto).wrap_mode(egui::TextWrapMode::Extend),
+            );
+        },
+    );
+}
+
+/// Banda de fondo propia de la cabecera de una tarjeta del Inspector:
+/// se pinta ANTES de los widgets de la cabecera para quedar detrás de
+/// ellos y que se vea dónde empieza cada componente.
+pub fn pintar_banda_cabecera(ui: &mut Ui) {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(
+        rect.expand2(egui::vec2(3.0, 1.0)),
+        3.0,
+        Color32::from_rgb(56, 56, 60),
+    );
+}
+
+/// Casilla fija del icono de una tarjeta: el glifo va centrado en su
+/// propio hueco de 22 px, separado del título (no dentro de él).
+pub fn celda_icono(ui: &mut Ui, icono: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::hover());
+    if !icono.is_empty() {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icono,
+            egui::FontId::proportional(14.0),
+            ui.visuals().text_color(),
+        );
+    }
+}
+
+/// Separa el glifo inicial de un título de tarjeta («🎥 Cámara» →
+/// («🎥», «Cámara»)). Si el título no empieza por un token corto
+/// seguido de espacio, no hay icono y el título queda entero.
+pub fn dividir_icono_titulo(titulo: &str) -> (&str, &str) {
+    match titulo.split_once(' ') {
+        Some((icono, resto))
+            if !icono.is_empty() && icono.chars().count() <= 3 && !resto.is_empty() =>
+        {
+            (icono, resto)
+        }
+        _ => ("", titulo),
+    }
+}
+
 /// Sección de un spec de collider, gemela visual de
 /// `seccion_componente`: mismo id `("seccion_componente", id_salt)`,
-/// cerrada por defecto, título que alterna, menú con clic derecho
-/// sobre el título y ✕ a la derecha. Con `menu_completo == false` el
+/// abierta por defecto, título que alterna, menú con clic derecho
+/// sobre el título y también desde el botón ⋮, y ✕ a la derecha. Con `menu_completo == false` el
 /// menú solo ofrece Quitar y se ignora `hay_portapapeles` (lo usa el
 /// Mesh Collider, cuyo `spec_actual` es de relleno y cuyo Quitar
 /// traduce el llamador a `QuitarMesh`). Devuelve el resultado del
@@ -1504,11 +1566,15 @@ pub fn seccion_collider_spec<R>(
 ) -> Option<R> {
     let id = ui.make_persistent_id(("seccion_componente", id_salt));
     let estado =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    let (icono, titulo_limpio) = dividir_icono_titulo(titulo);
+    ui.add_space(3.0);
     let mut alternar = false;
     let mut cabecera = estado.show_header(ui, |ui| {
+        pintar_banda_cabecera(ui);
+        celda_icono(ui, icono);
         let resp_titulo = ui.add(
-            egui::Button::new(RichText::new(titulo).strong())
+            egui::Button::new(RichText::new(titulo_limpio).strong())
                 .frame(false)
                 .wrap_mode(egui::TextWrapMode::Extend),
         );
@@ -1527,6 +1593,24 @@ pub fn seccion_collider_spec<R>(
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Botón visible del menú de opciones de la tarjeta (el mismo
+            // menú que abre el clic derecho sobre el título).
+            ui.menu_button(RichText::new("⋮"), |ui| {
+                if let Some(a) =
+                    menu_collider_spec(ui, hay_portapapeles && menu_completo, menu_completo)
+                {
+                    *accion_out = Some(match a {
+                        AccionMenuSpec::Copiar => AccionCollider::CopiarSpec(spec_actual.clone()),
+                        AccionMenuSpec::Pegar => AccionCollider::PegarEn(indice),
+                        AccionMenuSpec::PegarComoNuevo => {
+                            AccionCollider::PegarComoNuevo(indice)
+                        }
+                        AccionMenuSpec::Quitar => AccionCollider::Quitar(indice),
+                    });
+                }
+            })
+            .response
+            .on_hover_text("Opciones del collider");
             if ui
                 .small_button("✕")
                 .on_hover_text("Quitar collider")
@@ -1543,11 +1627,13 @@ pub fn seccion_collider_spec<R>(
     cuerpo_resp.map(|r| r.inner)
 }
 
-/// Sección de componente con la cabecera común de P6: flecha y título
-/// (el título también alterna), menú contextual con clic derecho sobre
-/// el título y, si es quitable, el botón ✕ a la derecha de la cabecera.
-/// Sustituye a `ui.collapsing` conservando su estado por defecto
-/// (cerrada) y su id por sección dentro del `push_id` de la entidad.
+/// Sección de componente con la cabecera común de tarjeta: banda
+/// propia, flecha y título (el título también alterna), icono en su
+/// casilla, menú contextual con clic derecho sobre el título y
+/// también desde el botón ⋮ visible y, si es quitable, el botón ✕ a
+/// la derecha de la cabecera. Sustituye a `ui.collapsing`: las
+/// tarjetas nacen ABIERTAS, como en Unity, y conservan su id por
+/// sección dentro del `push_id` de la entidad.
 /// Devuelve la acción pedida y el resultado del cuerpo, si se pintó.
 #[allow(clippy::too_many_arguments)]
 pub fn seccion_componente<R>(
@@ -1561,11 +1647,15 @@ pub fn seccion_componente<R>(
     cuerpo: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let id = ui.make_persistent_id(("seccion_componente", id_salt));
-    let estado = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let estado = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    let (icono, titulo_limpio) = dividir_icono_titulo(titulo);
+    ui.add_space(3.0);
     let mut alternar = false;
     let mut cabecera = estado.show_header(ui, |ui| {
+        pintar_banda_cabecera(ui);
+        celda_icono(ui, icono);
         let resp_titulo = ui.add(
-            egui::Button::new(RichText::new(titulo).strong())
+            egui::Button::new(RichText::new(titulo_limpio).strong())
                 .frame(false)
                 .wrap_mode(egui::TextWrapMode::Extend),
         );
@@ -1578,8 +1668,18 @@ pub fn seccion_componente<R>(
                 *accion_out = a;
             }
         });
-        if quitable {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Botón visible del menú de opciones de la tarjeta (el mismo
+            // menú que abre el clic derecho sobre el título).
+            ui.menu_button(RichText::new("⋮"), |ui| {
+                let a = menu_componente(ui, tipo, portapapeles);
+                if a != AccionCabecera::Nada {
+                    *accion_out = a;
+                }
+            })
+            .response
+            .on_hover_text("Opciones del componente");
+            if quitable {
                 if ui
                     .small_button("✕")
                     .on_hover_text("Quitar componente")
@@ -1587,8 +1687,8 @@ pub fn seccion_componente<R>(
                 {
                     *accion_out = AccionCabecera::Quitar;
                 }
-            });
-        }
+            }
+        });
     });
     if alternar {
         cabecera.toggle();
@@ -2240,7 +2340,7 @@ impl InspectorPanel {
                 // --- Shader ---
                 let es_grafo = valor.shader.starts_with("graph:");
                 ui.horizontal(|ui| {
-                    ui.label("Shader:");
+                    etiqueta_fija(ui, "Shader:");
                     egui::ComboBox::from_id_salt("material_shader_combo")
                         .selected_text(if es_grafo {
                             "Grafo"
@@ -2338,7 +2438,7 @@ impl InspectorPanel {
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
-                    ui.label("Mapa de normales:");
+                    etiqueta_fija(ui, "Mapa de normales:");
                     let r = ui.text_edit_singleline(&mut valor.normal_texture);
                     consolidar |= control_consolidado(&r);
                 });
@@ -2350,12 +2450,12 @@ impl InspectorPanel {
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
-                    ui.label("Mapa metálico/rugosidad:");
+                    etiqueta_fija(ui, "Mapa metálico/rugosidad:");
                     let r = ui.text_edit_singleline(&mut valor.metallic_roughness_texture);
                     consolidar |= control_consolidado(&r);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Mapa de oclusión:");
+                    etiqueta_fija(ui, "Mapa de oclusión:");
                     let r = ui.text_edit_singleline(&mut valor.occlusion_texture);
                     consolidar |= control_consolidado(&r);
                 });
@@ -2398,7 +2498,7 @@ impl InspectorPanel {
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
-                    ui.label("Textura emisiva:");
+                    etiqueta_fija(ui, "Textura emisiva:");
                     let r = ui.text_edit_singleline(&mut valor.emissive_texture);
                     consolidar |= control_consolidado(&r);
                 });
@@ -2441,7 +2541,7 @@ impl InspectorPanel {
                 );
                 consolidar |= control_consolidado(&r);
                 ui.horizontal(|ui| {
-                    ui.label("Cull:");
+                    etiqueta_fija(ui, "Cull:");
                     egui::ComboBox::from_id_salt("material_cull_combo")
                         .selected_text(match valor.cull.as_str() {
                             "back" => "Traseras (back)",
@@ -2469,7 +2569,7 @@ impl InspectorPanel {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Mezcla:");
+                    etiqueta_fija(ui, "Mezcla:");
                     ui.add_enabled_ui(valor.transparent, |ui| {
                         egui::ComboBox::from_id_salt("material_blend_combo")
                             .selected_text(valor.blend_mode.clone())
@@ -2656,7 +2756,7 @@ impl InspectorPanel {
                         Self::marca_resuelto(Self::es_override(&valor.variant_overrides, campo))
                     };
                     ui.horizontal(|ui| {
-                        ui.label("Albedo:");
+                        etiqueta_fija(ui, "Albedo:");
                         ui.label(format!(
                             "({:.2}, {:.2}, {:.2}, {:.2})",
                             resuelto.albedo[0],
@@ -2667,7 +2767,7 @@ impl InspectorPanel {
                         ui.weak(marca("albedo"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Textura:");
+                        etiqueta_fija(ui, "Textura:");
                         ui.label(if resuelto.texture.is_empty() {
                             "(sin textura)".to_string()
                         } else {
@@ -2676,17 +2776,17 @@ impl InspectorPanel {
                         ui.weak(marca("texture"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Metálico:");
+                        etiqueta_fija(ui, "Metálico:");
                         ui.label(format!("{:.2}", resuelto.metallic));
                         ui.weak(marca("metallic"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Rugosidad:");
+                        etiqueta_fija(ui, "Rugosidad:");
                         ui.label(format!("{:.2}", resuelto.roughness));
                         ui.weak(marca("roughness"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Emisivo:");
+                        etiqueta_fija(ui, "Emisivo:");
                         ui.label(format!(
                             "({:.2}, {:.2}, {:.2})",
                             resuelto.emissive[0],
@@ -2696,22 +2796,22 @@ impl InspectorPanel {
                         ui.weak(marca("emissive"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Intensidad emisiva:");
+                        etiqueta_fija(ui, "Intensidad emisiva:");
                         ui.label(format!("{:.2}", resuelto.emissive_intensity));
                         ui.weak(marca("emissive_intensity"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Tiling:");
+                        etiqueta_fija(ui, "Tiling:");
                         ui.label(format!("({:.2}, {:.2})", resuelto.tiling[0], resuelto.tiling[1]));
                         ui.weak(marca("tiling"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Offset:");
+                        etiqueta_fija(ui, "Offset:");
                         ui.label(format!("({:.2}, {:.2})", resuelto.offset[0], resuelto.offset[1]));
                         ui.weak(marca("offset"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Transparente:");
+                        etiqueta_fija(ui, "Transparente:");
                         ui.label(if resuelto.transparent { "sí" } else { "no" });
                         ui.weak(marca("transparent"));
                     });
@@ -3087,7 +3187,7 @@ impl InspectorPanel {
                         None => format!("{} (mixto)", entity.layer),
                     };
                     ui.horizontal(|ui| {
-                        ui.label("Tag:");
+                        etiqueta_fija(ui, "Tag:");
                         egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
                             .selected_text(tag_texto)
                             .width(90.0)
@@ -3148,7 +3248,7 @@ impl InspectorPanel {
                     });
                 } else {
                 ui.horizontal(|ui| {
-                    ui.label("Tag:");
+                    etiqueta_fija(ui, "Tag:");
                     egui::ComboBox::from_id_salt(format!("tag_combo_{}", entity.id))
                         .selected_text(&entity.tag)
                         .width(90.0)
@@ -3342,9 +3442,12 @@ impl InspectorPanel {
                 // ==========================================
                 let mut reset_transform = false;
                 let mut accion_transform = AccionCabecera::Nada;
+                ui.add_space(3.0);
                 ui.horizontal(|ui| {
+                    pintar_banda_cabecera(ui);
+                    celda_icono(ui, "📐");
                     let resp_titulo = ui.add(
-                                                egui::Label::new(RichText::new("📐 Transform").strong())
+                        egui::Label::new(RichText::new("Transform").strong())
                             .sense(egui::Sense::click()),
                     );
                     resp_titulo.context_menu(|ui| {
@@ -3358,6 +3461,20 @@ impl InspectorPanel {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Botón visible del menú de opciones de la tarjeta
+                        // (el mismo menú del clic derecho sobre el título).
+                        ui.menu_button(RichText::new("⋮"), |ui| {
+                            let a = menu_componente(
+                                ui,
+                                TipoComponente::Transform,
+                                self.portapapeles.as_ref(),
+                            );
+                            if a != AccionCabecera::Nada {
+                                accion_transform = a;
+                            }
+                        })
+                        .response
+                        .on_hover_text("Opciones del componente");
                         if ui.small_button("⟲ Reset").clicked() {
                             reset_transform = true;
                         }
@@ -3745,7 +3862,7 @@ impl InspectorPanel {
                         let mut cambio_material = false;
                         seccion_componente(ui, "mesh", "◈ Mesh Renderer & Material", TipoComponente::MeshRenderer, true, self.portapapeles.as_ref(), &mut accion_mesh, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Color Albedo:");
+                                etiqueta_fija(ui, "Color Albedo:");
                                 if ui.color_edit_button_rgb(&mut color_local).changed() {
                                     cambio_color = true;
                                 }
@@ -3754,7 +3871,7 @@ impl InspectorPanel {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Modelo:");
+                                etiqueta_fija(ui, "Modelo:");
                                 let selected_label = if modelo_local.is_empty() {
                                     "(Cubo por defecto)".to_string()
                                 } else {
@@ -3803,7 +3920,7 @@ impl InspectorPanel {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Material:");
+                                etiqueta_fija(ui, "Material:");
                                 if ui.text_edit_singleline(&mut material_local).changed() {
                                     cambio_material = true;
                                 }
@@ -3877,14 +3994,14 @@ impl InspectorPanel {
                 if let Some(ref mut mesh) = entity.mesh {
                     seccion_componente(ui, "mesh", "◈ Mesh Renderer & Material", TipoComponente::MeshRenderer, true, self.portapapeles.as_ref(), &mut accion_mesh, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Color Albedo:");
+                            etiqueta_fija(ui, "Color Albedo:");
                             crate::color::color_edit_linear_rgb(ui, &mut mesh.color);
                         });
                         // Selector de modelo: la clave es el nombre del
                         // .glb en assets/ (vacío = cubo por defecto), la
                         // misma que usa el bucle de dibujo desde la P1.
                         ui.horizontal(|ui| {
-                            ui.label("Modelo:");
+                            etiqueta_fija(ui, "Modelo:");
                             let selected_label = if mesh.model.is_empty() {
                                 "(Cubo por defecto)".to_string()
                             } else {
@@ -3919,7 +4036,7 @@ impl InspectorPanel {
                         // Con material, sus parámetros mandan sobre el
                         // color y los valores por defecto.
                         ui.horizontal(|ui| {
-                            ui.label("Material:");
+                            etiqueta_fija(ui, "Material:");
                             ui.text_edit_singleline(&mut mesh.material);
                         });
                         if !mesh.material.is_empty() {
@@ -4012,7 +4129,7 @@ impl InspectorPanel {
                         let mut cambio_is_main = false;
                         seccion_componente(ui, "camera", "🎥 Cámara (Camera)", TipoComponente::Camera, true, self.portapapeles.as_ref(), &mut accion_camera, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Field of View:");
+                                etiqueta_fija(ui, "Field of View:");
                                 if ui.add(Slider::new(&mut fov_local, 10.0..=120.0).suffix("°")).changed() {
                                     cambio_fov = true;
                                 }
@@ -4021,10 +4138,10 @@ impl InspectorPanel {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Clipping Planes:");
+                                etiqueta_fija(ui, "Clipping Planes:");
                             });
                             ui.horizontal(|ui| {
-                                ui.label("  Near:");
+                                etiqueta_fija(ui, "  Near:");
                                 if ui.add(DragValue::new(&mut near_local).speed(0.01).range(0.01..=10.0)).changed() {
                                     cambio_near = true;
                                 }
@@ -4089,14 +4206,14 @@ impl InspectorPanel {
                 if let Some(ref mut cam) = entity.camera {
                     seccion_componente(ui, "camera", "🎥 Cámara (Camera)", TipoComponente::Camera, true, self.portapapeles.as_ref(), &mut accion_camera, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Field of View:");
+                            etiqueta_fija(ui, "Field of View:");
                             ui.add(Slider::new(&mut cam.fov, 10.0..=120.0).suffix("°"));
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Clipping Planes:");
+                            etiqueta_fija(ui, "Clipping Planes:");
                         });
                         ui.horizontal(|ui| {
-                            ui.label("  Near:");
+                            etiqueta_fija(ui, "  Near:");
                             ui.add(DragValue::new(&mut cam.near_clip).speed(0.01).range(0.01..=10.0));
                             ui.label("  Far:");
                             ui.add(DragValue::new(&mut cam.far_clip).speed(1.0).range(1.0..=10000.0));
@@ -4246,7 +4363,7 @@ impl InspectorPanel {
                         let mut cambio_area_height = false;
                         seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, self.portapapeles.as_ref(), &mut accion_light, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Tipo de Luz:");
+                                etiqueta_fija(ui, "Tipo de Luz:");
                                 let selected_label = if tipo_mixto {
                                     format!("{} (mixto)", tipo_local)
                                 } else {
@@ -4270,7 +4387,7 @@ impl InspectorPanel {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Color:");
+                                etiqueta_fija(ui, "Color:");
                                 if ui.color_edit_button_rgb(&mut color_local).changed() {
                                     cambio_color = true;
                                 }
@@ -4279,7 +4396,7 @@ impl InspectorPanel {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Intensidad:");
+                                etiqueta_fija(ui, "Intensidad:");
                                 if ui.add(DragValue::new(&mut intensidad_local).speed(0.05).range(0.0..=10.0)).changed() {
                                     cambio_intensidad = true;
                                 }
@@ -4289,7 +4406,7 @@ impl InspectorPanel {
                             });
                             if tipo_para_cond != "Directional" {
                                 ui.horizontal(|ui| {
-                                    ui.label("Rango:");
+                                    etiqueta_fija(ui, "Rango:");
                                     if ui.add(DragValue::new(&mut rango_local).speed(0.2).range(0.1..=100.0).suffix(" m")).changed() {
                                         cambio_rango = true;
                                     }
@@ -4298,7 +4415,7 @@ impl InspectorPanel {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Proyecta sombra:");
+                                    etiqueta_fija(ui, "Proyecta sombra:");
                                     if ui.checkbox(&mut sombra_local, "").changed() {
                                         cambio_sombra = true;
                                     }
@@ -4309,7 +4426,7 @@ impl InspectorPanel {
                             }
                             if tipo_para_cond == "Spot" {
                                 ui.horizontal(|ui| {
-                                    ui.label("Ángulo exterior:");
+                                    etiqueta_fija(ui, "Ángulo exterior:");
                                     let respuesta = ui.add(
                                         DragValue::new(&mut spot_outer_local)
                                             .speed(0.5)
@@ -4328,7 +4445,7 @@ impl InspectorPanel {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Ángulo interior:");
+                                    etiqueta_fija(ui, "Ángulo interior:");
                                     let respuesta = ui.add(
                                         DragValue::new(&mut spot_inner_local)
                                             .speed(0.5)
@@ -4348,7 +4465,7 @@ impl InspectorPanel {
                             }
                             if tipo_para_cond == "Area" {
                                 ui.horizontal(|ui| {
-                                    ui.label("Ancho:");
+                                    etiqueta_fija(ui, "Ancho:");
                                     if ui.add(DragValue::new(&mut area_width_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
                                         cambio_area_width = true;
                                     }
@@ -4357,7 +4474,7 @@ impl InspectorPanel {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Alto:");
+                                    etiqueta_fija(ui, "Alto:");
                                     if ui.add(DragValue::new(&mut area_height_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
                                         cambio_area_height = true;
                                     }
@@ -4418,7 +4535,7 @@ impl InspectorPanel {
                 if let Some(ref mut light) = entity.light {
 seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, self.portapapeles.as_ref(), &mut accion_light, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Tipo de Luz:");
+                            etiqueta_fija(ui, "Tipo de Luz:");
                             egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
                                 .selected_text(&light.light_type)
                                 .show_ui(ui, |ui| {
@@ -4429,26 +4546,26 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Color:");
+                            etiqueta_fija(ui, "Color:");
                             crate::color::color_edit_linear_rgb(ui, &mut light.color);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Intensidad:");
+                            etiqueta_fija(ui, "Intensidad:");
                             ui.add(DragValue::new(&mut light.intensity).speed(0.05).range(0.0..=10.0));
                         });
                         if light.light_type != "Directional" {
                             ui.horizontal(|ui| {
-                                ui.label("Rango:");
+                                etiqueta_fija(ui, "Rango:");
                                 ui.add(DragValue::new(&mut light.range).speed(0.2).range(0.1..=100.0).suffix(" m"));
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Proyecta sombra:");
+                                etiqueta_fija(ui, "Proyecta sombra:");
                                 ui.checkbox(&mut light.cast_shadow, "");
                             });
                         }
                         if light.light_type == "Spot" {
                             ui.horizontal(|ui| {
-                                ui.label("Ángulo exterior:");
+                                etiqueta_fija(ui, "Ángulo exterior:");
                                 let respuesta = ui.add(
                                     DragValue::new(&mut light.spot_outer_deg)
                                         .speed(0.5)
@@ -4460,7 +4577,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Ángulo interior:");
+                                etiqueta_fija(ui, "Ángulo interior:");
                                 let respuesta = ui.add(
                                     DragValue::new(&mut light.spot_inner_deg)
                                         .speed(0.5)
@@ -4474,11 +4591,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         }
                         if light.light_type == "Area" {
                             ui.horizontal(|ui| {
-                                ui.label("Ancho:");
+                                etiqueta_fija(ui, "Ancho:");
                                 ui.add(DragValue::new(&mut light.area_width).speed(0.1).range(0.1..=50.0).suffix(" m"));
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Alto:");
+                                etiqueta_fija(ui, "Alto:");
                                 ui.add(DragValue::new(&mut light.area_height).speed(0.1).range(0.1..=50.0).suffix(" m"));
                             });
                         }
@@ -4504,19 +4621,19 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if let Some(ref mut amb) = entity.ambient {
                     seccion_componente(ui, "ambient", "🌍 Ambiente (Escena)", TipoComponente::Ambiente, true, self.portapapeles.as_ref(), &mut accion_ambient, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Cielo:");
+                            etiqueta_fija(ui, "Cielo:");
                             crate::color::color_edit_linear_rgb(ui, &mut amb.sky);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Ecuador:");
+                            etiqueta_fija(ui, "Ecuador:");
                             crate::color::color_edit_linear_rgb(ui, &mut amb.equator);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Suelo:");
+                            etiqueta_fija(ui, "Suelo:");
                             crate::color::color_edit_linear_rgb(ui, &mut amb.ground);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Intensidad:");
+                            etiqueta_fija(ui, "Intensidad:");
                             ui.add(DragValue::new(&mut amb.intensity).speed(0.01).range(0.0..=8.0));
                         });
                         ui.label(RichText::new("Sin efecto donde haya IBL activo.").weak());
@@ -4537,15 +4654,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 if let Some(ref mut post) = entity.post {
                     seccion_componente(ui, "post", "🎛️ Post (Escena)", TipoComponente::Post, true, self.portapapeles.as_ref(), &mut accion_post, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Exposición:");
+                            etiqueta_fija(ui, "Exposición:");
                             ui.add(DragValue::new(&mut post.exposure).speed(0.01).range(0.0..=8.0));
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Bloom:");
+                            etiqueta_fija(ui, "Bloom:");
                             ui.add(DragValue::new(&mut post.intensity).speed(0.01).range(0.0..=4.0));
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Viñeta:");
+                            etiqueta_fija(ui, "Viñeta:");
                             ui.add(DragValue::new(&mut post.vignette).speed(0.01).range(0.0..=1.0));
                         });
                         ui.label(RichText::new("Sin portador, la escena usa los valores heredados (exposición 1,5).").weak());
@@ -4604,7 +4721,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.label("Tipo de Cuerpo:");
+                                    etiqueta_fija(ui, "Tipo de Cuerpo:");
                                     let texto = if tipo_mixto {
                                         format!("{} (mixto)", tipo)
                                     } else {
@@ -4779,7 +4896,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     phys.body_type == "Kinematic"
                                 };
                                 ui.horizontal(|ui| {
-                                    ui.label("Is Kinematic");
+                                    etiqueta_fija(ui, "Is Kinematic");
                                     if es_static {
                                         let mut apagada = false;
                                         ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
@@ -4812,7 +4929,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.label("Collision Detection:");
+                                    etiqueta_fija(ui, "Collision Detection:");
                                     let texto = if ccd_mixto {
                                         format!("{} (mixto)", if ccd { "Continua" } else { "Discreta" })
                                     } else {
@@ -4879,13 +4996,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("Constraints").strong());
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label("Freeze Position");
+                                        etiqueta_fija(ui, "Freeze Position");
                                         casilla_bit_multi!(ui, "X", 1);
                                         casilla_bit_multi!(ui, "Y", 2);
                                         casilla_bit_multi!(ui, "Z", 4);
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label("Freeze Rotation");
+                                        etiqueta_fija(ui, "Freeze Rotation");
                                         casilla_bit_multi!(ui, "X", 8);
                                         casilla_bit_multi!(ui, "Y", 16);
                                         casilla_bit_multi!(ui, "Z", 32);
@@ -4914,7 +5031,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             } else {
                                 ui.horizontal(|ui| {
-                                    ui.label("Tipo de Cuerpo:");
+                                    etiqueta_fija(ui, "Tipo de Cuerpo:");
                                     egui::ComboBox::from_id_salt(format!("phys_type_{}", entity.id))
                                         .selected_text(&phys.body_type)
                                         .show_ui(ui, |ui| {
@@ -4939,17 +5056,17 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Masa:");
+                                    etiqueta_fija(ui, "Masa:");
                                     ui.add(DragValue::new(&mut phys.mass).speed(0.1).range(0.01..=500.0).suffix(" kg"));
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Drag:");
+                                    etiqueta_fija(ui, "Drag:");
                                     ui.add(DragValue::new(&mut phys.linear_damping).speed(0.05).range(0.0..=100.0));
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Angular Drag:");
+                                    etiqueta_fija(ui, "Angular Drag:");
                                     ui.add(DragValue::new(&mut phys.angular_damping).speed(0.05).range(0.0..=100.0));
                                 });
 
@@ -4959,7 +5076,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Is Kinematic");
+                                    etiqueta_fija(ui, "Is Kinematic");
                                     if phys.body_type == "Static" {
                                         let mut apagada = false;
                                         ui.add_enabled(false, |ui: &mut Ui| ui.checkbox(&mut apagada, ""));
@@ -4972,7 +5089,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Collision Detection:");
+                                    etiqueta_fija(ui, "Collision Detection:");
                                     egui::ComboBox::from_id_salt(format!("phys_ccd_{}", selected_id.unwrap_or(0)))
                                         .selected_text(if phys.ccd { "Continua" } else { "Discreta" })
                                         .show_ui(ui, |ui| {
@@ -4984,13 +5101,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("Constraints").strong());
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label("Freeze Position");
+                                        etiqueta_fija(ui, "Freeze Position");
                                         casilla_bit!(ui, "X", 1);
                                         casilla_bit!(ui, "Y", 2);
                                         casilla_bit!(ui, "Z", 4);
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label("Freeze Rotation");
+                                        etiqueta_fija(ui, "Freeze Rotation");
                                         casilla_bit!(ui, "X", 8);
                                         casilla_bit!(ui, "Y", 16);
                                         casilla_bit!(ui, "Z", 32);
@@ -5042,7 +5159,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             let mut direccion = spec.direction.clone();
 
                             ui.horizontal(|ui| {
-                                ui.label("Center");
+                                etiqueta_fija(ui, "Center");
                                 for (eje, v) in ["X", "Y", "Z"].iter().zip(center.iter_mut()) {
                                     ui.label(*eje);
                                     cambiado |= ui.add(DragValue::new(v).speed(0.05)).changed();
@@ -5052,7 +5169,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             match spec.shape.as_str() {
                                 "Sphere" => {
                                     ui.horizontal(|ui| {
-                                        ui.label("Radius");
+                                        etiqueta_fija(ui, "Radius");
                                         cambiado |= ui
                                             .add(DragValue::new(&mut size[0]).speed(0.05).range(0.01..=f32::INFINITY))
                                             .changed();
@@ -5060,14 +5177,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                                 "Capsule" => {
                                     ui.horizontal(|ui| {
-                                        ui.label("Radius");
+                                        etiqueta_fija(ui, "Radius");
                                         cambiado |= ui
                                             .add(DragValue::new(&mut size[1]).speed(0.05).range(0.01..=f32::INFINITY))
                                             .changed();
                                     });
                                     let mut altura = 2.0 * (size[0] + size[1]);
                                     ui.horizontal(|ui| {
-                                        ui.label("Height");
+                                        etiqueta_fija(ui, "Height");
                                         if ui
                                             .add(DragValue::new(&mut altura).speed(0.05).range(0.0..=f32::INFINITY))
                                             .changed()
@@ -5077,7 +5194,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label("Direction");
+                                        etiqueta_fija(ui, "Direction");
                                         let direccion_anterior = direccion.clone();
                                         egui::ComboBox::from_id_salt(format!("{id_base}_direction"))
                                             .selected_text(direccion.as_str())
@@ -5093,14 +5210,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                                 "Cylinder" => {
                                     ui.horizontal(|ui| {
-                                        ui.label("Radius");
+                                        etiqueta_fija(ui, "Radius");
                                         cambiado |= ui
                                             .add(DragValue::new(&mut size[1]).speed(0.05).range(0.01..=f32::INFINITY))
                                             .changed();
                                     });
                                     let mut altura = 2.0 * size[0];
                                     ui.horizontal(|ui| {
-                                        ui.label("Height");
+                                        etiqueta_fija(ui, "Height");
                                         if ui
                                             .add(DragValue::new(&mut altura).speed(0.05).range(0.0..=f32::INFINITY))
                                             .changed()
@@ -5113,7 +5230,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 _ => {
                                     // Box (y cualquier forma desconocida): tamaño completo.
                                     ui.horizontal(|ui| {
-                                        ui.label("Size");
+                                        etiqueta_fija(ui, "Size");
                                         for (eje, h) in ["X", "Y", "Z"].iter().zip(size.iter_mut()) {
                                             ui.label(*eje);
                                             let mut completo = *h * 2.0;
@@ -6017,7 +6134,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             seccion_componente(ui, "character", "🚶 Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
                                 ui.checkbox(&mut cc.enabled, "Enabled");
                                 ui.horizontal(|ui| {
-                                    ui.label("Slope Limit");
+                                    etiqueta_fija(ui, "Slope Limit");
                                     ui.add(
                                         egui::DragValue::new(&mut cc.slope_limit_deg)
                                             .speed(0.5)
@@ -6026,7 +6143,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     );
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Step Offset");
+                                    etiqueta_fija(ui, "Step Offset");
                                     ui.add(
                                         egui::DragValue::new(&mut cc.step_offset)
                                             .speed(0.01)
@@ -6034,7 +6151,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     );
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Skin Width");
+                                    etiqueta_fija(ui, "Skin Width");
                                     ui.add(
                                         egui::DragValue::new(&mut cc.skin_width)
                                             .speed(0.001)
@@ -6042,7 +6159,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     );
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Min Move Distance");
+                                    etiqueta_fija(ui, "Min Move Distance");
                                     ui.add(
                                         egui::DragValue::new(&mut cc.min_move_distance)
                                             .speed(0.0005)
@@ -6050,13 +6167,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     );
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Center");
+                                    etiqueta_fija(ui, "Center");
                                     ui.add(egui::DragValue::new(&mut cc.center[0]).speed(0.01).prefix("X "));
                                     ui.add(egui::DragValue::new(&mut cc.center[1]).speed(0.01).prefix("Y "));
                                     ui.add(egui::DragValue::new(&mut cc.center[2]).speed(0.01).prefix("Z "));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Radius");
+                                    etiqueta_fija(ui, "Radius");
                                     let resp = ui.add(
                                         egui::DragValue::new(&mut cc.radius)
                                             .speed(0.01)
@@ -6070,7 +6187,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Height");
+                                    etiqueta_fija(ui, "Height");
                                     // Mínimo conjunto con el radio: la cápsula no
                                     // puede bajar de 2·radio + 0.02 (ver Radius).
                                     let min_h = cc.radius * 2.0 + 0.02;
@@ -6164,7 +6281,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                     seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Script:");
+                            etiqueta_fija(ui, "Script:");
                             ui.text_edit_singleline(&mut nombre_script);
                         });
 
@@ -6172,7 +6289,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
 
                             ui.horizontal(|ui| {
-                                ui.label("Move Speed:");
+                                etiqueta_fija(ui, "Move Speed:");
                                 if ui.add(DragValue::new(&mut move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
                                     cambio_move_speed = true;
                                 }
@@ -6182,7 +6299,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             });
 
                             ui.horizontal(|ui| {
-                                ui.label("Jump Velocity:");
+                                etiqueta_fija(ui, "Jump Velocity:");
                                 if ui.add(DragValue::new(&mut jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
                                     cambio_jump_velocity = true;
                                 }
@@ -6276,7 +6393,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if let Some(ref mut script_name) = entity.script {
                         seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Script:");
+                                etiqueta_fija(ui, "Script:");
                                 ui.text_edit_singleline(script_name);
                             });
 
@@ -6284,7 +6401,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Move Speed:");
+                                    etiqueta_fija(ui, "Move Speed:");
                                     if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
                                         glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
                                             move_speed: script_data.move_speed,
@@ -6295,7 +6412,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Jump Velocity:");
+                                    etiqueta_fija(ui, "Jump Velocity:");
                                     if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
                                         glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
                                             move_speed: script_data.move_speed,
@@ -6373,7 +6490,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                     seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Audio Clip:");
+                            etiqueta_fija(ui, "Audio Clip:");
                             egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity_id))
                                 .selected_text(&clip_name)
                                 .show_ui(ui, |ui| {
@@ -6469,7 +6586,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if let Some(ref mut audio) = entity.audio {
                         seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Audio Clip:");
+                                etiqueta_fija(ui, "Audio Clip:");
                                 egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
                                     .selected_text(&audio.clip_name)
                                     .show_ui(ui, |ui| {
@@ -6578,7 +6695,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Modo de Render:");
+                                    etiqueta_fija(ui, "Modo de Render:");
                                     let mixed = render_mode_comun.is_none();
                                     let mut modo_editado = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
                                     let mut modo_cambiado = false;
@@ -6608,7 +6725,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Orden:");
+                                    etiqueta_fija(ui, "Orden:");
                                     let mixed = sorting_order_comun.is_none();
                                     let mut orden_editado = sorting_order_comun.unwrap_or(canvas.sorting_order);
                                     let response = ui.add(DragValue::new(&mut orden_editado)
@@ -6641,7 +6758,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         ).color(egui::Color32::YELLOW));
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.label("Cámara:");
+                                        etiqueta_fija(ui, "Cámara:");
                                         let mixed = camera_comun.is_none();
                                         let mut camara_editada = camera_comun.unwrap_or(canvas.camera);
                                         let texto_actual = if mixed {
@@ -6754,7 +6871,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Resolución Ref:");
+                                    etiqueta_fija(ui, "Resolución Ref:");
                                     let en_world = modo_para_avisos == MODO_WORLD;
                                     let mixed_x = ref_res_x_comun.is_none();
                                     let mixed_y = ref_res_y_comun.is_none();
@@ -6784,7 +6901,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             } else {
                                 // Ruta single: código original intacto
                                 ui.horizontal(|ui| {
-                                    ui.label("Modo de Render:");
+                                    etiqueta_fija(ui, "Modo de Render:");
                                     egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
                                         .selected_text(&canvas.render_mode)
                                         .show_ui(ui, |ui| {
@@ -6801,7 +6918,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 // orden de la jerarquía. El coplanar se rompe
                                 // por orden, no por geometría.
                                 ui.horizontal(|ui| {
-                                    ui.label("Orden:");
+                                    etiqueta_fija(ui, "Orden:");
                                     ui.add(DragValue::new(&mut canvas.sorting_order))
                                         .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
                                 });
@@ -6824,7 +6941,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         ).color(egui::Color32::YELLOW));
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.label("Cámara:");
+                                        etiqueta_fija(ui, "Cámara:");
                                         let texto_actual = canvas
                                             .camera
                                             .and_then(|id| {
@@ -6890,7 +7007,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ).color(egui::Color32::YELLOW));
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.label("Resolución Ref:");
+                                    etiqueta_fija(ui, "Resolución Ref:");
                                     let en_world = canvas.render_mode == MODO_WORLD;
                                     ui.add_enabled(
                                         !en_world,
@@ -6956,7 +7073,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Posición Anclada:");
+                                    etiqueta_fija(ui, "Posición Anclada:");
                                     let mixed = anchored_pos_comun.is_none();
                                     let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
                                     let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
@@ -6975,7 +7092,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Tamaño Delta:");
+                                    etiqueta_fija(ui, "Tamaño Delta:");
                                     let mixed = size_delta_comun.is_none();
                                     let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
                                     let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
@@ -7005,7 +7122,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Pivote:");
+                                    etiqueta_fija(ui, "Pivote:");
                                     let mixed = pivot_comun.is_none();
                                     let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
                                     let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
@@ -7024,7 +7141,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Ancla Mín:");
+                                    etiqueta_fija(ui, "Ancla Mín:");
                                     let mixed = anchor_min_comun.is_none();
                                     let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
                                     let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
@@ -7043,7 +7160,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Ancla Máx:");
+                                    etiqueta_fija(ui, "Ancla Máx:");
                                     let mixed = anchor_max_comun.is_none();
                                     let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
                                     let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
@@ -7062,7 +7179,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Preset:");
+                                    etiqueta_fija(ui, "Preset:");
                                     if ui.button("Sup-Izq").clicked() {
                                         let nuevo_min = [0.0, 1.0];
                                         let nuevo_max = [0.0, 1.0];
@@ -7134,7 +7251,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("");
+                                    etiqueta_fija(ui, "");
                                     if ui.button("Centro").clicked() {
                                         let nuevo_min = [0.5, 0.5];
                                         let nuevo_max = [0.5, 0.5];
@@ -7208,12 +7325,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             } else {
                                 // Ruta single: código original intacto
                                 ui.horizontal(|ui| {
-                                    ui.label("Posición Anclada:");
+                                    etiqueta_fija(ui, "Posición Anclada:");
                                     ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
                                     ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Tamaño Delta:");
+                                    etiqueta_fija(ui, "Tamaño Delta:");
                                     ui.add_enabled(
                                         estilos_efectivos.width.is_none(),
                                         DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
@@ -7229,22 +7346,22 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Pivote:");
+                                    etiqueta_fija(ui, "Pivote:");
                                     ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
                                     ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Ancla Mín:");
+                                    etiqueta_fija(ui, "Ancla Mín:");
                                     ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
                                     ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Ancla Máx:");
+                                    etiqueta_fija(ui, "Ancla Máx:");
                                     ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
                                     ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Preset:");
+                                    etiqueta_fija(ui, "Preset:");
                                     if ui.button("Sup-Izq").clicked() {
                                         rt.anchor_min = [0.0, 1.0];
                                         rt.anchor_max = [0.0, 1.0];
@@ -7267,7 +7384,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("");
+                                    etiqueta_fija(ui, "");
                                     if ui.button("Centro").clicked() {
                                         rt.anchor_min = [0.5, 0.5];
                                         rt.anchor_max = [0.5, 0.5];
@@ -7381,7 +7498,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                         seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Texto:");
+                                etiqueta_fija(ui, "Texto:");
                                 if texto_comun {
                                     ui.text_edit_singleline(&mut texto_local);
                                 } else {
@@ -7389,7 +7506,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Tamaño:");
+                                etiqueta_fija(ui, "Tamaño:");
                                 if tamano_comun {
                                     ui.add_enabled(
                                         estilos_efectivos.font_size.is_none(),
@@ -7403,7 +7520,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Color:");
+                                etiqueta_fija(ui, "Color:");
                                 if color_comun {
                                     ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
                                         ui.color_edit_button_rgba_unmultiplied(&mut color_local);
@@ -7416,7 +7533,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Fuente:");
+                                etiqueta_fija(ui, "Fuente:");
                                 if fuente_comun {
                                     ui.text_edit_singleline(&mut fuente_local);
                                 } else {
@@ -7425,7 +7542,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             });
                             ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
                             ui.horizontal(|ui| {
-                                ui.label("Alineación:");
+                                etiqueta_fija(ui, "Alineación:");
                                 for (valor, etiqueta) in
                                     [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
                                 {
@@ -7518,11 +7635,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else if let Some(ref mut txt) = entity.ui_text {
                     seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Texto:");
+                            etiqueta_fija(ui, "Texto:");
                             ui.text_edit_singleline(&mut txt.text);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Tamaño:");
+                            etiqueta_fija(ui, "Tamaño:");
                             ui.add_enabled(
                                 estilos_efectivos.font_size.is_none(),
                                 DragValue::new(&mut txt.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
@@ -7532,7 +7649,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Color:");
+                            etiqueta_fija(ui, "Color:");
                             ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
                                 ui.color_edit_button_rgba_unmultiplied(&mut txt.color);
                             });
@@ -7541,12 +7658,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Fuente:");
+                            etiqueta_fija(ui, "Fuente:");
                             ui.text_edit_singleline(&mut txt.font);
                         });
                         ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
                         ui.horizontal(|ui| {
-                            ui.label("Alineación:");
+                            etiqueta_fija(ui, "Alineación:");
                             for (valor, etiqueta) in
                                 [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
                             {
@@ -7644,7 +7761,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
                             ui.horizontal(|ui| {
-                                ui.label("Color Botón:");
+                                etiqueta_fija(ui, "Color Botón:");
                                 if color_comun {
                                     ui.add_enabled_ui(
                                         estilos_efectivos.background_color.is_none(),
@@ -7660,7 +7777,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("On Click Event:");
+                                etiqueta_fija(ui, "On Click Event:");
                                 if click_comun {
                                     ui.text_edit_singleline(&mut click_local);
                                 } else {
@@ -7723,7 +7840,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
                         ui.horizontal(|ui| {
-                            ui.label("Color Botón:");
+                            etiqueta_fija(ui, "Color Botón:");
                             ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
                                 ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
                             });
@@ -7732,7 +7849,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("On Click Event:");
+                            etiqueta_fija(ui, "On Click Event:");
                             ui.text_edit_singleline(&mut btn.on_click_action);
                         });
                         if dueno_estilo == "Button" {
@@ -7816,7 +7933,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                         seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Sprite:");
+                                etiqueta_fija(ui, "Sprite:");
                                 if sprite_comun {
                                     campo_sprite_imagen(
                                         ui,
@@ -7832,7 +7949,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             });
                             ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                             ui.horizontal(|ui| {
-                                ui.label("Tinte:");
+                                etiqueta_fija(ui, "Tinte:");
                                 if color_comun {
                                     ui.add_enabled_ui(
                                         estilos_efectivos.background_color.is_none(),
@@ -7907,7 +8024,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else if let Some(ref mut img) = entity.ui_image {
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Sprite:");
+                            etiqueta_fija(ui, "Sprite:");
                             campo_sprite_imagen(
                                 ui,
                                 "sprite_imagen",
@@ -7919,7 +8036,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.text_edit_singleline(&mut img.sprite);
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                         ui.horizontal(|ui| {
-                            ui.label("Tinte:");
+                            etiqueta_fija(ui, "Tinte:");
                             ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
                                 ui.color_edit_button_rgba_unmultiplied(&mut img.color);
                             });
@@ -7999,7 +8116,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                         seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Texto:");
+                                etiqueta_fija(ui, "Texto:");
                                 if texto_comun {
                                     ui.text_edit_singleline(&mut texto_local);
                                 } else {
@@ -8007,7 +8124,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Placeholder:");
+                                etiqueta_fija(ui, "Placeholder:");
                                 if placeholder_comun {
                                     ui.text_edit_singleline(&mut placeholder_local);
                                 } else {
@@ -8015,7 +8132,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Tamaño:");
+                                etiqueta_fija(ui, "Tamaño:");
                                 if tamano_comun {
                                     ui.add_enabled(
                                         estilos_efectivos.font_size.is_none(),
@@ -8029,7 +8146,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Color:");
+                                etiqueta_fija(ui, "Color:");
                                 if color_comun {
                                     ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
                                         ui.color_edit_button_rgba_unmultiplied(&mut color_local);
@@ -8095,15 +8212,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else if let Some(ref mut campo) = entity.ui_input_field {
                     seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Texto:");
+                            etiqueta_fija(ui, "Texto:");
                             ui.text_edit_singleline(&mut campo.text);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Placeholder:");
+                            etiqueta_fija(ui, "Placeholder:");
                             ui.text_edit_singleline(&mut campo.placeholder);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Tamaño:");
+                            etiqueta_fija(ui, "Tamaño:");
                             ui.add_enabled(
                                 estilos_efectivos.font_size.is_none(),
                                 DragValue::new(&mut campo.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
@@ -8113,7 +8230,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Color:");
+                            etiqueta_fija(ui, "Color:");
                             ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
                                 ui.color_edit_button_rgba_unmultiplied(&mut campo.color);
                             });
@@ -8219,7 +8336,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
                             ui.horizontal(|ui| {
-                                ui.label("On Begin Drag:");
+                                etiqueta_fija(ui, "On Begin Drag:");
                                 if begin_comun {
                                     ui.text_edit_singleline(&mut begin_local);
                                 } else {
@@ -8227,7 +8344,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("On Drag End:");
+                                etiqueta_fija(ui, "On Drag End:");
                                 if end_comun {
                                     ui.text_edit_singleline(&mut end_local);
                                 } else {
@@ -8235,7 +8352,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("On Drop:");
+                                etiqueta_fija(ui, "On Drop:");
                                 if dropact_comun {
                                     ui.text_edit_singleline(&mut dropact_local);
                                 } else {
@@ -8296,15 +8413,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.checkbox(&mut drag.draggable, "Draggable (se puede arrastrar)");
                         ui.checkbox(&mut drag.accepts_drop, "Accepts Drop (recibe sueltas)");
                         ui.horizontal(|ui| {
-                            ui.label("On Begin Drag:");
+                            etiqueta_fija(ui, "On Begin Drag:");
                             ui.text_edit_singleline(&mut drag.on_begin_drag);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("On Drag End:");
+                            etiqueta_fija(ui, "On Drag End:");
                             ui.text_edit_singleline(&mut drag.on_drag_end);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("On Drop:");
+                            etiqueta_fija(ui, "On Drop:");
                             ui.text_edit_singleline(&mut drag.on_drop);
                         });
                         ui.label("Métodos del script de esta entidad; DragDrop.DraggedEntityId / DropTargetEntityId dan la pareja del gesto.");
@@ -8408,7 +8525,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                             // Espaciado.
                             ui.horizontal(|ui| {
-                                ui.label("Espaciado");
+                                etiqueta_fija(ui, "Espaciado");
                                 if let Some(v) = spacing_comun {
                                     let mut v_mut = v;
                                     if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
@@ -8603,7 +8720,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                             // Espaciado.
                             ui.horizontal(|ui| {
-                                ui.label("Espaciado");
+                                etiqueta_fija(ui, "Espaciado");
                                 ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
                             });
 
@@ -8747,7 +8864,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             fila_opcional(ui, "Pref. alto", preferred_height_comun, &mut cambio_preferred_height);
 
                             ui.horizontal(|ui| {
-                                ui.label("Flex. ancho");
+                                etiqueta_fija(ui, "Flex. ancho");
                                 if let Some(v) = flexible_width_comun {
                                     let mut v_mut = v;
                                     if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
@@ -8758,7 +8875,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Flex. alto");
+                                etiqueta_fija(ui, "Flex. alto");
                                 if let Some(v) = flexible_height_comun {
                                     let mut v_mut = v;
                                     if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
@@ -8907,11 +9024,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             // grupo, el sobrante se reparte en proporción a
                             // estos pesos; 0 = sin peso.
                             ui.horizontal(|ui| {
-                                ui.label("Flex. ancho");
+                                etiqueta_fija(ui, "Flex. ancho");
                                 ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Flex. alto");
+                                etiqueta_fija(ui, "Flex. alto");
                                 ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
                             });
                             ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
@@ -8961,7 +9078,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             let opciones = ["none", "min", "preferred"];
                             let actual_h = horizontal_comun.clone().unwrap_or_else(|| "—".to_string());
                             ui.horizontal(|ui| {
-                                ui.label("Ajuste ancho");
+                                etiqueta_fija(ui, "Ajuste ancho");
                                 egui::ComboBox::from_id_salt("fitter_horizontal_multi")
                                     .selected_text(actual_h)
                                     .show_ui(ui, |ui| {
@@ -8974,7 +9091,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             });
                             let actual_v = vertical_comun.clone().unwrap_or_else(|| "—".to_string());
                             ui.horizontal(|ui| {
-                                ui.label("Ajuste alto");
+                                etiqueta_fija(ui, "Ajuste alto");
                                 egui::ComboBox::from_id_salt("fitter_vertical_multi")
                                     .selected_text(actual_v)
                                     .show_ui(ui, |ui| {
@@ -9140,7 +9257,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                         seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Tamaño celda");
+                                etiqueta_fija(ui, "Tamaño celda");
                                 for i in 0..2 {
                                     if let Some(v) = cell_comun[i] {
                                         let mut v_mut = v;
@@ -9153,7 +9270,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Espaciado");
+                                etiqueta_fija(ui, "Espaciado");
                                 for i in 0..2 {
                                     if let Some(v) = spacing_comun[i] {
                                         let mut v_mut = v;
@@ -9228,7 +9345,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             );
 
                             ui.horizontal(|ui| {
-                                ui.label("Nº columnas/filas");
+                                etiqueta_fija(ui, "Nº columnas/filas");
                                 if let Some(v) = constraint_count_comun {
                                     let mut v_mut = v;
                                     if ui.add(egui::DragValue::new(&mut v_mut)).changed() {
@@ -9368,12 +9485,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if let Some(ref mut grid) = entity.grid_layout_group {
                         seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Tamaño celda");
+                                etiqueta_fija(ui, "Tamaño celda");
                                 ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
                                 ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Espaciado");
+                                etiqueta_fija(ui, "Espaciado");
                                 ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
                                 ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
                             });
@@ -9405,7 +9522,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 });
                             }
                             ui.horizontal(|ui| {
-                                ui.label("Nº columnas/filas");
+                                etiqueta_fija(ui, "Nº columnas/filas");
                                 ui.add(DragValue::new(&mut grid.constraint_count));
                             });
                         });
@@ -9474,7 +9591,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Softness");
+                                etiqueta_fija(ui, "Softness");
                                 if let Some(v) = softness_comun {
                                     let mut v_mut = v;
                                     if ui.add(egui::DragValue::new(&mut v_mut).speed(0.1)).changed() {
@@ -9543,7 +9660,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Softness");
+                                etiqueta_fija(ui, "Softness");
                                 ui.add(DragValue::new(&mut mask.softness).speed(0.1));
                             });
                         });
