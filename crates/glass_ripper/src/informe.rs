@@ -117,6 +117,44 @@ impl InformeImportacion {
         texto
     }
 
+    /// Escenas convertidas del paquete: (nombre visible, ruta
+    /// relativa en disco bajo la raíz de assets, con '/') por cada
+    /// línea cuya ruta de Unity es una escena (`.unity`) y cuyo
+    /// estado es Convertido o ConvertidoConAvisos — las que de verdad
+    /// se escribieron en la ruta del plan (espejo + `.scene.json`).
+    /// Las omitidas por colisión y las no convertidas quedan fuera:
+    /// su archivo no está en esa ruta. Sin duplicados por ruta de
+    /// disco: un mismo asset puede tener dos líneas que la cumplen
+    /// (el aviso «meta ilegible» de la fase de metas y la línea de su
+    /// conversión). Sirve para que el editor enseñe las escenas tras
+    /// importar y deje abrirlas desde ahí.
+    pub fn escenas_convertidas(&self) -> Vec<(String, String)> {
+        use crate::importador::{con_extension, espejo, stem};
+        let mut vistas: Vec<String> = Vec::new();
+        let mut salida: Vec<(String, String)> = Vec::new();
+        for linea in &self.lineas {
+            if !matches!(
+                linea.estado,
+                EstadoInforme::Convertido | EstadoInforme::ConvertidoConAvisos
+            ) {
+                continue;
+            }
+            let Some(ruta) = linea.ruta.as_deref() else {
+                continue;
+            };
+            if !ruta.to_ascii_lowercase().ends_with(".unity") {
+                continue;
+            }
+            let disco = con_extension(espejo(ruta), "scene.json");
+            if vistas.iter().any(|v| v == &disco) {
+                continue;
+            }
+            vistas.push(disco.clone());
+            salida.push((stem(ruta).to_string(), disco));
+        }
+        salida
+    }
+
     /// Invariante del bloque: devuelve la lista de lo que NO tiene
     /// línea en el informe — el guid de cada entrada de la lectura
     /// sin línea con ese guid, y cada ruta suelta sin línea con esa
@@ -205,6 +243,94 @@ mod tests {
         assert!(texto.contains("Assets/Uno.prefab"));
         assert!(texto.contains("(sin ruta)"));
         assert!(texto.contains("(guid: g1)"));
+    }
+
+    #[test]
+    fn escenas_convertidas_solo_escenas_escritas_con_su_ruta_espejo() {
+        let mut informe = InformeImportacion::nuevo();
+        informe.anadir(
+            "g1",
+            Some("Assets/Escenas/Demo_City.unity"),
+            EstadoInforme::Convertido,
+            "escena: 10 entidades",
+        );
+        informe.anadir(
+            "g2",
+            Some("Assets/Escenas/ConAvisos.unity"),
+            EstadoInforme::ConvertidoConAvisos,
+            "escena: 3 entidades",
+        );
+        informe.anadir(
+            "g3",
+            Some("Assets/Escenas/Chocada.unity"),
+            EstadoInforme::OmitidoPorColision,
+            "ya existe",
+        );
+        informe.anadir(
+            "g4",
+            Some("Assets/Escenas/Rota.unity"),
+            EstadoInforme::NoConvertido,
+            "ilegible",
+        );
+        informe.anadir(
+            "g5",
+            Some("Assets/Modelos/Casa.fbx"),
+            EstadoInforme::Convertido,
+            "modelo",
+        );
+        informe.anadir(
+            "g6",
+            Some("Packages/Paquete/EscenaPkg.unity"),
+            EstadoInforme::Convertido,
+            "escena: 1 entidades",
+        );
+
+        assert_eq!(
+            informe.escenas_convertidas(),
+            vec![
+                (
+                    "Demo_City".to_string(),
+                    "Escenas/Demo_City.scene.json".to_string()
+                ),
+                (
+                    "ConAvisos".to_string(),
+                    "Escenas/ConAvisos.scene.json".to_string()
+                ),
+                (
+                    "EscenaPkg".to_string(),
+                    "Paquete/EscenaPkg.scene.json".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn escenas_convertidas_deduplica_el_aviso_de_meta_y_la_conversion() {
+        // Caso real cazado en el físico: si el .meta de una escena no
+        // se puede parsear, el informe trae DOS líneas para ella — el
+        // aviso «meta ilegible» (ConvertidoConAvisos) y la de su
+        // conversión (Convertido) — y la escena debe salir una vez.
+        let mut informe = InformeImportacion::nuevo();
+        informe.anadir(
+            "g1",
+            Some("Assets/Prueba/EscenaInforme.unity"),
+            EstadoInforme::ConvertidoConAvisos,
+            "meta ilegible",
+        );
+        informe.anadir(
+            "g1",
+            Some("Assets/Prueba/EscenaInforme.unity"),
+            EstadoInforme::Convertido,
+            "escena: 1 entidades",
+        );
+
+        assert_eq!(
+            informe.escenas_convertidas(),
+            vec![(
+                "EscenaInforme".to_string(),
+                "Prueba/EscenaInforme.scene.json".to_string()
+            )]
+        );
     }
 
     #[test]

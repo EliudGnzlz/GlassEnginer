@@ -901,19 +901,19 @@ fn texto_de(e: &EntradaPaquete) -> Result<&str, String> {
 }
 
 /// Quita el prefijo `Assets/` o `Packages/` de una ruta de Unity.
-fn espejo(ruta: &str) -> &str {
+pub(crate) fn espejo(ruta: &str) -> &str {
     ruta.strip_prefix("Assets/")
         .or_else(|| ruta.strip_prefix("Packages/"))
         .unwrap_or(ruta)
 }
 
 /// Último componente de una ruta con `/`.
-fn nombre_archivo(ruta: &str) -> &str {
+pub(crate) fn nombre_archivo(ruta: &str) -> &str {
     ruta.rfind('/').map_or(ruta, |p| &ruta[p + 1..])
 }
 
 /// Nombre de archivo sin la última extensión.
-fn stem(ruta: &str) -> &str {
+pub(crate) fn stem(ruta: &str) -> &str {
     let nombre = nombre_archivo(ruta);
     match nombre.rfind('.') {
         Some(p) if p > 0 => &nombre[..p],
@@ -931,7 +931,7 @@ fn extension(ruta: &str) -> String {
 }
 
 /// Sustituye la última extensión de la ruta por `ext` (o la añade).
-fn con_extension(ruta: &str, ext: &str) -> String {
+pub(crate) fn con_extension(ruta: &str, ext: &str) -> String {
     let inicio = ruta.rfind('/').map_or(0, |p| p + 1);
     let base = match ruta[inicio..].rfind('.') {
         Some(p) if p > 0 => &ruta[..inicio + p],

@@ -689,13 +689,30 @@ pub fn ruta_libre_en(dir: &Path, nombre: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Resultado de importar un `.unitypackage`: lo que el panel enseña
+/// al terminar — el resumen de una línea para la barra de estado y
+/// los datos de la ventana de informe (escenas convertidas con su
+/// ruta en disco, para poder abrirlas desde ahí, y el detalle
+/// completo).
+pub struct ResultadoPaquete {
+    /// Resumen de una línea (totales por estado).
+    pub resumen: String,
+    /// Escenas convertidas: (nombre visible, ruta absoluta en disco).
+    pub escenas: Vec<(String, PathBuf)>,
+    /// Texto completo del informe (el mismo que va al `.txt`).
+    pub detalle: String,
+}
+
 /// Importa un `.unitypackage` de Unity al proyecto abierto con el
 /// driver del Ripper (U5): convierte texturas, materiales, modelos,
 /// prefabs, escenas y scripts a `assets_root` sin sobrescribir lo
 /// existente. El informe completo queda en
-/// `.glass/informe_importacion.txt` y se devuelve el resumen de una
-/// línea para la barra de estado.
-pub fn importar_paquete_unity(origen: &Path, assets_root: &Path) -> Result<String, String> {
+/// `.glass/informe_importacion.txt` y se devuelve el resultado para
+/// la barra de estado y la ventana de informe del panel.
+pub fn importar_paquete_unity(
+    origen: &Path,
+    assets_root: &Path,
+) -> Result<ResultadoPaquete, String> {
     let verificador = glass_ripper::entorno::crear_verificador();
     let informe = glass_ripper::importador::importar_paquete(
         origen,
@@ -706,11 +723,21 @@ pub fn importar_paquete_unity(origen: &Path, assets_root: &Path) -> Result<Strin
     .map_err(|e| e.to_string())?;
     let dir = assets_root.join(".glass");
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("informe_importacion.txt"), informe.a_texto());
-    Ok(format!(
-        "Paquete importado: {}",
-        glass_ripper::entorno::resumen_importacion(&informe)
-    ))
+    let detalle = informe.a_texto();
+    let _ = std::fs::write(dir.join("informe_importacion.txt"), &detalle);
+    let escenas = informe
+        .escenas_convertidas()
+        .into_iter()
+        .map(|(nombre, relativa)| (nombre, assets_root.join(relativa)))
+        .collect();
+    Ok(ResultadoPaquete {
+        resumen: format!(
+            "Paquete importado: {}",
+            glass_ripper::entorno::resumen_importacion(&informe)
+        ),
+        escenas,
+        detalle,
+    })
 }
 
 /// Copia un archivo soltado desde el SO a `dir_destino`, con
@@ -1041,6 +1068,15 @@ pub fn es_escena(nombre: &str) -> bool {
     nombre.ends_with(".scene.json")
 }
 
+/// Nombre a enseñar en el panel para un archivo: las escenas se
+/// muestran por su nombre limpio, sin el sufijo `.scene.json` (como
+/// Unity enseña `Demo` y no `Demo.unity`). Es solo presentación: el
+/// nombre real en disco no cambia y el resto del panel (rutas,
+/// renombrado, menús) sigue trabajando con él.
+pub fn nombre_visible(nombre: &str) -> &str {
+    nombre.strip_suffix(".scene.json").unwrap_or(nombre)
+}
+
 pub fn es_prefab(nombre: &str) -> bool {
     nombre.ends_with(".prefab.json")
 }
@@ -1325,6 +1361,10 @@ pub struct ProjectPanel {
     /// Instante en que se aplicó el resultado de la última importación por
     /// arrastre (con éxito o con errores). Lo consume la sonda de main.rs.
     pub importacion_completada_en: Option<std::time::Instant>,
+    /// Informe visible de la última importación de paquete Unity:
+    /// mientras sea `Some`, `render` enseña la ventana con el resumen
+    /// y las escenas convertidas (con su botón de abrir).
+    informe_paquete: Option<ResultadoPaquete>,
     /// Receptor del lote que se está copiando en segundo plano: entrega
     /// (importados, errores) cuando el hilo termina.
     import_rx: Option<std::sync::mpsc::Receiver<(Vec<PathBuf>, Vec<String>)>>,
@@ -1396,6 +1436,7 @@ impl ProjectPanel {
             status: None,
             conversiones_en_curso: Vec::new(),
             importacion_completada_en: None,
+            informe_paquete: None,
             import_rx: None,
             importando: Vec::new(),
             importaciones_encoladas: Vec::new(),
@@ -2107,9 +2148,10 @@ impl ProjectPanel {
                             .pick_file()
                         {
                             match importar_paquete_unity(&origen, &self.assets_root.clone()) {
-                                Ok(resumen) => {
+                                Ok(resultado) => {
                                     self.refrescar();
-                                    self.set_info(resumen);
+                                    self.set_info(resultado.resumen.clone());
+                                    self.informe_paquete = Some(resultado);
                                 }
                                 Err(e) => self.set_error(e),
                             }
@@ -2192,7 +2234,7 @@ impl ProjectPanel {
 
                     // --- Fila normal ---
                     let seleccionada = self.seleccion.as_deref() == Some(ruta.as_path());
-                    let etiqueta = format!("{icono} {nombre}");
+                    let etiqueta = format!("{icono} {}", nombre_visible(nombre));
                     let pista = if *es_dir {
                         format!("Carpeta: {}", ruta.display())
                     } else {
@@ -2525,6 +2567,68 @@ impl ProjectPanel {
             );
             ui.label("Tamaño:");
         });
+
+        // --- Ventana del informe de importación de paquete ----------------
+        // Al terminar de importar un .unitypackage, el resumen de la
+        // barra de estado no basta para encontrar lo convertido: esta
+        // ventana enseña los totales y, sobre todo, las escenas con su
+        // ruta y un botón para abrirlas desde ahí mismo.
+        if let Some(informe) = &self.informe_paquete {
+            let mut cerrar = false;
+            let mut abrir: Option<PathBuf> = None;
+            egui::Window::new("📦 Informe de importación")
+                .collapsible(false)
+                .resizable(true)
+                .default_width(540.0)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ui.ctx(), |ui| {
+                    ui.label(&informe.resumen);
+                    if !informe.escenas.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Escenas convertidas ({})",
+                                informe.escenas.len()
+                            ))
+                            .strong(),
+                        );
+                        for (nombre, ruta) in &informe.escenas {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("🎬 {nombre}"));
+                                ui.label(
+                                    egui::RichText::new(ruta_legible(&self.assets_root, ruta))
+                                        .weak(),
+                                );
+                                if ui.button("Abrir").clicked() {
+                                    abrir = Some(ruta.clone());
+                                }
+                            });
+                        }
+                    }
+                    ui.separator();
+                    egui::CollapsingHeader::new("Detalle completo").show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(&informe.detalle).monospace().small(),
+                                );
+                            });
+                    });
+                    ui.separator();
+                    if ui.button("Cerrar").clicked() {
+                        cerrar = true;
+                    }
+                });
+            if let Some(r) = abrir {
+                self.seleccion = Some(r.clone());
+                self.set_info(format!("Carga de escena encolada: {}", r.display()));
+                self.pending_scene_load = Some(r);
+                self.informe_paquete = None;
+            } else if cerrar {
+                self.informe_paquete = None;
+            }
+        }
     }
 
     /// Obtiene (con caché) la textura de miniatura de una imagen; `None` si
@@ -2763,8 +2867,10 @@ impl ProjectPanel {
                     let icono = icono_para(&nombre, false);
 
                     ui.horizontal(|ui| {
-                        let resp =
-                            ui.selectable_label(seleccionada, format!("{icono} {nombre}"));
+                        let resp = ui.selectable_label(
+                            seleccionada,
+                            format!("{icono} {}", nombre_visible(&nombre)),
+                        );
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -3073,14 +3179,15 @@ impl ProjectPanel {
                             }
 
                             let max_chars = (celda / 6.5) as usize;
-                            let nombre_corto = if nombre.chars().count() > max_chars
+                            let visible = nombre_visible(&nombre);
+                            let nombre_corto = if visible.chars().count() > max_chars
                                 && max_chars > 1
                             {
                                 let recorte: String =
-                                    nombre.chars().take(max_chars - 1).collect();
+                                    visible.chars().take(max_chars - 1).collect();
                                 format!("{recorte}…")
                             } else {
-                                nombre.clone()
+                                visible.to_string()
                             };
                             ui.painter().text(
                                 rect.min + egui::vec2(celda / 2.0, celda + 4.0),
@@ -3619,6 +3726,19 @@ mod tests {
         assert!(destino.starts_with(raiz.join(".project_trash")));
 
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn nombre_visible_quita_el_sufijo_de_escena_y_solo_ese() {
+        assert_eq!(nombre_visible("Demo_City.scene.json"), "Demo_City");
+        assert_eq!(nombre_visible("Nivel 1.scene.json"), "Nivel 1");
+        assert_eq!(nombre_visible("Casa.prefab.json"), "Casa.prefab.json");
+        assert_eq!(nombre_visible("arbol.glb"), "arbol.glb");
+        assert_eq!(
+            nombre_visible("notas.scene.json.txt"),
+            "notas.scene.json.txt"
+        );
+        assert_eq!(nombre_visible("carpeta"), "carpeta");
     }
 
     #[test]
