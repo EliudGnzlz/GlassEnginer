@@ -320,9 +320,26 @@ namespace UnityEngine
     // JERARQUÍA DE OBJETOS ESTILO UNITY
     // ==========================================
 
+    [Flags]
+    public enum HideFlags
+    {
+        None = 0,
+        HideInHierarchy = 1,
+        HideInInspector = 2,
+        DontSaveInEditor = 4,
+        NotEditable = 8,
+        DontSaveInBuild = 16,
+        DontUnloadUnusedAsset = 32,
+        DontSave = DontSaveInEditor | DontSaveInBuild | DontUnloadUnusedAsset,
+        HideAndDontSave = HideInHierarchy | NotEditable | DontSave,
+    }
+
     public class Object
     {
         public string name { get; set; } = "GameObject";
+
+        /// <summary>Marcas de ocultación/guardado estilo Unity (solo el dato en v1).</summary>
+        public HideFlags hideFlags { get; set; } = HideFlags.None;
 
         /// <summary>
         /// Clon histórico SOLO gestionado: crea otro wrapper en C# pero

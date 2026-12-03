@@ -52,7 +52,6 @@ const DIRECTOS: &[(&str, &str)] = &[
 /// claro, en vez de descubrirse por el error crudo del compilador;
 /// la lista crece solo con medición, nunca por suposición.
 const AUSENTES: &[(&str, &str)] = &[
-    ("ScriptableObject", "ScriptableObject: el motor aún no tiene ese tipo de activo"),
     ("AnimationCurve", "AnimationCurve: el motor aún no tiene curvas de animación"),
     ("ParticleSystem", "partículas de Unity: el motor aún no tiene ese sistema"),
     ("Sprite", "Sprite: el motor aún no tiene ese tipo"),
