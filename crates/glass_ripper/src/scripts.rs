@@ -27,6 +27,12 @@ pub struct ProcesadoScript {
 /// y devuelve los errores del compilador si no compila.
 pub type VerificadorCompilacion = dyn Fn(&str) -> Result<(), Vec<String>>;
 
+/// Verificador de compilación EN LOTE inyectable: recibe (ruta,
+/// código) de todos los scripts convertidos de una importación y
+/// devuelve los errores por ruta; una ruta sin entrada compila.
+pub type VerificadorCompilacionLote =
+    dyn Fn(&[(String, String)]) -> std::collections::BTreeMap<String, Vec<String>>;
+
 /// Devuelve la ruta de cuarentena para un script.
 ///
 /// Todos los scripts incompatibles se agrupan bajo la carpeta
@@ -125,6 +131,64 @@ pub fn procesar_script(
     }
 }
 
+/// Procesa el conjunto de scripts de una importación: convierte cada
+/// uno y, si hay verificador en lote, compila el conjunto UNA sola
+/// vez y reparte el veredicto por archivo (los scripts de un paquete
+/// se referencian entre sí; verificarlos de uno en uno manda a
+/// cuarentena scripts sanos — medición CV-1, 2026-12-02).
+///
+/// `items`: (ruta destino, texto original), en el orden de la
+/// importación; la salida conserva ese orden.
+pub fn procesar_scripts_lote(
+    items: &[(String, String)],
+    verificador: Option<&VerificadorCompilacionLote>,
+) -> Vec<ProcesadoScript> {
+    let mut resultados: Vec<ProcesadoScript> = items
+        .iter()
+        .map(|(destino, texto)| procesar_script(destino, texto, None))
+        .collect();
+
+    let Some(verificar) = verificador else {
+        return resultados;
+    };
+    let lote: Vec<(String, String)> = items
+        .iter()
+        .zip(resultados.iter())
+        .filter(|(_, p)| p.destino == DestinoScript::Convertido)
+        .filter_map(|((destino, _), p)| {
+            p.codigo
+                .as_ref()
+                .map(|c| (destino.clone(), c.clone()))
+        })
+        .collect();
+    if lote.is_empty() {
+        return resultados;
+    }
+    let errores = verificar(&lote);
+    for ((destino, _), p) in items.iter().zip(resultados.iter_mut()) {
+        if p.destino != DestinoScript::Convertido {
+            continue;
+        }
+        let Some(errores_archivo) = errores.get(destino) else {
+            continue;
+        };
+        if errores_archivo.is_empty() {
+            continue;
+        }
+        for error in errores_archivo {
+            p.marcas.push(MarcaScript {
+                linea: 0,
+                elemento: "compilación".to_string(),
+                motivo: error.clone(),
+                bloqueante: true,
+            });
+        }
+        p.destino = DestinoScript::Cuarentena;
+        p.codigo = None;
+    }
+    resultados
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +271,47 @@ mod tests {
 
         assert_eq!(resultado.destino, DestinoScript::Editor);
         assert!(resultado.codigo.is_none());
+    }
+
+    #[test]
+    fn lote_compila_el_conjunto_una_vez_y_reparte_el_veredicto() {
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+        use std::rc::Rc;
+        let vistos: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let vistos2 = Rc::clone(&vistos);
+        let verificador = move |lote: &[(String, String)]| {
+            for (ruta, _) in lote {
+                vistos2.borrow_mut().push(ruta.clone());
+            }
+            let mut errores = BTreeMap::new();
+            errores.insert(
+                "Assets/Malo.cs".to_string(),
+                vec!["Malo.cs(1,1): error CS0001: de prueba".to_string()],
+            );
+            errores
+        };
+        let items = vec![
+            (
+                "Assets/Bueno.cs".to_string(),
+                "using UnityEngine;\npublic class Bueno : MonoBehaviour {}\n".to_string(),
+            ),
+            (
+                "Assets/Malo.cs".to_string(),
+                "using UnityEngine;\npublic class Malo : MonoBehaviour {}\n".to_string(),
+            ),
+        ];
+        let resultados = procesar_scripts_lote(&items, Some(&verificador));
+        // Una sola llamada con los dos scripts.
+        assert_eq!(vistos.borrow().len(), 2);
+        assert_eq!(resultados[0].destino, DestinoScript::Convertido);
+        assert!(resultados[0].codigo.is_some());
+        assert_eq!(resultados[1].destino, DestinoScript::Cuarentena);
+        assert!(resultados[1].codigo.is_none());
+        assert!(resultados[1]
+            .marcas
+            .iter()
+            .any(|m| m.elemento == "compilación" && m.bloqueante));
     }
 
     #[test]

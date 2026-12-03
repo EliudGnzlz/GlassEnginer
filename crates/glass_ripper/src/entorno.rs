@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use crate::compilacion::verificar_compilacion;
+use crate::compilacion::{verificar_compilacion, verificar_compilacion_lote};
 use crate::informe::InformeImportacion;
-use crate::scripts::VerificadorCompilacion;
+use crate::scripts::{VerificadorCompilacion, VerificadorCompilacionLote};
 use crate::EstadoInforme;
 
 /// Busca el `GlassEngine.Core.csproj` de la fachada Unity, en este
@@ -62,6 +62,33 @@ pub fn crear_verificador() -> Option<Box<VerificadorCompilacion>> {
     let dir = std::env::temp_dir().join("glass_ripper_verificacion");
     Some(Box::new(move |codigo: &str| {
         verificar_compilacion(codigo, "ScriptImportado.cs", &fachada, &dir)
+    }))
+}
+
+/// Crea el verificador EN LOTE: la misma sonda de entorno que
+/// `crear_verificador`, pero la garantía compila el conjunto de
+/// scripts convertidos de la importación en un solo proyecto y
+/// reparte los errores por archivo (la unidad correcta para un
+/// paquete, cuyos scripts se referencian entre sí). Es el
+/// verificador que usan el editor y el MCP al importar.
+pub fn crear_verificador_lote() -> Option<Box<VerificadorCompilacionLote>> {
+    let fachada = buscar_fachada()?;
+    if let Ok(dotnet) = std::env::var("GLASS_DOTNET") {
+        if let Some(padre) = PathBuf::from(&dotnet).parent() {
+            let previo = std::env::var("PATH").unwrap_or_default();
+            std::env::set_var("PATH", format!("{}:{previo}", padre.display()));
+        }
+    }
+    let sonda = std::process::Command::new("dotnet")
+        .arg("--version")
+        .output();
+    match sonda {
+        Ok(salida) if salida.status.success() => {}
+        _ => return None,
+    }
+    let dir = std::env::temp_dir().join("glass_ripper_verificacion_lote");
+    Some(Box::new(move |scripts: &[(String, String)]| {
+        verificar_compilacion_lote(scripts, &fachada, &dir)
     }))
 }
 

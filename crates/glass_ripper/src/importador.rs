@@ -26,7 +26,8 @@ use crate::paquete::leer_paquete;
 use crate::{EntradaPaquete, LecturaPaquete};
 use crate::registro::RegistroGuids;
 use crate::scripts::{
-    menciona_clase, procesar_script, ruta_cuarentena, DestinoScript, VerificadorCompilacion,
+    menciona_clase, procesar_scripts_lote, ruta_cuarentena, DestinoScript,
+    VerificadorCompilacionLote,
 };
 use crate::texturas::convertir_textura;
 use crate::{EstadoInforme, RipperError};
@@ -38,12 +39,13 @@ const DETALLE_COLISION: &str = "ya existe y no se sobrescribe";
 ///
 /// Con `sobrescribir == false`, los archivos que ya existen no se tocan
 /// y su asset queda como `OmitidoPorColision`. `verificador`, si se
-/// pasa, garantiza que los scripts convertidos compilan.
+/// pasa, garantiza que los scripts convertidos compilan (en lote: el
+/// conjunto de la importación en una sola compilación).
 pub fn importar_paquete(
     ruta_paquete: &Path,
     raiz_assets: &Path,
     sobrescribir: bool,
-    verificador: Option<&VerificadorCompilacion>,
+    verificador: Option<&VerificadorCompilacionLote>,
 ) -> Result<InformeImportacion, RipperError> {
     let lectura = leer_paquete(ruta_paquete)?;
     let mut imp = Importador::nuevo(ruta_paquete, lectura, raiz_assets, sobrescribir, verificador);
@@ -182,7 +184,7 @@ struct Importador<'v> {
     /// guid de script convertido → nombre de clase (stem del archivo).
     clases: HashMap<String, String>,
     prefabs: HashMap<String, PrefabConvertido>,
-    verificador: Option<&'v VerificadorCompilacion>,
+    verificador: Option<&'v VerificadorCompilacionLote>,
     salida: Salida,
 }
 
@@ -192,7 +194,7 @@ impl<'v> Importador<'v> {
         lectura: LecturaPaquete,
         raiz: &Path,
         sobrescribir: bool,
-        verificador: Option<&'v VerificadorCompilacion>,
+        verificador: Option<&'v VerificadorCompilacionLote>,
     ) -> Self {
         let tipos = lectura.entradas.iter().map(clasificar).collect();
         Self {
@@ -466,6 +468,9 @@ impl<'v> Importador<'v> {
         let indices = self.indices(Tipo::Script);
         let mut convertidos: Vec<(String, String)> = Vec::new();
         let mut incompatibles: Vec<(String, String, String)> = Vec::new();
+        // Primera pasada: leer los textos. El procesado es EN LOTE
+        // (una sola compilación del conjunto si hay verificador).
+        let mut items: Vec<(String, String, String, String)> = Vec::new();
         for &i in &indices {
             let e = &self.lectura.entradas[i];
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
@@ -478,10 +483,27 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            let p = procesar_script(destino, texto, self.verificador);
+            items.push((
+                e.guid.clone(),
+                ruta.to_string(),
+                destino.clone(),
+                texto.to_string(),
+            ));
+        }
+        let lote: Vec<(String, String)> = items
+            .iter()
+            .map(|(_, _, destino, texto)| (destino.clone(), texto.clone()))
+            .collect();
+        let procesados = procesar_scripts_lote(&lote, self.verificador);
+        // Segunda pasada: emitir cada resultado.
+        for ((guid, ruta, destino, texto), p) in items.iter().zip(procesados.iter()) {
+            let guid = guid.as_str();
+            let ruta = ruta.as_str();
+            let destino = destino.as_str();
+            let texto = texto.as_str();
             match p.destino {
                 DestinoScript::Editor => self.salida.linea(
-                    &e.guid,
+                    guid,
                     Some(ruta),
                     EstadoInforme::NoConvertido,
                     "script de editor: no se importa",
@@ -494,10 +516,10 @@ impl<'v> Importador<'v> {
                         .map(|m| format!("línea {}: {} — {}", m.linea, m.elemento, m.motivo))
                         .collect();
                     self.salida
-                        .escribir(&e.guid, ruta, destino, codigo.as_bytes(), None, &avisos);
+                        .escribir(guid, ruta, destino, codigo.as_bytes(), None, &avisos);
                     // Regla de Unity: la clase se llama como el archivo.
-                    self.clases.insert(e.guid.clone(), stem(ruta).to_string());
-                    convertidos.push((destino.clone(), codigo.to_string()));
+                    self.clases.insert(guid.to_string(), stem(ruta).to_string());
+                    convertidos.push((destino.to_string(), codigo.to_string()));
                 }
                 DestinoScript::Cuarentena => {
                     let destino_q = ruta_cuarentena(destino);
@@ -505,21 +527,21 @@ impl<'v> Importador<'v> {
                     match self.salida.escribir_bruto(&destino_q, contenido.as_bytes()) {
                         Ok(ResultadoEscritura::Escrito) => {}
                         Ok(ResultadoEscritura::OmitidoPorColision) => {
-                            self.salida.colision(&e.guid, ruta);
+                            self.salida.colision(guid, ruta);
                         }
-                        Err(err) => self.salida.error_escritura(&e.guid, ruta, &destino_q, &err),
+                        Err(err) => self.salida.error_escritura(guid, ruta, &destino_q, &err),
                     }
                     let detalle =
                         format!("en la carpeta Incompatibles: {} marcas", p.marcas.len());
                     self.salida
-                        .linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &detalle);
+                        .linea(guid, Some(ruta), EstadoInforme::NoConvertido, &detalle);
                     for m in &p.marcas {
                         let detalle = format!("línea {}: {} — {}", m.linea, m.elemento, m.motivo);
                         self.salida
-                            .linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &detalle);
+                            .linea(guid, Some(ruta), EstadoInforme::NoConvertido, &detalle);
                     }
                     let clase = stem(destino).to_string();
-                    incompatibles.push((e.guid.clone(), ruta.to_string(), clase));
+                    incompatibles.push((guid.to_string(), ruta.to_string(), clase));
                 }
             }
         }

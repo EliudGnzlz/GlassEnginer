@@ -4606,7 +4606,7 @@ impl McpServer {
                     .map(|n| raiz.join(n))
                     .find(|p| p.is_dir())
                     .unwrap_or_else(|| raiz.join("assets"));
-                let verificador = glass_ripper::entorno::crear_verificador();
+                let verificador = glass_ripper::entorno::crear_verificador_lote();
                 match glass_ripper::importador::importar_paquete(
                     &paquete,
                     &assets,

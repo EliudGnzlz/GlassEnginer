@@ -713,7 +713,7 @@ pub fn importar_paquete_unity(
     origen: &Path,
     assets_root: &Path,
 ) -> Result<ResultadoPaquete, String> {
-    let verificador = glass_ripper::entorno::crear_verificador();
+    let verificador = glass_ripper::entorno::crear_verificador_lote();
     let informe = glass_ripper::importador::importar_paquete(
         origen,
         assets_root,
