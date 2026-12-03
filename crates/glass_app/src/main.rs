@@ -9984,7 +9984,7 @@ let resueltos = if body.has_collider {
         // fragment shader las necesita para construir el vector de vista real (V),
         // que antes era la constante (0,0,1).
         #[cfg(feature = "editor")]
-        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt) = {
+        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow) = {
             let ed = &self.editor_layout.viewport;
             let eye = [
                 ed.editor_cam_center[0] + ed.editor_cam_dist * ed.editor_cam_pitch.cos() * ed.editor_cam_yaw.sin(),
@@ -10000,7 +10000,7 @@ let resueltos = if body.has_collider {
             };
             let vp_s = matmul(&proj_scene, &view_scene);
 
-            let (vp_g, l_dir, l_col, eye_g) = if let Ok(scene) = self.scene_state.lock() {
+            let (vp_g, l_dir, l_col, eye_g, cast_sol) = if let Ok(scene) = self.scene_state.lock() {
                 let cam_target = ed.selected_camera_id
                     .and_then(|cid| scene.entities.iter().find(|e| e.id == cid && e.active && e.camera.is_some()))
                     .or_else(|| scene.active_camera());
@@ -10037,7 +10037,7 @@ let resueltos = if body.has_collider {
                     ),
                 };
 
-                let (ld, lc) = if let Some(light_ent) = scene.main_light() {
+                let (ld, lc, cast) = if let Some(light_ent) = scene.main_light() {
                     let rot = light_ent.transform.rotation();
                     // L (hacia la fuente) = columna 2 de la matriz de la luz:
                     // los rayos viajan a lo largo de su forward (-columna 2),
@@ -10054,23 +10054,23 @@ let resueltos = if body.has_collider {
                         ldata.color[1] * ldata.intensity,
                         ldata.color[2] * ldata.intensity,
                     ];
-                    ([norm[0], norm[1], norm[2], amb_intensity_lit], [col[0], col[1], col[2], 1.0])
+                    ([norm[0], norm[1], norm[2], amb_intensity_lit], [col[0], col[1], col[2], 1.0], ldata.cast_shadow)
                 } else {
-                    ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0])
+                    ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0], false)
                 };
 
-                (vp_g, ld, lc, eye_g)
+                (vp_g, ld, lc, eye_g, cast)
             } else {
-                (None, [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], None)
+                (None, [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], None, true)
             };
 
             let eye_s = [eye[0], eye[1], eye[2], 1.0];
-            (vp_s, vp_g, l_dir, l_col, eye_s, eye_g)
+            (vp_s, vp_g, l_dir, l_col, eye_s, eye_g, cast_sol)
         };
 
         #[cfg(not(feature = "editor"))]
-        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt) = {
-            let (vp_g, ld, lc, eye_g) = if let Ok(scene) = self.scene_state.lock() {
+        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow) = {
+            let (vp_g, ld, lc, eye_g, cast_sol) = if let Ok(scene) = self.scene_state.lock() {
                 // Ambas ramas asignan una sola vez antes de leer:
                 // inicialización diferida (sin mut).
                 let eye_c: Option<[f32; 4]>;
@@ -10104,7 +10104,7 @@ let resueltos = if body.has_collider {
                     ),
                 };
 
-                let (ld, lc) = if let Some(light_ent) = scene.main_light() {
+                let (ld, lc, cast) = if let Some(light_ent) = scene.main_light() {
                     let rot = light_ent.transform.rotation();
                     // L (hacia la fuente) = columna 2 de la matriz de la luz:
                     // los rayos viajan a lo largo de su forward (-columna 2),
@@ -10121,18 +10121,18 @@ let resueltos = if body.has_collider {
                         ldata.color[1] * ldata.intensity,
                         ldata.color[2] * ldata.intensity,
                     ];
-                    ([norm[0], norm[1], norm[2], amb_intensity_lit], [col[0], col[1], col[2], 1.0])
+                    ([norm[0], norm[1], norm[2], amb_intensity_lit], [col[0], col[1], col[2], 1.0], ldata.cast_shadow)
                 } else {
-                    ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0])
+                    ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0], false)
                 };
-                (vp_g, ld, lc, eye_c)
+                (vp_g, ld, lc, eye_c, cast)
             } else {
                 let v = look_at([3.5, 3.2, 9.5], [3.5, 1.4, 0.0], [0.0, 1.0, 0.0]);
                 let p = perspective_matrix(45.0_f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
-                (Some(matmul(&p, &v)), [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], Some([3.5, 3.2, 9.5, 1.0]))
+                (Some(matmul(&p, &v)), [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], Some([3.5, 3.2, 9.5, 1.0]), true)
             };
             let eye_final = eye_g.unwrap_or([3.5, 3.2, 9.5, 1.0]);
-            (vp_g.unwrap(), vp_g, ld, lc, eye_final, eye_g)
+            (vp_g.unwrap(), vp_g, ld, lc, eye_final, eye_g, cast_sol)
         };
 
         // G1: publicación de los colores del ambiente en el camino
@@ -10536,7 +10536,13 @@ for name in wanted {
             // esté fuera de la caja ortográfica de la luz no puede
             // proyectar en el mapa. Sin luz activa no hay pase de
             // sombras: no entra ningún caster.
-            let shadow_active = light_color[0] + light_color[1] + light_color[2] > 0.0 || light_dir[3] > 0.1;
+            // El flag `cast_shadow` de la luz direccional MANDA, como
+            // en el resto de luces: sin su permiso no hay pase de
+            // sombras del sol aunque la luz esté encendida. Antes la
+            // actividad se derivaba solo del color/ambiente y el flag
+            // se ignoraba por completo.
+            let shadow_active = sol_cast_shadow
+                && (light_color[0] + light_color[1] + light_color[2] > 0.0 || light_dir[3] > 0.1);
             // Ajustes de sombra de la escena activa (dato de escena,
             // Sombras): se resuelven una vez por frame y los reutiliza la
             // publicación de más abajo, así el VP y los parámetros no

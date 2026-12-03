@@ -748,6 +748,10 @@ fn default_spot_outer_deg() -> f32 { 45.0 }
 fn default_spot_inner_deg() -> f32 { 35.0 }
 fn default_area_width() -> f32 { 5.0 }
 fn default_area_height() -> f32 { 3.0 }
+/// Al nacer, una luz proyecta sombra (como en Unity y como fija
+/// `LightData::default`): una escena guardada antes de que el campo
+/// existiera lo carga encendido, no apagado.
+fn default_cast_shadow() -> bool { true }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightData {
@@ -755,9 +759,11 @@ pub struct LightData {
     pub color: [f32; 3],
     pub intensity: f32,
     pub range: f32,
-    /// Si esta luz puntual proyecta sombra (Fase 2): el motor le asigna
-    /// uno de los 4 cubos del atlas compartido por orden de cercanía.
-    #[serde(default)]
+    /// Si esta luz proyecta sombra: en las puntuales, el motor le
+    /// asigna uno de los 4 cubos del atlas compartido por orden de
+    /// cercanía; en la direccional, el flag manda sobre el pase de
+    /// sombras del sol (cascadas), como en Unity.
+    #[serde(default = "default_cast_shadow")]
     pub cast_shadow: bool,
     #[serde(default = "default_spot_outer_deg")]
     pub spot_outer_deg: f32,
@@ -4871,6 +4877,20 @@ mod regression_physics_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luz_sin_campo_cast_shadow_en_el_json_nace_proyectando() {
+        // Una escena guardada antes de que el campo existiera no trae
+        // `cast_shadow`: la luz nace proyectando, como en Unity y como
+        // fija LightData::default — nunca apagada por la ausencia.
+        let json = r#"{"light_type":"Directional","color":[1.0,1.0,1.0],"intensity":1.0,"range":10.0}"#;
+        let luz: LightData = serde_json::from_str(json).expect("la luz mínima debe cargar");
+        assert!(luz.cast_shadow);
+        // Y con el campo explícito se respeta tal cual.
+        let json_off = r#"{"light_type":"Point","color":[1.0,1.0,1.0],"intensity":1.0,"range":10.0,"cast_shadow":false}"#;
+        let luz_off: LightData = serde_json::from_str(json_off).expect("la luz debe cargar");
+        assert!(!luz_off.cast_shadow);
+    }
 
     #[test]
     fn duplicate_entity_copia_el_subarbol_con_ids_nuevos() {

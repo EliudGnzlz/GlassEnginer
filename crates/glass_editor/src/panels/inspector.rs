@@ -4577,16 +4577,19 @@ impl InspectorPanel {
                                         ui.label("≠");
                                     }
                                 });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Proyecta sombra:");
-                                    if ui.checkbox(&mut sombra_local, "").changed() {
-                                        cambio_sombra = true;
-                                    }
-                                    if sombra_mixto {
-                                        ui.label("≠");
-                                    }
-                                });
                             }
+                            // «Proyecta sombra» también para la
+                            // direccional: su flag manda sobre el pase
+                            // de sombras del sol, como en Unity.
+                            ui.horizontal(|ui| {
+                                etiqueta_fija(ui, "Proyecta sombra:");
+                                if ui.checkbox(&mut sombra_local, "").changed() {
+                                    cambio_sombra = true;
+                                }
+                                if sombra_mixto {
+                                    ui.label("≠");
+                                }
+                            });
                             if tipo_para_cond == "Spot" {
                                 ui.horizontal(|ui| {
                                     etiqueta_fija(ui, "Ángulo exterior:");
@@ -4721,11 +4724,14 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 etiqueta_fija(ui, "Rango:");
                                 ui.add(DragValue::new(&mut light.range).speed(0.2).range(0.1..=100.0).suffix(" m"));
                             });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Proyecta sombra:");
-                                ui.checkbox(&mut light.cast_shadow, "");
-                            });
                         }
+                        // «Proyecta sombra» también para la
+                        // direccional: su flag manda sobre el pase de
+                        // sombras del sol, como en Unity.
+                        ui.horizontal(|ui| {
+                            etiqueta_fija(ui, "Proyecta sombra:");
+                            ui.checkbox(&mut light.cast_shadow, "");
+                        });
                         if light.light_type == "Spot" {
                             ui.horizontal(|ui| {
                                 etiqueta_fija(ui, "Ángulo exterior:");
