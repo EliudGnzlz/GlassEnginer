@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.65-beta**.
+Versión actual: **0.10.25.66-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.65-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.65-beta) (beta; Hub 0.3.0), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.64-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.64-beta)). El Hub tiene además su propia release, [hub-v0.3.0](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.0): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub (esta es la primera que se publica junto a una del motor).
+- **Última versión:** [GlassEnginer v0.10.25.66-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.66-beta) (beta; Hub 0.3.1), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.65-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.65-beta)). El Hub tiene además su propia release, [hub-v0.3.1](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.1): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.65-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.65-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.65-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.66-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.66-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.66-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -69,6 +69,7 @@ Sistemas implementados hoy, verificados en el código:
 - La fachada gana también `AudioClip` de verdad: el clip de un AudioSource es el recurso de Unity (se le sigue pudiendo asignar el nombre, como siempre en este motor) y su duración, muestras, canales y frecuencia son los reales del audio ya decodificado por el motor; llegan `PlayOneShot` y `PlayClipAtPoint` con el clip como recurso.
 - La fachada gana `LayerMask` de verdad: la máscara de capas de 32 bits de Unity, con sus nombres integrados (Default, TransparentFX, Ignore Raycast, Water, UI), `GetMask`/`NameToLayer`/`LayerToName` y las sobrecargas de `Physics.Raycast` con máscara — el rayo solo golpea las capas de la máscara, filtrado por el propio mundo de física del motor (comprobado en el editor: con la máscara de una capa, el rayo salta el primer objeto y golpea el de detrás).
 - El aviso de actualización del Hub ya no sale como error: buscar actualizaciones y no tener release del Hub más nueva es el estado normal «estás al día», en tono ligero y en verde, nunca una línea roja. Y el Hub estrena su release propia (hub-v0.3.0): los cambios del Hub que antes solo salían dentro de las releases del motor ahora le llegan también al Hub ya instalado, que los ofrece — descargar e instalar sigue siendo solo con tu clic, nunca automático.
+- La pestaña Instalaciones del Hub queda ligera: fuera el bloque fijo de arriba (la descripción y la sección de Dependencias). El estado de .NET 8 ahora vive en una notificación al pie de la ventana, visible en cualquier pestaña: una línea con el estado, su acción si falta y una ✕ para cerrarla.
 - Jerarquía reordenable: arrastrar para reordenar y reparentar entre entidades.
 - Herramientas de escena: imán con valor exacto (Ctrl invierte), snap a vértice, umbral de arrastre de 10 px y multiselección por ancla que no pierde la selección.
 
