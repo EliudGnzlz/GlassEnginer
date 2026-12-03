@@ -206,6 +206,12 @@ namespace UnityEngine
         public static float Abs(float f) => MathF.Abs(f);
         public static float Max(float a, float b) => MathF.Max(a, b);
         public static float Min(float a, float b) => MathF.Min(a, b);
+
+        // Conversiones a entero (las usa el código de juego de NeoFPS,
+        // p. ej. ShieldManager; RoundToInt redondea al par, como Unity).
+        public static int FloorToInt(float f) => (int)MathF.Floor(f);
+        public static int CeilToInt(float f) => (int)MathF.Ceiling(f);
+        public static int RoundToInt(float f) => (int)MathF.Round(f, MidpointRounding.ToEven);
     }
 
     // ==========================================

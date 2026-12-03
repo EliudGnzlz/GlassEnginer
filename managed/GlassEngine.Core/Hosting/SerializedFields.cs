@@ -224,6 +224,16 @@ internal static class SerializedFields
             return new Quaternion(Componente(valor, "x"), Componente(valor, "y"), Componente(valor, "z"), Componente(valor, "w"));
         if (tipo == typeof(Color))
             return new Color(Componente(valor, "r"), Componente(valor, "g"), Componente(valor, "b"), Componente(valor, "a"));
+        // Fachada F4: vectores enteros desde {x, y[, z]} y Color32
+        // desde {r, g, b, a} en bytes (la forma de Unity).
+        if (tipo == typeof(Vector2Int))
+            return new Vector2Int(ComponenteEntero(valor, "x"), ComponenteEntero(valor, "y"));
+        if (tipo == typeof(Vector3Int))
+            return new Vector3Int(ComponenteEntero(valor, "x"), ComponenteEntero(valor, "y"), ComponenteEntero(valor, "z"));
+        if (tipo == typeof(Color32))
+            return new Color32(
+                (byte)EnteroComponente(valor, "r"), (byte)EnteroComponente(valor, "g"),
+                (byte)EnteroComponente(valor, "b"), (byte)EnteroComponente(valor, "a"));
 
         if (tipo.IsArray)
         {
@@ -275,6 +285,18 @@ internal static class SerializedFields
         return valor.TryGetProperty(miembro, out JsonElement c) ? c.GetSingle() : 0f;
     }
 
+    private static int ComponenteEntero(JsonElement valor, string miembro)
+    {
+        ExigirObjeto(valor);
+        return valor.TryGetProperty(miembro, out JsonElement c) ? (int)Entero(c, int.MinValue, int.MaxValue) : 0;
+    }
+
+    private static long EnteroComponente(JsonElement valor, string miembro)
+    {
+        ExigirObjeto(valor);
+        return valor.TryGetProperty(miembro, out JsonElement c) ? Entero(c, byte.MinValue, byte.MaxValue) : 0;
+    }
+
     private static void ExigirObjeto(JsonElement valor)
     {
         if (valor.ValueKind != JsonValueKind.Object)
@@ -289,7 +311,9 @@ internal static class SerializedFields
 
     private static bool EsMatematicaUnity(Type tipo) =>
         tipo == typeof(Vector2) || tipo == typeof(Vector3) || tipo == typeof(Vector4)
-        || tipo == typeof(Quaternion) || tipo == typeof(Color);
+        || tipo == typeof(Quaternion) || tipo == typeof(Color)
+        // Fachada F4: vectores enteros y Color32.
+        || tipo == typeof(Vector2Int) || tipo == typeof(Vector3Int) || tipo == typeof(Color32);
 
     private static bool EsLista(Type tipo, out Type elemento)
     {
