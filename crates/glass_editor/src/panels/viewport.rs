@@ -356,6 +356,7 @@ pub struct ViewportPanel {
     /// reintenta cada frame; el Inspector ya muestra «Missing: <ruta>»).
     pub sprites_overlay:
         std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
+    pub canvas_view: CanvasViewState,
 }
 
 impl Default for ViewportPanel {
@@ -400,8 +401,61 @@ impl Default for ViewportPanel {
             pending_carga: None,
             assets_root: std::path::PathBuf::from("assets"),
             sprites_overlay: std::collections::HashMap::new(),
+            canvas_view: CanvasViewState::default(),
         }
     }
+}
+
+/// Estado de la ventana Canvas (H2): zoom y pan de la tercera vista.
+/// `zoom: None` = ajuste a ventana; `Some(z)` = zoom manual.
+#[derive(Debug, Clone, Copy)]
+pub struct CanvasViewState {
+    pub zoom: Option<f32>,
+    pub pan: egui::Vec2,
+    pub pan_activo: bool,
+    pub pan_ultima: Option<egui::Pos2>,
+}
+
+impl Default for CanvasViewState {
+    fn default() -> Self {
+        Self {
+            zoom: None,
+            pan: egui::Vec2::ZERO,
+            pan_activo: false,
+            pan_ultima: None,
+        }
+    }
+}
+
+/// Zoom de ajuste: el mayor zoom que cabe entero en el área disponible.
+/// Si algún dato no es positivo, 1.0.
+pub fn zoom_ajuste(ref_ancho: f32, ref_alto: f32, disp_ancho: f32, disp_alto: f32) -> f32 {
+    if ref_ancho <= 0.0 || ref_alto <= 0.0 || disp_ancho <= 0.0 || disp_alto <= 0.0 {
+        return 1.0;
+    }
+    (disp_ancho / ref_ancho).min(disp_alto / ref_alto).max(0.01)
+}
+
+/// Desplazamiento (relativo a `disp.min`) que centra el contenido de
+/// tamaño `ref * zoom` dentro de `disp`. Puede ser negativo si el
+/// contenido es mayor que el área (entonces queda centrado y recortado).
+pub fn pan_centrado(ref_ancho: f32, ref_alto: f32, zoom: f32, disp: egui::Rect) -> egui::Vec2 {
+    egui::vec2(
+        (disp.width() - ref_ancho * zoom) / 2.0,
+        (disp.height() - ref_alto * zoom) / 2.0,
+    )
+}
+
+/// Nuevo pan al cambiar el zoom de `z_viejo` a `z_nuevo`, manteniendo fijo
+/// el punto de contenido bajo `punto` (coordenadas RELATIVAS a `disp.min`,
+/// el mismo marco que `pan`).
+pub fn zoom_alrededor(punto: egui::Pos2, pan: egui::Vec2, z_viejo: f32, z_nuevo: f32) -> egui::Vec2 {
+    let z_viejo = if z_viejo.abs() < 1e-6 { 1.0 } else { z_viejo };
+    let factor = z_nuevo / z_viejo;
+    egui::vec2(
+        punto.x - (punto.x - pan.x) * factor,
+        punto.y - (punto.y - pan.y) * factor,
+    )
 }
 
 /// RectTransform de la entidad, clonado (V4c).
@@ -2545,6 +2599,7 @@ impl ViewportPanel {
                 *selected_entity_id,
                 &self.assets_root,
                 &mut self.sprites_overlay,
+                1.0,
             );
         }
 
@@ -2561,6 +2616,266 @@ impl ViewportPanel {
             },
             false,
         );
+    }
+
+    pub fn render_canvas_view_tab(
+        &mut self,
+        ui: &mut Ui,
+        scene_state: &Arc<Mutex<SceneState>>,
+        selected_entity_id: &mut Option<u64>,
+        canvas_elegido: &mut Option<u64>,
+    ) {
+        if self.play_state != PlayState::Edit {
+            ui.label("La ventana Canvas solo edita en modo Edición; detén el Play para usarla.");
+            return;
+        }
+
+        let (overlays, nombres, refs): (
+            Vec<glass_ui::documento::Documento>,
+            std::collections::HashMap<u64, String>,
+            std::collections::HashMap<u64, [f32; 2]>,
+        ) = match scene_state.lock() {
+            Ok(scene) => {
+                let docs = glass_ui::derivacion::derivar_documentos(&scene);
+                let mut overlays = Vec::new();
+                let mut nombres = std::collections::HashMap::new();
+                let mut refs = std::collections::HashMap::new();
+                for doc in docs {
+                    let Some(nodo_raiz) = doc.nodos.get(doc.canvas_raiz) else {
+                        continue;
+                    };
+                    let Some(canvas) = nodo_raiz.canvas.as_ref() else {
+                        continue;
+                    };
+                    if canvas.render_mode != glass_core::scene::MODO_OVERLAY {
+                        continue;
+                    }
+                    let id = nodo_raiz.entidad;
+                    let nombre = scene
+                        .entities
+                        .iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| format!("Canvas {}", id));
+                    nombres.insert(id, nombre);
+                    refs.insert(id, canvas.reference_resolution);
+                    overlays.push(doc);
+                }
+                (overlays, nombres, refs)
+            }
+            Err(_) => (
+                Vec::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+            ),
+        };
+
+        if overlays.is_empty() {
+            ui.label("Esta escena no tiene ningún Canvas Overlay.");
+            if ui.button("➕ Crear Canvas").clicked() {
+                if let Ok(mut scene) = scene_state.lock() {
+                    let id = scene.create_ui_preset(glass_core::scene::UiPreset::Canvas, None);
+                    *selected_entity_id = Some(id);
+                    *canvas_elegido = Some(id);
+                }
+            }
+            return;
+        }
+
+        let activo = match *canvas_elegido {
+            Some(id)
+                if overlays
+                    .iter()
+                    .any(|doc| doc.nodos.get(doc.canvas_raiz).map(|n| n.entidad) == Some(id)) =>
+            {
+                id
+            }
+            _ => overlays
+                .iter()
+                .find_map(|doc| doc.nodos.get(doc.canvas_raiz).map(|n| n.entidad))
+                .unwrap_or(0),
+        };
+        *canvas_elegido = Some(activo);
+
+        let activo_idx = overlays
+            .iter()
+            .position(|doc| doc.nodos.get(doc.canvas_raiz).map(|n| n.entidad) == Some(activo))
+            .unwrap_or(0);
+        let Some(doc) = overlays.get(activo_idx) else {
+            return;
+        };
+
+        let [ref_w, ref_h] = refs.get(&activo).copied().unwrap_or([1920.0, 1080.0]);
+
+        if overlays.len() > 1 {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("canvas_view_selector")
+                    .selected_text(
+                        nombres
+                            .get(&activo)
+                            .map(|n| format!("{} (ID: {})", n, activo))
+                            .unwrap_or_else(|| format!("Canvas (ID: {})", activo)),
+                    )
+                    .show_ui(ui, |ui| {
+                        for doc in &overlays {
+                            if let Some(nodo) = doc.nodos.get(doc.canvas_raiz) {
+                                let id = nodo.entidad;
+                                let nombre = nombres
+                                    .get(&id)
+                                    .map(|n| format!("{} (ID: {})", n, id))
+                                    .unwrap_or_else(|| format!("Canvas (ID: {})", id));
+                                if ui
+                                    .selectable_label(*canvas_elegido == Some(id), nombre)
+                                    .clicked()
+                                {
+                                    *canvas_elegido = Some(id);
+                                }
+                            }
+                        }
+                    });
+            });
+        }
+
+        let area_para_zoom = ui.available_rect_before_wrap();
+        let z_fit_para_zoom =
+            zoom_ajuste(ref_w, ref_h, area_para_zoom.width(), area_para_zoom.height());
+        let z_para_zoom = self.canvas_view.zoom.unwrap_or(z_fit_para_zoom);
+        let pan_para_zoom = if self.canvas_view.zoom.is_none() {
+            pan_centrado(ref_w, ref_h, z_para_zoom, area_para_zoom)
+        } else {
+            self.canvas_view.pan
+        };
+
+        ui.horizontal(|ui| {
+            let mut z_efectivo = z_para_zoom;
+            let respuesta = ui.add(
+                egui::Slider::new(&mut z_efectivo, 0.25..=4.0)
+                    .logarithmic(true)
+                    .text("Zoom"),
+            );
+            if respuesta.changed() {
+                let centro_relativo = egui::pos2(
+                    area_para_zoom.center().x - area_para_zoom.min.x,
+                    area_para_zoom.center().y - area_para_zoom.min.y,
+                );
+                self.canvas_view.pan =
+                    zoom_alrededor(centro_relativo, pan_para_zoom, z_para_zoom, z_efectivo);
+                self.canvas_view.zoom = Some(z_efectivo.clamp(0.1, 8.0));
+            }
+            if ui.button("Ajustar").clicked() {
+                self.canvas_view.zoom = None;
+            }
+            ui.label(format!("{:.0} %", z_efectivo * 100.0));
+        });
+
+        let area = ui.available_rect_before_wrap();
+        let z_fit = zoom_ajuste(ref_w, ref_h, area.width(), area.height());
+        let mut z = self.canvas_view.zoom.unwrap_or(z_fit);
+        let mut pan = if self.canvas_view.zoom.is_none() {
+            pan_centrado(ref_w, ref_h, z, area)
+        } else {
+            self.canvas_view.pan
+        };
+        if self.canvas_view.zoom.is_none() {
+            self.canvas_view.pan = pan;
+        }
+
+        let delta = ui.input(|i| i.smooth_scroll_delta.y);
+        if delta != 0.0 {
+            if let Some(puntero) = ui.input(|i| i.pointer.hover_pos()) {
+                if area.contains(puntero) {
+                    let z_nuevo = (z * (delta * 0.002).exp()).clamp(0.1, 8.0);
+                    let punto_relativo =
+                        egui::pos2(puntero.x - area.min.x, puntero.y - area.min.y);
+                    self.canvas_view.pan = zoom_alrededor(punto_relativo, pan, z, z_nuevo);
+                    self.canvas_view.zoom = Some(z_nuevo);
+                    z = z_nuevo;
+                    pan = self.canvas_view.pan;
+                }
+            }
+        }
+
+        let contenido = egui::Rect::from_min_size(
+            area.min + pan,
+            egui::vec2(ref_w * z, ref_h * z),
+        );
+
+        let colocado = glass_ui::api::colocar_documento(
+            doc,
+            glass_ui::api::Viewport {
+                ancho: ref_w * z,
+                alto: ref_h * z,
+            },
+        );
+        let rects = glass_ui::api::rects_colocados(doc, &colocado);
+
+        if let Some(nodo_raiz) = doc.nodos.get(doc.canvas_raiz) {
+            if let Some(r) = rects.get(&nodo_raiz.entidad) {
+                let marco = egui::Rect::from_min_size(
+                    egui::pos2(contenido.min.x + r[0], contenido.min.y + r[1]),
+                    egui::vec2(r[2], r[3]),
+                );
+                ui.painter().rect_stroke(
+                    marco,
+                    0.0,
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(200, 200, 200)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+
+        if let Ok(scene) = scene_state.lock() {
+            Self::render_in_game_canvas_ui(
+                ui,
+                contenido,
+                &scene.entities,
+                &rects,
+                false,
+                *selected_entity_id,
+                &self.assets_root,
+                &mut self.sprites_overlay,
+                z,
+            );
+        }
+
+        self.manejar_arrastre_ui(
+            ui,
+            contenido,
+            scene_state,
+            selected_entity_id,
+            ContextoArrastreUi {
+                doc: Some(doc),
+                colocado: Some(&colocado),
+                rects: &rects,
+            },
+            true,
+        );
+
+        if ui.input(|i| i.pointer.primary_pressed())
+            && self.ui_drag.is_none()
+            && !self.ui_pulsado
+        {
+            if let Some(ahora) = ui.input(|i| i.pointer.interact_pos()) {
+                if contenido.contains(ahora) {
+                    self.canvas_view.pan_activo = true;
+                    self.canvas_view.pan_ultima = Some(ahora);
+                }
+            }
+        }
+
+        if self.canvas_view.pan_activo {
+            if ui.input(|i| i.pointer.primary_down()) {
+                if let Some(ahora) = ui.input(|i| i.pointer.interact_pos()) {
+                    if let Some(ultima) = self.canvas_view.pan_ultima {
+                        self.canvas_view.pan += ahora - ultima;
+                    }
+                    self.canvas_view.pan_ultima = Some(ahora);
+                }
+            } else {
+                self.canvas_view.pan_activo = false;
+                self.canvas_view.pan_ultima = None;
+            }
+        }
     }
 
     /// Renderiza la pestaña de Game View (Aspect Ratios de Unity, Letterboxing/Pillarboxing centrado)
@@ -2718,6 +3033,7 @@ impl ViewportPanel {
                         *selected_entity_id,
                         &self.assets_root,
                         &mut self.sprites_overlay,
+                        1.0,
                     );
                 }
 
@@ -3008,6 +3324,7 @@ impl ViewportPanel {
         seleccionada: Option<u64>,
         assets_root: &std::path::Path,
         sprites: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
+        escala_texto: f32,
     ) {
         for ent in entities {
             if !ent.active {
@@ -3039,13 +3356,17 @@ impl ViewportPanel {
                                 elem_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 label,
-                                egui::FontId::proportional(16.0),
+                                egui::FontId::proportional(16.0 * escala_texto),
                                 color_texto,
                             );
                         }
                     } else {
-                        let b = egui::Button::new(RichText::new(label).color(color_texto))
-                            .fill(col);
+                        let b = egui::Button::new(
+                            RichText::new(label)
+                                .color(color_texto)
+                                .size(16.0 * escala_texto),
+                        )
+                        .fill(col);
                         if ui.put(elem_rect, b).clicked() {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
@@ -3100,7 +3421,7 @@ impl ViewportPanel {
                         elem_rect.min,
                         egui::Align2::LEFT_TOP,
                         &txt.text,
-                        egui::FontId::proportional(txt.font_size.max(10.0)),
+                        egui::FontId::proportional(txt.font_size.max(10.0) * escala_texto),
                         col,
                     );
                 }
@@ -4059,5 +4380,49 @@ mod tests {
         let panel = super::ViewportPanel::default();
         assert!(!panel.ui_pulsado);
         assert!(panel.ui_drag.is_none());
+    }
+
+    #[test]
+    fn zoom_ajuste_cabe_entero() {
+        assert!((super::zoom_ajuste(1920.0, 1080.0, 960.0, 540.0) - 0.5).abs() < 1e-6);
+        assert!((super::zoom_ajuste(1920.0, 1080.0, 1920.0, 1080.0) - 1.0).abs() < 1e-6);
+        assert!((super::zoom_ajuste(1920.0, 1080.0, 0.0, 540.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pan_centrado_centra() {
+        let pan = super::pan_centrado(
+            1920.0,
+            1080.0,
+            0.5,
+            egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 720.0),
+            ),
+        );
+        assert!((pan.x - 160.0).abs() < 1e-4);
+        assert!((pan.y - 90.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn zoom_alrededor_mantiene_el_punto() {
+        let punto = egui::pos2(400.0, 300.0);
+        let pan = egui::vec2(160.0, 90.0);
+        let pan_nuevo = super::zoom_alrededor(punto, pan, 0.5, 1.0);
+        let a_x = (punto.x - pan_nuevo.x) / 1.0;
+        let a_y = (punto.y - pan_nuevo.y) / 1.0;
+        let b_x = (punto.x - pan.x) / 0.5;
+        let b_y = (punto.y - pan.y) / 0.5;
+        assert!((a_x - b_x).abs() < 1e-4);
+        assert!((a_y - b_y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn canvas_view_state_por_defecto() {
+        let estado = super::CanvasViewState::default();
+        assert!(estado.zoom.is_none());
+        assert_eq!(estado.pan, egui::Vec2::ZERO);
+        assert!(!estado.pan_activo);
+        assert!(estado.pan_ultima.is_none());
     }
 }

@@ -19,6 +19,7 @@ pub enum EditorTab {
     MeshForge,
     CanvasUi,
     UiTools,
+    CanvasView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1600,6 +1601,7 @@ impl EditorDockingLayout {
                     (EditorTab::ShaderGraph, "🎨 Grafo de Shaders"),
                     (EditorTab::CanvasUi, "🖼 Canvas / UI"),
                     (EditorTab::UiTools, "🧰 Herramientas UI"),
+                    (EditorTab::CanvasView, "🖼 Canvas"),
                 ] {
                     let mut ver = self.tab_visible(&tab);
                     if ui.checkbox(&mut ver, etiqueta).changed() {
@@ -2412,6 +2414,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             EditorTab::MeshForge => "🧊 MeshForge".into(),
             EditorTab::CanvasUi => "🖼 Canvas / UI".into(),
             EditorTab::UiTools => "🧰 Herramientas UI".into(),
+            EditorTab::CanvasView => "🖼 Canvas".into(),
 
         }
     }
@@ -2543,6 +2546,14 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             EditorTab::UiTools => {
                 self.canvas_ui.render_shelf(ui, self.scene_state, self.selected_entity_id);
             }
+            EditorTab::CanvasView => {
+                self.viewport.render_canvas_view_tab(
+                    ui,
+                    self.scene_state,
+                    self.selected_entity_id,
+                    &mut self.canvas_ui.canvas_elegido,
+                );
+            }
         }
     }
 
@@ -2620,6 +2631,20 @@ mod tests_puerta_herramienta_3d {
 
         layout.set_tab_visible(super::EditorTab::UiTools, false);
         assert!(!layout.tab_visible(&super::EditorTab::UiTools));
+    }
+
+    #[test]
+    fn canvas_view_se_muestra_y_se_oculta_desde_window() {
+        let mut layout = super::EditorDockingLayout::new();
+        let tab = super::EditorTab::CanvasView;
+
+        assert!(!layout.tab_visible(&tab));
+
+        layout.set_tab_visible(tab, true);
+        assert!(layout.tab_visible(&super::EditorTab::CanvasView));
+
+        layout.set_tab_visible(super::EditorTab::CanvasView, false);
+        assert!(!layout.tab_visible(&super::EditorTab::CanvasView));
     }
 
     #[test]
