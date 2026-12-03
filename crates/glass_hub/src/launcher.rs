@@ -122,6 +122,10 @@ pub struct LauncherPanel {
     dep_ultimo_sondeo: Option<std::time::Instant>,
     /// La comprobación inicial de .NET ya se lanzó (no relanzarla cada frame).
     dep_comprobacion_iniciada: bool,
+    /// El aviso de dependencias del pie de ventana se cerró con la ✕
+    /// en esta sesión (orden de D3m3tr10, 2026-12-03: el estado de
+    /// .NET vive en una notificación abajo, no en un bloque fijo).
+    dep_aviso_cerrado: bool,
     /// Acción tras actualizar el Hub; la consume main.rs al pintar el frame.
     pub accion_hub_pendiente: Option<glass_launcher::updates::AccionHub>,
     /// «Salir del Hub» pulsado en el pie de la barra lateral; lo
@@ -427,6 +431,7 @@ impl Default for LauncherPanel {
             dep_instalador_lanzado_en: None,
             dep_ultimo_sondeo: None,
             dep_comprobacion_iniciada: false,
+            dep_aviso_cerrado: false,
             plugin_store: glass_launcher::plugins::PluginStore::load(),
             plugin_catalog: None,
             plugin_state: PluginUiState::Idle,
@@ -684,6 +689,47 @@ impl LauncherPanel {
                 });
             });
 
+        // Dependencias (.NET): la comprobación corre siempre, no solo
+        // con la pestaña Instalaciones abierta, y su estado se cuenta
+        // en una notificación anclada al pie de la ventana, con su
+        // acción si falta y una ✕ para cerrarla (orden de D3m3tr10,
+        // 2026-12-03: nada de bloque fijo encima de la lista).
+        let dir_motor_dep = glass_launcher::updates::EngineStore::load()
+            .en_uso
+            .map(|v| {
+                glass_launcher::updates::engines_dir_in(
+                    &glass_launcher::updates::data_root(),
+                )
+                .join(v)
+            });
+        let req_dotnet = dir_motor_dep
+            .as_deref()
+            .map(glass_launcher::dependencias::requisito_desde_runtimeconfig)
+            .unwrap_or(glass_launcher::dependencias::RequisitoDotnet {
+                framework: "Microsoft.NETCore.App".into(),
+                mayor: 8,
+            });
+        self.recoger_dependencias(ui, &req_dotnet);
+        if self.dep_estado.is_none()
+            && self.dep_trabajando.is_none()
+            && !self.dep_comprobacion_iniciada
+        {
+            self.lanzar_comprobacion_dotnet(&req_dotnet);
+        }
+        if !self.dep_aviso_cerrado
+            && (self.dep_trabajando.is_some() || self.dep_estado.is_some())
+        {
+            egui::Panel::bottom("aviso_dependencias")
+                .frame(
+                    egui::Frame::new()
+                        .fill(SIDEBAR_BG)
+                        .inner_margin(egui::Margin::symmetric(16, 8)),
+                )
+                .show(ui, |ui| {
+                    self.dibujar_aviso_dependencias(ui, &req_dotnet);
+                });
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(CONTENT_BG))
             .show(ui, |ui| {
@@ -785,7 +831,9 @@ impl LauncherPanel {
 
     fn tab_title(ui: &mut Ui, title: &str, subtitle: &str) {
         ui.label(RichText::new(title).size(20.0).strong().color(TEXT_MAIN));
-        ui.label(RichText::new(subtitle).size(12.0).color(TEXT_DIM));
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).size(12.0).color(TEXT_DIM));
+        }
         ui.add_space(14.0);
     }
 
@@ -1593,60 +1641,37 @@ impl LauncherPanel {
         }
     }
 
-    fn seccion_dependencias(
+    /// El aviso de dependencias (.NET) como notificación del pie de
+    /// ventana (orden de D3m3tr10, 2026-12-03): una línea con el
+    /// estado, su acción si falta .NET y una ✕ para cerrarla en esta
+    /// sesión. Sustituye al bloque «Dependencias» que ocupaba el
+    /// alto de la pestaña Instalaciones.
+    fn dibujar_aviso_dependencias(
         &mut self,
         ui: &mut egui::Ui,
         req: &glass_launcher::dependencias::RequisitoDotnet,
     ) {
         use glass_launcher::dependencias::EstadoDotnet;
 
-        ui.label(
-            RichText::new("Dependencias")
-                .size(14.0)
-                .strong(),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "El motor usa el runtime de .NET 8 de Microsoft para ejecutar los scripts C# de tus escenas. Sin él, el motor funciona, pero los scripts no se ejecutan. El Hub no instala nada por su cuenta: el botón descarga el instalador oficial de Microsoft y lo abre para que lo instales tú.",
-            )
-            .size(12.0)
-            .color(TEXT_DIM),
-        );
-        ui.add_space(6.0);
-
-        if self.dep_estado.is_none()
-            && self.dep_trabajando.is_none()
-            && !self.dep_comprobacion_iniciada
-        {
-            self.lanzar_comprobacion_dotnet(req);
-        }
-
-        if let Some(texto) = self.dep_trabajando.clone() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    RichText::new(texto)
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-            });
-            ui.add_space(4.0);
-        }
-
         let mut recomprobar = false;
         #[cfg(target_os = "windows")]
         let mut descargar = false;
+        let mut cerrar = false;
 
-        ui.add_enabled_ui(self.dep_trabajando.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            if let Some(texto) = self.dep_trabajando.clone() {
+                ui.spinner();
+                ui.label(RichText::new(texto).size(12.5).color(TEXT_DIM));
+            }
+
             match self.dep_estado.as_ref() {
                 Some(EstadoDotnet::Ok { version, raiz }) => {
                     ui.label(
                         RichText::new(format!(
-                            "✔ .NET {version} instalado en {}",
+                            "✔ .NET {version} instalado en {} — los scripts C# se ejecutan.",
                             raiz.display()
                         ))
-                        .size(12.0)
+                        .size(12.5)
                         .color(OK_GREEN),
                     );
                     if ui.button("Comprobar de nuevo").clicked() {
@@ -1656,25 +1681,22 @@ impl LauncherPanel {
                 Some(EstadoDotnet::SinDotnet) => {
                     ui.label(
                         RichText::new(
-                            "✖ No hay ningún .NET instalado. Sin .NET 8 el motor funciona, pero los scripts C# de tus escenas no se ejecutan.",
+                            "✖ Falta .NET 8: sin él, el motor funciona, pero los scripts C# de tus escenas no se ejecutan.",
                         )
-                        .size(12.0),
+                        .size(12.5),
                     );
                 }
-                Some(EstadoDotnet::SinNet8 {
-                    encontradas,
-                    ..
-                }) => {
+                Some(EstadoDotnet::SinNet8 { encontradas, .. }) => {
                     let texto = if encontradas.is_empty() {
-                        "✖ Hay .NET instalado, pero no .NET 8, que es el que necesita este motor. Sin él, los scripts C# no se ejecutan."
+                        "✖ Hay .NET instalado, pero no .NET 8: sin él, los scripts C# no se ejecutan."
                             .to_owned()
                     } else {
                         format!(
-                            "✖ Hay .NET instalado ({}), pero no .NET 8, que es el que necesita este motor. Sin él, los scripts C# no se ejecutan.",
+                            "✖ Hay .NET instalado ({}), pero no .NET 8: sin él, los scripts C# no se ejecutan.",
                             encontradas.join(", ")
                         )
                     };
-                    ui.label(RichText::new(texto).size(12.0));
+                    ui.label(RichText::new(texto).size(12.5));
                 }
                 Some(EstadoDotnet::ConflictoDotnetRoot {
                     raiz_env,
@@ -1683,11 +1705,11 @@ impl LauncherPanel {
                 }) => {
                     ui.label(
                         RichText::new(format!(
-                            "⚠ La variable de entorno DOTNET_ROOT apunta a {}, donde no está .NET 8. Sí hay .NET 8 ({version}) en {}. Corrige o elimina DOTNET_ROOT para que el motor lo use.",
+                            "⚠ DOTNET_ROOT apunta a {}, donde no está .NET 8. Sí hay .NET 8 ({version}) en {}. Corrige o elimina DOTNET_ROOT para que el motor lo use.",
                             raiz_env.display(),
                             raiz_buena.display()
                         ))
-                        .size(12.0),
+                        .size(12.5),
                     );
                     if ui.button("Comprobar de nuevo").clicked() {
                         recomprobar = true;
@@ -1695,10 +1717,8 @@ impl LauncherPanel {
                 }
                 Some(EstadoDotnet::Error(e)) => {
                     ui.label(
-                        RichText::new(format!(
-                            "⚠ No se pudo comprobar .NET: {e}"
-                        ))
-                        .size(12.0),
+                        RichText::new(format!("⚠ No se pudo comprobar .NET: {e}"))
+                            .size(12.5),
                     );
                     if ui.button("Comprobar de nuevo").clicked() {
                         recomprobar = true;
@@ -1709,43 +1729,29 @@ impl LauncherPanel {
 
             let mostrar_acciones = matches!(
                 self.dep_estado.as_ref(),
-                Some(EstadoDotnet::SinDotnet)
-                    | Some(EstadoDotnet::SinNet8 { .. })
+                Some(EstadoDotnet::SinDotnet) | Some(EstadoDotnet::SinNet8 { .. })
             );
-
             if mostrar_acciones {
-                ui.add_space(4.0);
-
                 #[cfg(target_os = "windows")]
                 {
-                    if ui
-                        .button("Descargar e instalar .NET 8")
-                        .clicked()
-                    {
+                    if ui.button("Descargar e instalar .NET 8").clicked() {
                         descargar = true;
                     }
                 }
-
                 #[cfg(target_os = "linux")]
                 {
                     if let Some((distro, comando)) =
                         glass_launcher::dependencias::comando_instalacion_linux()
                     {
                         ui.label(
-                            RichText::new(format!(
-                                "En {distro} puedes instalarlo con:"
-                            ))
-                            .size(12.0)
-                            .color(TEXT_DIM),
+                            RichText::new(format!("En {distro}:"))
+                                .size(12.5)
+                                .color(TEXT_DIM),
                         );
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&comando).monospace(),
-                            );
-                            if ui.button("Copiar comando").clicked() {
-                                ui.ctx().copy_text(comando.clone());
-                            }
-                        });
+                        ui.label(RichText::new(&comando).monospace().size(12.5));
+                        if ui.button("Copiar comando").clicked() {
+                            ui.ctx().copy_text(comando.clone());
+                        }
                     } else {
                         ui.hyperlink_to(
                             glass_launcher::dependencias::URL_DESCARGA_MANUAL,
@@ -1753,7 +1759,6 @@ impl LauncherPanel {
                         );
                     }
                 }
-
                 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
                 {
                     ui.hyperlink_to(
@@ -1761,7 +1766,20 @@ impl LauncherPanel {
                         glass_launcher::dependencias::URL_DESCARGA_MANUAL,
                     );
                 }
+                if ui.button("Comprobar de nuevo").clicked() {
+                    recomprobar = true;
+                }
             }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Cerrar el aviso (vuelve al abrir el Hub)")
+                    .clicked()
+                {
+                    cerrar = true;
+                }
+            });
         });
 
         if recomprobar {
@@ -1773,9 +1791,9 @@ impl LauncherPanel {
             self.lanzar_descarga_dotnet(req);
         }
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(8.0);
+        if cerrar {
+            self.dep_aviso_cerrado = true;
+        }
     }
 
     /// Aviso no bloqueante antes de abrir un proyecto: comprueba .NET contra
@@ -1801,9 +1819,12 @@ impl LauncherPanel {
             glass_launcher::dependencias::EstadoDotnet::Ok { .. }
         ) {
             self.status_message = Some(
-                "Este motor necesita .NET 8 para los scripts C#. El motor abrirá igual; revisa Instalaciones → Dependencias."
+                "Este motor necesita .NET 8 para los scripts C#. El motor abrirá igual; tienes el detalle en el aviso de abajo."
                     .into(),
             );
+            // Si el aviso del pie estaba cerrado, un problema real lo
+            // vuelve a mostrar.
+            self.dep_aviso_cerrado = false;
         }
         self.dep_estado = Some(estado_dotnet);
     }
@@ -2052,26 +2073,10 @@ impl LauncherPanel {
     }
 
     fn render_installs_tab(&mut self, ui: &mut Ui) {
-        Self::tab_title(ui, "Instalaciones", "Versiones del motor en este equipo y actualizaciones desde GitHub Releases. Es la única parte del Launcher que usa internet, y solo cuando tú lo pides.");
-        // Bug D: sección «Dependencias» encima de la lista de versiones.
-        // El requisito sale del runtimeconfig del motor en uso (sin motor, .NET 8).
-        let dir_motor_dep = glass_launcher::updates::EngineStore::load()
-            .en_uso
-            .map(|v| {
-                glass_launcher::updates::engines_dir_in(
-                    &glass_launcher::updates::data_root(),
-                )
-                .join(v)
-            });
-        let req_dotnet = dir_motor_dep
-            .as_deref()
-            .map(glass_launcher::dependencias::requisito_desde_runtimeconfig)
-            .unwrap_or(glass_launcher::dependencias::RequisitoDotnet {
-                framework: "Microsoft.NETCore.App".into(),
-                mayor: 8,
-            });
-        self.recoger_dependencias(ui, &req_dotnet);
-        self.seccion_dependencias(ui, &req_dotnet);
+        // Instalaciones ligera (orden de D3m3tr10): sin el párrafo de
+        // descripción ni el bloque «Dependencias» encima de la lista;
+        // el estado de .NET vive en la notificación del pie.
+        Self::tab_title(ui, "Instalaciones", "");
 
         let store_motor = glass_launcher::updates::EngineStore::load();
         let texto_actual: String = if self.es_hub {
