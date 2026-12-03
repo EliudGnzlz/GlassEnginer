@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.54-beta**.
+Versión actual: **0.10.25.55-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.54-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.54-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.53-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.53-beta)).
+- **Última versión:** [GlassEnginer v0.10.25.55-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.55-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.54-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.54-beta)).
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.54-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.54-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.54-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.55-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.55-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.55-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -59,6 +59,9 @@ Sistemas implementados hoy, verificados en el código:
 - Canvas con anclas.
 - Canvas Scaler.
 - Grupos de layout.
+- Interfaz del editor estilo Unity: Escena y Juego lado a lado con dos viewports, layouts guardados (preset «2 by 3» con divisor arrastrable, maximizar con Mayús+Espacio), panel de herramientas con iconos y tooltips, atajos en el menú Editar, y Canvas que se crea desde GameObject → UI → Canvas con sus pestañas auto-abiertas.
+- Jerarquía reordenable: arrastrar para reordenar y reparentar entre entidades.
+- Herramientas de escena: imán con valor exacto (Ctrl invierte), snap a vértice, umbral de arrastre de 10 px y multiselección por ancla que no pierde la selección.
 
 ### Partículas y núcleo
 
@@ -204,7 +207,7 @@ Los `.spv` de `assets/shaders/` se incrustan en el binario al compilar, así que
 
 ## Estado del proyecto
 
-GlassEnginer **0.10.25.54-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.142 tests automatizados** pasan correctamente.
+GlassEnginer **0.10.25.55-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.231 tests automatizados** pasan correctamente.
 
 ## Licencia
 
