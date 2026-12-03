@@ -2995,11 +2995,10 @@ impl ViewportPanel {
                     egui::vec2(r[2], r[3]),
                 );
 
-                if let Some(btn) = &ent.ui_button {
-                    let col_relleno = color_relleno_overlay(
-                        ent.ui_image.as_ref().map(|i| i.color),
-                        btn.target_graphic_color,
-                    );
+                if ent.ui_button.is_some() {
+                    // U9-P1: el fondo efectivo respeta el style_extra
+                    // (background-color manda sobre el tinte).
+                    let col_relleno = fondo_efectivo_overlay(ent);
                     let col = color32_lineal(col_relleno);
                     // D1: sin `ui_text` propio no hay etiqueta (la lleva
                     // el hijo); nunca se inventa «Button».
@@ -3025,21 +3024,24 @@ impl ViewportPanel {
                         if ui.put(elem_rect, b).clicked() {
                             log::info!("[Canvas UI] Botón '{}' clickeado en GameView!", ent.name);
                         }
-                    }                } else if let Some(img) = &ent.ui_image {
-                    let col_img = color32_lineal(img.color);
+                    }                } else if ent.ui_image.is_some() {
+                    // U9-P1: el fondo efectivo respeta el style_extra
+                    // (antes se pintaba img.color directo).
+                    let col_img = color32_lineal(fondo_efectivo_overlay(ent));
                     ui.painter().rect_filled(elem_rect, 0.0, col_img);
                 } else if let Some(txt) = &ent.ui_text {
                     // E2: si este texto es la etiqueta de un botón (su
                     // padre lleva ui_button), contrasta con el relleno
                     // del botón; si no, respeta su color propio.
+                    // U9-P1: el relleno del padre es el fondo efectivo
+                    // (respeta su style_extra, como el pintor en Play).
                     let relleno_padre_boton = ent.parent.and_then(|id_padre| {
                         entities.iter().find(|e| e.id == id_padre).and_then(|padre| {
-                            padre.ui_button.as_ref().map(|btn| {
-                                color_relleno_overlay(
-                                    padre.ui_image.as_ref().map(|i| i.color),
-                                    btn.target_graphic_color,
-                                )
-                            })
+                            if padre.ui_button.is_some() {
+                                Some(fondo_efectivo_overlay(padre))
+                            } else {
+                                None
+                            }
                         })
                     });
                     let col = color_texto_etiqueta_hijo(txt.color, relleno_padre_boton);
@@ -3091,6 +3093,37 @@ fn posiciones_overlays_scene(ancho: f32, alto: f32) -> ([f32; 2], [f32; 2], [f32
 
 fn color_relleno_overlay(imagen: Option<[f32; 4]>, boton: [f32; 4]) -> [f32; 4] {
     imagen.unwrap_or(boton)
+}
+
+/// Fondo efectivo de una entidad UI para el overlay de edición (U9-P1):
+/// la cascada de glass_ui fusiona el `style_extra` DESPUÉS de la capa de
+/// componente, así que un `background-color` en el estilo manda sobre el
+/// tinte (`img.color`) y sobre el color del botón. El overlay pintaba el
+/// tinte directo y mentía cuando había estilo (C7-5: con Fondo rojo el
+/// Panel seguía verde pálido en Escena mientras Play pintaba rojo). La
+/// fuente del estilo sigue la misma precedencia que el Inspector
+/// (`estilos_efectivos`: Imagen > Texto > Botón). Solo la capa base: el
+/// overlay no resuelve pseudo-estados.
+fn fondo_efectivo_overlay(ent: &glass_core::scene::EntityData) -> [f32; 4] {
+    let estilo = ent
+        .ui_image
+        .as_ref()
+        .map(|i| i.style_extra.as_str())
+        .or_else(|| ent.ui_text.as_ref().map(|t| t.style_extra.as_str()))
+        .or_else(|| ent.ui_button.as_ref().map(|b| b.style_extra.as_str()))
+        .unwrap_or("");
+    if let Some(fondo) =
+        glass_ui::parser::parsear_estilo_extra(estilo).base.background_color
+    {
+        return fondo;
+    }
+    color_relleno_overlay(
+        ent.ui_image.as_ref().map(|i| i.color),
+        ent.ui_button
+            .as_ref()
+            .map(|b| b.target_graphic_color)
+            .unwrap_or([1.0, 1.0, 1.0, 1.0]),
+    )
 }
 
 /// Lineal [f32;4] → `Color32` sRGB: los colores guardados de la UI son
@@ -3333,6 +3366,76 @@ mod tests {
         assert_eq!(
             resultado.map(f32::to_bits),
             imagen.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_estilo_manda_sobre_tinte() {
+        // U9-P1 (C7-5): con background-color en el style_extra, el
+        // overlay pinta el estilo, no el tinte.
+        let mut ent = glass_core::scene::EntityData::new(1, "Panel".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            style_extra: "background-color: #ff0000;".into(),
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        // #ff0000 en lineal es [1,0,0,1].
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [1.0, 0.0, 0.0, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_sin_estilo_usa_tinte() {
+        // U9-P1: sin style_extra, el comportamiento no cambia.
+        let mut ent = glass_core::scene::EntityData::new(1, "Panel".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.0, 1.0, 0.0, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_sin_imagen_usa_boton() {
+        // U9-P1: sin imagen ni estilo, cae al color del botón.
+        let mut ent = glass_core::scene::EntityData::new(1, "Button".into(), vec![]);
+        ent.ui_button = Some(glass_core::scene::UIButtonData {
+            target_graphic_color: [0.25, 0.55, 0.85, 1.0],
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.25, 0.55, 0.85, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn fondo_efectivo_overlay_fuente_estilo_imagen_antes_que_texto() {
+        // U9-P1: la fuente del estilo es el primer componente
+        // presente (Imagen > Texto > Botón), igual que el Inspector:
+        // si la Imagen trae style_extra vacío, el estilo del Texto
+        // NO se consulta.
+        let mut ent = glass_core::scene::EntityData::new(1, "Button".into(), vec![]);
+        ent.ui_image = Some(glass_core::scene::UIImageData {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        ent.ui_text = Some(glass_core::scene::UITextData {
+            style_extra: "background-color: #ff0000;".into(),
+            ..Default::default()
+        });
+        let resultado = super::fondo_efectivo_overlay(&ent);
+        assert_eq!(
+            resultado.map(f32::to_bits),
+            [0.0, 1.0, 0.0, 1.0].map(f32::to_bits)
         );
     }
 

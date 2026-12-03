@@ -1401,6 +1401,10 @@ impl EditorDockingLayout {
                             let id = sc.create_entity("Canvas".into(), vec!["Transform".into(), "RectTransform".into(), "Canvas".into()]);
                             self.hierarchy.selected_entity = Some(id);
                         }
+                        // U9-P2: como el camino de la jerarquía
+                        // (`nota_creacion`), crear el Canvas auto-abre
+                        // las pestañas Canvas UI + Herramientas UI.
+                        self.hierarchy.abrir_panel_canvas = true;
                         ui.close();
                     }
                     if ui.button("🔤 Text (TMP)").clicked() {
