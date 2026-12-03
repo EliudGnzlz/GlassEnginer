@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.53-beta**.
+Versión actual: **0.10.25.54-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.53-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.53-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.52-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.52-beta)).
+- **Última versión:** [GlassEnginer v0.10.25.54-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.54-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.53-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.53-beta)).
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.53-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.53-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.53-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.54-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.54-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.54-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -29,6 +29,7 @@ Sistemas implementados hoy, verificados en el código:
 - Culling por frustum.
 - Texturas BC con compresión en GPU.
 - Sombras puntuales en atlas —4 cubos— y sombras de sol con PCF.
+- Sombras correctas también en la vista de escena del editor (las cascadas se ajustan a la cámara que mira, sin la cuña que salía al mover la vista), y luces Point/Spot/Area con interruptor de sombras propio: nacen encendidas como en Unity, con casilla en el Inspector y `Light.castShadow` en la API de C#.
 - Niebla.
 - Post-procesado HDR con ACES, bloom y viñeta.
 - Ciclo día/noche en tiempo real.
@@ -93,7 +94,10 @@ Sistemas implementados hoy, verificados en el código:
 - Inspector con candado (fijar una entidad) y modo Debug (vista en crudo de los datos).
 - Vista ortográfica con gizmo de orientación por ejes y atajo de conmutación.
 - **Importador de paquetes de Unity (`.unitypackage`)** desde el panel Project: carpetas, texturas, materiales URP/Standard convertidos a PBR, modelos FBX a GLB (con skin y animación conservados, y las matrices de skinning corregidas: los modelos con esqueleto importan a su tamaño y pose reales), prefabs y escenas, con informe por asset de lo convertido y de lo que queda fuera.
-- API de C# ampliada para los paquetes importados: corrutinas, `FindObjectOfType` y familia, clases `SphereCollider`/`CapsuleCollider`/`MeshCollider`/`CharacterController` y `PhysicsMaterial` en la fachada.
+- Informe de importación en ventana propia al terminar: resumen de la importación y las escenas convertidas con botón para abrirlas ahí mismo; en el panel Project las escenas se listan con su nombre limpio, sin la extensión interna.
+- Convertidor de scripts C# con garantía real: la comprobación compila por rondas hasta que el conjunto convertido compila él solo dentro del motor, y lo que queda fuera lo explica en claro — qué sistema de Unity aún no tiene el motor, o qué scripts convertidos le faltan. Medido sobre NeoFPS completo (1.453 scripts): 93 convertidos que el motor compila sin errores y crea en las escenas, 883 en cuarentena con su motivo y 477 de editor.
+- Carga de escenas rápida: los modelos que la escena necesita entran en bloque y se parsean en paralelo (ya no de uno en uno por frame), la caché queda caliente tras importar un paquete, y al cambiar de escena con cambios sin guardar el editor pregunta antes de perderlos. Si a una entidad le falta su modelo, el cubo de respaldo se pinta **magenta** y la consola avisa con el nombre del modelo y de la entidad.
+- Hub más ligero: fuera la descarga de Blender portable y las actualizaciones al mínimo, con una banda de avisos descartables (por sesión o para siempre). Nada se descarga ni se instala sin un clic del usuario.
 - Generación de paquete standalone.
 
 ## Demos y escenas de prueba
@@ -200,7 +204,7 @@ Los `.spv` de `assets/shaders/` se incrustan en el binario al compilar, así que
 
 ## Estado del proyecto
 
-GlassEnginer **0.10.25.53-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.138 tests automatizados** pasan correctamente.
+GlassEnginer **0.10.25.54-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.142 tests automatizados** pasan correctamente.
 
 ## Licencia
 
