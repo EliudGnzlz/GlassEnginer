@@ -168,8 +168,7 @@ proyectada a la 3D queda FUERA (orden explícita).
   `Vec`), arregladas a mano; el test de idempotencia cazó un
   defecto real de diseño (el helper creaba un 2.º canvas).
   Consumo: DeepSeek flash 1 llamada, 30.721 completion (21.986
-  razonamiento). Rayo aún no ha contrastado H5 al cierre de
-  este informe (contraste pendiente en el buzón).
+  razonamiento). Rayo contrastó H5 (buzon `a2e0cb9`).
 
 ## 3. Puertas del frente (H6)
 
@@ -179,10 +178,12 @@ proyectada a la 3D queda FUERA (orden explícita).
   hallazgos preexistentes del paso informativo).
 - Barrido S1–S23 del frente: **22 VERDE / 0 ROJO / 1 N/A (S18
   MeshForge)**.
-- CI de GitHub de la punta: (pendiente — se verifica sobre el
-  commit del informe).
-- Verificación única de Análisis: PENDIENTE (se pide por el
-  buzón al cierre de H6; nada se integra a `main` hasta su APTO).
+- CI de GitHub de la punta: run 47217613226 **SUCCESS** sobre
+  `1f8d540` (job «Build y tests (Linux)», completado
+  2026-12-03T22:31:30Z, verificado por API de check-runs).
+- Verificación única de Análisis: PENDIENTE — solicitada en el
+  CIERRE H6 del buzón (`7f2225d`); nada se integra a `main`
+  hasta su APTO.
 
 ## 4. Consumo total del frente
 
@@ -256,5 +257,6 @@ informe y no se mezclan aquí.
   `h4_*.png`, `h5_*.png`.
 - Buzón: plan `8b26315`; respuestas de Rayo `ec191a1`;
   CIERRE H2 `d8c3030`; CIERRE H3 `ea7f075`; CIERRE H4 `8ec7b53`;
-  contraste H4 `6fe51da`; CIERRE H5 `3fc571c`; CIERRE H6
-  (pendiente).
+  contraste H4 `6fe51da`; CIERRE H5 `3fc571c`; contraste H5
+  `a2e0cb9`; ANOTADO de campo de D3m3tr10 `be33895`; CIERRE H6
+  `7f2225d`.
