@@ -7240,7 +7240,27 @@ fn lanzar_hub_al_salir() {
                     self.editor_layout.prefab_en_edicion = None;
                 }
 
-                // 3. Scripts que declara la escena nueva.
+                // 3. Scripts que declara la escena nueva. Antes de
+                // instanciar, el ensamblado de scripts del proyecto
+                // tiene que estar compilado y cargado (defecto D4 en
+                // la vía diferida: esta vía no pasa por
+                // `open_scene_file`, y sin esta carga ninguna clase
+                // del proyecto se resolvía al instanciar — cazado en
+                // CV-4 importando NeoFPS y abriendo una escena desde
+                // el informe de importación).
+                if !loaded.scripted.is_empty() {
+                    let ruta_escena = self.scene_manager.lock().ok().and_then(|m| {
+                        m.active_file()
+                            .map(|p| p.to_string_lossy().into_owned())
+                    });
+                    if let Some(ruta) = ruta_escena {
+                        if let Some(raiz) =
+                            crate::prefabs_vivos::raiz_desde_ruta_escena(&ruta)
+                        {
+                            self.cargar_scripts_del_proyecto(&raiz);
+                        }
+                    }
+                }
                 self.instantiate_scene_scripts(&loaded.scripted);
             }
             Ok(None) => {}

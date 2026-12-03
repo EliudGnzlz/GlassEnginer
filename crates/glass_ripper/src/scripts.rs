@@ -135,10 +135,15 @@ pub fn procesar_script(
 }
 
 /// Procesa el conjunto de scripts de una importación: convierte cada
-/// uno y, si hay verificador en lote, compila el conjunto UNA sola
-/// vez y reparte el veredicto por archivo (los scripts de un paquete
-/// se referencian entre sí; verificarlos de uno en uno manda a
-/// cuarentena scripts sanos — medición CV-1, 2026-12-02).
+/// uno y, si hay verificador en lote, reparte el veredicto por
+/// archivo compilando por RONDAS. La garantía que importa es la del
+/// motor: allí compilan solo los convertidos, sin los de cuarentena.
+/// Un veredicto calculado con el conjunto entero no basta — un
+/// script sano puede usar tipos de otro que quedó fuera y caería en
+/// cascada al compilar el proyecto (medido en CV-4 sobre NeoFPS:
+/// 303 de 474). Cada ronda compila los supervivientes solos y manda
+/// a cuarentena a los que fallen, hasta que el conjunto convertido
+/// compila entero por sí mismo.
 ///
 /// `items`: (ruta destino, texto original), en el orden de la
 /// importación; la salida conserva ese orden.
@@ -154,47 +159,99 @@ pub fn procesar_scripts_lote(
     let Some(verificar) = verificador else {
         return resultados;
     };
-    let lote: Vec<(String, String)> = items
-        .iter()
-        .zip(resultados.iter())
-        .filter(|(_, p)| p.destino == DestinoScript::Convertido)
-        .filter_map(|((destino, _), p)| {
-            p.codigo
-                .as_ref()
-                .map(|c| (destino.clone(), c.clone()))
-        })
-        .collect();
-    if lote.is_empty() {
-        return resultados;
-    }
-    let errores = verificar(&lote);
-    for ((destino, texto), p) in items.iter().zip(resultados.iter_mut()) {
-        if p.destino != DestinoScript::Convertido {
-            continue;
+    const MAX_RONDAS: usize = 8;
+    for ronda in 0..MAX_RONDAS {
+        let lote: Vec<(String, String)> = items
+            .iter()
+            .zip(resultados.iter())
+            .filter(|(_, p)| p.destino == DestinoScript::Convertido)
+            .filter_map(|((destino, _), p)| {
+                p.codigo
+                    .as_ref()
+                    .map(|c| (destino.clone(), c.clone()))
+            })
+            .collect();
+        if lote.is_empty() {
+            break;
         }
-        let Some(errores_archivo) = errores.get(destino) else {
-            continue;
-        };
-        if errores_archivo.is_empty() {
-            continue;
+        let errores = verificar(&lote);
+        let mut nuevos = 0usize;
+        for ((destino, texto), p) in items.iter().zip(resultados.iter_mut()) {
+            if p.destino != DestinoScript::Convertido {
+                continue;
+            }
+            let Some(errores_archivo) = errores.get(destino) else {
+                continue;
+            };
+            if errores_archivo.is_empty() {
+                continue;
+            }
+            nuevos += 1;
+            // Primero la explicación en claro (sistemas que el
+            // motor aún no tiene), después el error crudo.
+            let mut previas = crate::convertidor::sistemas_ausentes(texto);
+            previas.append(&mut p.marcas);
+            p.marcas = previas;
+            if ronda > 0 {
+                // Cayó por la cascada, no por un error propio: usa
+                // tipos de scripts que no pudieron entrar.
+                let faltantes = tipos_faltantes(errores_archivo);
+                let motivo = if faltantes.is_empty() {
+                    "depende de scripts que no pudieron entrar: al compilar solo los convertidos, este script deja de compilar".to_string()
+                } else {
+                    format!(
+                        "usa tipos de scripts que no pudieron entrar ({}): al compilar solo los convertidos, este script deja de compilar",
+                        faltantes.join(", ")
+                    )
+                };
+                p.marcas.push(MarcaScript {
+                    linea: 0,
+                    elemento: "dependencia".to_string(),
+                    motivo,
+                    bloqueante: true,
+                });
+            }
+            for error in errores_archivo {
+                p.marcas.push(MarcaScript {
+                    linea: 0,
+                    elemento: "compilación".to_string(),
+                    motivo: error.clone(),
+                    bloqueante: true,
+                });
+            }
+            p.destino = DestinoScript::Cuarentena;
+            p.codigo = None;
         }
-        // Primero la explicación en claro (sistemas que el motor aún
-        // no tiene), después los errores crudos de este archivo.
-        let mut previas = crate::convertidor::sistemas_ausentes(texto);
-        previas.append(&mut p.marcas);
-        p.marcas = previas;
-        for error in errores_archivo {
-            p.marcas.push(MarcaScript {
-                linea: 0,
-                elemento: "compilación".to_string(),
-                motivo: error.clone(),
-                bloqueante: true,
-            });
+        if nuevos == 0 {
+            break;
         }
-        p.destino = DestinoScript::Cuarentena;
-        p.codigo = None;
     }
     resultados
+}
+
+/// Nombres de tipos que el compilador no encontró en estos errores
+/// (CS0246), sin repetir y con un tope para el motivo legible.
+fn tipos_faltantes(errores: &[String]) -> Vec<String> {
+    let mut nombres: Vec<String> = Vec::new();
+    for error in errores {
+        if !error.contains("CS0246") {
+            continue;
+        }
+        let Some(inicio) = error.find("name '").map(|i| i + 6) else {
+            continue;
+        };
+        let Some(fin) = error[inicio..].find('\'') else {
+            continue;
+        };
+        let nombre = &error[inicio..inicio + fin];
+        if !nombre.is_empty() && !nombres.iter().any(|n| n == nombre) {
+            nombres.push(nombre.to_string());
+        }
+        if nombres.len() >= 4 {
+            break;
+        }
+    }
+    nombres
 }
 
 #[cfg(test)]
@@ -282,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn lote_compila_el_conjunto_una_vez_y_reparte_el_veredicto() {
+    fn lote_compila_el_conjunto_por_rondas_y_reparte_el_veredicto() {
         use std::cell::RefCell;
         use std::collections::BTreeMap;
         use std::rc::Rc;
@@ -310,8 +367,12 @@ mod tests {
             ),
         ];
         let resultados = procesar_scripts_lote(&items, Some(&verificador));
-        // Una sola llamada con los dos scripts.
-        assert_eq!(vistos.borrow().len(), 2);
+        // Ronda 1 con los dos scripts; ronda 2 solo con el
+        // superviviente, para probar que compila solo.
+        assert_eq!(
+            vistos.borrow().as_slice(),
+            ["Assets/Bueno.cs", "Assets/Malo.cs", "Assets/Bueno.cs"]
+        );
         assert_eq!(resultados[0].destino, DestinoScript::Convertido);
         assert!(resultados[0].codigo.is_some());
         assert_eq!(resultados[1].destino, DestinoScript::Cuarentena);
@@ -323,6 +384,60 @@ mod tests {
         // La explicación en claro va PRIMERO, antes del error crudo.
         assert_eq!(resultados[1].marcas[0].elemento, "ParticleSystem");
         assert!(resultados[1].marcas[0].motivo.contains("partículas"));
+    }
+
+    #[test]
+    fn lote_en_rondas_manda_a_cuarentena_la_cascada_de_dependencias() {
+        use std::collections::BTreeMap;
+        // A falla por un error propio en cualquier conjunto; B usa
+        // un tipo de A (compila solo si A está en el lote); C es
+        // independiente. La garantía es la del motor: el conjunto
+        // convertido tiene que compilar SOLO.
+        let verificador = |lote: &[(String, String)]| -> BTreeMap<String, Vec<String>> {
+            let mut errores = BTreeMap::new();
+            let destinos: Vec<&str> = lote.iter().map(|(d, _)| d.as_str()).collect();
+            if destinos.contains(&"Assets/A.cs") {
+                errores.insert(
+                    "Assets/A.cs".to_string(),
+                    vec!["error CS0246: The type or namespace name 'UnityEvent' could not be found".to_string()],
+                );
+            }
+            if destinos.contains(&"Assets/B.cs") && !destinos.contains(&"Assets/A.cs") {
+                errores.insert(
+                    "Assets/B.cs".to_string(),
+                    vec!["error CS0246: The type or namespace name 'Base' could not be found".to_string()],
+                );
+            }
+            errores
+        };
+        let items = vec![
+            (
+                "Assets/A.cs".to_string(),
+                "public class Base {}\npublic class A : MonoBehaviour { public UnityEvent e; }\n".to_string(),
+            ),
+            (
+                "Assets/B.cs".to_string(),
+                "public class B : MonoBehaviour { public Base b; }\n".to_string(),
+            ),
+            (
+                "Assets/C.cs".to_string(),
+                "public class C : MonoBehaviour {}\n".to_string(),
+            ),
+        ];
+        let resultados = procesar_scripts_lote(&items, Some(&verificador));
+        assert_eq!(resultados[0].destino, DestinoScript::Cuarentena);
+        assert!(!resultados[0]
+            .marcas
+            .iter()
+            .any(|m| m.elemento == "dependencia"));
+        assert_eq!(resultados[1].destino, DestinoScript::Cuarentena);
+        let dep = resultados[1]
+            .marcas
+            .iter()
+            .find(|m| m.elemento == "dependencia")
+            .expect("B cae por dependencia, con su marca");
+        assert!(dep.motivo.contains("Base"), "{}", dep.motivo);
+        assert_eq!(resultados[2].destino, DestinoScript::Convertido);
     }
 
     #[test]
