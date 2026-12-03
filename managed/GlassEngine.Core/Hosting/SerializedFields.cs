@@ -133,6 +133,11 @@ internal static class SerializedFields
         // JSON u objeto con m_Bits, la forma de Unity).
         if (tipo == typeof(LayerMask))
             return null;
+        // Fachada F6: AnimationCurve es un dato plano (no un
+        // Object): se convierte desde su forma serializada
+        // (m_Curve/keys), como los tipos de matemática.
+        if (tipo == typeof(AnimationCurve))
+            return null;
         if (tipo.IsArray)
         {
             if (tipo.GetArrayRank() != 1)
@@ -235,6 +240,52 @@ internal static class SerializedFields
                 (byte)EnteroComponente(valor, "r"), (byte)EnteroComponente(valor, "g"),
                 (byte)EnteroComponente(valor, "b"), (byte)EnteroComponente(valor, "a"));
 
+        // Fachada F6: AnimationCurve desde su forma serializada.
+        // Dos formas: la de paquete de Unity ({m_Curve: [{time,
+        // value, inSlope, outSlope, ...}], m_PreInfinity,
+        // m_PostInfinity}) y la corta de autor ({keys: [...],
+        // preWrapMode, postWrapMode}). Los códigos de «infinito»
+        // de Unity se mapean: 1/3 → Loop (Cycle/CycleWithOffset),
+        // 4 → PingPong (Oscillate) y el resto → ClampForever; el
+        // 2 es el valor por defecto ubicuo en los datos reales y
+        // se comporta como sujeción (los scripts que necesitan
+        // Loop lo fijan por código, como hace NeoFPS).
+        if (tipo == typeof(AnimationCurve))
+        {
+            ExigirObjeto(valor);
+            var claves = new List<Keyframe>();
+            JsonElement arregloClaves = default;
+            bool hayClaves =
+                (valor.TryGetProperty("m_Curve", out arregloClaves) && arregloClaves.ValueKind == JsonValueKind.Array)
+                || (valor.TryGetProperty("keys", out arregloClaves) && arregloClaves.ValueKind == JsonValueKind.Array);
+            if (hayClaves)
+            {
+                foreach (JsonElement k in arregloClaves.EnumerateArray())
+                {
+                    float tiempo = Componente(k, "time");
+                    float v = Componente(k, "value");
+                    float tanIn = k.TryGetProperty("inSlope", out _) ? Componente(k, "inSlope") : Componente(k, "inTangent");
+                    float tanOut = k.TryGetProperty("outSlope", out _) ? Componente(k, "outSlope") : Componente(k, "outTangent");
+                    var clave = new Keyframe(tiempo, v, tanIn, tanOut);
+                    if (k.TryGetProperty("inWeight", out JsonElement iw) && iw.TryGetSingle(out float iwf))
+                        clave.inWeight = iwf;
+                    if (k.TryGetProperty("outWeight", out JsonElement ow) && ow.TryGetSingle(out float owf))
+                        clave.outWeight = owf;
+                    claves.Add(clave);
+                }
+            }
+            var curva = new AnimationCurve(claves.ToArray());
+            if (valor.TryGetProperty("m_PreInfinity", out JsonElement pre) && pre.TryGetInt32(out int preCod))
+                curva.preWrapMode = WrapDesdeInfinito(preCod);
+            if (valor.TryGetProperty("m_PostInfinity", out JsonElement post) && post.TryGetInt32(out int postCod))
+                curva.postWrapMode = WrapDesdeInfinito(postCod);
+            if (valor.TryGetProperty("preWrapMode", out JsonElement preW) && preW.TryGetInt32(out int preWi))
+                curva.preWrapMode = (WrapMode)preWi;
+            if (valor.TryGetProperty("postWrapMode", out JsonElement postW) && postW.TryGetInt32(out int postWi))
+                curva.postWrapMode = (WrapMode)postWi;
+            return curva;
+        }
+
         if (tipo.IsArray)
         {
             Type elemento = tipo.GetElementType()!;
@@ -278,6 +329,14 @@ internal static class SerializedFields
         }
         return (char)Entero(valor, char.MinValue, char.MaxValue);
     }
+
+    /// Fachada F6: código de «infinito» de Unity → WrapMode.
+    private static WrapMode WrapDesdeInfinito(int codigo) => codigo switch
+    {
+        1 or 3 => WrapMode.Loop,
+        4 => WrapMode.PingPong,
+        _ => WrapMode.ClampForever,
+    };
 
     private static float Componente(JsonElement valor, string miembro)
     {
