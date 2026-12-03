@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.59-beta**.
+Versión actual: **0.10.25.60-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.59-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.59-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.58-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.58-beta)).
+- **Última versión:** [GlassEnginer v0.10.25.60-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.60-beta) (beta; Hub 0.2.7), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.59-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.59-beta)).
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.59-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.59-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.59-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.60-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.60-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.60-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -63,6 +63,7 @@ Sistemas implementados hoy, verificados en el código:
 - Tarjetas del Inspector con presentación de Unity: cada componente con su banda de cabecera propia, el icono en su casilla separada del título, tarjetas que nacen abiertas, etiquetas en columna fija (los controles de todas las filas arrancan en la misma x) y botón visible de opciones (⋮) en cada cabecera, además del clic derecho.
 - Atributos de script funcionales en el Inspector: la tarjeta de cada script pinta sus campos serializados reales (primitivos, enums, vectores, colores, listas y objetos anidados) y los atributos de Unity dejan de ser decorativos: `[HideInInspector]` (se guarda y se aplica, no se pinta), `[Header]`, `[Tooltip]`, `[Range]` con deslizador, `[Min]`, `[Space]`, `[Multiline]`/`[TextArea]`, `[ColorUsage]` con alfa/HDR, `[RequireComponent]` (añade solo el componente exigido), `[AddComponentMenu]` (rutas propias en Añadir Componente), `[ContextMenu]` (métodos invocables desde el menú de la tarjeta), `[HelpURL]`, `[ExecuteInEditMode]`/`[ExecuteAlways]` (el script corre sin entrar en Play), `[SelectionBase]` y `[RuntimeInitializeOnLoadMethod]`.
 - Salir de Play restaura la escena autorada de verdad: la foto de la escena se toma antes del primer tick de los scripts, no al final del primer frame — lo que un script crea al arrancar (un generador que spawnea cientos de piezas) ya no se cuela en la foto ni vuelve al Detener.
+- Modo Wireframe por malla que funciona: la casilla del Mesh Renderer dibuja la malla por sus aristas con su color (pipeline de líneas real, POLYGON_MODE_LINE), en el editor y en el juego; la malla sigue proyectando su sombra, y en dispositivos sin el modo de líneas se dibuja rellena como siempre.
 - Jerarquía reordenable: arrastrar para reordenar y reparentar entre entidades.
 - Herramientas de escena: imán con valor exacto (Ctrl invierte), snap a vértice, umbral de arrastre de 10 px y multiselección por ancla que no pierde la selección.
 
