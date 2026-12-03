@@ -445,9 +445,40 @@ type DispatchAnimEventFn = unsafe extern "system" fn(u64, *const std::ffi::c_cha
 type DispatchStateEventFn = unsafe extern "system" fn(u64, *const std::ffi::c_char, i32);
 /// LoadScriptAssembly(pathUtf8) -> i32; 0 = éxito.
 type LoadScriptAssemblyFn = unsafe extern "system" fn(*const c_char) -> i32;
+
+/// Lee un texto UTF-8 de un export con la convención de búfer de la
+/// fachada: la primera llamada (sin búfer) devuelve los bytes que
+/// necesita el texto; la segunda lo escribe. `None` ante cualquier
+/// código negativo o UTF-8 inválido.
+fn leer_json_bufer(consultar: impl Fn(*mut u8, i32) -> i32) -> Option<String> {
+    let necesario = consultar(std::ptr::null_mut(), 0);
+    if necesario <= 0 {
+        return None;
+    }
+    let mut bufer = vec![0u8; necesario as usize];
+    let escrito = consultar(bufer.as_mut_ptr(), necesario);
+    if escrito < 0 {
+        return None;
+    }
+    bufer.truncate((escrito.min(necesario)) as usize);
+    String::from_utf8(bufer).ok()
+}
 /// ApplyScriptData(handle, jsonUtf8) -> i32 (C0, huésped MonoBehaviour):
 /// 0 = aplicado, 1 = no aplica (no es huésped); negativos = error.
 type ApplyScriptDataFn = unsafe extern "system" fn(i32, *const c_char) -> i32;
+/// DescribeScriptClass(nombreUtf8, búfer, capacidad) -> i32: bytes del
+/// JSON de descriptores (escritos si el búfer cabía); -1 = clase no
+/// encontrada, -2 = no es MonoBehaviour, -3 = error interno.
+type DescribeScriptClassFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
+/// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
+/// búfer; JSON con las clases de script alojables.
+type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// InvokeScriptMethod(entidad, métodoUtf8) -> i32 (vía de
+/// [ContextMenu]): 0 = invocado; negativos = error.
+type InvokeScriptMethodFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
+/// RunRuntimeInitHooks(momento) -> i32: ganchos
+/// [RuntimeInitializeOnLoadMethod] corridos; negativos = error.
+type RunRuntimeInitHooksFn = unsafe extern "system" fn(i32) -> i32;
 /// Init dedicado del lote de transforms (patrón de la casa: Init
 /// nuevo y separado; nunca se toca un Init existente). Recibe los
 /// dos punteros que C# usará para pedir y devolver el lote completo
@@ -471,6 +502,14 @@ pub struct ScriptHost {
     load_script_assembly_fn: Option<LoadScriptAssemblyFn>,
     /// Opcional (C0): las fachadas sin huésped MonoBehaviour no lo exportan.
     apply_script_data_fn: Option<ApplyScriptDataFn>,
+    /// Opcional: descriptores de clase para el Inspector (atributos).
+    describe_script_class_fn: Option<DescribeScriptClassFn>,
+    /// Opcional: lista de clases de script para «Añadir Componente».
+    list_script_classes_fn: Option<ListScriptClassesFn>,
+    /// Opcional: invocación de métodos [ContextMenu].
+    invoke_script_method_fn: Option<InvokeScriptMethodFn>,
+    /// Opcional: ganchos [RuntimeInitializeOnLoadMethod].
+    run_runtime_init_hooks_fn: Option<RunRuntimeInitHooksFn>,
     active_instances: HashMap<i32, (u64, String)>, // handle -> (entity_id, script_name)
 }
 
@@ -495,6 +534,10 @@ impl ScriptHost {
             state_event_fn: None,
             load_script_assembly_fn: None,
             apply_script_data_fn: None,
+            describe_script_class_fn: None,
+            list_script_classes_fn: None,
+            invoke_script_method_fn: None,
+            run_runtime_init_hooks_fn: None,
             active_instances: HashMap::new(),
         }
     }
@@ -1327,6 +1370,42 @@ impl ScriptHost {
             );
         }
         self.apply_script_data_fn = apply_script_data_fn.map(|f| *f);
+        // Descriptores de clase para el Inspector (atributos de Unity):
+        // misma resolución tolerante — sin el export, la tarjeta del
+        // script se queda con la vista clásica y nada más se rompe.
+        let describe_script_class_fn = loader
+            .get_function_with_unmanaged_callers_only::<DescribeScriptClassFn>(
+                bridge_type,
+                pdcstr!("DescribeScriptClass"),
+            )
+            .ok();
+        if describe_script_class_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta DescribeScriptClass: el Inspector no pintará los campos de los scripts."
+            );
+        }
+        self.describe_script_class_fn = describe_script_class_fn.map(|f| *f);
+        let list_script_classes_fn = loader
+            .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
+                bridge_type,
+                pdcstr!("ListScriptClasses"),
+            )
+            .ok();
+        self.list_script_classes_fn = list_script_classes_fn.map(|f| *f);
+        let invoke_script_method_fn = loader
+            .get_function_with_unmanaged_callers_only::<InvokeScriptMethodFn>(
+                bridge_type,
+                pdcstr!("InvokeScriptMethod"),
+            )
+            .ok();
+        self.invoke_script_method_fn = invoke_script_method_fn.map(|f| *f);
+        let run_runtime_init_hooks_fn = loader
+            .get_function_with_unmanaged_callers_only::<RunRuntimeInitHooksFn>(
+                bridge_type,
+                pdcstr!("RunRuntimeInitHooks"),
+            )
+            .ok();
+        self.run_runtime_init_hooks_fn = run_runtime_init_hooks_fn.map(|f| *f);
         self.tick_all_fn = tick_all_fn.map(|f| *f);
         self.invoke_click_fn = invoke_click_fn.map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
@@ -1375,6 +1454,40 @@ impl ScriptHost {
         let apply_fn = self.apply_script_data_fn?;
         let c_json = CString::new(json).ok()?;
         Some(unsafe { apply_fn(handle, c_json.as_ptr()) })
+    }
+
+    /// Describe una clase de script (campos + atributos) como JSON,
+    /// para pintar su tarjeta en el Inspector. `None` si la fachada no
+    /// exporta el símbolo o la clase no se encontró.
+    pub fn describe_script_class(&mut self, class_name: &str) -> Option<String> {
+        let f = self.describe_script_class_fn?;
+        let c_name = CString::new(class_name).ok()?;
+        leer_json_bufer(|buf, cap| unsafe { f(c_name.as_ptr(), buf, cap) })
+    }
+
+    /// Lista las clases de script alojables como JSON (para el menú
+    /// «Añadir Componente»). `None` si la fachada no lo exporta.
+    pub fn list_script_classes(&mut self) -> Option<String> {
+        let f = self.list_script_classes_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// Invoca un método sin parámetros de la instancia de la entidad
+    /// (vía de [ContextMenu]). Devuelve el código de la fachada
+    /// (0 = invocado) o `None` si no hay export.
+    pub fn invoke_script_method(&self, entity_id: u64, method: &str) -> Option<i32> {
+        let f = self.invoke_script_method_fn?;
+        let c_method = CString::new(method).ok()?;
+        Some(unsafe { f(entity_id, c_method.as_ptr()) })
+    }
+
+    /// Dispara los ganchos [RuntimeInitializeOnLoadMethod] del momento
+    /// pedido (0 = AfterSceneLoad, 1 = BeforeSceneLoad, 2 =
+    /// AfterAssembliesLoaded, 3 = BeforeSplashScreen, 4 =
+    /// SubsystemRegistration) y devuelve cuántos corrieron.
+    pub fn run_runtime_init_hooks(&self, load_type: i32) -> Option<i32> {
+        let f = self.run_runtime_init_hooks_fn?;
+        Some(unsafe { f(load_type) })
     }
 
     /// Instantiates a C# script (e.g. "GlassEngine.Core.Scripts.Rotator") attached to an entity.
@@ -1611,6 +1724,16 @@ impl ScriptHost {
     /// Id de entidad asociado a una instancia, si sigue viva.
     pub fn entity_of_instance(&self, handle: i32) -> Option<u64> {
         self.active_instances.get(&handle).map(|(id, _)| *id)
+    }
+
+    /// (handle, entidad, clase) de cada instancia viva: lo usa el
+    /// modo edición para tickar solo los scripts [ExecuteAlways] /
+    /// [ExecuteInEditMode] sin tocar a los demás.
+    pub fn instance_entities(&self) -> Vec<(i32, u64, String)> {
+        self.active_instances
+            .iter()
+            .map(|(h, (e, n))| (*h, *e, n.clone()))
+            .collect()
     }
 
     pub fn active_instance_count(&self) -> usize {

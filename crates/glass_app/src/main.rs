@@ -2160,6 +2160,23 @@ fn avanzar_animadores_fsm(
 }
 
 
+/// Abre una URL en el navegador del sistema (botón de ayuda
+/// [HelpURL] de la tarjeta de script del Inspector).
+#[cfg(feature = "editor")]
+fn abrir_url_sistema(url: &str) {
+    #[cfg(target_os = "windows")]
+    let resultado = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let resultado = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let resultado = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = resultado {
+        log::warn!("No se pudo abrir la URL '{url}': {e}");
+    }
+}
+
 fn reconcile_spawned_scripts(
     script_host: &mut ScriptHost,
     scene_state: &Arc<Mutex<SceneState>>,
@@ -2603,6 +2620,18 @@ struct GlassEngineApp {
     /// play_state del frame anterior, para detectar transiciones.
     #[cfg(feature = "editor")]
     prev_play_state: glass_editor::PlayState,
+    /// Clases de script cuyo descriptor ya se pidió al huésped .NET
+    /// (acierte o no): evita repetir la consulta cada frame.
+    #[cfg(feature = "editor")]
+    descriptores_script_pedidos: std::collections::HashSet<String>,
+    /// Raíz de proyecto para la que se cargó por última vez la lista
+    /// de clases del menú «Añadir Componente» del Inspector.
+    #[cfg(feature = "editor")]
+    clases_script_raiz: Option<std::path::PathBuf>,
+    /// Última selección vista por la redirección [SelectionBase]:
+    /// solo se redirige cuando la selección CAMBIA.
+    #[cfg(feature = "editor")]
+    seleccion_base_vista: Option<u64>,
     /// Paso de simulación pedido por el MCP (`glass_play_control`
     /// acción step) estando en pausa: la puerta de simulación lo
     /// consume una sola vez.
@@ -4453,6 +4482,12 @@ impl GlassEngineApp {
             play_snapshot: None,
             #[cfg(feature = "editor")]
             prev_play_state: glass_editor::PlayState::Edit,
+            #[cfg(feature = "editor")]
+            descriptores_script_pedidos: std::collections::HashSet::new(),
+            #[cfg(feature = "editor")]
+            clases_script_raiz: None,
+            #[cfg(feature = "editor")]
+            seleccion_base_vista: None,
             #[cfg(feature = "editor")]
             paso_mcp_pendiente: false,
             cc_driver_vy: None,
@@ -6869,6 +6904,201 @@ fn lanzar_hub_al_salir() {
         }
     }
 
+    /// Sincroniza los metadatos de scripts que el Inspector necesita
+    /// del huésped .NET: la lista de clases para «Añadir Componente»
+    /// (una vez por proyecto, con su [AddComponentMenu]) y el
+    /// descriptor de cada clase con script presente en la escena
+    /// (una vez por clase; al recargar el ensamblado se invalidan).
+    #[cfg(feature = "editor")]
+    fn sincronizar_descriptores_script(&mut self) {
+        if !self.script_host.is_initialized {
+            return;
+        }
+        if let Some(raiz) = self.raiz_proyecto_actual.clone() {
+            if self.clases_script_raiz.as_deref() != Some(raiz.as_path()) {
+                if let Some(json) = self.script_host.list_script_classes() {
+                    self.editor_layout.inspector.clases_script =
+                        glass_editor::panels::script_fields::lista_clases_desde_json(&json);
+                    self.clases_script_raiz = Some(raiz);
+                }
+            }
+        }
+        let clases: Vec<String> = match self.scene_state.lock() {
+            Ok(scene) => {
+                let mut v: Vec<String> = scene
+                    .entities
+                    .iter()
+                    .filter_map(|e| e.script.clone())
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            }
+            Err(_) => return,
+        };
+        for clase in clases {
+            if self
+                .editor_layout
+                .inspector
+                .descriptores_script
+                .contains_key(&clase)
+                || !self.descriptores_script_pedidos.insert(clase.clone())
+            {
+                continue;
+            }
+            if let Some(json) = self.script_host.describe_script_class(&clase) {
+                if let Some(desc) =
+                    glass_editor::panels::script_fields::DescripcionClaseScript::desde_json(&json)
+                {
+                    self.editor_layout
+                        .inspector
+                        .descriptores_script
+                        .insert(clase, desc);
+                }
+            }
+        }
+    }
+
+    /// Consume los pedidos de la tarjeta de script del Inspector:
+    /// ítems [ContextMenu] (invocar el método en la instancia viva de
+    /// la entidad) y [HelpURL] (abrir la URL en el navegador).
+    #[cfg(feature = "editor")]
+    fn consumir_pedidos_script_inspector(&mut self) {
+        if let Some((entidad, metodo)) =
+            self.editor_layout.inspector.pending_context_menu.take()
+        {
+            if self.script_host.is_initialized {
+                match self.script_host.invoke_script_method(entidad, &metodo) {
+                    Some(0) => {
+                        log::info!("[ContextMenu] '{metodo}' invocado en la entidad {entidad}.")
+                    }
+                    Some(codigo) => log::warn!(
+                        "[ContextMenu] '{metodo}' en la entidad {entidad}: código {codigo} (sin instancia viva o método no encontrado)."
+                    ),
+                    None => {
+                        log::warn!("[ContextMenu] La fachada no exporta InvokeScriptMethod.")
+                    }
+                }
+            }
+        }
+        if let Some(url) = self.editor_layout.inspector.pending_abrir_url.take() {
+            abrir_url_sistema(&url);
+        }
+    }
+
+    /// [ExecuteInEditMode] / [ExecuteAlways]: en modo edición, las
+    /// instancias de las clases marcadas tickan como en Unity; el
+    /// resto de scripts no corre fuera de Play. La carga de escena ya
+    /// crea las instancias; aquí se crean las que falten (un script
+    /// puesto desde el editor) y se ticka solo a las marcadas.
+    #[cfg(feature = "editor")]
+    fn tick_scripts_en_edicion(&mut self) {
+        if self.is_standalone
+            || !self.script_host.is_initialized
+            || self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit
+        {
+            return;
+        }
+        let deseadas: Vec<(u64, String)> = match self.scene_state.lock() {
+            Ok(scene) => scene
+                .entities
+                .iter()
+                .filter(|e| e.active)
+                .filter_map(|e| {
+                    let clase = e.script.as_ref()?;
+                    let desc = self
+                        .editor_layout
+                        .inspector
+                        .descriptores_script
+                        .get(clase)?;
+                    if desc.execute_always || desc.execute_in_edit_mode {
+                        Some((e.id, clase.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            Err(_) => return,
+        };
+        if deseadas.is_empty() {
+            return;
+        }
+        let vivas: std::collections::HashMap<u64, i32> = self
+            .script_host
+            .instance_entities()
+            .into_iter()
+            .map(|(h, e, _)| (e, h))
+            .collect();
+        let faltantes: Vec<(u64, String)> = deseadas
+            .iter()
+            .filter(|(id, _)| !vivas.contains_key(id))
+            .cloned()
+            .collect();
+        if !faltantes.is_empty() {
+            self.instantiate_scene_scripts(&faltantes);
+        }
+        let vivas: std::collections::HashMap<u64, i32> = self
+            .script_host
+            .instance_entities()
+            .into_iter()
+            .map(|(h, e, _)| (e, h))
+            .collect();
+        for (id, _) in &deseadas {
+            if let Some(handle) = vivas.get(id) {
+                self.script_host.update_instance(*handle, 0.016667);
+            }
+        }
+    }
+
+    /// [SelectionBase]: cuando la selección cambia a una entidad,
+    /// sube por ella y sus ancestros hasta el primero cuya clase de
+    /// script lleve el atributo y selecciona ese, como en Unity.
+    #[cfg(feature = "editor")]
+    fn redirigir_seleccion_base(&mut self) {
+        let actual = self.editor_layout.hierarchy.selected_entity;
+        if actual == self.seleccion_base_vista {
+            return;
+        }
+        self.seleccion_base_vista = actual;
+        let Some(mut id) = actual else {
+            return;
+        };
+        let destino = match self.scene_state.lock() {
+            Ok(scene) => {
+                let mut encontrado = None;
+                loop {
+                    let Some(ent) = scene.entities.iter().find(|e| e.id == id) else {
+                        break;
+                    };
+                    if let Some(clase) = &ent.script {
+                        if self
+                            .editor_layout
+                            .inspector
+                            .descriptores_script
+                            .get(clase)
+                            .is_some_and(|d| d.selection_base)
+                        {
+                            encontrado = Some(id);
+                            break;
+                        }
+                    }
+                    match ent.parent {
+                        Some(padre) => id = padre,
+                        None => break,
+                    }
+                }
+                encontrado
+            }
+            Err(_) => None,
+        };
+        if let Some(destino) = destino {
+            if Some(destino) != actual {
+                self.editor_layout.hierarchy.selected_entity = Some(destino);
+                self.seleccion_base_vista = Some(destino);
+            }
+        }
+    }
+
     fn cargar_crudo_desde_raices(
             raices: &[std::path::PathBuf],
             nombre: &str,
@@ -7062,6 +7292,17 @@ fn lanzar_hub_al_salir() {
                     dll.display()
                 );
                 self.ensamblado_scripts_cargado = mtime.map(|mt| (dll, mt));
+                // El ensamblado cambió: los descriptores y la lista de
+                // clases del Inspector son de la versión anterior.
+                #[cfg(feature = "editor")]
+                {
+                    self.editor_layout.inspector.descriptores_script.clear();
+                    self.editor_layout.inspector.clases_script.clear();
+                    self.descriptores_script_pedidos.clear();
+                    self.clases_script_raiz = None;
+                }
+                // [RuntimeInitializeOnLoadMethod] AfterAssembliesLoaded.
+                let _ = self.script_host.run_runtime_init_hooks(2);
             }
             Err(e) => log::error!(
                 "No se pudo cargar el ensamblado de scripts del proyecto {}: {e}",
@@ -7943,6 +8184,12 @@ fn lanzar_hub_al_salir() {
                 }                self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
+                // [RuntimeInitializeOnLoadMethod]: al entrar en Play la
+                // escena arranca otra vez — BeforeSceneLoad antes de
+                // reconstruir el mundo y AfterSceneLoad al final del
+                // brazo, con las instancias ya tickando en el frame
+                // siguiente.
+                let _ = self.script_host.run_runtime_init_hooks(1);
                 // El mundo de Play nace de la escena autorada TAL COMO ESTÁ
                 // al pulsar Jugar: sin esta reconstrucción, Play reutilizaba
                 // el mundo armado al cargar el proyecto (o el restaurado en
@@ -8014,6 +8261,8 @@ fn lanzar_hub_al_salir() {
                         }
                     }
                 }
+                // [RuntimeInitializeOnLoadMethod] AfterSceneLoad (Play).
+                let _ = self.script_host.run_runtime_init_hooks(0);
             }
             PlayTransition::StopPlay => {
                 // Destruir los CC autorados creados al entrar (la lista
@@ -8393,7 +8642,12 @@ let resueltos = if body.has_collider {
                 .collect()
         };
         self.rebuild_physics_from_scene();
+        // [RuntimeInitializeOnLoadMethod]: BeforeSceneLoad corre
+        // antes de instanciar los scripts de la escena y
+        // AfterSceneLoad justo después, como en Unity.
+        let _ = self.script_host.run_runtime_init_hooks(1);
         self.instantiate_scene_scripts(&scripted);
+        let _ = self.script_host.run_runtime_init_hooks(0);
     }
 
     /// Registra un fallo de .NET: guarda el estado y, en el editor, pinta la
@@ -12617,6 +12871,14 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             self.apply_pending_physmat_refresh();
             #[cfg(feature = "editor")]
             self.apply_pending_material_refresh();
+            #[cfg(feature = "editor")]
+            self.sincronizar_descriptores_script();
+            #[cfg(feature = "editor")]
+            self.consumir_pedidos_script_inspector();
+            #[cfg(feature = "editor")]
+            self.tick_scripts_en_edicion();
+            #[cfg(feature = "editor")]
+            self.redirigir_seleccion_base();
             self.apply_pending_scene_load();
 
             return Ok(());
@@ -13352,6 +13614,14 @@ self.salir_del_proceso = true;
         self.apply_pending_physmat_refresh();
         #[cfg(feature = "editor")]
         self.apply_pending_material_refresh();
+        #[cfg(feature = "editor")]
+        self.sincronizar_descriptores_script();
+        #[cfg(feature = "editor")]
+        self.consumir_pedidos_script_inspector();
+        #[cfg(feature = "editor")]
+        self.tick_scripts_en_edicion();
+        #[cfg(feature = "editor")]
+        self.redirigir_seleccion_base();
         self.apply_pending_scene_load();
 
         if request_build {

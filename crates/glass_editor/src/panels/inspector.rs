@@ -181,6 +181,99 @@ fn botones_collider_menu(
     false
 }
 
+/// ¿La entidad ya tiene un collider de esta forma (o el de malla)?
+fn tiene_collider_forma(entity: &glass_core::EntityData, forma: &str) -> bool {
+    entity.physics.as_ref().is_some_and(|p| {
+        if forma == "Mesh" {
+            p.mesh_collider != glass_core::MeshColliderMode::None
+        } else {
+            p.colliders.iter().any(|c| c.shape == forma)
+        }
+    })
+}
+
+/// [RequireComponent]: asegura en la entidad los componentes que la
+/// clase del script exige y que el motor sabe crear, con las mismas
+/// altas que da el menú «Añadir Componente». Es idempotente (solo
+/// añade lo que falta), así que la tarjeta lo llama al pintar: cubrir
+/// el requisito es también lo que impide quitarlo mientras el script
+/// siga puesto, como en Unity. Los requisitos sin equivalente directo
+/// (otros scripts — la entidad admite un solo script — o componentes
+/// que el motor no tiene) no se fuerzan.
+fn asegurar_componentes_requeridos(
+    entity: &mut glass_core::EntityData,
+    modelo: &str,
+    requeridos: &[crate::panels::script_fields::ComponenteRequerido],
+) {
+    for req in requeridos {
+        match req.name.as_str() {
+            "Rigidbody" => match entity.physics.as_mut() {
+                None => {
+                    entity.physics = Some(PhysicsData {
+                        has_rigidbody: true,
+                        has_collider: false,
+                        ..PhysicsData::default()
+                    });
+                    entity.components.push("RigidBody".into());
+                }
+                Some(phys) if !phys.has_rigidbody => {
+                    phys.has_rigidbody = true;
+                    if phys.body_type == "Static" {
+                        phys.body_type = "Dynamic".into();
+                    }
+                    entity.components.push("RigidBody".into());
+                }
+                _ => {}
+            },
+            "BoxCollider" if !tiene_collider_forma(entity, "Box") => {
+                anadir_collider_componente(entity, modelo, NuevoCollider::Primitiva("Box"));
+            }
+            "SphereCollider" if !tiene_collider_forma(entity, "Sphere") => {
+                anadir_collider_componente(entity, modelo, NuevoCollider::Primitiva("Sphere"));
+            }
+            "CapsuleCollider" if !tiene_collider_forma(entity, "Capsule") => {
+                anadir_collider_componente(entity, modelo, NuevoCollider::Primitiva("Capsule"));
+            }
+            "CylinderCollider" if !tiene_collider_forma(entity, "Cylinder") => {
+                anadir_collider_componente(entity, modelo, NuevoCollider::Primitiva("Cylinder"));
+            }
+            "MeshCollider" if !tiene_collider_forma(entity, "Mesh") => {
+                anadir_collider_componente(entity, modelo, NuevoCollider::Mesh);
+            }
+            "AudioSource" if entity.audio.is_none() => {
+                entity.audio = Some(AudioSourceData::default());
+                entity.components.push("AudioSource".into());
+            }
+            "Camera" if entity.camera.is_none() => {
+                entity.camera = Some(CameraData::default());
+                entity.components.push("Camera".into());
+            }
+            "Light" if entity.light.is_none() => {
+                entity.light = Some(LightData::default());
+                entity.components.push("Light".into());
+            }
+            "CharacterController" if entity.character.is_none() => {
+                entity.character = Some(CharacterData::default());
+                entity.components.push("CharacterController".into());
+            }
+            "MeshRenderer" if entity.mesh.is_none() => {
+                entity.mesh = Some(MeshData::default());
+                entity.components.push("MeshRenderer".into());
+                entity.components.push("Material".into());
+            }
+            "RectTransform" if entity.rect_transform.is_none() => {
+                entity.rect_transform = Some(RectTransformData::default());
+                entity.components.push("RectTransform".into());
+            }
+            "Canvas" if entity.canvas.is_none() => {
+                entity.canvas = Some(CanvasData::default());
+                entity.components.push("Canvas".into());
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Acción estructural pedida desde una sección de collider (P3): se
 /// recoge mientras se pinta y se aplica después, para no mutar la lista
 /// durante la iteración.
@@ -1646,6 +1739,38 @@ pub fn seccion_componente<R>(
     accion_out: &mut AccionCabecera,
     cuerpo: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    let mut sin_contexto: Option<String> = None;
+    seccion_componente_ext(
+        ui,
+        id_salt,
+        titulo,
+        tipo,
+        quitable,
+        portapapeles,
+        accion_out,
+        &[],
+        &mut sin_contexto,
+        cuerpo,
+    )
+}
+
+/// Como `seccion_componente`, pero el menú de la tarjeta (clic
+/// derecho y botón ⋮) añade al final los ítems [ContextMenu] de la
+/// clase del script: al pulsar uno, `contexto_out` recibe el nombre
+/// del método a invocar sobre la instancia viva de la entidad.
+#[allow(clippy::too_many_arguments)]
+pub fn seccion_componente_ext<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    titulo: &str,
+    tipo: TipoComponente,
+    quitable: bool,
+    portapapeles: Option<&PortapapelesComponente>,
+    accion_out: &mut AccionCabecera,
+    menu_contexto: &[crate::panels::script_fields::ItemMenuContexto],
+    contexto_out: &mut Option<String>,
+    cuerpo: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     let id = ui.make_persistent_id(("seccion_componente", id_salt));
     let estado = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let (icono, titulo_limpio) = dividir_icono_titulo(titulo);
@@ -1667,6 +1792,15 @@ pub fn seccion_componente<R>(
             if a != AccionCabecera::Nada {
                 *accion_out = a;
             }
+            if !menu_contexto.is_empty() {
+                ui.separator();
+                for item in menu_contexto {
+                    if ui.button(&item.item).clicked() {
+                        *contexto_out = Some(item.method.clone());
+                        ui.close();
+                    }
+                }
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Botón visible del menú de opciones de la tarjeta (el mismo
@@ -1675,6 +1809,15 @@ pub fn seccion_componente<R>(
                 let a = menu_componente(ui, tipo, portapapeles);
                 if a != AccionCabecera::Nada {
                     *accion_out = a;
+                }
+                if !menu_contexto.is_empty() {
+                    ui.separator();
+                    for item in menu_contexto {
+                        if ui.button(&item.item).clicked() {
+                            *contexto_out = Some(item.method.clone());
+                            ui.close();
+                        }
+                    }
                 }
             })
             .response
@@ -1865,6 +2008,22 @@ pub struct InspectorPanel {
     material_preview_tex: Option<egui::TextureHandle>,
     /// Albedo en bytes con el que se generó la textura de preview.
     material_preview_albedo: Option<[u8; 4]>,
+    /// Descriptores de clase de script (del huésped .NET, export
+    /// DescribeScriptClass) por nombre de clase: los rellena la app
+    /// consultando al host; la tarjeta del script pinta desde aquí
+    /// los campos serializados y sus atributos de Unity.
+    pub descriptores_script:
+        std::collections::HashMap<String, crate::panels::script_fields::DescripcionClaseScript>,
+    /// Clases de script disponibles para «Añadir Componente», con su
+    /// [AddComponentMenu] (export ListScriptClasses); las rellena la app.
+    pub clases_script: Vec<crate::panels::script_fields::ClaseScriptMenu>,
+    /// (entidad, método) pedido desde un ítem [ContextMenu] del menú
+    /// de una tarjeta de script; lo invoca la app sobre la instancia
+    /// viva de la entidad.
+    pub pending_context_menu: Option<(u64, String)>,
+    /// URL de un [HelpURL] pedida para abrir en el navegador del
+    /// sistema; la abre la app.
+    pub pending_abrir_url: Option<String>,
 
 }
 
@@ -1898,6 +2057,10 @@ impl InspectorPanel {
         pending_material_refresh: None,
         material_preview_tex: None,
         material_preview_albedo: None,
+        descriptores_script: std::collections::HashMap::new(),
+        clases_script: Vec::new(),
+        pending_context_menu: None,
+        pending_abrir_url: None,
 
             portapapeles: None,
             portapapeles_collider: None,
@@ -6278,8 +6441,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut cambio_move_speed = false;
                     let mut cambio_jump_velocity = false;
                     let mut cambio_auto_demo = false;
+                    let mut cambio_campos_script = false;
+                    let mut metodo_contexto: Option<String> = None;
+                    let mut abrir_ayuda: Option<String> = None;
+                    let desc_script = self.descriptores_script.get(&nombre_script).cloned();
 
-                    seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
+                    seccion_componente_ext(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, desc_script.as_ref().map(|d| d.context_menu.as_slice()).unwrap_or(&[]), &mut metodo_contexto, |ui| {
                         ui.horizontal(|ui| {
                             etiqueta_fija(ui, "Script:");
                             ui.text_edit_singleline(&mut nombre_script);
@@ -6318,10 +6485,47 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                         }
 
+                        // Campos serializados reales de la clase (con
+                        // sus atributos), si el huésped la describió.
+                        if let Some(desc) = &desc_script {
+                            if todas_script_data {
+                                let modelo = entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
+                                asegurar_componentes_requeridos(entity, &modelo, &desc.require_component);
+                                if let Some(url) = &desc.help_url {
+                                    if ui.small_button("❓ Ayuda del componente").on_hover_text(url).clicked() {
+                                        abrir_ayuda = Some(url.clone());
+                                    }
+                                }
+                                ui.label(RichText::new("Campos del script:").strong().color(Color32::from_rgb(255, 220, 100)));
+                                if let Some(datos) = entity.script_data.as_mut() {
+                                    if crate::panels::script_fields::pintar_campos(ui, &desc.fields, &mut datos.campos, &format!("script_multi_{}", entity.id)) {
+                                        cambio_campos_script = true;
+                                    }
+                                }
+                            }
+                        }
+
                         ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
 
                     });
                     ui.separator();
+
+                    if let Some(metodo) = metodo_contexto {
+                        self.pending_context_menu = Some((entity.id, metodo));
+                    }
+                    if let Some(url) = abrir_ayuda {
+                        self.pending_abrir_url = Some(url);
+                    }
+                    if cambio_campos_script {
+                        if let (Some(prim), Some(otras)) = (entity.script_data.as_ref(), multi_entities.as_mut()) {
+                            let mapa = prim.campos.clone();
+                            for e in otras.iter_mut() {
+                                if let Some(d) = e.script_data.as_mut() {
+                                    d.campos = mapa.clone();
+                                }
+                            }
+                        }
+                    }
 
                     if accion_script == AccionCabecera::Quitar {
                         remove_script = true;
@@ -6390,8 +6594,15 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else if !es_multi {
                     let mut accion_script = AccionCabecera::Nada;
                     let mut remove_script = false;
+                    let mut metodo_contexto: Option<String> = None;
+                    let mut abrir_ayuda: Option<String> = None;
+                    let desc_script = entity
+                        .script
+                        .as_deref()
+                        .and_then(|nombre| self.descriptores_script.get(nombre))
+                        .cloned();
                     if let Some(ref mut script_name) = entity.script {
-                        seccion_componente(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, |ui| {
+                        seccion_componente_ext(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, desc_script.as_ref().map(|d| d.context_menu.as_slice()).unwrap_or(&[]), &mut metodo_contexto, |ui| {
                             ui.horizontal(|ui| {
                                 etiqueta_fija(ui, "Script:");
                                 ui.text_edit_singleline(script_name);
@@ -6431,10 +6642,44 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             }
 
+                            // Campos serializados reales de la clase
+                            // (con sus atributos), si el huésped la
+                            // describió: se pintan sobre script_data.
+                            // ([RequireComponent] se asegura tras la
+                            // sección: aquí `entity` va prestada a
+                            // trozos por el nombre del script.)
+                            if let Some(desc) = &desc_script {
+                                if let Some(url) = &desc.help_url {
+                                    if ui.small_button("❓ Ayuda del componente").on_hover_text(url).clicked() {
+                                        abrir_ayuda = Some(url.clone());
+                                    }
+                                }
+                                if entity.script_data.is_none() {
+                                    entity.script_data = Some(ScriptComponentData::default());
+                                }
+                                if let Some(datos) = entity.script_data.as_mut() {
+                                    ui.label(RichText::new("Campos del script:").strong().color(Color32::from_rgb(255, 220, 100)));
+                                    crate::panels::script_fields::pintar_campos(ui, &desc.fields, &mut datos.campos, &format!("script_{}", entity.id));
+                                }
+                            }
+
                             ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
 
                         });
                         ui.separator();
+                    }
+                    if let Some(metodo) = metodo_contexto {
+                        self.pending_context_menu = Some((entity.id, metodo));
+                    }
+                    if let Some(url) = abrir_ayuda {
+                        self.pending_abrir_url = Some(url);
+                    }
+                    // [RequireComponent]: con la sección ya pintada la
+                    // entidad está libre; se aseguran los componentes
+                    // que la clase exige.
+                    if let Some(desc) = &desc_script {
+                        let modelo = entity.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default();
+                        asegurar_componentes_requeridos(entity, &modelo, &desc.require_component);
                     }
                     if accion_script == AccionCabecera::Quitar {
                         remove_script = true;
@@ -9813,6 +10058,42 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             entity.script_data = Some(ScriptComponentData::default());
                             entity.components.push("Script".into());
                             self.show_add_component_menu = false;
+                        }
+
+                        // Clases de script del proyecto y de la
+                        // fachada, agrupadas por su [AddComponentMenu]
+                        // (sin atributo: «Scripts/<Clase>»). La entidad
+                        // admite un solo script: con uno puesto, estas
+                        // entradas no salen (así [DisallowMultipleComponent]
+                        // también queda garantizado por construcción).
+                        if entity.script.is_none() && !self.clases_script.is_empty() {
+                            let mut clases: Vec<&crate::panels::script_fields::ClaseScriptMenu> =
+                                self.clases_script.iter().collect();
+                            clases.sort_by(|a, b| {
+                                let ruta = |c: &crate::panels::script_fields::ClaseScriptMenu| {
+                                    c.add_component_menu.clone().unwrap_or_else(|| format!("Scripts/{}", c.name))
+                                };
+                                ruta(a)
+                                    .cmp(&ruta(b))
+                                    .then(a.add_component_order.cmp(&b.add_component_order))
+                            });
+                            for clase in clases {
+                                let ruta = clase
+                                    .add_component_menu
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Scripts/{}", clase.name));
+                                if coincide(&clase.name) || coincide(&ruta) {
+                                    if ui.button(format!("📜 {ruta}")).clicked() {
+                                        entity.script = Some(clase.full_name.clone());
+                                        entity.script_data = Some(ScriptComponentData {
+                                            class_name: clase.full_name.clone(),
+                                            ..ScriptComponentData::default()
+                                        });
+                                        entity.components.push("Script".into());
+                                        self.show_add_component_menu = false;
+                                    }
+                                }
+                            }
                         }
 
                         if coincide("AudioSource") && entity.audio.is_none() && ui.button("♫ AudioSource").clicked() {

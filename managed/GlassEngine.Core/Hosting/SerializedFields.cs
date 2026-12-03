@@ -100,7 +100,9 @@ internal static class SerializedFields
     // Del tipo concreto hacia arriba, sin llegar a MonoBehaviour (ni a object/ValueType
     // en los tipos anidados). Públicos, o no públicos con [SerializeField]; sin
     // readonly ni [NonSerialized]. Los estáticos quedan fuera por BindingFlags.Instance.
-    private static IEnumerable<FieldInfo> CamposSerializables(Type tipo)
+    // `internal` para que ScriptDescriptors pinte exactamente los mismos
+    // campos que este aplicador acepta (una sola lista de elegibilidad).
+    internal static IEnumerable<FieldInfo> CamposSerializables(Type tipo)
     {
         for (Type? nivel = tipo;
              nivel is not null && nivel != typeof(MonoBehaviour) && nivel != typeof(object) && nivel != typeof(ValueType);
@@ -117,7 +119,8 @@ internal static class SerializedFields
     }
 
     // null si el tipo es convertible; si no, la razón.
-    private static string? RazonNoConvertible(Type tipo)
+    // `internal`: ScriptDescriptors enseña la misma razón en el Inspector.
+    internal static string? RazonNoConvertible(Type tipo)
     {
         if (tipo.IsEnum || EsEscalar(tipo) || EsMatematicaUnity(tipo))
             return null;

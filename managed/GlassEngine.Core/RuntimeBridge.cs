@@ -3255,6 +3255,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     );
                     _projectContext = context;
                     _projectAssembly = assembly;
+                    // Ganchos [RuntimeInitializeOnLoadMethod] del proyecto
+                    // y de la fachada: se recogen al cargar y el motor los
+                    // dispara con RunRuntimeInitHooks en cada momento.
+                    GlassEngine.Core.Hosting.RuntimeInitHooks.Recolectar(assembly);
+                    GlassEngine.Core.Hosting.RuntimeInitHooks.Recolectar(typeof(RuntimeBridge).Assembly);
                     return 0;
                 }
                 catch
@@ -3404,6 +3409,184 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // Convención de búfer para los exports que devuelven texto:
+    // devuelven los bytes UTF-8 que necesita el JSON; si el búfer del
+    // llamante no cabe, no escriben nada y el llamante repite la
+    // llamada con el tamaño devuelto.
+    private static int EscribirUtf8EnBufer(string texto, IntPtr bufer, int capacidad)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(texto);
+        if (bufer != IntPtr.Zero && capacidad >= bytes.Length)
+        {
+            Marshal.Copy(bytes, 0, bufer, bytes.Length);
+        }
+        return bytes.Length;
+    }
+
+    /// <summary>
+    /// Describe una clase de script (campos serializables + atributos
+    /// de Unity) como JSON, para que el Inspector la pinte. Códigos:
+    /// &gt;0 = bytes del JSON (escritos si el búfer cabía); -1 = clase
+    /// no encontrada; -2 = no es un MonoBehaviour; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "DescribeScriptClass")]
+    public static int DescribeScriptClass(IntPtr classNameUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string? nombre = Marshal.PtrToStringUTF8(classNameUtf8);
+            if (string.IsNullOrWhiteSpace(nombre))
+            {
+                return -1;
+            }
+            Type? tipo = ResolveType(nombre);
+            if (tipo is null)
+            {
+                return -1;
+            }
+            if (!typeof(UnityEngine.MonoBehaviour).IsAssignableFrom(tipo))
+            {
+                return -2;
+            }
+            string json = GlassEngine.Core.Hosting.ScriptDescriptors.DescribirClase(tipo);
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"DescribeScriptClass falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Lista las clases de script alojables (proyecto + fachada) como
+    /// JSON, para el menú «Añadir Componente» ([AddComponentMenu]).
+    /// Misma convención de búfer que DescribeScriptClass.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ListScriptClasses")]
+    public static int ListScriptClasses(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            var tipos = new List<Type>();
+            var vistos = new HashSet<string>();
+            void Agregar(Assembly? asm)
+            {
+                if (asm is null)
+                    return;
+                Type[] candidatos;
+                try
+                {
+                    candidatos = asm.GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    candidatos = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
+                }
+                foreach (Type t in candidatos)
+                {
+                    if (IsHostableMonoBehaviour(t) && vistos.Add(t.FullName ?? t.Name))
+                        tipos.Add(t);
+                }
+            }
+            Agregar(_projectAssembly);
+            Agregar(typeof(RuntimeBridge).Assembly);
+            string json = GlassEngine.Core.Hosting.ScriptDescriptors.ListarClases(tipos);
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"ListScriptClasses falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Invoca un método sin parámetros (público o privado) de la
+    /// instancia de script de la entidad: es la vía de [ContextMenu].
+    /// Códigos como InvokeButtonClick: 0 = invocado; -1 = la entidad
+    /// no tiene script; -2 = método no encontrado; -3 = nombre vacío;
+    /// -4 = el método lanzó (logueado).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "InvokeScriptMethod")]
+    public static int InvokeScriptMethod(ulong entityId, IntPtr methodNameUtf8)
+    {
+        string? nombre = Marshal.PtrToStringUTF8(methodNameUtf8);
+        if (string.IsNullOrWhiteSpace(nombre))
+        {
+            return -3;
+        }
+
+        GlassBehaviour? target = null;
+        lock (_sync)
+        {
+            foreach (var inst in _instances.Values)
+            {
+                if (inst.EntityId == entityId)
+                {
+                    target = inst;
+                    break;
+                }
+            }
+        }
+
+        if (target is null)
+        {
+            Log(3, $"[ContextMenu] La entidad {entityId} no tiene script; nada que invocar ('{nombre}').");
+            return -1;
+        }
+
+        var (scriptObject, scriptType) = ScriptTarget(target);
+        var method = scriptType.GetMethod(
+            nombre,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+            binder: null,
+            types: Type.EmptyTypes,
+            modifiers: null);
+        if (method is null)
+        {
+            Log(3, $"[ContextMenu] El script '{scriptType.Name}' no tiene un método sin parámetros llamado '{nombre}'.");
+            return -2;
+        }
+
+        try
+        {
+            method.Invoke(scriptObject, null);
+            Log(2, $"[ContextMenu] Método '{nombre}' invocado en '{scriptType.Name}' (entidad {entityId}).");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            var inner = ex is TargetInvocationException && ex.InnerException is not null ? ex.InnerException : ex;
+            Log(4, $"[ContextMenu] Error invocando '{nombre}' en la entidad {entityId}: {inner.Message}");
+            return -4;
+        }
+    }
+
+    /// <summary>
+    /// Dispara los ganchos [RuntimeInitializeOnLoadMethod] del momento
+    /// pedido (valor de RuntimeInitializeLoadType) y devuelve cuántos
+    /// corrieron; -1 = momento inválido; -2 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "RunRuntimeInitHooks")]
+    public static int RunRuntimeInitHooks(int loadType)
+    {
+        try
+        {
+            if (!Enum.IsDefined(typeof(UnityEngine.RuntimeInitializeLoadType), loadType))
+            {
+                return -1;
+            }
+            return GlassEngine.Core.Hosting.RuntimeInitHooks.Ejecutar(
+                (UnityEngine.RuntimeInitializeLoadType)loadType, Log);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"RunRuntimeInitHooks falló: {ex.Message}");
+            return -2;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "UpdateScriptInstance")]
     public static void UpdateScriptInstance(int handle, float deltaTime)
     {
@@ -3414,6 +3597,16 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 return;
             }
+        }
+
+        // Un huésped MonoBehaviour nace Bound y despierta en el
+        // BeginFrame del tick por lotes; una actualización suelta
+        // (p. ej. un [ExecuteAlways] tickado en modo edición) llega
+        // sin ese BeginFrame, así que lo despierta ella, como hacen
+        // las entradas de contacto y de clic.
+        if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host)
+        {
+            host.EnsureAwake();
         }
 
         try
