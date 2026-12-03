@@ -52,8 +52,6 @@ const DIRECTOS: &[(&str, &str)] = &[
 /// claro, en vez de descubrirse por el error crudo del compilador;
 /// la lista crece solo con medición, nunca por suposición.
 const AUSENTES: &[(&str, &str)] = &[
-    ("UnityEvent", "eventos de Unity (UnityEvent): el motor aún no tiene ese sistema"),
-    ("UnityAction", "eventos de Unity (UnityAction): el motor aún no tiene ese sistema"),
     ("LayerMask", "LayerMask: el motor aún no tiene máscaras de capas"),
     ("AudioClip", "AudioClip: el motor aún no tiene ese tipo"),
     ("ScriptableObject", "ScriptableObject: el motor aún no tiene ese tipo de activo"),
@@ -972,14 +970,16 @@ fn sintaxis_rota_no_resuelve() {
         assert!(bloqueantes(&r).is_empty(), "{:?}", r.marcas);
 
         // La detección aparte los nombra, una vez por sistema, con
-        // el motivo en claro.
+        // el motivo en claro. UnityEvent ya NO está en la lista: la
+        // fachada lo tiene desde F1 (UnityEngine.Events), así que el
+        // campo de la línea 5 no produce marca.
         let marcas = sistemas_ausentes(texto);
         let elementos: Vec<&str> = marcas.iter().map(|m| m.elemento.as_str()).collect();
-        assert_eq!(elementos, ["UnityEvent", "ParticleSystem", "LayerMask"]);
+        assert_eq!(elementos, ["ParticleSystem", "LayerMask"]);
         assert!(marcas
             .iter()
             .all(|m| m.motivo.contains("aún no") || m.motivo.contains("no tiene")));
-        assert_eq!(marcas[0].linea, 5);
+        assert_eq!(marcas[0].linea, 6);
 
         // En comentarios y cadenas no cuenta (van enmascarados).
         let texto2 = "public class A : MonoBehaviour\n{\n    // ParticleSystem y UnityEvent aquí no cuentan\n    string s = \"LayerMask\";\n}\n";
