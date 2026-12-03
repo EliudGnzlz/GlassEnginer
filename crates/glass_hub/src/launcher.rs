@@ -102,8 +102,6 @@ pub struct LauncherPanel {
     /// Registro de versiones descargadas y repo de actualizaciones
     /// (módulo `updates`); se carga al abrir el Launcher.
     pub update_store: glass_launcher::updates::LauncherStore,
-    /// Texto editable del ajuste «owner/repo».
-    pub update_repo_edit: String,
     /// Estado de la comprobación/descarga en curso.
     pub update_state: UpdateUiState,
     /// Canal con el hilo que comprueba o instala (uno a la vez).
@@ -112,10 +110,6 @@ pub struct LauncherPanel {
     pub hub_update_state: UpdateUiState,
     /// Canal con el hilo que comprueba o aplica la actualización del Hub.
     hub_update_rx: Option<std::sync::mpsc::Receiver<HubUpdateMsg>>,
-    /// Estado de la descarga del Blender portable (pestaña Instalaciones).
-    blender_state: PluginUiState,
-    /// Canal con el hilo que descarga el Blender portable.
-    blender_rx: Option<std::sync::mpsc::Receiver<BlenderMsg>>,
     /// Estado de la comprobación de .NET (pestaña Instalaciones, Bug D).
     dep_estado: Option<glass_launcher::dependencias::EstadoDotnet>,
     /// Canal con el hilo que comprueba .NET o descarga su instalador.
@@ -148,6 +142,9 @@ pub struct LauncherPanel {
     /// usará la integrada habiendo una dedicada inutilizable); lo fija
     /// main.rs y se muestra como banda sobre el contenido del Hub.
     pub gpu_aviso: Option<String>,
+    /// Claves de avisos ligeros cerrados con la ✕ en esta sesión (los
+    /// de «No mostrar más» viven en `LauncherStore::avisos_ignorados`).
+    avisos_cerrados: std::collections::HashSet<String>,
     /// Error del último intento de abrir un proyecto con el selector de
     /// carpetas (p. ej. la carpeta no contiene project.glass); se pinta
     /// sobre la lista de proyectos hasta el siguiente intento.
@@ -262,6 +259,51 @@ pub enum UpdateMsg {
     Installed(Result<glass_launcher::updates::ResumenInstalacionMotor, String>),
 }
 
+/// Un aviso ligero de la banda superior del Hub: texto corto, una
+/// clave estable para recordar el descarte y, si aplica, la acción
+/// que lo resuelve (instalar la versión anunciada).
+#[derive(Debug, Clone)]
+struct AvisoLigero {
+    clave: String,
+    texto: String,
+    accion: Option<AccionAviso>,
+}
+
+/// La acción que resuelve un aviso de versión nueva.
+#[derive(Debug, Clone)]
+enum AccionAviso {
+    /// Descargar e instalar la release del motor anunciada.
+    InstalarMotor(glass_launcher::updates::ReleaseInfo),
+    /// La release del motor ya está en disco: solo falta activarla.
+    ActivarMotor(String),
+    /// Descargar e instalar la release del Hub anunciada.
+    InstalarHub(glass_launcher::updates::ReleaseInfo),
+}
+
+impl AccionAviso {
+    fn etiqueta(&self) -> String {
+        match self {
+            AccionAviso::InstalarMotor(rel) => {
+                format!("⬇ Descargar e instalar {}", rel.tag_name)
+            }
+            AccionAviso::ActivarMotor(tag) => format!("✔ Activar {tag}"),
+            AccionAviso::InstalarHub(rel) => {
+                format!("⬇ Descargar e instalar {}", rel.tag_name)
+            }
+        }
+    }
+}
+
+/// ¿Se enseña un aviso? No si el usuario lo ignoró para siempre
+/// (su clave está en el almacén) ni si lo cerró en esta sesión.
+fn aviso_visible(
+    clave: &str,
+    ignorados: &[String],
+    cerrados: &std::collections::HashSet<String>,
+) -> bool {
+    !ignorados.iter().any(|c| c == clave) && !cerrados.contains(clave)
+}
+
 /// Estado visible de la pestaña Complementos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginUiState {
@@ -276,12 +318,6 @@ pub enum PluginUiState {
 pub enum PluginMsg {
     Catalog(Result<glass_launcher::plugins::PluginCatalog, String>),
     Installed(Result<glass_launcher::plugins::PluginInstall, String>),
-}
-
-/// Mensajes del hilo de descarga de Blender portable.
-#[derive(Debug)]
-pub enum BlenderMsg {
-    Descargado(Result<std::path::PathBuf, String>),
 }
 
 /// Mensajes de los hilos de dependencias .NET (Bug D).
@@ -365,7 +401,6 @@ impl Default for LauncherPanel {
         let name = "MyGlassGame".to_string();
         let path = default_projects_dir().join(&name);
         let update_store = glass_launcher::updates::LauncherStore::load();
-        let update_repo_edit = update_store.repo.clone();
         Self {
             // Como el Hub viejo: se abre en la lista de proyectos.
             active_tab: LauncherTab::Projects,
@@ -378,7 +413,6 @@ impl Default for LauncherPanel {
             es_hub: false,
             thumb_cache: HashMap::new(),
             update_store,
-            update_repo_edit,
             update_state: UpdateUiState::Idle,
             hub_update_state: UpdateUiState::Idle,
             hub_update_rx: None,
@@ -387,8 +421,6 @@ impl Default for LauncherPanel {
             texto_carga: None,
             splash_hub_hasta: None,
             update_rx: None,
-            blender_state: PluginUiState::Idle,
-            blender_rx: None,
             dep_estado: None,
             dep_rx: None,
             dep_trabajando: None,
@@ -400,6 +432,7 @@ impl Default for LauncherPanel {
             plugin_state: PluginUiState::Idle,
             plugin_rx: None,
             gpu_aviso: None,
+            avisos_cerrados: std::collections::HashSet::new(),
             error_abrir: None,
             accion_tarjeta: None,
             renombrando: None,
@@ -534,6 +567,11 @@ impl LauncherPanel {
         if let Some(d) = self.tick_hub_update() {
             ui.ctx().request_repaint_after(d);
         }
+        // El resultado de la actualización del motor se recoge aquí, en
+        // el render general (como el del Hub), para que el aviso de
+        // «versión nueva» salga en la banda de avisos estés en la
+        // pestaña que estés, no solo en Instalaciones.
+        self.recoger_actualizacion_motor(ui);
         // La pantalla se pinta con la carga del motor o con el splash
         // del Hub recién actualizado (estados separados, auditoría S9).
         if self.mostrar_carga || self.splash_hub_hasta.is_some() {
@@ -650,24 +688,11 @@ impl LauncherPanel {
             .frame(egui::Frame::new().fill(CONTENT_BG))
             .show(ui, |ui| {
                 ui.add_space(16.0);
-                if let Some(aviso) = &self.gpu_aviso {
-                    // Banda de aviso: el texto se parte en líneas al ancho
-                    // disponible (los diagnósticos son largos y en una sola
-                    // línea se salían de la ventana).
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(24, 0))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("⚠ {}", aviso))
-                                        .size(12.5)
-                                        .color(Color32::from_rgb(176, 124, 0)),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    ui.add_space(10.0);
-                }
+                // Banda de avisos ligeros (GPU/driver, versión nueva del
+                // motor o del Hub): una línea por aviso, con su acción si
+                // la tiene, «No mostrar más» y ✕. Sustituye a la antigua
+                // banda de GPU, que no se podía descartar.
+                self.dibujar_avisos(ui);
                 if let Some(msg) = &self.status_message {
                     // Banda de estado: `status_message` se asigna desde
                     // las acciones (errores de lanzamiento, descargas,
@@ -1783,210 +1808,11 @@ impl LauncherPanel {
         self.dep_estado = Some(estado_dotnet);
     }
 
-    fn render_installs_tab(&mut self, ui: &mut Ui) {
-        Self::tab_title(ui, "Instalaciones", "Versiones del motor en este equipo y actualizaciones desde GitHub Releases. Es la única parte del Launcher que usa internet, y solo cuando tú lo pides.");
-        // Bug D: sección «Dependencias» encima de la lista de versiones.
-        // El requisito sale del runtimeconfig del motor en uso (sin motor, .NET 8).
-        let dir_motor_dep = glass_launcher::updates::EngineStore::load()
-            .en_uso
-            .map(|v| {
-                glass_launcher::updates::engines_dir_in(
-                    &glass_launcher::updates::data_root(),
-                )
-                .join(v)
-            });
-        let req_dotnet = dir_motor_dep
-            .as_deref()
-            .map(glass_launcher::dependencias::requisito_desde_runtimeconfig)
-            .unwrap_or(glass_launcher::dependencias::RequisitoDotnet {
-                framework: "Microsoft.NETCore.App".into(),
-                mayor: 8,
-            });
-        self.recoger_dependencias(ui, &req_dotnet);
-        self.seccion_dependencias(ui, &req_dotnet);
-        // Recoger el resultado de la descarga de Blender portable, si ya llegó.
-        if let Some(rx) = &self.blender_rx {
-            match rx.try_recv() {
-                Ok(BlenderMsg::Descargado(Ok(_ruta))) => {
-                    self.blender_state = PluginUiState::Idle;
-                    self.blender_rx = None;
-                    self.status_message = Some(
-                        "✅ Blender portable instalado: los archivos .blend ya se convierten sin tener Blender en el sistema."
-                            .to_string(),
-                    );
-                }
-                Ok(BlenderMsg::Descargado(Err(e))) => {
-                    self.blender_state = PluginUiState::Error(e);
-                    self.blender_rx = None;
-                }
-                Err(_) => {}
-            }
-        }
-        let store_motor = glass_launcher::updates::EngineStore::load();
-        let texto_actual: String = if self.es_hub {
-            store_motor.en_uso.as_ref().map(|v| format!("v{v}")).unwrap_or_else(|| "sin motor".into())
-        } else {
-            format!("v{}", glass_launcher::updates::ENGINE_VERSION)
-        };
-        if self.es_hub {
-            ui.label(RichText::new("Motor").size(15.0).strong().color(TEXT_MAIN));
-            ui.add_space(4.0);
-            match &store_motor.en_uso {
-                Some(v) => {
-                    Self::render_row(ui, &format!("🧊 GlassEnginer v{v}"),
-                        &format!("Motor gestionado en uso (engines/{v})"),
-                        "✓ En uso", OK_GREEN,
-                        || {});
-                }
-                None => {
-                    ui.label(RichText::new("⚠ Sin motor instalado todavía: busca actualizaciones y descarga el primero para poder abrir proyectos.").size(12.5).color(egui::Color32::from_rgb(235, 180, 70)));
-                }
-            }
-            if let Some(c) = &store_motor.conservada {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("🧊 GlassEnginer v{c}")).size(14.0).strong().color(TEXT_MAIN));
-                        ui.label(RichText::new("Conservada por cambio pesado: no se lanza; solo se conserva o se borra.").size(12.0).color(TEXT_DIM));
-                    });
-                    if ui.button(RichText::new("🗑 Borrar").size(13.0)).clicked() {
-                        self.status_message = Some(match glass_launcher::updates::borrar_conservada_en(&glass_launcher::updates::data_root()) {
-                            Ok(_) => format!("Versión conservada v{c} borrada."),
-                            Err(e) => format!("⚠ {e}"),
-                        });
-                    }
-                });
-            }
-            let restos = glass_launcher::updates::restos_versions_en(&glass_launcher::updates::data_root());
-            if !restos.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Restos del mecanismo viejo en versions/: {}", restos.join(", "))).size(12.5).color(TEXT_DIM));
-                    if ui.button(RichText::new("🗑 Borrar restos").size(13.0)).clicked() {
-                        self.status_message = Some(match glass_launcher::updates::borrar_versions_en(&glass_launcher::updates::data_root()) {
-                            Ok(_) => "Restos de versions/ borrados.".to_string(),
-                            Err(e) => format!("⚠ {e}"),
-                        });
-                    }
-                });
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Blender portable (para archivos .blend)")
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT_MAIN),
-            );
-            if let Some(version) = &store_motor.en_uso {
-                let dir_motor = glass_launcher::updates::engines_dir_in(
-                    &glass_launcher::updates::data_root(),
-                )
-                .join(version);
-                if glass_launcher::updates::blender_portable_instalado(&dir_motor) {
-                    ui.label(
-                        RichText::new(format!(
-                            "✓ Blender portable {} instalado en el motor en uso.",
-                            glass_launcher::updates::BLENDER_PORTABLE_VERSION
-                        ))
-                        .size(12.5)
-                        .color(OK_GREEN),
-                    );
-                } else {
-                    match &self.blender_state {
-                        PluginUiState::Working(texto) => {
-                            ui.label(RichText::new(texto).size(12.5).color(TEXT_MAIN));
-                        }
-                        PluginUiState::Error(e) => {
-                            ui.label(
-                                RichText::new(format!("⚠ {e}"))
-                                    .size(12.5)
-                                    .color(egui::Color32::from_rgb(176, 42, 42)),
-                            );
-                        }
-                        _ => {}
-                    }
-                    if matches!(&self.blender_state, PluginUiState::Idle) {
-                        ui.label(
-                            RichText::new(format!(
-                                "Sin Blender en el sistema, los archivos .blend no se pueden convertir. Puedes descargar el portable oficial (Blender {} LTS, ~350 MB) a la carpeta del motor: queda guardado en tools/blender del motor, no se instala nada en tu sistema y solo se descarga con tu clic.",
-                                glass_launcher::updates::BLENDER_PORTABLE_VERSION
-                            ))
-                            .size(12.0)
-                            .color(TEXT_DIM),
-                        );
-                    }
-                    let ocupado = matches!(&self.blender_state, PluginUiState::Working(_));
-                    let descargar = ui
-                        .add_enabled_ui(!ocupado, |ui| {
-                            ui.button(
-                                RichText::new("Descargar Blender portable para el motor")
-                                    .size(13.0),
-                            )
-                            .clicked()
-                        })
-                        .inner;
-                    if descargar {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        self.blender_rx = Some(rx);
-                        self.blender_state = PluginUiState::Working(
-                            "Descargando Blender portable…".into(),
-                        );
-                        std::thread::spawn(move || {
-                            let r = glass_launcher::updates::descargar_blender_portable(&dir_motor);
-                            let _ = tx.send(BlenderMsg::Descargado(r));
-                        });
-                    }
-                }
-            } else {
-                ui.label(
-                    RichText::new(
-                        "Instala primero un motor para poder descargar su Blender portable.",
-                    )
-                    .size(12.5)
-                    .color(TEXT_DIM),
-                );
-            }
-            ui.add_space(8.0);
-        } else {
-            Self::render_row(ui, &format!("🧊 GlassEnginer v{}", glass_launcher::updates::ENGINE_VERSION),
-                "Instalada • Esta copia del motor (Vulkan 1.3, Rapier3D, Kira, CoreCLR 8)",
-                "✓ En uso", OK_GREEN,
-                || {});
-        }
-        let instalaciones = self.update_store.installations.clone();
-        for inst in &instalaciones {
-            Self::render_row(ui, &format!("🧊 GlassEnginer v{}", inst.version),
-                &format!("Descargada • {}", inst.path),
-                "✓ Instalada", OK_GREEN,
-                || {});
-        }
-        ui.add_space(12.0);
-        let pendientes = glass_launcher::updates::EngineStore::load().pendientes_borrar;
-        if !pendientes.is_empty() {
-            ui.label(RichText::new(format!("⏳ Pendientes de borrar: {}. Se retirarán cuando cierres el motor que las está usando.", pendientes.join(", "))).size(12.5).color(TEXT_DIM));
-            ui.add_space(12.0);
-        }
-
-        // Ajuste del repositorio de actualizaciones (owner/repo).
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Repositorio (owner/repo):").size(12.5).color(TEXT_MAIN));
-            ui.add(egui::TextEdit::singleline(&mut self.update_repo_edit).desired_width(230.0));
-            if ui.button("Guardar").clicked() {
-                let repo = self.update_repo_edit.trim().trim_matches('/').to_string();
-                if repo.is_empty() {
-                    self.status_message = Some("El repositorio no puede estar vacío.".to_string());
-                } else {
-                    self.update_store.repo = repo.clone();
-                    self.update_repo_edit = repo;
-                    match self.update_store.save() {
-                        Ok(()) => self.status_message = Some("Repositorio de actualizaciones guardado.".to_string()),
-                        Err(e) => self.status_message = Some(format!("No se pudo guardar: {e}")),
-                    }
-                }
-            }
-        });
-        ui.label(RichText::new("Sin cuentas ni tokens: solo se pueden leer repositorios públicos.").size(11.5).color(TEXT_DIM));
-        ui.add_space(10.0);
-
-        // Recoger el resultado del hilo de red, si ya llegó.
+    /// Recoge el resultado del hilo de actualización del motor
+    /// (comprobación o instalación), si ya llegó. Vive en el render
+    /// general: antes estaba dentro de Instalaciones y el aviso de
+    /// versión nueva solo salía en esa pestaña.
+    fn recoger_actualizacion_motor(&mut self, ui: &mut Ui) {
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {
                 Ok(UpdateMsg::Checked(Ok(glass_launcher::updates::UpdateCheck::UpToDate))) => {
@@ -2038,30 +1864,306 @@ impl LauncherPanel {
                 }
             }
         }
+    }
 
-        // Instantáneas propias del estado para no pelear con el
-        // préstamo mientras se dibujan los botones.
-        let ocupado = self.update_rx.is_some();
-        let (es_checking, fase_working, disponible, error_txt, al_dia) = match &self.update_state {
-            UpdateUiState::Checking => (true, None, None, None, false),
-            UpdateUiState::Working(f) => (false, Some(f.clone()), None, None, false),
-            UpdateUiState::Available(rel) => (false, None, Some(rel.clone()), None, false),
-            UpdateUiState::Error(e) => (false, None, None, Some(e.clone()), false),
-            UpdateUiState::UpToDate => (false, None, None, None, true),
-            UpdateUiState::Idle => (false, None, None, None, false),
+    /// Avisos ligeros vigentes: el de GPU/driver (lo fija main.rs al
+    /// crear el contexto) y los de versión nueva del motor y del Hub
+    /// cuando una comprobación los encuentra. Nada de esto descarga
+    /// solo: la acción del aviso es un clic, como manda la ley del Hub.
+    fn avisos_vigentes(&self) -> Vec<AvisoLigero> {
+        let mut avisos = Vec::new();
+        if let Some(texto) = &self.gpu_aviso {
+            avisos.push(AvisoLigero {
+                clave: format!("gpu:{texto}"),
+                texto: format!("⚠ {texto}"),
+                accion: None,
+            });
+        }
+        if let UpdateUiState::Available(rel) = &self.update_state {
+            let tag = rel.tag_name.clone();
+            let store_motor = glass_launcher::updates::EngineStore::load();
+            let ya_en_uso = self.es_hub
+                && store_motor.en_uso.as_deref() == Some(tag.strip_prefix('v').unwrap_or(&tag));
+            if !ya_en_uso {
+                let accion = if glass_launcher::updates::motor_en_disco(&tag) {
+                    AccionAviso::ActivarMotor(tag.clone())
+                } else {
+                    AccionAviso::InstalarMotor(rel.clone())
+                };
+                let detalle = if self.es_hub && store_motor.en_uso.is_none() {
+                    "aún no hay motor instalado".to_string()
+                } else if self.es_hub {
+                    format!(
+                        "esta copia es v{}",
+                        store_motor.en_uso.as_deref().unwrap_or("?")
+                    )
+                } else {
+                    format!("esta copia es v{}", glass_launcher::updates::ENGINE_VERSION)
+                };
+                avisos.push(AvisoLigero {
+                    clave: format!("motor:{tag}"),
+                    texto: format!("⬆ Hay una versión nueva del motor: {tag} ({detalle})."),
+                    accion: Some(accion),
+                });
+            }
+        }
+        if self.es_hub {
+            if let UpdateUiState::Available(rel) = &self.hub_update_state {
+                avisos.push(AvisoLigero {
+                    clave: format!("hub:{}", rel.tag_name),
+                    texto: format!("⬆ Hay una versión nueva del Hub: {}.", rel.tag_name),
+                    accion: Some(AccionAviso::InstalarHub(rel.clone())),
+                });
+            }
+        }
+        avisos
+    }
+
+    /// Pinta la banda de avisos sobre el contenido: por aviso, el
+    /// texto (con salto al ancho disponible), el botón de su acción
+    /// si la tiene, «No mostrar más» (persistente, por clave) y ✕
+    /// (solo esta sesión). Sin avisos visibles no pinta nada.
+    fn dibujar_avisos(&mut self, ui: &mut Ui) {
+        let avisos: Vec<AvisoLigero> = self
+            .avisos_vigentes()
+            .into_iter()
+            .filter(|a| {
+                aviso_visible(
+                    &a.clave,
+                    &self.update_store.avisos_ignorados,
+                    &self.avisos_cerrados,
+                )
+            })
+            .collect();
+        if avisos.is_empty() {
+            return;
+        }
+        let ocupado = self.update_rx.is_some() || self.hub_update_rx.is_some();
+        let mut cerrar: Option<String> = None;
+        let mut no_mostrar: Option<String> = None;
+        let mut ejecutar: Option<AccionAviso> = None;
+        for aviso in &avisos {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(24, 0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&aviso.texto)
+                                    .size(12.5)
+                                    .color(Color32::from_rgb(176, 124, 0)),
+                            )
+                            .wrap(),
+                        );
+                        if let Some(accion) = &aviso.accion {
+                            if ui
+                                .add_enabled(
+                                    !ocupado,
+                                    egui::Button::new(RichText::new(accion.etiqueta()).size(12.5)),
+                                )
+                                .clicked()
+                            {
+                                ejecutar = Some(accion.clone());
+                            }
+                        }
+                        if ui
+                            .small_button("No mostrar más")
+                            .on_hover_text("No volver a enseñar este aviso")
+                            .clicked()
+                        {
+                            no_mostrar = Some(aviso.clave.clone());
+                        }
+                        if ui
+                            .small_button("✕")
+                            .on_hover_text("Descartar por esta sesión")
+                            .clicked()
+                        {
+                            cerrar = Some(aviso.clave.clone());
+                        }
+                    });
+                });
+            ui.add_space(10.0);
+        }
+        if let Some(clave) = cerrar {
+            self.avisos_cerrados.insert(clave);
+        }
+        if let Some(clave) = no_mostrar {
+            self.update_store.ignorar_aviso(&clave);
+            if let Err(e) = self.update_store.save() {
+                self.status_message = Some(format!("⚠ No se pudo guardar el descarte: {e}"));
+            }
+        }
+        if let Some(accion) = ejecutar {
+            self.ejecutar_accion_aviso(accion);
+        }
+    }
+
+    /// Lanza la acción de un aviso de versión nueva con los mismos
+    /// hilos que usaban los botones que había en Instalaciones.
+    fn ejecutar_accion_aviso(&mut self, accion: AccionAviso) {
+        match accion {
+            AccionAviso::InstalarMotor(rel) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.update_rx = Some(rx);
+                self.update_state = UpdateUiState::Working(format!(
+                    "Descargando {}, verificando su SHA-256 e instalando…",
+                    rel.tag_name
+                ));
+                std::thread::spawn(move || {
+                    let mut store = glass_launcher::updates::LauncherStore::load();
+                    let r = glass_launcher::updates::install_release(&rel, &mut store);
+                    let _ = tx.send(UpdateMsg::Installed(r));
+                });
+            }
+            AccionAviso::ActivarMotor(tag) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.update_rx = Some(rx);
+                self.update_state = UpdateUiState::Working(format!("Activando {tag}…"));
+                std::thread::spawn(move || {
+                    let store = glass_launcher::updates::LauncherStore::load();
+                    let proyectos: Vec<std::path::PathBuf> = store
+                        .projects
+                        .iter()
+                        .map(|p| std::path::PathBuf::from(&p.path))
+                        .collect();
+                    let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+                    let r = glass_launcher::updates::completar_instalacion_en_disco(
+                        &glass_launcher::updates::data_root(),
+                        &version,
+                        &proyectos,
+                    );
+                    let _ = tx.send(UpdateMsg::Installed(r));
+                });
+            }
+            AccionAviso::InstalarHub(rel) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.hub_update_rx = Some(rx);
+                self.hub_update_state = UpdateUiState::Working(format!(
+                    "Descargando el Hub {}, verificando su SHA-256…",
+                    rel.tag_name
+                ));
+                std::thread::spawn(move || {
+                    let r = glass_launcher::updates::descargar_actualizacion_hub(&rel)
+                        .and_then(|ruta| glass_launcher::updates::aplicar_actualizacion_hub(&ruta));
+                    let _ = tx.send(HubUpdateMsg::Aplicada(r));
+                });
+            }
+        }
+    }
+
+    fn render_installs_tab(&mut self, ui: &mut Ui) {
+        Self::tab_title(ui, "Instalaciones", "Versiones del motor en este equipo y actualizaciones desde GitHub Releases. Es la única parte del Launcher que usa internet, y solo cuando tú lo pides.");
+        // Bug D: sección «Dependencias» encima de la lista de versiones.
+        // El requisito sale del runtimeconfig del motor en uso (sin motor, .NET 8).
+        let dir_motor_dep = glass_launcher::updates::EngineStore::load()
+            .en_uso
+            .map(|v| {
+                glass_launcher::updates::engines_dir_in(
+                    &glass_launcher::updates::data_root(),
+                )
+                .join(v)
+            });
+        let req_dotnet = dir_motor_dep
+            .as_deref()
+            .map(glass_launcher::dependencias::requisito_desde_runtimeconfig)
+            .unwrap_or(glass_launcher::dependencias::RequisitoDotnet {
+                framework: "Microsoft.NETCore.App".into(),
+                mayor: 8,
+            });
+        self.recoger_dependencias(ui, &req_dotnet);
+        self.seccion_dependencias(ui, &req_dotnet);
+
+        let store_motor = glass_launcher::updates::EngineStore::load();
+        let texto_actual: String = if self.es_hub {
+            store_motor.en_uso.as_ref().map(|v| format!("v{v}")).unwrap_or_else(|| "sin motor".into())
+        } else {
+            format!("v{}", glass_launcher::updates::ENGINE_VERSION)
         };
+        if self.es_hub {
+            ui.label(RichText::new("Motor").size(15.0).strong().color(TEXT_MAIN));
+            ui.add_space(4.0);
+            match &store_motor.en_uso {
+                Some(v) => {
+                    Self::render_row(ui, &format!("🧊 GlassEnginer v{v}"),
+                        &format!("Motor gestionado en uso (engines/{v})"),
+                        "✓ En uso", OK_GREEN,
+                        || {});
+                }
+                None => {
+                    ui.label(RichText::new("⚠ Sin motor instalado todavía: busca actualizaciones y descarga el primero para poder abrir proyectos.").size(12.5).color(egui::Color32::from_rgb(235, 180, 70)));
+                }
+            }
+            if let Some(c) = &store_motor.conservada {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("🧊 GlassEnginer v{c}")).size(14.0).strong().color(TEXT_MAIN));
+                        ui.label(RichText::new("Conservada por cambio pesado: no se lanza; solo se conserva o se borra.").size(12.0).color(TEXT_DIM));
+                    });
+                    if ui.button(RichText::new("🗑 Borrar").size(13.0)).clicked() {
+                        self.status_message = Some(match glass_launcher::updates::borrar_conservada_en(&glass_launcher::updates::data_root()) {
+                            Ok(_) => format!("Versión conservada v{c} borrada."),
+                            Err(e) => format!("⚠ {e}"),
+                        });
+                    }
+                });
+            }
+            let restos = glass_launcher::updates::restos_versions_en(&glass_launcher::updates::data_root());
+            if !restos.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Restos del mecanismo viejo en versions/: {}", restos.join(", "))).size(12.5).color(TEXT_DIM));
+                    if ui.button(RichText::new("🗑 Borrar restos").size(13.0)).clicked() {
+                        self.status_message = Some(match glass_launcher::updates::borrar_versions_en(&glass_launcher::updates::data_root()) {
+                            Ok(_) => "Restos de versions/ borrados.".to_string(),
+                            Err(e) => format!("⚠ {e}"),
+                        });
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Hub").size(15.0).strong().color(TEXT_MAIN));
+            ui.add_space(4.0);
+            Self::render_row(ui, &format!("🧊 GlassEnginer Hub v{}", glass_launcher::updates::HUB_VERSION),
+                "El propio Hub, en este equipo",
+                "✓ En uso", OK_GREEN,
+                || {});
+            ui.add_space(8.0);
+        } else {
+            Self::render_row(ui, &format!("🧊 GlassEnginer v{}", glass_launcher::updates::ENGINE_VERSION),
+                "Instalada • Esta copia del motor (Vulkan 1.3, Rapier3D, Kira, CoreCLR 8)",
+                "✓ En uso", OK_GREEN,
+                || {});
+        }
+        let instalaciones = self.update_store.installations.clone();
+        for inst in &instalaciones {
+            Self::render_row(ui, &format!("🧊 GlassEnginer v{}", inst.version),
+                &format!("Descargada • {}", inst.path),
+                "✓ Instalada", OK_GREEN,
+                || {});
+        }
+        ui.add_space(12.0);
+        let pendientes = glass_launcher::updates::EngineStore::load().pendientes_borrar;
+        if !pendientes.is_empty() {
+            ui.label(RichText::new(format!("⏳ Pendientes de borrar: {}. Se retirarán cuando cierres el motor que las está usando.", pendientes.join(", "))).size(12.5).color(TEXT_DIM));
+            ui.add_space(12.0);
+        }
 
-        if es_checking {
+        // Actualizaciones al mínimo (orden de D3m3tr10): un solo botón
+        // busca las del motor y las del Hub a la vez. Si hay versión
+        // nueva, el aviso sale en la banda superior con su botón de
+        // instalar; aquí solo queda el estado breve. Nada se descarga
+        // ni se instala sin un clic.
+        let ocupado = self.update_rx.is_some() || self.hub_update_rx.is_some();
+        let comprobando = matches!(self.update_state, UpdateUiState::Checking)
+            || (self.es_hub && matches!(self.hub_update_state, UpdateUiState::Checking));
+        if comprobando {
             ui.add_enabled(false, egui::Button::new(RichText::new("⏳ Comprobando…").size(13.0)));
-        } else if let Some(fase) = &fase_working {
-            ui.add_enabled(false, egui::Button::new(RichText::new(format!("⏳ {fase}")).size(13.0)));
         } else if ui.add_enabled(!ocupado, egui::Button::new(RichText::new("⬇ Buscar actualizaciones").size(13.0))).clicked() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.update_rx = Some(rx);
-            self.update_state = UpdateUiState::Checking;
             let repo = self.update_store.repo.clone();
             let es_hub = self.es_hub;
             let base = store_motor.en_uso.clone().unwrap_or_else(|| "0.0.0".to_string());
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.update_rx = Some(rx);
+            self.update_state = UpdateUiState::Checking;
             std::thread::spawn(move || {
                 let r = if es_hub {
                     glass_launcher::updates::check_update_against(&glass_launcher::updates::api_base(), &repo, &base)
@@ -2070,85 +2172,7 @@ impl LauncherPanel {
                 };
                 let _ = tx.send(UpdateMsg::Checked(r));
             });
-        }
-
-        if al_dia {
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("✓ Estás en la última versión publicada ({texto_actual}).")).size(12.5).color(OK_GREEN));
-        }
-        if let Some(rel) = &disponible {
-            let tag = rel.tag_name.clone();
-            ui.add_space(6.0);
-            let detalle = if self.es_hub && store_motor.en_uso.is_none() {
-                "aún no hay motor instalado".to_string()
-            } else {
-                format!("esta copia es {texto_actual}")
-            };
-            ui.label(RichText::new(format!("⬆ Hay una versión nueva: {tag} ({detalle}).")).size(13.0).strong().color(TEXT_MAIN));
-            if tag.strip_prefix('v').unwrap_or(&tag) == store_motor.en_uso.as_deref().unwrap_or("") {
-                ui.label(RichText::new("Ya es la versión que está en uso.").size(12.5).color(TEXT_DIM));
-            } else if glass_launcher::updates::motor_en_disco(&tag) {
-                ui.label(RichText::new("Está descargada en este equipo, pero aún no está activada.").size(12.5).color(TEXT_DIM));
-                if !ocupado && ui.button(RichText::new(format!("✔ Activar {tag}")).size(13.0)).clicked() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.update_rx = Some(rx);
-                    self.update_state = UpdateUiState::Working(format!("Activando {tag}…"));
-                    let tag2 = tag.clone();
-                    std::thread::spawn(move || {
-                        let store = glass_launcher::updates::LauncherStore::load();
-                        let proyectos: Vec<std::path::PathBuf> = store
-                            .projects
-                            .iter()
-                            .map(|p| std::path::PathBuf::from(&p.path))
-                            .collect();
-                        let version = tag2.strip_prefix('v').unwrap_or(&tag2).to_string();
-                        let r = glass_launcher::updates::completar_instalacion_en_disco(
-                            &glass_launcher::updates::data_root(),
-                            &version,
-                            &proyectos,
-                        );
-                        let _ = tx.send(UpdateMsg::Installed(r));
-                    });
-                }
-            } else if !ocupado && ui.button(RichText::new(format!("⬇ Descargar e instalar {tag}")).size(13.0)).clicked() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.update_rx = Some(rx);
-                self.update_state = UpdateUiState::Working(format!("Descargando {tag}, verificando su SHA-256 e instalando…"));
-                let rel2 = rel.clone();
-                std::thread::spawn(move || {
-                    let mut store = glass_launcher::updates::LauncherStore::load();
-                    let r = glass_launcher::updates::install_release(&rel2, &mut store);
-                    let _ = tx.send(UpdateMsg::Installed(r));
-                });
-            }
-        }
-        if let Some(e) = &error_txt {
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("⚠ {e}")).size(12.5).color(Color32::from_rgb(176, 42, 42)));
-        }
-        ui.add_space(8.0);
-            ui.label(RichText::new("Al instalar una versión nueva, pasa a ser la que está en uso: la anterior se borra —si el cambio es pesado (primer o segundo número distinto) se conserva, marcada— y los proyectos se sellan con la versión nueva. Nada se instala si su SHA-256 no coincide con el publicado.").size(12.0).color(TEXT_DIM));
-        if self.es_hub {
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(8.0);
-            ui.label(RichText::new("Hub").size(15.0).strong().color(TEXT_MAIN));
-            Self::render_row(ui, &format!("🧊 GlassEnginer Hub v{}", glass_launcher::updates::HUB_VERSION),
-                "El Hub se actualiza desde aquí cuando haya una versión nueva: siempre con tu clic, nunca solo.",
-                "✓ En uso", OK_GREEN,
-                || {});
-
-            // Idempotente: también se llama desde el render general.
-            if let Some(d) = self.tick_hub_update() {
-                ui.ctx().request_repaint_after(d);
-            }
-
-            let ocupado = self.hub_update_rx.is_some() || self.accion_hub_pendiente.is_some();
-            ui.add_space(6.0);
-            let buscar = ui
-                .add_enabled_ui(!ocupado, |ui| ui.button("Buscar actualizaciones del Hub").clicked())
-                .inner;
-            if buscar {
+            if self.es_hub {
                 let api = glass_launcher::updates::api_base();
                 let repo = self.update_store.repo.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -2159,45 +2183,38 @@ impl LauncherPanel {
                     let _ = tx.send(HubUpdateMsg::Checked(r));
                 });
             }
-
-            let mut descargar = None;
-            let rojo = ui.visuals().error_fg_color;
-            match &self.hub_update_state {
-                UpdateUiState::Idle => {}
-                UpdateUiState::Checking => {
-                    ui.label(RichText::new("Buscando actualizaciones del Hub…").color(TEXT_MAIN));
-                }
-                UpdateUiState::UpToDate => {
-                    ui.label(RichText::new(format!(
-                        "Estás en la última versión del Hub (v{}).",
-                        glass_launcher::updates::HUB_VERSION
-                    )).color(OK_GREEN));
-                }
-                UpdateUiState::Available(rel) => {
-                    ui.label(RichText::new(format!("Hay una versión nueva del Hub: {}.", rel.tag_name)).color(TEXT_MAIN));
-                    // D2: la descarga solo empieza con este clic.
-                    if ui.add_enabled_ui(!ocupado, |ui| ui.button("Descargar e instalar").clicked()).inner {
-                        descargar = Some(rel.clone());
-                    }
-                }
-                UpdateUiState::Working(t) => {
-                    ui.label(RichText::new(t).color(TEXT_MAIN));
-                }
-                UpdateUiState::Error(e) => {
-                    ui.label(RichText::new(e).color(rojo));
-                }
+        }
+        // Estado breve bajo el botón: trabajo en curso, error o «al día»
+        // (motor y, en el Hub, también el Hub). El caso «hay versión
+        // nueva» no se pinta aquí: es el aviso de la banda superior.
+        if let UpdateUiState::Working(f) = &self.update_state {
+            let f = f.clone();
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("⏳ {f}")).size(12.5).color(TEXT_MAIN));
+        }
+        if let UpdateUiState::Error(e) = &self.update_state {
+            let e = e.clone();
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("⚠ {e}")).size(12.5).color(Color32::from_rgb(176, 42, 42)));
+        }
+        if matches!(self.update_state, UpdateUiState::UpToDate) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("✓ Estás en la última versión publicada ({texto_actual}).")).size(12.5).color(OK_GREEN));
+        }
+        if self.es_hub {
+            if let UpdateUiState::Working(f) = &self.hub_update_state {
+                let f = f.clone();
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("⏳ {f}")).size(12.5).color(TEXT_MAIN));
             }
-
-            if let Some(rel) = descargar {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.hub_update_rx = Some(rx);
-                self.hub_update_state =
-                    UpdateUiState::Working(format!("Descargando el Hub {}, verificando su SHA-256…", rel.tag_name));
-                std::thread::spawn(move || {
-                    let r = glass_launcher::updates::descargar_actualizacion_hub(&rel)
-                        .and_then(|ruta| glass_launcher::updates::aplicar_actualizacion_hub(&ruta));
-                    let _ = tx.send(HubUpdateMsg::Aplicada(r));
-                });
+            if let UpdateUiState::Error(e) = &self.hub_update_state {
+                let e = e.clone();
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("⚠ {e}")).size(12.5).color(Color32::from_rgb(176, 42, 42)));
+            }
+            if matches!(self.hub_update_state, UpdateUiState::UpToDate) {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("✓ Estás en la última versión del Hub (v{}).", glass_launcher::updates::HUB_VERSION)).size(12.5).color(OK_GREEN));
             }
         }
     }
@@ -2446,8 +2463,8 @@ impl LauncherPanel {
 #[cfg(test)]
 mod tests_descubrimiento {
     use super::{
-        abrir_carpeta_proyecto, canon, descubrir_proyectos, eliminar_proyecto_del_disco,
-        renombrar_proyecto, LauncherAction,
+        abrir_carpeta_proyecto, aviso_visible, canon, descubrir_proyectos,
+        eliminar_proyecto_del_disco, renombrar_proyecto, LauncherAction,
     };
     use glass_launcher::updates::ProjectEntry;
     use std::path::PathBuf;
@@ -2646,6 +2663,19 @@ mod tests_descubrimiento {
         assert!(!dir.exists());
         assert!(store.projects.is_empty());
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn aviso_visible_respeta_ignorados_y_cerrados_de_sesion() {
+        let ignorados = vec!["motor:v0.10.25.54".to_string()];
+        let mut cerrados = std::collections::HashSet::new();
+        cerrados.insert("hub:v1.2.0".to_string());
+
+        assert!(aviso_visible("motor:v0.10.25.55", &ignorados, &cerrados));
+        assert!(!aviso_visible("motor:v0.10.25.54", &ignorados, &cerrados));
+        assert!(!aviso_visible("hub:v1.2.0", &ignorados, &cerrados));
+        // Una versión nueva trae otra clave: el aviso vuelve a salir.
+        assert!(aviso_visible("hub:v1.3.0", &ignorados, &cerrados));
     }
 
 }
