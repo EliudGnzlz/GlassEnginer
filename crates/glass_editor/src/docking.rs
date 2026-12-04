@@ -1993,6 +1993,19 @@ impl EditorDockingLayout {
                 // correcto y `selected_id` se reinicializa de él
                 // al empezar el siguiente frame.)
                 self.hierarchy.selected_entity = selected_id;
+                // H2 (NO APTO P1): la creación (estantería, ventana
+                // «Canvas», menú GameObject, menú contextual 3D) fija
+                // solo la primaria; la multilista quedaba con los ids
+                // viejos y el Inspector multi asumía que la primaria
+                // estaba en ella. Si la primaria nueva no está en la
+                // lista, la lista pasa a ser solo ella — es la
+                // invariante (la primaria es el último de la lista;
+                // lo mismo que hace `podar_seleccion`).
+                if let Some(id) = selected_id {
+                    if !self.hierarchy.selected_entities.contains(&id) {
+                        self.hierarchy.selected_entities = vec![id];
+                    }
+                }
             }
             ui.ctx().request_repaint();
         }

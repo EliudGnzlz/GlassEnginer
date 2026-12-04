@@ -3157,7 +3157,18 @@ impl InspectorPanel {
             })
             .unwrap_or(false);
 
-                let es_multi = selected_ids.len() >= 2 && selected_id.is_some();
+                // H2 (NO APTO P1): la primaria puede no estar en la
+                // multilista — las rutas de creación (ejecutar_accion, menú
+                // GameObject, menú contextual 3D, nota_creacion) fijan solo
+                // la primaria y la lista queda con los ids viejos. Si se
+                // tomara el camino multi, el `unwrap()` de `primary_idx`
+                // reventaría: se exige primaria presente en la lista y
+                // existente en la escena, y si no, se cae al camino single.
+                let es_multi = selected_ids.len() >= 2
+                    && selected_id.is_some_and(|pid| {
+                        selected_ids.contains(&pid)
+                            && scene.entities.iter().any(|e| e.id == pid)
+                    });
         let primary_id = selected_id;
         let mut multi_entities: Option<Vec<&mut EntityData>> = None;
         let entity: &mut EntityData;
@@ -11455,6 +11466,42 @@ mod tests {
         let pares = super::pares_debug_entidad(&ent);
         assert_eq!(pares.len(), 11);
         assert!(pares.iter().any(|(etiqueta, _)| etiqueta == "transform"));
+    }
+
+    #[test]
+    fn render_con_primaria_fuera_de_la_multilista_no_revienta() {
+        // H2 (NO APTO P1): con una multiselección activa [A, B], crear un
+        // elemento UI fija solo la primaria (C) y la multilista queda con
+        // los ids viejos. El camino multi asumía que la primaria estaba en
+        // la lista y el `unwrap()` de `primary_idx` reventaba. El render
+        // debe caer al camino single y mostrar C, sin pánico.
+        let mut scene = SceneState::default();
+        let a = scene.create_entity("A".into(), vec!["Transform".into()]);
+        let b = scene.create_entity("B".into(), vec!["Transform".into()]);
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let ctx = egui::Context::default();
+        let mut panel = super::InspectorPanel::default();
+        let mut salida = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel.render(
+                    ui,
+                    Some(c),
+                    &[a, b],
+                    &scene_state,
+                    &std::collections::HashMap::new(),
+                    std::path::Path::new("assets"),
+                    None,
+                    &std::collections::HashSet::new(),
+                );
+            });
+        });
+        // El atlas de fuentes queda como delta de texturas sin aplicar en
+        // este test sin backend: se descarta a propósito (si no, epaint
+        // revienta al soltar el `FullOutput`).
+        salida.textures_delta.clear();
+        // Llegar aquí sin pánico es la aserción: antes del arreglo el
+        // render reventaba en el `unwrap()` de `primary_idx`.
     }
 
     #[test]

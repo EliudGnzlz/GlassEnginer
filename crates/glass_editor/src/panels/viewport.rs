@@ -26,6 +26,16 @@ const PITCH_LIMIT: f32 = 1.54;
 // (20,20,26) en pantalla (verificado en el físico P1-2).
 const FONDO_CANVAS: egui::Color32 = egui::Color32::from_rgb(27, 27, 32);
 
+// H1 (NO APTO P1): en la vista Escena el relleno OPACO tapaba TODA la
+// escena 3D (suelo, cubos y los quads World de H4). El área se distingue
+// igual con el relleno TRANSLÚCIDO: mismo color, alfa 128 (~50 %) — el
+// 3D se ve a través y el tinte + el marco marcan el área. La ventana
+// «Canvas» sigue con el opaco (ahí no hay 3D detrás que tapar).
+// (`from_rgba_unmultiplied` no es const fn: va en función, no en const.)
+fn fondo_canvas_escena() -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(27, 27, 32, 128)
+}
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -2620,7 +2630,7 @@ impl ViewportPanel {
                             egui::pos2(rect.min.x + r[0], rect.min.y + r[1]),
                             egui::vec2(r[2], r[3]),
                         );
-                        ui.painter().rect_filled(marco, 0.0, FONDO_CANVAS);
+                        ui.painter().rect_filled(marco, 0.0, fondo_canvas_escena());
                         ui.painter().rect_stroke(
                             marco,
                             0.0,
