@@ -41,6 +41,11 @@ fn fondo_canvas_escena() -> egui::Color32 {
 // tras ella.
 const ANCHO_COLUMNA_CREACION: f32 = 44.0;
 
+// Campo 3: altura de la barra superior de la vista Escena y su fondo
+// (el gris del panel_fill de la UI Unity).
+const ALTURA_BARRA_ESCENA: f32 = 28.0;
+const FONDO_BARRA_ESCENA: egui::Color32 = egui::Color32::from_rgb(56, 56, 56);
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -697,11 +702,93 @@ impl ViewportPanel {
             });
         }
 
-        // Sin barra propia: «Centrar» vive en la barra principal;
-        // la rejilla y las placas se controlan desde el botón «Gizmos»
-        // superpuesto en la esquina de esta vista (orden del usuario,
-        // 2026-11-18). La vista gana la franja entera para la escena.
+        // Campo 3: barra superior propia de la vista Escena (franja con
+        // fondo de panel) con el desplegable Gizmos a la derecha — en
+        // Unity el menú vive ahí, no flotando sobre la vista. La vista
+        // 3D ocupa el resto de la hoja. (Revierte la orden del usuario
+        // de 2026-11-18 «sin barra propia», por su foto de campo
+        // ordenada por Rayo en 723dc4f; «Centrar» sigue en la barra
+        // principal.)
+        let available = ui.available_size();
+        let rect_barra = egui::Rect::from_min_size(
+            ui.available_rect_before_wrap().min,
+            egui::vec2(available.x, ALTURA_BARRA_ESCENA),
+        );
+        ui.painter().rect_filled(rect_barra, 0.0, FONDO_BARRA_ESCENA);
+        let gizmos_antes = self.gizmos.clone();
+        {
+            let mut ui_barra = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect_barra)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            let respuesta_gizmos = ui_barra.button("Gizmos ▾");
+            // El menú abre con su borde derecho alineado con el del
+            // botón (BOTTOM_END): así queda dentro de la Escena. Con
+            // el BOTTOM_START de menu_button, sus ~310 px desbordaban
+            // ~210 px sobre el Inspector.
+            egui::Popup::menu(&respuesta_gizmos)
+                .align(egui::RectAlign::BOTTOM_END)
+                .align_alternatives(&[])
+                .show(|ui| {
+                    ui.set_min_width(280.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.gizmos.icons_3d, "Iconos 3D");
+                        ui.add(
+                            egui::Slider::new(&mut self.gizmos.icon_scale, 0.25..=3.0)
+                                .text("Tamaño"),
+                        );
+                    });
 
+                    ui.checkbox(
+                        &mut self.gizmos.show_nameplates,
+                        "Nombres de objetos",
+                    );
+                    ui.checkbox(
+                        &mut self.gizmos.selection_outline,
+                        "Contorno de selección",
+                    );
+                    ui.checkbox(
+                        &mut self.gizmos.colliders_always,
+                        "Contornos de collider siempre",
+                    );
+                    ui.separator();
+                    ui.label(egui::RichText::new("Componentes integrados").strong());
+                    egui::Grid::new("gizmos_componentes")
+                        .num_columns(3)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("").small().strong());
+                            ui.label(egui::RichText::new("Icono").small().strong());
+                            ui.label(egui::RichText::new("Gizmo").small().strong());
+                            ui.end_row();
+
+                            ui.label("Cámara");
+                            ui.checkbox(&mut self.gizmos.icon_camera, "");
+                            ui.checkbox(&mut self.gizmos.gizmo_camera, "");
+                            ui.end_row();
+
+                            ui.label("Luz");
+                            ui.checkbox(&mut self.gizmos.icon_light, "");
+                            ui.checkbox(&mut self.gizmos.gizmo_light, "");
+                            ui.end_row();
+
+                            ui.label("Collider");
+                            ui.label(egui::RichText::new("—").weak());
+                            ui.checkbox(&mut self.gizmos.gizmo_collider, "");
+                            ui.end_row();
+
+                            ui.label("Character Controller");
+                            ui.label(egui::RichText::new("—").weak());
+                            ui.checkbox(&mut self.gizmos.gizmo_character, "");
+                            ui.end_row();
+                        });
+                });
+        }
+        if self.gizmos != gizmos_antes {
+            let _ = self.gizmos.save();
+        }
+        // La vista 3D ocupa la hoja menos la barra.
+        ui.allocate_space(egui::vec2(available.x, ALTURA_BARRA_ESCENA));
         let available = ui.available_size();
         self.scene_width = available.x.max(64.0);
         self.scene_height = available.y.max(64.0);
@@ -738,9 +825,6 @@ impl ViewportPanel {
                 Image::from_texture(sized_tex).paint_at(ui, rect);
             }
 
-            // Botón «Gizmos» superpuesto (esquina superior derecha de la
-            // vista): controla la rejilla, las placas de nombre y la
-            // visibilidad de los gizmos de cada componente integrado.
             // Botón «⏱ … ms ▾» superpuesto (a la izquierda de «Gizmos»):
             // el tiempo del frame como desplegable con todas las
             // estadísticas dentro, incluidos los polígonos (P8; sustituye
@@ -772,68 +856,6 @@ impl ViewportPanel {
                         menu_estadisticas_frame(ui);
                     });
                 });
-
-            let gizmos_antes = self.gizmos.clone();
-            egui::Area::new(egui::Id::new("gizmos_escena"))
-                .fixed_pos(rect.right_top() + egui::vec2(-96.0, 6.0))
-                .show(ui.ctx(), |ui| {
-                    ui.menu_button("Gizmos ▾", |ui| {
-                        ui.set_min_width(280.0);
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.gizmos.icons_3d, "Iconos 3D");
-                            ui.add(
-                                egui::Slider::new(&mut self.gizmos.icon_scale, 0.25..=3.0)
-                                    .text("Tamaño"),
-                            );
-                        });
-
-                        ui.checkbox(
-                            &mut self.gizmos.show_nameplates,
-                            "Nombres de objetos",
-                        );
-                        ui.checkbox(
-                            &mut self.gizmos.selection_outline,
-                            "Contorno de selección",
-                        );
-                        ui.checkbox(
-                            &mut self.gizmos.colliders_always,
-                            "Contornos de collider siempre",
-                        );
-                        ui.separator();
-                        ui.label(egui::RichText::new("Componentes integrados").strong());
-                        egui::Grid::new("gizmos_componentes")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("").small().strong());
-                                ui.label(egui::RichText::new("Icono").small().strong());
-                                ui.label(egui::RichText::new("Gizmo").small().strong());
-                                ui.end_row();
-
-                                ui.label("Cámara");
-                                ui.checkbox(&mut self.gizmos.icon_camera, "");
-                                ui.checkbox(&mut self.gizmos.gizmo_camera, "");
-                                ui.end_row();
-
-                                ui.label("Luz");
-                                ui.checkbox(&mut self.gizmos.icon_light, "");
-                                ui.checkbox(&mut self.gizmos.gizmo_light, "");
-                                ui.end_row();
-
-                                ui.label("Collider");
-                                ui.label(egui::RichText::new("—").weak());
-                                ui.checkbox(&mut self.gizmos.gizmo_collider, "");
-                                ui.end_row();
-
-                                ui.label("Character Controller");
-                                ui.label(egui::RichText::new("—").weak());
-                                ui.checkbox(&mut self.gizmos.gizmo_character, "");
-                                ui.end_row();
-                            });
-                    });
-                });
-            if self.gizmos != gizmos_antes {
-                let _ = self.gizmos.save();
-            }
 
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
             if self.overlays_visibles {
