@@ -732,6 +732,12 @@ impl ViewportPanel {
                 .align_alternatives(&[])
                 .show(|ui| {
                     ui.set_min_width(280.0);
+                    // Campo 4: la casilla de los botones de herramientas es
+                    // LA PRIMERA de la lista, como ordenó D3m3tr10.
+                    ui.checkbox(
+                        &mut self.gizmos.show_tool_buttons,
+                        "Botones de herramientas",
+                    );
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.gizmos.icons_3d, "Iconos 3D");
                         ui.add(
@@ -862,6 +868,10 @@ impl ViewportPanel {
                 let (pos_tools, pos_ajustes, pos_rejilla) =
                     posiciones_overlays_scene(rect.width(), rect.height());
 
+                // Campo 4: la columna de botones de herramientas se oculta
+                // desde la primera casilla del menú Gizmos. Pivot/Global y
+                // Rejilla son ajustes, no botones de herramienta: quedan.
+                if self.gizmos.show_tool_buttons {
                 egui::Area::new(egui::Id::new("tools_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
                     .show(ui.ctx(), |ui| {
@@ -889,6 +899,7 @@ impl ViewportPanel {
                         tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
                         ui.add_space(4.0);
                     });
+                }
 
                 egui::Area::new(egui::Id::new("tool_settings_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
