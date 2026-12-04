@@ -363,7 +363,7 @@ mod tests {
             ),
             (
                 "Assets/Malo.cs".to_string(),
-                "using UnityEngine;\npublic class Malo : MonoBehaviour { public CanvasGroup grupo; }\n".to_string(),
+                "using UnityEngine;\npublic class Malo : MonoBehaviour { public Terrain grupo; }\n".to_string(),
             ),
         ];
         let resultados = procesar_scripts_lote(&items, Some(&verificador));
@@ -383,9 +383,10 @@ mod tests {
             .any(|m| m.elemento == "compilación" && m.bloqueante));
         // La explicación en claro va PRIMERO, antes del error crudo.
         // (Antes usaba ParticleSystem; desde F8 la fachada lo tiene
-        // y la muestra es CanvasGroup, que sigue ausente.)
-        assert_eq!(resultados[1].marcas[0].elemento, "CanvasGroup");
-        assert!(resultados[1].marcas[0].motivo.contains("CanvasGroup"));
+        // y la muestra fue CanvasGroup hasta F9; ahora es Terrain,
+        // que sigue ausente.)
+        assert_eq!(resultados[1].marcas[0].elemento, "Terrain");
+        assert!(resultados[1].marcas[0].motivo.contains("Terrain"));
     }
 
     #[test]

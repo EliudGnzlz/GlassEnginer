@@ -55,7 +55,7 @@ const AUSENTES: &[(&str, &str)] = &[
     // AnimationCurve: retirado de AUSENTES en F6 (la fachada ya lo tiene).
     // ParticleSystem: retirado de AUSENTES en F8 (la fachada ya lo tiene).
     // AnimatorControllerParameterType: retirado en huecos finos (la fachada ya lo tiene).
-    ("CanvasGroup", "CanvasGroup: la UI del motor aún no lo tiene"),
+    // CanvasGroup: retirado de AUSENTES en F9 (la fachada ya lo tiene).
     ("Terrain", "Terrain: el motor no tiene los terrenos de Unity"),
     ("NavMesh", "NavMesh: el motor no tiene la navegación de Unity"),
     ("NavMeshAgent", "NavMesh: el motor no tiene la navegación de Unity"),
@@ -954,7 +954,7 @@ fn sintaxis_rota_no_resuelve() {
 
     #[test]
     fn sistemas_ausentes_se_detectan_sin_bloquear_la_conversion() {
-        let texto = "using UnityEngine;\nusing UnityEngine.Events;\npublic class A : MonoBehaviour\n{\n    public UnityEvent alDisparar;\n    public CanvasGroup grupo;\n    LayerMask capas;\n}\n";
+        let texto = "using UnityEngine;\nusing UnityEngine.Events;\npublic class A : MonoBehaviour\n{\n    public UnityEvent alDisparar;\n    public Terrain grupo;\n    LayerMask capas;\n}\n";
         // La conversión NO bloquea por ellos (bloquear sacaría el
         // script del lote y tumbaría en cascada a sus referentes).
         let r = convertir_script("Assets/A.cs", texto);
@@ -967,16 +967,17 @@ fn sintaxis_rota_no_resuelve() {
         // campo de la línea 5 no produce marca; LayerMask tampoco
         // (fachada F3), así que el de la línea 7 tampoco.
         // ParticleSystem tampoco: la fachada lo tiene desde F8.
+        // CanvasGroup tampoco: la fachada lo tiene desde F9.
         let marcas = sistemas_ausentes(texto);
         let elementos: Vec<&str> = marcas.iter().map(|m| m.elemento.as_str()).collect();
-        assert_eq!(elementos, ["CanvasGroup"]);
+        assert_eq!(elementos, ["Terrain"]);
         assert!(marcas
             .iter()
             .all(|m| m.motivo.contains("aún no") || m.motivo.contains("no tiene")));
         assert_eq!(marcas[0].linea, 6);
 
         // En comentarios y cadenas no cuenta (van enmascarados).
-        let texto2 = "public class A : MonoBehaviour\n{\n    // CanvasGroup y UnityEvent aquí no cuentan\n    string s = \"LayerMask\";\n}\n";
+        let texto2 = "public class A : MonoBehaviour\n{\n    // Terrain y UnityEvent aquí no cuentan\n    string s = \"LayerMask\";\n}\n";
         assert!(sistemas_ausentes(texto2).is_empty());
 
         // Un identificador que solo lo contiene como parte no cuenta.
