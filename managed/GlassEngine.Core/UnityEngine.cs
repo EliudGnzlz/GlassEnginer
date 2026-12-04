@@ -250,6 +250,132 @@ namespace UnityEngine
             return new Quaternion(axis.x * s, axis.y * s, axis.z * s, MathF.Cos(mitad));
         }
 
+        // Interpolaciones y rotaciones entre direcciones (huecos
+        // finos): las fórmulas son las de Unity.
+        public static float Dot(Quaternion a, Quaternion b) =>
+            a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+
+        private static Quaternion Normalizar(Quaternion q)
+        {
+            float mag = MathF.Sqrt(Dot(q, q));
+            return mag > 1e-8f
+                ? new Quaternion(q.x / mag, q.y / mag, q.z / mag, q.w / mag)
+                : identity;
+        }
+
+        /// <summary>El ángulo en grados entre dos rotaciones.</summary>
+        public static float Angle(Quaternion a, Quaternion b)
+        {
+            float dot = MathF.Min(MathF.Abs(Dot(Normalizar(a), Normalizar(b))), 1f);
+            return 2f * MathF.Acos(dot) * (180f / MathF.PI);
+        }
+
+        public static Quaternion Lerp(Quaternion a, Quaternion b, float t) =>
+            LerpUnclamped(a, b, Mathf.Clamp01(t));
+
+        public static Quaternion LerpUnclamped(Quaternion a, Quaternion b, float t)
+        {
+            float signo = Dot(a, b) < 0f ? -1f : 1f;
+            return Normalizar(new Quaternion(
+                a.x + (b.x * signo - a.x) * t,
+                a.y + (b.y * signo - a.y) * t,
+                a.z + (b.z * signo - a.z) * t,
+                a.w + (b.w * signo - a.w) * t));
+        }
+
+        public static Quaternion Slerp(Quaternion a, Quaternion b, float t) =>
+            SlerpUnclamped(a, b, Mathf.Clamp01(t));
+
+        public static Quaternion SlerpUnclamped(Quaternion a, Quaternion b, float t)
+        {
+            a = Normalizar(a);
+            b = Normalizar(b);
+            float dot = Dot(a, b);
+            float signo = 1f;
+            if (dot < 0f)
+            {
+                dot = -dot;
+                signo = -1f;
+            }
+            if (dot > 0.9995f)
+                return LerpUnclamped(a, b, t);
+            float theta = MathF.Acos(MathF.Min(dot, 1f));
+            float sinTheta = MathF.Sin(theta);
+            float wa = MathF.Sin((1f - t) * theta) / sinTheta;
+            float wb = MathF.Sin(t * theta) / sinTheta * signo;
+            return new Quaternion(
+                a.x * wa + b.x * wb,
+                a.y * wa + b.y * wb,
+                a.z * wa + b.z * wb,
+                a.w * wa + b.w * wb);
+        }
+
+        /// <summary>La rotación que lleva una dirección a otra (arco más corto).</summary>
+        public static Quaternion FromToRotation(Vector3 desde, Vector3 hasta)
+        {
+            Vector3 a = desde.normalized;
+            Vector3 b = hasta.normalized;
+            float dot = Vector3.Dot(a, b);
+            if (dot >= 0.999999f)
+                return identity;
+            if (dot <= -0.999999f)
+            {
+                // Direcciones opuestas: cualquier eje perpendicular.
+                Vector3 eje = Vector3.Cross(new Vector3(1f, 0f, 0f), a);
+                if (eje.sqrMagnitude < 1e-8f)
+                    eje = Vector3.Cross(new Vector3(0f, 1f, 0f), a);
+                return AngleAxis(180f, eje);
+            }
+            Vector3 cruz = Vector3.Cross(a, b);
+            return Normalizar(new Quaternion(cruz.x, cruz.y, cruz.z, 1f + dot));
+        }
+
+        public static Quaternion LookRotation(Vector3 adelante) => LookRotation(adelante, Vector3.up);
+
+        /// <summary>Rotación que mira en la dirección dada, con el «arriba» indicado.</summary>
+        public static Quaternion LookRotation(Vector3 adelante, Vector3 arriba)
+        {
+            Vector3 z = adelante.normalized;
+            if (z.sqrMagnitude < 1e-8f)
+                return identity;
+            Vector3 x = Vector3.Cross(arriba, z);
+            if (x.sqrMagnitude < 1e-8f)
+            {
+                // Adelante paralelo al arriba: se desplaza el arriba.
+                Vector3 alt = MathF.Abs(z.y) < 0.999f ? Vector3.up : Vector3.right;
+                x = Vector3.Cross(alt, z);
+            }
+            x = x.normalized;
+            Vector3 y = Vector3.Cross(z, x);
+            // Matriz de rotación (columnas x, y, z) → cuaternión.
+            float m00 = x.x, m01 = y.x, m02 = z.x;
+            float m10 = x.y, m11 = y.y, m12 = z.y;
+            float m20 = x.z, m21 = y.z, m22 = z.z;
+            float traza = m00 + m11 + m22;
+            Quaternion q;
+            if (traza > 0f)
+            {
+                float s = MathF.Sqrt(traza + 1f) * 2f;
+                q = new Quaternion((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s);
+            }
+            else if (m00 > m11 && m00 > m22)
+            {
+                float s = MathF.Sqrt(1f + m00 - m11 - m22) * 2f;
+                q = new Quaternion(0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s);
+            }
+            else if (m11 > m22)
+            {
+                float s = MathF.Sqrt(1f + m11 - m00 - m22) * 2f;
+                q = new Quaternion((m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s);
+            }
+            else
+            {
+                float s = MathF.Sqrt(1f + m22 - m00 - m11) * 2f;
+                q = new Quaternion((m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s);
+            }
+            return Normalizar(q);
+        }
+
         public static Quaternion operator *(Quaternion a, Quaternion b) => new(
             a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
             a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
@@ -372,6 +498,85 @@ namespace UnityEngine
         public static int FloorToInt(float f) => (int)MathF.Floor(f);
         public static int CeilToInt(float f) => (int)MathF.Ceiling(f);
         public static int RoundToInt(float f) => (int)MathF.Round(f, MidpointRounding.ToEven);
+
+        // El resto del Mathf corriente de Unity (huecos finos).
+        public static float Tan(float f) => MathF.Tan(f);
+        public static float Asin(float f) => MathF.Asin(Clamp(f, -1f, 1f));
+        public static float Acos(float f) => MathF.Acos(Clamp(f, -1f, 1f));
+        public static float Atan(float f) => MathF.Atan(f);
+        public static float Atan2(float y, float x) => MathF.Atan2(y, x);
+        public static float Exp(float power) => MathF.Exp(power);
+        public static float Log(float f) => MathF.Log(f);
+        public static float Log(float f, float p) => MathF.Log(f, p);
+        public static float Log10(float f) => MathF.Log10(f);
+        public static float Pow(float f, float p) => MathF.Pow(f, p);
+        public static float Floor(float f) => MathF.Floor(f);
+        public static float Ceil(float f) => MathF.Ceiling(f);
+        public static float Round(float f) => MathF.Round(f, MidpointRounding.ToEven);
+        public static float Sign(float f) => f >= 0f ? 1f : -1f;
+        public const float Infinity = float.PositiveInfinity;
+        public const float NegativeInfinity = float.NegativeInfinity;
+        public const float Epsilon = 1.401298E-45f;
+
+        /// <summary>Igualdad aproximada con la tolerancia de Unity.</summary>
+        public static bool Approximately(float a, float b) =>
+            Abs(b - a) < Max(1e-6f * Max(Abs(a), Abs(b)), Epsilon * 8f);
+
+        public static float LerpUnclamped(float a, float b, float t) => a + (b - a) * t;
+
+        public static float InverseLerp(float a, float b, float value) =>
+            a != b ? Clamp01((value - a) / (b - a)) : 0f;
+
+        public static float MoveTowards(float actual, float destino, float deltaMax)
+        {
+            float delta = destino - actual;
+            return Abs(delta) <= deltaMax ? destino : actual + Sign(delta) * deltaMax;
+        }
+
+        /// <summary>t envuelto entre 0 y longitud (exclusivo), como Unity.</summary>
+        public static float Repeat(float t, float longitud) =>
+            Clamp(t - Floor(t / longitud) * longitud, 0f, longitud);
+
+        /// <summary>Va y viene entre 0 y longitud, como Unity.</summary>
+        public static float PingPong(float t, float longitud)
+        {
+            t = Repeat(t, longitud * 2f);
+            return longitud - Abs(t - longitud);
+        }
+
+        /// <summary>La diferencia angular más corta entre dos ángulos en grados.</summary>
+        public static float DeltaAngle(float actual, float destino)
+        {
+            float delta = Repeat(destino - actual, 360f);
+            return delta > 180f ? delta - 360f : delta;
+        }
+
+        public static float LerpAngle(float a, float b, float t) =>
+            a + DeltaAngle(a, b) * Clamp01(t);
+
+        public static float SmoothStep(float desde, float hasta, float t)
+        {
+            t = Clamp01(t);
+            t = t * t * (3f - 2f * t);
+            return hasta * t + desde * (1f - t);
+        }
+
+        public static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
+
+        public static int NextPowerOfTwo(int value)
+        {
+            if (value < 1) return 1;
+            int p = 1;
+            while (p < value) p <<= 1;
+            return p;
+        }
+
+        public static int ClosestPowerOfTwo(int value)
+        {
+            int siguiente = NextPowerOfTwo(value);
+            int anterior = siguiente >> 1;
+            return value - anterior < siguiente - value ? anterior : siguiente;
+        }
     }
 
     // ==========================================
@@ -386,6 +591,40 @@ namespace UnityEngine
 
         /// <summary>Paso de FixedUpdate (el mismo FixedStep de RuntimeBridge).</summary>
         public static float fixedDeltaTime { get; internal set; } = 1f / 60f;
+
+        // --- Completado (huecos finos) ---
+        // timeScale escala lo que los scripts leen de Time (el
+        // ritmo nativo de la simulación no se entera en v1).
+        private static float s_timeScale = 1f;
+        public static float timeScale
+        {
+            get => s_timeScale;
+            set => s_timeScale = value < 0f ? 0f : value;
+        }
+
+        /// <summary>Delta SIN escalar por timeScale (el dt crudo del huésped).</summary>
+        public static float unscaledDeltaTime { get; private set; } = 0.01667f;
+
+        /// <summary>Tiempo acumulado sin escalar.</summary>
+        public static float unscaledTime { get; private set; } = 0.0f;
+
+        private static float s_desdeCargaNivel = 0.0f;
+
+        /// <summary>Segundos desde que se cargó la escena actual.</summary>
+        public static float timeSinceLevelLoad => s_desdeCargaNivel;
+
+        /// <summary>Lo llama SceneManager al cargar una escena.</summary>
+        internal static void ReiniciarRelojDeNivel() => s_desdeCargaNivel = 0.0f;
+
+        public static float fixedTime { get; private set; } = 0.0f;
+        public static float smoothDeltaTime => deltaTime;
+        public static float maximumDeltaTime { get; set; } = 1f / 3f;
+        public static int captureDeltaTime { get; set; } = 0;
+        public static bool inFixedTimeStep => false;
+        public static double timeAsDouble => time;
+        public static double timeSinceLevelLoadAsDouble => s_desdeCargaNivel;
+        public static double unscaledTimeAsDouble => unscaledTime;
+        public static double realtimeSinceStartupAsDouble => realtimeSinceStartup;
 
         // Reloj de pared: arranca en el primer uso y Reset lo reinicia.
         private static System.Diagnostics.Stopwatch? s_clock;
@@ -404,8 +643,13 @@ namespace UnityEngine
         internal static void BeginFrame(float dt)
         {
             frameCount++;
-            time += dt;
-            deltaTime = dt;
+            unscaledDeltaTime = dt;
+            unscaledTime += dt;
+            s_desdeCargaNivel += dt * s_timeScale;
+            float escalado = dt * s_timeScale;
+            time += escalado;
+            deltaTime = escalado;
+            fixedTime += fixedDeltaTime * s_timeScale;
         }
 
         /// <summary>Vuelta al estado inicial al sustituir el ensamblado del proyecto.</summary>
@@ -421,12 +665,177 @@ namespace UnityEngine
         }
     }
 
+    // El enum COMPLETO de Unity, con los valores numéricos de Unity
+    // (los datos serializados de un paquete guardan el entero de
+    // Unity; con otros valores un KeyCode leído sería otra tecla).
     public enum KeyCode
     {
         None = 0,
-        W, A, S, D,
-        UpArrow, DownArrow, LeftArrow, RightArrow,
-        Space, LeftShift, Return, Escape
+        Backspace = 8,
+        Tab = 9,
+        Clear = 12,
+        Return = 13,
+        Pause = 19,
+        Escape = 27,
+        Space = 32,
+        Exclaim = 33,
+        DoubleQuote = 34,
+        Hash = 35,
+        Dollar = 36,
+        Percent = 37,
+        Ampersand = 38,
+        Quote = 39,
+        LeftParen = 40,
+        RightParen = 41,
+        Asterisk = 42,
+        Plus = 43,
+        Comma = 44,
+        Minus = 45,
+        Period = 46,
+        Slash = 47,
+        Alpha0 = 48,
+        Alpha1 = 49,
+        Alpha2 = 50,
+        Alpha3 = 51,
+        Alpha4 = 52,
+        Alpha5 = 53,
+        Alpha6 = 54,
+        Alpha7 = 55,
+        Alpha8 = 56,
+        Alpha9 = 57,
+        Colon = 58,
+        Semicolon = 59,
+        Less = 60,
+        Equals = 61,
+        Greater = 62,
+        Question = 63,
+        At = 64,
+        LeftBracket = 91,
+        Backslash = 92,
+        RightBracket = 93,
+        Caret = 94,
+        Underscore = 95,
+        BackQuote = 96,
+        A = 97,
+        B = 98,
+        C = 99,
+        D = 100,
+        E = 101,
+        F = 102,
+        G = 103,
+        H = 104,
+        I = 105,
+        J = 106,
+        K = 107,
+        L = 108,
+        M = 109,
+        N = 110,
+        O = 111,
+        P = 112,
+        Q = 113,
+        R = 114,
+        S = 115,
+        T = 116,
+        U = 117,
+        V = 118,
+        W = 119,
+        X = 120,
+        Y = 121,
+        Z = 122,
+        LeftCurlyBracket = 123,
+        Pipe = 124,
+        RightCurlyBracket = 125,
+        Tilde = 126,
+        Delete = 127,
+        Keypad0 = 256,
+        Keypad1 = 257,
+        Keypad2 = 258,
+        Keypad3 = 259,
+        Keypad4 = 260,
+        Keypad5 = 261,
+        Keypad6 = 262,
+        Keypad7 = 263,
+        Keypad8 = 264,
+        Keypad9 = 265,
+        KeypadPeriod = 266,
+        KeypadDivide = 267,
+        KeypadMultiply = 268,
+        KeypadMinus = 269,
+        KeypadPlus = 270,
+        KeypadEnter = 271,
+        KeypadEquals = 272,
+        UpArrow = 273,
+        DownArrow = 274,
+        RightArrow = 275,
+        LeftArrow = 276,
+        Insert = 277,
+        Home = 278,
+        End = 279,
+        PageUp = 280,
+        PageDown = 281,
+        F1 = 282,
+        F2 = 283,
+        F3 = 284,
+        F4 = 285,
+        F5 = 286,
+        F6 = 287,
+        F7 = 288,
+        F8 = 289,
+        F9 = 290,
+        F10 = 291,
+        F11 = 292,
+        F12 = 293,
+        F13 = 294,
+        F14 = 295,
+        F15 = 296,
+        Numlock = 300,
+        CapsLock = 301,
+        ScrollLock = 302,
+        RightShift = 303,
+        LeftShift = 304,
+        RightControl = 305,
+        LeftControl = 306,
+        RightAlt = 307,
+        LeftAlt = 308,
+        RightCommand = 309,
+        RightApple = 309,
+        LeftCommand = 310,
+        LeftApple = 310,
+        LeftWindows = 311,
+        RightWindows = 312,
+        AltGr = 313,
+        Help = 315,
+        Print = 316,
+        SysReq = 317,
+        Break = 318,
+        Menu = 319,
+        Mouse0 = 323,
+        Mouse1 = 324,
+        Mouse2 = 325,
+        Mouse3 = 326,
+        Mouse4 = 327,
+        Mouse5 = 328,
+        Mouse6 = 329,
+        JoystickButton0 = 350,
+        JoystickButton1 = 351,
+        JoystickButton2 = 352,
+        JoystickButton3 = 353,
+        JoystickButton4 = 354,
+        JoystickButton5 = 355,
+        JoystickButton6 = 356,
+        JoystickButton7 = 357,
+        JoystickButton8 = 358,
+        JoystickButton9 = 359,
+        JoystickButton10 = 360,
+        JoystickButton11 = 361,
+        JoystickButton12 = 362,
+        JoystickButton13 = 363,
+        JoystickButton14 = 364,
+        JoystickButton15 = 365,
+        JoystickButton16 = 366,
+        JoystickButton17 = 367,
+        JoystickButton18 = 368,
+        JoystickButton19 = 369,
     }
 
     public static class Input
@@ -435,6 +844,9 @@ namespace UnityEngine
 
         public static bool GetKey(KeyCode key)
         {
+            // Los botones del ratón van por su propio camino.
+            if (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6)
+                return GlassEngine.Core.Input.GetMouseButton((int)key - (int)KeyCode.Mouse0);
             return key switch
             {
                 KeyCode.W => GlassEngine.Core.Input.GetKey("w"),
@@ -442,12 +854,47 @@ namespace UnityEngine
                 KeyCode.A => GlassEngine.Core.Input.GetKey("a"),
                 KeyCode.D => GlassEngine.Core.Input.GetKey("d"),
                 KeyCode.Space => GlassEngine.Core.Input.GetKey("space"),
-                KeyCode.LeftShift => GlassEngine.Core.Input.GetKey("shift"),
+                KeyCode.LeftShift or KeyCode.RightShift => GlassEngine.Core.Input.GetKey("shift"),
                 KeyCode.UpArrow => GlassEngine.Core.Input.GetKey("up"),
                 KeyCode.DownArrow => GlassEngine.Core.Input.GetKey("down"),
                 KeyCode.LeftArrow => GlassEngine.Core.Input.GetKey("left"),
                 KeyCode.RightArrow => GlassEngine.Core.Input.GetKey("right"),
-                _ => false
+                KeyCode.V => GlassEngine.Core.Input.GetKey("v"),
+                // El resto de teclas se pregunta por su nombre de
+                // Unity; el muestreador nativo hoy solo trae las de
+                // arriba y para las demás responde false.
+                _ => GlassEngine.Core.Input.GetKey(NombreDeTecla(key)),
+            };
+        }
+
+        /// <summary>Nombre de Unity de una tecla (para GetKey(string)).</summary>
+        private static string NombreDeTecla(KeyCode key)
+        {
+            if (key >= KeyCode.A && key <= KeyCode.Z)
+                return ((char)('a' + ((int)key - (int)KeyCode.A))).ToString();
+            if (key >= KeyCode.Alpha0 && key <= KeyCode.Alpha9)
+                return ((char)('0' + ((int)key - (int)KeyCode.Alpha0))).ToString();
+            if (key >= KeyCode.F1 && key <= KeyCode.F15)
+                return "f" + (1 + ((int)key - (int)KeyCode.F1)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return key switch
+            {
+                KeyCode.Return or KeyCode.KeypadEnter => "return",
+                KeyCode.Escape => "escape",
+                KeyCode.Tab => "tab",
+                KeyCode.Backspace => "backspace",
+                KeyCode.Delete => "delete",
+                KeyCode.Insert => "insert",
+                KeyCode.Home => "home",
+                KeyCode.End => "end",
+                KeyCode.PageUp => "page up",
+                KeyCode.PageDown => "page down",
+                KeyCode.LeftControl => "left ctrl",
+                KeyCode.RightControl => "right ctrl",
+                KeyCode.LeftAlt => "left alt",
+                KeyCode.RightAlt => "right alt",
+                KeyCode.CapsLock => "capslock",
+                KeyCode.Numlock => "numlock",
+                _ => key.ToString().ToLowerInvariant(),
             };
         }
 
@@ -472,8 +919,68 @@ namespace UnityEngine
     public static class Debug
     {
         public static void Log(object message) => RuntimeBridge.Log(2, message?.ToString() ?? "null");
+        public static void Log(object message, Object context) => Log(message);
         public static void LogWarning(object message) => RuntimeBridge.Log(1, message?.ToString() ?? "null");
+        public static void LogWarning(object message, Object context) => LogWarning(message);
         public static void LogError(object message) => RuntimeBridge.Log(0, message?.ToString() ?? "null");
+        public static void LogError(object message, Object context) => LogError(message);
+
+        private static string Formatear(string formato, object[] args)
+        {
+            if (args == null || args.Length == 0)
+                return formato ?? "null";
+            try
+            {
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, formato, args);
+            }
+            catch (System.FormatException)
+            {
+                return formato;
+            }
+        }
+
+        public static void LogFormat(string formato, params object[] args) => Log(Formatear(formato, args));
+        public static void LogFormat(Object context, string formato, params object[] args) => Log(Formatear(formato, args));
+        public static void LogWarningFormat(string formato, params object[] args) => LogWarning(Formatear(formato, args));
+        public static void LogWarningFormat(Object context, string formato, params object[] args) => LogWarning(Formatear(formato, args));
+        public static void LogErrorFormat(string formato, params object[] args) => LogError(Formatear(formato, args));
+        public static void LogErrorFormat(Object context, string formato, params object[] args) => LogError(Formatear(formato, args));
+
+        public static void LogException(System.Exception excepcion) =>
+            LogError(excepcion?.ToString() ?? "null");
+        public static void LogException(System.Exception excepcion, Object context) => LogException(excepcion);
+
+        /// <summary>Como en Unity: si la condición es falsa, error en consola.</summary>
+        public static void Assert(bool condicion)
+        {
+            if (!condicion)
+                LogError("Assertion failed");
+        }
+
+        public static void Assert(bool condicion, object mensaje)
+        {
+            if (!condicion)
+                LogError("Assertion failed: " + (mensaje?.ToString() ?? ""));
+        }
+
+        public static void Assert(bool condicion, string formato, params object[] args)
+        {
+            if (!condicion)
+                LogError("Assertion failed: " + Formatear(formato, args));
+        }
+
+        // DrawLine/DrawRay en Unity pintan en la vista Escena con los
+        // gizmos; el motor aún no tiene ese pase de líneas de depura-
+        // ción, así que son no-op (el código de juego los llama sin
+        // efecto, como en un build de Unity sin gizmos visibles).
+        public static void DrawLine(Vector3 inicio, Vector3 fin) { }
+        public static void DrawLine(Vector3 inicio, Vector3 fin, Color color) { }
+        public static void DrawLine(Vector3 inicio, Vector3 fin, Color color, float duracion) { }
+        public static void DrawLine(Vector3 inicio, Vector3 fin, Color color, float duracion, bool pruebaProfundidad) { }
+        public static void DrawRay(Vector3 inicio, Vector3 direccion) { }
+        public static void DrawRay(Vector3 inicio, Vector3 direccion, Color color) { }
+        public static void DrawRay(Vector3 inicio, Vector3 direccion, Color color, float duracion) { }
+        public static void DrawRay(Vector3 inicio, Vector3 direccion, Color color, float duracion, bool pruebaProfundidad) { }
     }
 
     // ==========================================
@@ -747,6 +1254,10 @@ namespace UnityEngine
         public GameObject gameObject { get; internal set; } = null!;
         public Transform transform => gameObject.transform;
         public ulong EntityId => gameObject.EntityId;
+
+        /// <summary>La escena del componente: la de su GameObject.</summary>
+        public SceneManagement.Scene scene =>
+            gameObject != null ? gameObject.scene : default;
 
         public T? GetComponent<T>() where T : Component => gameObject.GetComponent<T>();
 
@@ -1171,6 +1682,9 @@ namespace UnityEngine
         public Transform transform { get; }
         public string tag { get; set; } = "Untagged";
         public bool activeSelf { get; private set; } = true;
+
+        /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
+        public SceneManagement.Scene scene => SceneManagement.SceneManager.GetActiveScene();
 
         // v1: sin propagación de actividad por la jerarquía de padres,
         // activeInHierarchy equivale a activeSelf.
@@ -2603,5 +3117,133 @@ namespace UnityEngine.SceneManagement
 
         /// <summary>Nombre corto de la escena en la posicion indicada, o cadena vacia.</summary>
         public static string GetSceneNameAt(int index) => RuntimeBridge.GetSceneNameAt(index) ?? string.Empty;
+
+        // --- Superficie completa de Unity (huecos finos) ---
+        // El motor ejecuta UNA escena a la vez: la lista de
+        // «escenas del proyecto» del puente hace de build settings
+        // y la activa es la única cargada. Lo aditivo no existe en
+        // el motor: se avisa y no se destruye la escena actual.
+
+        /// <summary>Evento de Unity: se dispara tras encolar una carga Single con éxito.</summary>
+        public static event UnityEngine.Events.UnityAction<Scene, LoadSceneMode> sceneLoaded;
+        /// <summary>Evento de Unity: el motor no descarga escenas (una sola activa).</summary>
+        public static event UnityEngine.Events.UnityAction<Scene> sceneUnloaded;
+        /// <summary>Evento de Unity: se dispara cuando cambia la escena activa.</summary>
+        public static event UnityEngine.Events.UnityAction<Scene, Scene> activeSceneChanged;
+
+        /// <summary>Número de escenas CARGADAS (Unity): 1 si hay activa.</summary>
+        public static int sceneCount => GetActiveSceneName().Length > 0 ? 1 : 0;
+
+        /// <summary>Número de escenas en build settings: las del proyecto.</summary>
+        public static int sceneCountInBuildSettings => GetSceneCount();
+
+        internal static int IndiceDe(string nombre)
+        {
+            for (int i = 0; i < GetSceneCount(); i++)
+                if (GetSceneNameAt(i) == nombre)
+                    return i;
+            return -1;
+        }
+
+        /// <summary>La escena activa como struct de Unity.</summary>
+        public static Scene GetActiveScene()
+        {
+            string nombre = GetActiveSceneName();
+            return new Scene(nombre, IndiceDe(nombre), nombre.Length > 0);
+        }
+
+        /// <summary>La escena cargada en la posición (solo la 0: la activa).</summary>
+        public static Scene GetSceneAt(int indice) =>
+            indice == 0 ? GetActiveScene() : default;
+
+        public static Scene GetSceneByName(string nombre)
+        {
+            int indice = IndiceDe(nombre ?? string.Empty);
+            return indice >= 0
+                ? new Scene(nombre, indice, nombre == GetActiveSceneName())
+                : default;
+        }
+
+        public static Scene GetSceneByBuildIndex(int buildIndex)
+        {
+            string nombre = buildIndex >= 0 ? GetSceneNameAt(buildIndex) : string.Empty;
+            return nombre.Length > 0
+                ? new Scene(nombre, buildIndex, nombre == GetActiveSceneName())
+                : default;
+        }
+
+        /// <summary>El puente identifica las escenas por nombre; la «ruta» es el nombre.</summary>
+        public static Scene GetSceneByPath(string ruta)
+        {
+            string nombre = System.IO.Path.GetFileNameWithoutExtension(ruta ?? string.Empty);
+            return GetSceneByName(nombre);
+        }
+
+        public static void LoadScene(string nombreEscena, LoadSceneMode modo)
+        {
+            if (modo == LoadSceneMode.Additive)
+            {
+                Debug.LogWarning("[SceneManager] La carga aditiva no existe en el motor (una sola escena activa); no se carga nada.");
+                return;
+            }
+            Scene anterior = GetActiveScene();
+            if (LoadScene(nombreEscena))
+            {
+                Time.ReiniciarRelojDeNivel();
+                Scene nueva = GetSceneByName(nombreEscena);
+                sceneLoaded?.Invoke(nueva, modo);
+                activeSceneChanged?.Invoke(anterior, nueva);
+            }
+        }
+
+        public static void LoadScene(int buildIndex) =>
+            LoadScene(GetSceneNameAt(buildIndex), LoadSceneMode.Single);
+
+        public static void LoadScene(int buildIndex, LoadSceneMode modo) =>
+            LoadScene(GetSceneNameAt(buildIndex), modo);
+
+        public static AsyncOperation LoadSceneAsync(string nombreEscena) =>
+            LoadSceneAsync(nombreEscena, LoadSceneMode.Single);
+
+        public static AsyncOperation LoadSceneAsync(string nombreEscena, LoadSceneMode modo)
+        {
+            // La carga nativa cae al final del frame; la operación se
+            // entrega ya completada (aproximación v1 documentada).
+            LoadScene(nombreEscena, modo);
+            return AsyncOperation.Completada();
+        }
+
+        public static AsyncOperation LoadSceneAsync(int buildIndex) =>
+            LoadSceneAsync(GetSceneNameAt(buildIndex), LoadSceneMode.Single);
+
+        public static AsyncOperation LoadSceneAsync(int buildIndex, LoadSceneMode modo) =>
+            LoadSceneAsync(GetSceneNameAt(buildIndex), modo);
+
+        public static AsyncOperation UnloadSceneAsync(Scene escena)
+        {
+            if (escena.IsValid() && escena.name == GetActiveSceneName())
+                Debug.LogWarning("[SceneManager] No se puede descargar la única escena activa del motor.");
+            else
+                sceneUnloaded?.Invoke(escena);
+            return AsyncOperation.Completada();
+        }
+
+        public static AsyncOperation UnloadSceneAsync(string nombreEscena) =>
+            UnloadSceneAsync(GetSceneByName(nombreEscena));
+
+        public static AsyncOperation UnloadSceneAsync(int buildIndex) =>
+            UnloadSceneAsync(GetSceneByBuildIndex(buildIndex));
+
+        public static bool SetActiveScene(Scene escena) =>
+            escena.IsValid() && escena.name == GetActiveSceneName();
+
+        /// <summary>Con una sola escena, mover a la activa es no-op; a otra, aviso.</summary>
+        public static void MoveGameObjectToScene(GameObject objeto, Scene escena)
+        {
+            if (objeto == null)
+                return;
+            if (!escena.IsValid() || escena.name != GetActiveSceneName())
+                Debug.LogWarning("[SceneManager] MoveGameObjectToScene: el motor solo tiene la escena activa; el objeto se queda donde está.");
+        }
     }
 }

@@ -42,6 +42,12 @@ namespace UnityEngine
     /// </summary>
     public static class Physics
     {
+        /// <summary>Máscara de capas por defecto de los raycasts de Unity (todas menos Ignore Raycast).</summary>
+        public const int DefaultRaycastLayers = -5;
+
+        /// <summary>En Unity sincroniza los Transform con la física; aquí se guarda el ajuste (v1).</summary>
+        public static bool autoSyncTransforms { get; set; } = false;
+
         public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance)
         {
             return Raycast(origin, direction, out hit, maxDistance, (ulong)0);
