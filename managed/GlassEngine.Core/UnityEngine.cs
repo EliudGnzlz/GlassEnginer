@@ -35,6 +35,12 @@ namespace UnityEngine
         public static Vector2 operator *(Vector2 a, float d) => new(a.x * d, a.y * d);
         public static Vector2 operator /(Vector2 a, float d) => new(a.x / d, a.y / d);
 
+        // Igualdad aproximada como en Unity (F7).
+        public static bool operator ==(Vector2 a, Vector2 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
+        public static bool operator !=(Vector2 a, Vector2 b) => !(a == b);
+        public override bool Equals(object obj) => obj is Vector2 v && x == v.x && y == v.y;
+        public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2);
+
         public override string ToString() => $"({x:F2}, {y:F2})";
     }
 
@@ -83,6 +89,12 @@ namespace UnityEngine
         public static implicit operator InteropVector3(Vector3 v) => new(v.x, v.y, v.z);
         public static implicit operator Vector3(InteropVector3 v) => new(v.X, v.Y, v.Z);
 
+        // Igualdad aproximada como en Unity (F7).
+        public static bool operator ==(Vector3 a, Vector3 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
+        public static bool operator !=(Vector3 a, Vector3 b) => !(a == b);
+        public override bool Equals(object obj) => obj is Vector3 v && x == v.x && y == v.y && z == v.z;
+        public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2) ^ (z.GetHashCode() >> 2);
+
         public override string ToString() => $"({x:F2}, {y:F2}, {z:F2})";
     }
 
@@ -97,6 +109,16 @@ namespace UnityEngine
 
         public static Vector4 zero => new(0f, 0f, 0f, 0f);
         public static Vector4 one => new(1f, 1f, 1f, 1f);
+
+        // Igualdad aproximada como en Unity (F7).
+        public static bool operator ==(Vector4 a, Vector4 b)
+        {
+            float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z, dw = a.w - b.w;
+            return dx * dx + dy * dy + dz * dz + dw * dw < 9.99999944E-11f;
+        }
+        public static bool operator !=(Vector4 a, Vector4 b) => !(a == b);
+        public override bool Equals(object obj) => obj is Vector4 v && x == v.x && y == v.y && z == v.z && w == v.w;
+        public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2) ^ (z.GetHashCode() >> 2) ^ (w.GetHashCode() >> 1);
 
         public override string ToString() => $"({x:F2}, {y:F2}, {z:F2}, {w:F2})";
     }
@@ -114,6 +136,16 @@ namespace UnityEngine
         }
 
         public static Quaternion identity => new(0f, 0f, 0f, 1f);
+
+        // Igualdad como en Unity: mismo giro si |dot| ≈ 1 (F7).
+        public static bool operator ==(Quaternion a, Quaternion b)
+        {
+            float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+            return MathF.Abs(d) > 1f - 1e-6f;
+        }
+        public static bool operator !=(Quaternion a, Quaternion b) => !(a == b);
+        public override bool Equals(object obj) => obj is Quaternion q && x == q.x && y == q.y && z == q.z && w == q.w;
+        public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2) ^ (z.GetHashCode() >> 2) ^ (w.GetHashCode() >> 1);
 
         /// <summary>La inversa: conjugada entre la norma al cuadrado.</summary>
         public static Quaternion Inverse(Quaternion q)
@@ -270,6 +302,30 @@ namespace UnityEngine
         public static Color blue => new(0f, 0f, 1f, 1f);
         public static Color white => new(1f, 1f, 1f, 1f);
         public static Color black => new(0f, 0f, 0f, 1f);
+
+        // F7: Lerp de color (la fachada no lo tenía; lo pide
+        // Texture2D.GetPixelBilinear y lo usan los scripts).
+        public static Color Lerp(Color a, Color b, float t)
+        {
+            t = Mathf.Clamp01(t);
+            return new Color(
+                a.r + (b.r - a.r) * t,
+                a.g + (b.g - a.g) * t,
+                a.b + (b.b - a.b) * t,
+                a.a + (b.a - a.a) * t);
+        }
+
+        public static Color LerpUnclamped(Color a, Color b, float t) => new(
+            a.r + (b.r - a.r) * t,
+            a.g + (b.g - a.g) * t,
+            a.b + (b.b - a.b) * t,
+            a.a + (b.a - a.a) * t);
+
+        // Igualdad exacta por componentes, como en Unity (F7).
+        public static bool operator ==(Color a, Color b) => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+        public static bool operator !=(Color a, Color b) => !(a == b);
+        public override bool Equals(object obj) => obj is Color c && this == c;
+        public override int GetHashCode() => r.GetHashCode() ^ (g.GetHashCode() << 2) ^ (b.GetHashCode() >> 2) ^ (a.GetHashCode() >> 1);
         public static Color yellow => new(1f, 0.92f, 0.016f, 1f);
         public static Color cyan => new(0f, 1f, 1f, 1f);
         public static Color magenta => new(1f, 0f, 1f, 1f);

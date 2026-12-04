@@ -138,6 +138,13 @@ internal static class SerializedFields
         // (m_Curve/keys), como los tipos de matemática.
         if (tipo == typeof(AnimationCurve))
             return null;
+        // Fachada F7: Sprite y Texture2D son activos con nombre:
+        // un campo se convierte desde el nombre del activo (cadena)
+        // o desde su forma de objeto (textura/rect/pivote), como
+        // AudioClip. La resolución al activo real del proyecto es
+        // el mismo hueco declarado de ScriptableObject.
+        if (tipo == typeof(Sprite) || tipo == typeof(Texture2D) || tipo == typeof(Texture))
+            return null;
         if (tipo.IsArray)
         {
             if (tipo.GetArrayRank() != 1)
@@ -284,6 +291,58 @@ internal static class SerializedFields
             if (valor.TryGetProperty("postWrapMode", out JsonElement postW) && postW.TryGetInt32(out int postWi))
                 curva.postWrapMode = (WrapMode)postWi;
             return curva;
+        }
+
+        // Fachada F7: Texture2D desde su nombre (cadena: activo
+        // por nombre, textura 1x1 con ese nombre — la resolución
+        // al activo real es el hueco declarado) o desde un objeto
+        // {name, width, height} con datos de verdad.
+        if (tipo == typeof(Texture2D) || tipo == typeof(Texture))
+        {
+            if (valor.ValueKind == JsonValueKind.String)
+                return new Texture2D(1, 1) { name = valor.GetString() ?? string.Empty };
+            ExigirObjeto(valor);
+            int ancho = valor.TryGetProperty("width", out JsonElement an) ? (int)Entero(an, 1, 16384) : 1;
+            int alto = valor.TryGetProperty("height", out JsonElement al) ? (int)Entero(al, 1, 16384) : 1;
+            var tex = new Texture2D(ancho, alto);
+            if (valor.TryGetProperty("name", out JsonElement tn) && tn.ValueKind == JsonValueKind.String)
+                tex.name = tn.GetString() ?? string.Empty;
+            return tex;
+        }
+
+        // Fachada F7: Sprite desde su nombre (cadena) o desde
+        // {texture, rect, pivot, pixelsPerUnit, border} — el
+        // pivote del objeto serializado va en PÍXELES (la forma
+        // de la propiedad), no normalizado como en Create.
+        if (tipo == typeof(Sprite))
+        {
+            if (valor.ValueKind == JsonValueKind.String)
+                return Sprite.Create(new Texture2D(1, 1) { name = valor.GetString() ?? string.Empty },
+                    new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f));
+            ExigirObjeto(valor);
+            Texture2D texS = new Texture2D(1, 1);
+            if (valor.TryGetProperty("texture", out JsonElement tj))
+                texS = (Texture2D)Convertir(tj, typeof(Texture2D), warnOnce)!;
+            Rect region = new Rect(0, 0, texS.width, texS.height);
+            if (valor.TryGetProperty("rect", out JsonElement rj))
+                region = (Rect)Convertir(rj, typeof(Rect), warnOnce)!;
+            Vector2 pivotePx = new Vector2(region.width * 0.5f, region.height * 0.5f);
+            if (valor.TryGetProperty("pivot", out JsonElement pj))
+                pivotePx = (Vector2)Convertir(pj, typeof(Vector2), warnOnce)!;
+            float ppu = 100f;
+            if (valor.TryGetProperty("pixelsPerUnit", out JsonElement pu) && pu.TryGetSingle(out float puf))
+                ppu = puf;
+            Vector4 borde = Vector4.zero;
+            if (valor.TryGetProperty("border", out JsonElement bj))
+                borde = (Vector4)Convertir(bj, typeof(Vector4), warnOnce)!;
+            // Create normaliza el pivote: se le pasa en 0..1.
+            Vector2 pivoteNorm = new Vector2(
+                region.width > 0f ? pivotePx.x / region.width : 0.5f,
+                region.height > 0f ? pivotePx.y / region.height : 0.5f);
+            Sprite sprite = Sprite.Create(texS, region, pivoteNorm, ppu, 0u, SpriteMeshType.FullRect, borde, false);
+            if (valor.TryGetProperty("name", out JsonElement sn) && sn.ValueKind == JsonValueKind.String)
+                sprite.name = sn.GetString() ?? sprite.name;
+            return sprite;
         }
 
         if (tipo.IsArray)

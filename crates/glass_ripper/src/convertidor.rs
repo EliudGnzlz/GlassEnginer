@@ -54,7 +54,6 @@ const DIRECTOS: &[(&str, &str)] = &[
 const AUSENTES: &[(&str, &str)] = &[
     // AnimationCurve: retirado de AUSENTES en F6 (la fachada ya lo tiene).
     ("ParticleSystem", "partículas de Unity: el motor aún no tiene ese sistema"),
-    ("Sprite", "Sprite: el motor aún no tiene ese tipo"),
     ("CanvasGroup", "CanvasGroup: la UI del motor aún no lo tiene"),
     ("Terrain", "Terrain: el motor no tiene los terrenos de Unity"),
     ("NavMesh", "NavMesh: el motor no tiene la navegación de Unity"),
