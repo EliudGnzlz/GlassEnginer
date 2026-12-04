@@ -1203,23 +1203,28 @@ pub enum ColliderDibujo {
 /// Devuelve (forma, rotación local eje×ángulo): la rotación se deriva
 /// siempre de `spec.direction` y solo aplica a "Capsule"; el resto
 /// devuelve `[0.0; 3]`. El offset lo compone quien llama con `spec.offset`.
-fn forma_de_spec(spec: &glass_core::ColliderSpec) -> (glass_physics::ColliderShape, [f32; 3]) {
-    use glass_physics::ColliderShape;
-    match spec.shape.as_str() {
-        "Sphere" => (ColliderShape::Ball { radius: spec.size[0].max(0.01) }, [0.0; 3]),
+fn forma_de_spec(
+    spec: &glass_core::ColliderSpec,
+    world_scale: [f32; 3],
+) -> (glass_physics::ColliderShape, [f32; 3]) {
+    // La forma sale de la MISMA función que usa la física
+    // (tamaño local escalado por la escala mundial): lo que se
+    // dibuja es lo que colisiona. La rotación de la cápsula se
+    // deriva del direction, como antes.
+    let forma = glass_physics::shape_de_spec_escalada(
+        &spec.shape,
+        spec.size,
+        &spec.direction,
+        world_scale,
+    );
+    let rot = match spec.shape.as_str() {
         "Capsule" => {
             let v = glass_physics::material::capsule_rotation(&spec.direction);
-            (
-                ColliderShape::Capsule { half_height: spec.size[0].max(0.0), radius: spec.size[1].max(0.01) },
-                [v[0], v[1], v[2]],
-            )
+            [v[0], v[1], v[2]]
         }
-        "Cylinder" => (
-            ColliderShape::Cylinder { half_height: spec.size[0].max(0.0), radius: spec.size[1].max(0.01) },
-            [0.0; 3],
-        ),
-        _ => (ColliderShape::Cuboid { half_extents: spec.size }, [0.0; 3]),
-    }
+        _ => [0.0; 3],
+    };
+    (forma, rot)
 }
 
 /// Rota `p` alrededor de `centro` según el vector eje×ángulo `eje_ang`
@@ -1273,8 +1278,8 @@ pub fn collider_dibujo(ent: &EntityData, world_scale: [f32; 3]) -> ColliderDibuj
                 .colliders
                 .iter()
                 .map(|spec| {
-                    let (forma, rot) = forma_de_spec(spec);
-                    (forma, spec.offset, rot)
+                    let (forma, rot) = forma_de_spec(spec, world_scale);
+                    (forma, glass_physics::offset_escalado(spec.offset, world_scale), rot)
                 })
                 .collect(),
         );
@@ -1285,7 +1290,7 @@ pub fn collider_dibujo(ent: &EntityData, world_scale: [f32; 3]) -> ColliderDibuj
         let modelo = ent.mesh.as_ref().map(|m| m.model.as_str()).unwrap_or("");
         ColliderDibujo::Formas(vec![(
             glass_physics::collider_shape_for_builtin(modelo, world_scale, physics.box_extents),
-            physics.box_offset,
+            glass_physics::offset_escalado(physics.box_offset, world_scale),
             [0.0; 3],
         )])
     } else {
@@ -1294,8 +1299,8 @@ pub fn collider_dibujo(ent: &EntityData, world_scale: [f32; 3]) -> ColliderDibuj
                 .colliders
                 .iter()
                 .map(|spec| {
-                    let (forma, rot) = forma_de_spec(spec);
-                    (forma, spec.offset, rot)
+                    let (forma, rot) = forma_de_spec(spec, world_scale);
+                    (forma, glass_physics::offset_escalado(spec.offset, world_scale), rot)
                 })
                 .collect(),
         )
@@ -1350,14 +1355,14 @@ pub fn collider_dibujo_activo(
                         world_scale,
                         physics.box_extents,
                     ),
-                    physics.box_offset,
+                    glass_physics::offset_escalado(physics.box_offset, world_scale),
                     [0.0; 3],
                 )]);
             }
             match physics.colliders.get(i) {
                 Some(spec) => {
-                    let (forma, rot) = forma_de_spec(spec);
-                    ColliderDibujo::Formas(vec![(forma, spec.offset, rot)])
+                    let (forma, rot) = forma_de_spec(spec, world_scale);
+                    ColliderDibujo::Formas(vec![(forma, glass_physics::offset_escalado(spec.offset, world_scale), rot)])
                 }
                 None => ColliderDibujo::Ninguno,
             }
@@ -3240,7 +3245,8 @@ mod tests_gizmos {
                 match formas[0] {
                     (ColliderShape::Ball { radius }, off, _rot) => {
                         assert!((radius - 1.0).abs() < EPS, "radio = {}", radius);
-                        assert_eq!(off, [0.0, 0.25, 0.0]);
+                        // El centro es local: a escala 2 sale duplicado.
+                        assert_eq!(off, [0.0, 0.5, 0.0]);
                     }
                     otra => panic!("se esperaba Ball, llegó {:?}", otra),
                 }

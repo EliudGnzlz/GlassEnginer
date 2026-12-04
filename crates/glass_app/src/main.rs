@@ -777,7 +777,7 @@ impl EngineSceneBridge {
         });
         let model = ent.mesh.as_ref().map(|m| m.model.as_str()).unwrap_or("");
         let shape = collider_shape_for_builtin(model, glass_core::mat4_scale(world), body.box_extents);
-        let colliders = colliders_resueltos(body, shape, lib);
+        let colliders = colliders_resueltos(body, shape, glass_core::mat4_scale(world), lib);
         let (mesh_material, mesh_material_ref) =
             material_resuelto(&body.mesh_collider_material, body, lib);
         Some(SpawnedBodySpec {
@@ -8559,7 +8559,7 @@ let mut descriptors: Vec<DescriptorCuerpo> = Vec::new();
                 );
 // Rigidbody sin Collider: cuerpo sin formas (Rapier lo acepta).
 let resueltos = if body.has_collider {
-    colliders_resueltos(body, shape, &mut lib)
+    colliders_resueltos(body, shape, glass_core::mat4_scale(world), &mut lib)
 } else {
     Vec::new()
 };
@@ -15818,13 +15818,11 @@ fn recolectar_luces_escena(
 /// render_frame retiene préstamos de otros campos (renderer) todo el
 /// cuerpo: recibe los tres campos que toca por referencia disjunta.
 /// Forma del mundo para un ColliderSpec de escena (Fase 1.5).
-fn shape_de_spec(spec: &glass_core::ColliderSpec) -> ColliderShape {
-    match spec.shape.as_str() {
-        "Sphere" => ColliderShape::Ball { radius: spec.size[0].max(0.01) },
-        "Capsule" => ColliderShape::Capsule { half_height: spec.size[0].max(0.0), radius: spec.size[1].max(0.01) },
-        "Cylinder" => ColliderShape::Cylinder { half_height: spec.size[0].max(0.0), radius: spec.size[1].max(0.01) },
-        _ => ColliderShape::Cuboid { half_extents: spec.size },
-    }
+fn shape_de_spec(spec: &glass_core::ColliderSpec, world_scale: [f32; 3]) -> ColliderShape {
+    // El tamaño del spec es LOCAL: sale escalado por la escala
+    // mundial (semántica de Unity), por la misma función que usa
+    // el dibujo del editor — lo dibujado es lo que colisiona.
+    glass_physics::shape_de_spec_escalada(&spec.shape, spec.size, &spec.direction, world_scale)
 }
 
 /// La lista de colliders primitivos de una entidad (Fase 1.5): si el
@@ -15834,6 +15832,7 @@ fn shape_de_spec(spec: &glass_core::ColliderSpec) -> ColliderShape {
 fn colliders_resueltos(
     body: &glass_core::PhysicsData,
     shape_inferida: ColliderShape,
+    world_scale: [f32; 3],
     lib: &mut PhysicsMaterialLibrary,
 ) -> Vec<ColliderResuelto> {
     if body.colliders.is_empty() {
@@ -15841,7 +15840,7 @@ fn colliders_resueltos(
         vec![(
             shape_inferida,
             ColliderConfig { layer: body.layer, mask: body.collision_mask, is_trigger: body.is_trigger },
-            body.box_offset,
+            glass_physics::offset_escalado(body.box_offset, world_scale),
             fallback,
             String::new(),
             String::from("Y"),
@@ -15852,9 +15851,9 @@ fn colliders_resueltos(
             .map(|spec| {
                 let (material, material_ref) = material_resuelto(&spec.material, body, lib);
                 (
-                    shape_de_spec(spec),
+                    shape_de_spec(spec, world_scale),
                     ColliderConfig { layer: body.layer, mask: body.collision_mask, is_trigger: spec.is_trigger },
-                    spec.offset,
+                    glass_physics::offset_escalado(spec.offset, world_scale),
                     material,
                     material_ref,
                     spec.direction.clone(),
@@ -16890,7 +16889,7 @@ mod spawn_bridge_tests {
         let shape = ColliderShape::Cuboid {
             half_extents: [0.5, 0.5, 0.5],
         };
-        let resueltos = colliders_resueltos(&body, shape, &mut lib);
+        let resueltos = colliders_resueltos(&body, shape, [1.0, 1.0, 1.0], &mut lib);
         assert_eq!(resueltos.len(), 1);
         let (forma, _cfg, _offset, material, material_ref, direction) = &resueltos[0];
         assert_eq!(*forma, shape);

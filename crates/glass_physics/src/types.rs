@@ -36,11 +36,17 @@ pub enum ColliderShape {
 /// `glass_core::primitives` (la misma fuente que usan los generadores
 /// de malla del renderer: si la malla cambia, el collider la sigue).
 /// Cualquier otro nombre —`"cube"`, `"plane"`, `""` (sin modelo: el
-/// render cae al cubo), nombres de .glb— devuelve la caja de siempre
-/// con `box_extents` tal cual: es la regla de compatibilidad que hace
-/// que todo el contenido existente reciba exactamente el collider que
-/// recibía antes de existir esta función (ninguna escena del proyecto
-/// usa aún los tres nombres nuevos, verificado por grep).
+/// render cae al cubo), nombres de .glb— devuelve la caja de
+/// `box_extents` ESCALADA por la escala mundial: el tamaño guardado
+/// del collider es LOCAL (semántica de Unity: el collider sigue la
+/// escala del Transform) y el de mundo sale de multiplicar por la
+/// escala. Con escala degenerada (algún eje en 0 o no finito) se
+/// devuelve `box_extents` tal cual, como red de seguridad numérica
+/// (la guarda de abajo). Hasta el 2026-12-04 la caja salía sin
+/// escalar y el contenido guardaba los tamaños ya en mundo; la
+/// migración de escenas de ese cambio dividió cada tamaño guardado
+/// por la escala mundial de su entidad, así que el tamaño de mundo
+/// de todo el contenido existente quedó idéntico.
 ///
 /// Decisiones y límites (conscientes, revisados en diseño):
 /// - La escala sale de `mat4_scale` sobre la matriz de mundo: con
@@ -70,7 +76,18 @@ pub fn collider_shape_for_builtin(
         CAPSULE_CYLINDER_HALF_HEIGHT, CAPSULE_RADIUS, CYLINDER_HALF_HEIGHT, CYLINDER_RADIUS,
         SPHERE_RADIUS,
     };
-    let fallback = ColliderShape::Cuboid { half_extents: box_extents };
+    let escala_sana = world_scale.iter().all(|s| s.is_finite() && s.abs() > 0.0);
+    let fallback = if escala_sana {
+        ColliderShape::Cuboid {
+            half_extents: [
+                box_extents[0] * world_scale[0].abs(),
+                box_extents[1] * world_scale[1].abs(),
+                box_extents[2] * world_scale[2].abs(),
+            ],
+        }
+    } else {
+        ColliderShape::Cuboid { half_extents: box_extents }
+    };
     let sx = world_scale[0].abs();
     let sy = world_scale[1].abs();
     let sz = world_scale[2].abs();
@@ -107,6 +124,82 @@ pub fn collider_shape_for_builtin(
             }
         }
         _ => fallback,
+    }
+}
+
+/// Forma de mundo de un collider declarado (un `ColliderSpec` de
+/// glass_core, que llega descompuesto en nombre/tamaño/dirección
+/// para no acoplar este crate a la escena): el tamaño guardado es
+/// LOCAL y se escala por la escala mundial, como en Unity —
+/// - Box: componente a componente.
+/// - Sphere: el radio por el eje mayor.
+/// - Capsule: la media altura por la escala de SU eje (el de
+///   `direction`) y el radio por el mayor de los otros dos.
+/// - Cylinder (eje Y): media altura por |sy|, radio por el mayor
+///   de |sx|/|sz|.
+/// Con escala degenerada (algún eje en 0 o no finito) el tamaño se
+/// devuelve tal cual, como red de seguridad numérica. La física
+/// (glass_app) y el dibujo del editor (glass_editor) resuelven por
+/// esta misma función: lo que se dibuja es lo que colisiona.
+pub fn shape_de_spec_escalada(
+    shape: &str,
+    size: [f32; 3],
+    direction: &str,
+    world_scale: [f32; 3],
+) -> ColliderShape {
+    let sana = world_scale.iter().all(|s| s.is_finite() && s.abs() > 0.0);
+    if !sana {
+        return match shape {
+            "Sphere" => ColliderShape::Ball { radius: size[0].max(0.01) },
+            "Capsule" => ColliderShape::Capsule {
+                half_height: size[0].max(0.0),
+                radius: size[1].max(0.01),
+            },
+            "Cylinder" => ColliderShape::Cylinder {
+                half_height: size[0].max(0.0),
+                radius: size[1].max(0.01),
+            },
+            _ => ColliderShape::Cuboid { half_extents: size },
+        };
+    }
+    let sx = world_scale[0].abs();
+    let sy = world_scale[1].abs();
+    let sz = world_scale[2].abs();
+    match shape {
+        "Sphere" => ColliderShape::Ball { radius: size[0].max(0.01) * sx.max(sy).max(sz) },
+        "Capsule" => {
+            let (eje, otros) = match direction {
+                "X" => (sx, sy.max(sz)),
+                "Z" => (sz, sx.max(sy)),
+                _ => (sy, sx.max(sz)),
+            };
+            ColliderShape::Capsule {
+                half_height: size[0].max(0.0) * eje,
+                radius: size[1].max(0.01) * otros,
+            }
+        }
+        "Cylinder" => ColliderShape::Cylinder {
+            half_height: size[0].max(0.0) * sy,
+            radius: size[1].max(0.01) * sx.max(sz),
+        },
+        _ => ColliderShape::Cuboid {
+            half_extents: [size[0] * sx, size[1] * sy, size[2] * sz],
+        },
+    }
+}
+
+/// El centro local de un collider, en mundo: el desplazamiento
+/// guardado por la escala mundial (componente a componente). Con
+/// escala degenerada se devuelve tal cual.
+pub fn offset_escalado(offset: [f32; 3], world_scale: [f32; 3]) -> [f32; 3] {
+    if world_scale.iter().all(|s| s.is_finite() && s.abs() > 0.0) {
+        [
+            offset[0] * world_scale[0].abs(),
+            offset[1] * world_scale[1].abs(),
+            offset[2] * world_scale[2].abs(),
+        ]
+    } else {
+        offset
     }
 }
 
@@ -175,15 +268,58 @@ mod tests {
     }
 
     #[test]
-    fn inferencia_todo_lo_demas_es_la_caja_de_siempre() {
+    fn inferencia_todo_lo_demas_es_la_caja_escalada() {
+        // La caja: el tamaño guardado es local y sale escalado por
+        // la escala mundial (semántica de Unity, 2026-12-04). A
+        // escala 1 queda idéntica a la de siempre.
         for nombre in ["", "cube", "plane", "serpiente", "mi_modelo", "Sphere"] {
+            match collider_shape_for_builtin(nombre, [3.0, 2.0, 1.0], [1.3, 0.25, 1.5]) {
+                ColliderShape::Cuboid { half_extents } => assert!(
+                    (half_extents[0] - 3.9).abs() < 1e-5
+                        && (half_extents[1] - 0.5).abs() < 1e-5
+                        && (half_extents[2] - 1.5).abs() < 1e-5,
+                    "el nombre {:?} no debía inferir forma",
+                    nombre
+                ),
+                otra => panic!("{nombre}: {otra:?}"),
+            }
             assert_eq!(
-                collider_shape_for_builtin(nombre, [3.0, 2.0, 1.0], [1.3, 0.25, 1.5]),
+                collider_shape_for_builtin(nombre, [1.0, 1.0, 1.0], [1.3, 0.25, 1.5]),
                 ColliderShape::Cuboid { half_extents: [1.3, 0.25, 1.5] },
-                "el nombre {:?} no debía inferir forma",
-                nombre
+                "a escala 1 la caja no cambia"
             );
         }
+    }
+
+    #[test]
+    fn spec_escalada_sigue_la_escala() {
+        // Caja: componente a componente.
+        assert_eq!(
+            shape_de_spec_escalada("Box", [0.5, 0.5, 0.5], "Y", [4.0, 1.0, 2.0]),
+            ColliderShape::Cuboid { half_extents: [2.0, 0.5, 1.0] }
+        );
+        // Esfera: el radio por el eje mayor.
+        assert_eq!(
+            shape_de_spec_escalada("Sphere", [0.5, 0.0, 0.0], "Y", [1.0, 3.0, 2.0]),
+            ColliderShape::Ball { radius: 1.5 }
+        );
+        // Cápsula en Y: altura por sy, radio por el mayor de XZ.
+        assert_eq!(
+            shape_de_spec_escalada("Capsule", [1.0, 0.5, 0.0], "Y", [2.0, 3.0, 1.0]),
+            ColliderShape::Capsule { half_height: 3.0, radius: 1.0 }
+        );
+        // Cápsula en X: altura por sx, radio por el mayor de YZ.
+        assert_eq!(
+            shape_de_spec_escalada("Capsule", [1.0, 0.5, 0.0], "X", [2.0, 3.0, 1.0]),
+            ColliderShape::Capsule { half_height: 2.0, radius: 1.5 }
+        );
+        // Escala degenerada: el tamaño sale tal cual.
+        assert_eq!(
+            shape_de_spec_escalada("Box", [0.5, 0.5, 0.5], "Y", [0.0, 1.0, 1.0]),
+            ColliderShape::Cuboid { half_extents: [0.5, 0.5, 0.5] }
+        );
+        // El centro también escala.
+        assert_eq!(offset_escalado([0.0, -0.5, 2.0], [10.0, 1.0, 10.0]), [0.0, -0.5, 20.0]);
     }
 
     #[test]

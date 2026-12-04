@@ -155,9 +155,9 @@
    "friction": 0.7,
    "restitution": 0.0,
    "box_extents": [
-    20,
+    0.6666666666666666,
     0.5,
-    20
+    0.6666666666666666
    ],
    "linear_velocity": [
     0,

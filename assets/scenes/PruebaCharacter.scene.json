@@ -142,9 +142,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    30.0,
     0.5,
-    35.0
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -211,9 +211,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    4.0,
-    1.5,
-    0.25
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -280,9 +280,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    0.175,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -349,9 +349,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    0.35,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -418,9 +418,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    0.5249999999999999,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -487,9 +487,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    0.7,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -556,9 +556,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    0.875,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -625,9 +625,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    1.0499999999999998,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -694,9 +694,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    1.2249999999999999,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -763,9 +763,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    0.45,
-    1.4,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -832,9 +832,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    1.5,
-    1.4,
-    1.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
@@ -901,9 +901,9 @@
    "friction": 0.7,
    "restitution": 0.05,
    "box_extents": [
-    2.0,
-    0.15,
-    3.5
+    0.5,
+    0.5,
+    0.5
    ],
    "linear_velocity": [
     0,
