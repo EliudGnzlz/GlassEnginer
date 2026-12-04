@@ -2567,7 +2567,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     ui,
                     self.scene_state,
                     self.selected_entity_id,
-                    &mut self.canvas_ui.canvas_elegido,
+                    &mut self.canvas_ui,
                 );
             }
         }

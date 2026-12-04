@@ -363,6 +363,46 @@ impl CanvasPanel {
             self.ejecutar_accion(accion, scene_state, seleccion);
         }
     }
+
+    /// Fila de botones de creación para la ventana «Canvas» (P1-4): los 4
+    /// primeros de la estantería (Texto, Botón, Panel, Imagen; sin
+    /// InputField), con la misma maquinaria y el mismo padre que la
+    /// estantería. En la ventana el Canvas activo siempre existe (la
+    /// ventana retorna antes si no hay Overlay), así que los botones van
+    /// siempre habilitados.
+    pub fn render_botones_creacion(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene_state: &Arc<Mutex<SceneState>>,
+        seleccion: &mut Option<u64>,
+        activo: u64,
+    ) {
+        let mut accion = None;
+        ui.horizontal(|ui| {
+            let Ok(scene) = scene_state.lock() else {
+                return;
+            };
+            for boton in botones_estanteria().into_iter().take(4) {
+                if ui
+                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo))
+                    .on_hover_text(boton.tooltip)
+                    .clicked()
+                {
+                    let padre = padre_para_nuevo(&scene, *seleccion, activo);
+                    accion = Some(match boton.preset {
+                        EntityPreset::UIText => AccionCanvas::Texto { padre },
+                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
+                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
+                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
+                        _ => continue,
+                    });
+                }
+            }
+        });
+        if let Some(accion) = accion {
+            self.ejecutar_accion(accion, scene_state, seleccion);
+        }
+    }
 }
 
 fn padre_para_nuevo(scene: &SceneState, seleccion: Option<u64>, activo: u64) -> u64 {
