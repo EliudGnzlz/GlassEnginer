@@ -104,7 +104,16 @@ float point_shadow_factor(int i) {
     vec3 dir = v_world_pos - u_point_lights.pos_range[i].xyz;
     float dist = length(dir);
     if (dist > sh.y || dist < 0.0001) return 1.0;
-    float current = sh.y * (dist - sh.w) / ((sh.y - sh.w) * dist);
+    // La profundidad guardada en una cara del cubo es la de la proyección
+    // en perspectiva de ESA cara: depende de la coordenada del fragmento
+    // sobre el eje dominante de la dirección (la distancia «planar» al
+    // plano de la cara), no de la distancia euclídea a la luz. Comparar
+    // contra la euclídea hacía que todo fragmento fuera del centro de su
+    // cara se creyera tapado por su propia superficie (la luz puntual con
+    // sombra no iluminaba nada salvo el punto justo bajo la luz).
+    vec3 adir = abs(dir);
+    float eje = max(adir.x, max(adir.y, adir.z));
+    float current = sh.y * (eje - sh.w) / ((sh.y - sh.w) * eje);
     int cube = int(sh.x + 0.5);
     // Base ortonormal alrededor de la dirección al fragmento: la tangente
     // se apoya en Y salvo que la dirección sea casi vertical (producto
