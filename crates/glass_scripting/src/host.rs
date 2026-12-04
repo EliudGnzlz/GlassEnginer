@@ -412,6 +412,13 @@ type InitFogBridgeFn = unsafe extern "system" fn(
 type InitCameraFovBridgeFn = unsafe extern "system" fn(
     *const c_void, // scene_set_camera_fov
 );
+/// Puente de consultas de escena (paquete LookAt/Camera.main):
+/// entrega a C# UN puntero a la tabla `SceneQueryCallbacks` de
+/// bindings (nombre, tag, cámaras), como manda la regla de la casa
+/// para puentes con varios callbacks.
+type InitSceneQueryBridgeFn = unsafe extern "system" fn(
+    *const c_void, // &SCENE_QUERY_CALLBACKS
+);
 type CreateScriptInstanceFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
 type UpdateScriptInstanceFn = unsafe extern "system" fn(i32, f32);
 type DestroyScriptInstanceFn = unsafe extern "system" fn(i32);
@@ -1270,6 +1277,29 @@ impl ScriptHost {
             log::warn!(
                 "RuntimeBridge.SetCameraFov no estara disponible: el ensamblado managed \
                  no exporta InitCameraFovBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de consultas de escena (paquete LookAt/Camera.main):
+        // opcional e independiente, como los demás. Sin el export, las
+        // búsquedas de la fachada se quedan con los wrappers creados.
+        if let Ok(init_query_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitSceneQueryBridgeFn>(
+                bridge_type,
+                pdcstr!("InitSceneQueryBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# SceneQuery FFI...");
+            unsafe {
+                init_query_fn(
+                    &crate::bindings::SCENE_QUERY_CALLBACKS as *const crate::bindings::SceneQueryCallbacks
+                        as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Las consultas de escena no estaran disponibles: el ensamblado managed \
+                 no exporta InitSceneQueryBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

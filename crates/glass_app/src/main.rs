@@ -1002,6 +1002,48 @@ impl SceneBridge for EngineSceneBridge {
         Some(ent.name.clone())
     }
 
+    // --- Búsquedas de escena (paquete LookAt/Camera.main): los Find
+    // de la fachada solo veían los wrappers ya creados; estas
+    // consultas barren la escena viva como las de jerarquía.
+
+    fn find_entity_by_name(&self, name: &str) -> Option<u64> {
+        let state = self.scene_state.lock().ok()?;
+        state
+            .entities
+            .iter()
+            .find(|e| e.active && e.name == name)
+            .map(|e| e.id)
+    }
+
+    fn find_entities_by_tag(&self, tag: &str) -> Vec<u64> {
+        let state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        state
+            .entities
+            .iter()
+            .filter(|e| e.active && e.tag == tag)
+            .map(|e| e.id)
+            .collect()
+    }
+
+    fn find_camera_entity(&self, index: usize) -> Option<u64> {
+        let state = self.scene_state.lock().ok()?;
+        state
+            .entities
+            .iter()
+            .filter(|e| e.active && e.camera.is_some())
+            .nth(index)
+            .map(|e| e.id)
+    }
+
+    fn get_entity_tag(&self, entity_id: u64) -> Option<String> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        Some(ent.tag.clone())
+    }
+
     fn set_parent(&self, entity_id: u64, parent_id: Option<u64>) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

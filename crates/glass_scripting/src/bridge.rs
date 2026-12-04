@@ -424,6 +424,30 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Primera entidad ACTIVA con ese nombre exacto, en orden de
+    /// escena (la búsqueda de `GameObject.Find` de Unity: solo
+    /// activas). `None` si no hay ninguna.
+    fn find_entity_by_name(&self, _name: &str) -> Option<u64> {
+        None
+    }
+
+    /// Todas las entidades ACTIVAS con ese tag exacto, en orden de
+    /// escena (las búsquedas por tag de Unity: solo activas).
+    fn find_entities_by_tag(&self, _tag: &str) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// La entidad de cámara activa número `index` en orden de
+    /// escena (0 = la primera). `None` si no hay tantas.
+    fn find_camera_entity(&self, _index: usize) -> Option<u64> {
+        None
+    }
+
+    /// El tag de una entidad; `None` si no existe.
+    fn get_entity_tag(&self, _entity_id: u64) -> Option<String> {
+        None
+    }
+
     /// Número de entidades de la escena viva, o `None` sin puente.
     fn entity_count(&self) -> Option<usize> {
         None
@@ -1111,6 +1135,42 @@ pub(crate) fn set_camera_fov(fov: f32) -> bool {
         cell.set_camera_fov(fov)
     } else {
         false
+    }
+}
+
+/// Primera entidad activa con ese nombre exacto (búsqueda de escena).
+pub(crate) fn find_entity_by_name(name: &str) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.find_entity_by_name(name)
+    } else {
+        None
+    }
+}
+
+/// Todas las entidades activas con ese tag exacto, en orden de escena.
+pub(crate) fn find_entities_by_tag(tag: &str) -> Vec<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.find_entities_by_tag(tag)
+    } else {
+        Vec::new()
+    }
+}
+
+/// La entidad de cámara activa número `index` en orden de escena.
+pub(crate) fn find_camera_entity(index: usize) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.find_camera_entity(index)
+    } else {
+        None
+    }
+}
+
+/// El tag de una entidad de la escena viva.
+pub(crate) fn get_entity_tag(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_entity_tag(entity_id)
+    } else {
+        None
     }
 }
 

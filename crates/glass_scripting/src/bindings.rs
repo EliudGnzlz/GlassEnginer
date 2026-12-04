@@ -1542,6 +1542,94 @@ pub unsafe extern "C" fn scene_set_camera_fov(fov: f32) -> i32 {
     }
 }
 
+/// Consulta de escena por nombre (paquete LookAt/Camera.main): id de
+/// la primera entidad ACTIVA con ese nombre exacto, en orden de
+/// escena; 0 si no hay ninguna. Es la caída nativa de
+/// `GameObject.Find`, que solo veía los wrappers ya creados.
+/// # Safety
+/// `ptr` debe ser null o apuntar a `len` bytes legibles.
+pub unsafe extern "C" fn scene_find_entity_by_name(ptr: *const c_char, len: usize) -> u64 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let name = match unsafe { leer_str_entrada(ptr, len) } {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    crate::bridge::find_entity_by_name(&name).unwrap_or(0)
+}
+
+/// Consulta de escena por tag: escribe hasta `cap` ids en `out` y
+/// devuelve el TOTAL de entidades activas con ese tag exacto.
+/// # Safety
+/// `ptr` debe ser null o apuntar a `len` bytes legibles; `out` debe
+/// ser null o apuntar a `cap` u64 escribibles.
+pub unsafe extern "C" fn scene_find_entities_by_tag(
+    ptr: *const c_char,
+    len: usize,
+    out: *mut u64,
+    cap: usize,
+) -> usize {
+    if ptr.is_null() {
+        return 0;
+    }
+    let tag = match unsafe { leer_str_entrada(ptr, len) } {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let ids = crate::bridge::find_entities_by_tag(&tag);
+    if !out.is_null() && cap > 0 {
+        let n = ids.len().min(cap);
+        unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), out, n) };
+    }
+    ids.len()
+}
+
+/// La entidad de cámara activa número `index` en orden de escena;
+/// 0 si no hay tantas.
+/// # Safety
+/// No dereferencia punteros.
+pub extern "C" fn scene_find_camera_entity(index: u32) -> u64 {
+    crate::bridge::find_camera_entity(index as usize).unwrap_or(0)
+}
+
+/// Tag de una entidad, con el patrón de búfer de la casa (consulta
+/// de tamaño con cap 0 o puntero nulo).
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para `cap` bytes.
+pub unsafe extern "C" fn scene_get_entity_tag(
+    entity_id: u64,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    match crate::bridge::get_entity_tag(entity_id) {
+        Some(tag) => unsafe { copy_str_to_buf(&tag, out, cap) },
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Tabla de callbacks de consulta de escena que `host.rs` entrega a
+/// C# de una sola vez (un puntero a struct, como manda la regla de
+/// la casa para puentes con varios callbacks). Los campos son
+/// punteros a función: el diseño en C# de la tabla es el de
+/// `RuntimeBridge.SceneQueryCallbacks` (4 IntPtr en el mismo orden).
+#[repr(C)]
+pub struct SceneQueryCallbacks {
+    pub find_entity_by_name: unsafe extern "C" fn(*const c_char, usize) -> u64,
+    pub find_entities_by_tag:
+        unsafe extern "C" fn(*const c_char, usize, *mut u64, usize) -> usize,
+    pub find_camera_entity: extern "C" fn(u32) -> u64,
+    pub get_entity_tag: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
+}
+
+/// La tabla vive en estático: su dirección es válida todo el proceso.
+pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
+    find_entity_by_name: scene_find_entity_by_name,
+    find_entities_by_tag: scene_find_entities_by_tag,
+    find_camera_entity: scene_find_camera_entity,
+    get_entity_tag: scene_get_entity_tag,
+};
+
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el
 /// puente no está disponible (p. ej. antes de cargar el proyecto).
 /// # Safety

@@ -1089,6 +1089,21 @@ namespace UnityEngine
                 resultado.Add(w);
                 if (soloPrimero) break;
             }
+
+            // Caída a la escena viva para Camera (paquete
+            // LookAt/Camera.main): una cámara de la escena no es un
+            // script y nunca entra en el registro; sin esta caída,
+            // FindObjectOfType<Camera> devolvía null con la cámara
+            // presente y activa (validación P2 de Análisis).
+            if (typeof(Camera).IsAssignableFrom(type))
+            {
+                foreach (var cam in Camera.CamarasDeEscena(includeInactive))
+                {
+                    if (!resultado.Contains(cam))
+                        resultado.Add(cam);
+                    if (soloPrimero) break;
+                }
+            }
             return resultado;
         }
 
@@ -1335,10 +1350,19 @@ namespace UnityEngine
         // `localRotation` y `localScale` son siempre el local.
         private bool TienePadre => RuntimeBridge.GetParent(EntityId) != 0;
 
+        // Almacén local de los objetos SIN entidad nativa (EntityId
+        // 0: creados por código con `new GameObject`). Sin él, toda
+        // escritura de position/rotation/scale se perdía en silencio
+        // y toda lectura devolvía el valor por defecto — lo cazó el
+        // físico de LookAt: el giro no se aplicaba nunca.
+        private TransformData _localSinEntidad = TransformData.Default;
+        private bool SinEntidad => EntityId == 0;
+
         public Vector3 position
         {
             get
             {
+                if (SinEntidad) return _localSinEntidad.Position;
                 if (TienePadre)
                 {
                     if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
@@ -1353,6 +1377,7 @@ namespace UnityEngine
             }
             set
             {
+                if (SinEntidad) { _localSinEntidad.Position = value; return; }
                 if (TienePadre)
                 {
                     if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
@@ -1380,6 +1405,7 @@ namespace UnityEngine
         {
             get
             {
+                if (SinEntidad) return _localSinEntidad.Rotation;
                 if (TienePadre)
                 {
                     if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
@@ -1394,6 +1420,7 @@ namespace UnityEngine
             }
             set
             {
+                if (SinEntidad) { _localSinEntidad.Rotation = value; return; }
                 if (TienePadre)
                 {
                     if (RuntimeBridge.GetWorldTransform(EntityId, out TransformData w) == 0)
@@ -1421,6 +1448,7 @@ namespace UnityEngine
         {
             get
             {
+                if (SinEntidad) return _localSinEntidad.Position;
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                     return tc.Position;
                 if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
@@ -1429,6 +1457,7 @@ namespace UnityEngine
             }
             set
             {
+                if (SinEntidad) { _localSinEntidad.Position = value; return; }
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                 {
                     tc.Position = value;
@@ -1447,6 +1476,7 @@ namespace UnityEngine
         {
             get
             {
+                if (SinEntidad) return _localSinEntidad.Rotation;
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                     return tc.Rotation;
                 if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
@@ -1455,6 +1485,7 @@ namespace UnityEngine
             }
             set
             {
+                if (SinEntidad) { _localSinEntidad.Rotation = value; return; }
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                 {
                     tc.Rotation = value;
@@ -1473,6 +1504,7 @@ namespace UnityEngine
         {
             get
             {
+                if (SinEntidad) return _localSinEntidad.Scale;
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                     return tc.Scale;
                 if (RuntimeBridge.GetTransform(EntityId, out TransformData t) == 0)
@@ -1481,6 +1513,7 @@ namespace UnityEngine
             }
             set
             {
+                if (SinEntidad) { _localSinEntidad.Scale = value; return; }
                 if (TransformCache.TryRead(EntityId, out TransformData tc))
                 {
                     tc.Scale = value;
@@ -1615,6 +1648,35 @@ namespace UnityEngine
         public void Rotate(float xAngle, float yAngle, float zAngle, Space relativeTo)
             => Rotate(new Vector3(xAngle, yAngle, zAngle), relativeTo);
 
+        // --- LookAt (paquete LookAt/Camera.main): no existía y un
+        // script estilo Unity que lo llamaba ni compilaba. Semántica
+        // de Unity: el eje +Z del objeto apunta al objetivo, con el
+        // «arriba» del mundo indicado; si el objetivo coincide con la
+        // posición, la rotación no se toca.
+
+        public void LookAt(Transform? target)
+        {
+            if (target is null) return;
+            LookAt(target.position, Vector3.up);
+        }
+
+        public void LookAt(Transform? target, Vector3 worldUp)
+        {
+            if (target is null) return;
+            LookAt(target.position, worldUp);
+        }
+
+        public void LookAt(Vector3 worldPoint)
+            => LookAt(worldPoint, Vector3.up);
+
+        public void LookAt(Vector3 worldPoint, Vector3 worldUp)
+        {
+            Vector3 direccion = worldPoint - position;
+            if (direccion.sqrMagnitude < 1e-10f)
+                return;
+            rotation = Quaternion.LookRotation(direccion, worldUp);
+        }
+
         // --- Hijos (F-Dungeon): lectura por el puente de jerarquía ---
 
         public int childCount => RuntimeBridge.GetChildCount(EntityId);
@@ -1721,13 +1783,26 @@ namespace UnityEngine
         public static GameObject? Find(string name)
         {
             if (name is null) return null;
-            return PrimeroActivo(go => string.Equals(go.name, name, System.StringComparison.Ordinal));
+            var envuelto = PrimeroActivo(go => string.Equals(go.name, name, System.StringComparison.Ordinal));
+            if (envuelto is not null) return envuelto;
+            // Caída a la escena viva (paquete LookAt/Camera.main): la
+            // entidad puede existir sin que nadie haya creado aún su
+            // wrapper — el físico de escala cazó Find devolviendo null
+            // con la entidad presente y activa. El puente solo
+            // devuelve activas, como Unity.
+            ulong id = RuntimeBridge.FindEntityByName(name);
+            if (id == 0) return null;
+            return MaterializarDeEscena(id);
         }
 
         public static GameObject? FindWithTag(string tag)
         {
             if (tag is null) return null;
-            return PrimeroActivo(go => string.Equals(go.tag, tag, System.StringComparison.Ordinal));
+            var envuelto = PrimeroActivo(go => string.Equals(go.tag, tag, System.StringComparison.Ordinal));
+            if (envuelto is not null) return envuelto;
+            var ids = RuntimeBridge.FindEntitiesByTag(tag);
+            if (ids.Length == 0) return null;
+            return MaterializarDeEscena(ids[0]);
         }
 
         public static GameObject[] FindGameObjectsWithTag(string tag)
@@ -1743,11 +1818,35 @@ namespace UnityEngine
                 encontrados.Add((par.Key, go));
             }
 
+            // Caída a la escena viva, como en Find: entidades con el
+            // tag que aún no tienen wrapper entran materializadas.
+            foreach (ulong id in RuntimeBridge.FindEntitiesByTag(tag))
+            {
+                bool yaEsta = false;
+                foreach (var par in encontrados)
+                    if (par.id == id) { yaEsta = true; break; }
+                if (!yaEsta)
+                    encontrados.Add((id, MaterializarDeEscena(id)));
+            }
+
             encontrados.Sort((a, b) => a.id.CompareTo(b.id));
 
             var arr = new GameObject[encontrados.Count];
             for (int i = 0; i < arr.Length; i++) arr[i] = encontrados[i].go;
             return arr;
+        }
+
+        /// <summary>
+        /// Trae el wrapper de una entidad de la escena viva (con su
+        /// nombre y su tag reales por el puente) y lo registra en el
+        /// mapa, para que las búsquedas siguientes lo vean envuelto.
+        /// </summary>
+        internal static GameObject MaterializarDeEscena(ulong entityId)
+        {
+            var go = GetOrCreateConNombreReal(entityId);
+            string? tagReal = RuntimeBridge.GetEntityTag(entityId);
+            if (tagReal is not null) go.tag = tagReal;
+            return go;
         }
 
         public GameObject(string name = "GameObject", ulong entityId = 0)
@@ -1790,6 +1889,7 @@ namespace UnityEngine
         internal static void ClearEntityMap()
         {
             _entityMap.Clear();
+            Camera.ReiniciarCache();
         }
 
         /// <summary>
@@ -2603,19 +2703,107 @@ namespace UnityEngine
 
     public class Camera : Component
     {
-        public float fieldOfView { get; set; } = 60.0f;
+        private float _fieldOfView = 60.0f;
+
+        public float fieldOfView
+        {
+            get => _fieldOfView;
+            set
+            {
+                _fieldOfView = value;
+                // Si esta es la principal resuelta, el FOV llega a la
+                // cámara real del motor (el puente de Fase 10 escribe
+                // sobre la cámara principal viva).
+                if (is_main)
+                    RuntimeBridge.SetCameraFov(value);
+            }
+        }
+
         public float nearClipPlane { get; set; } = 0.1f;
         public float farClipPlane { get; set; } = 1000.0f;
         public float depth { get; set; } = 0.0f;
         public Rect rect { get; set; } = Rect.one;
         public bool is_main { get; set; } = false;
-        public static Camera? main { get; set; }
         public static readonly List<Camera> allCameras = new();
 
         public Camera()
         {
             allCameras.Add(this);
-            if (main == null) main = this;
+        }
+
+        // --- La cámara principal (paquete LookAt/Camera.main) ---
+        // Hasta este paquete, `main` era un campo que solo se fijaba
+        // si alguien construía una Camera por código: en Play daba
+        // null siempre (validación P2 de Análisis). Ahora se resuelve
+        // contra la escena viva por el puente de consultas: la
+        // primera cámara activa con tag «MainCamera» (la regla de
+        // Unity); si ninguna lo lleva, la primera cámara activa (la
+        // regla de la cámara activa del motor).
+
+        private static Camera? _mainCache;
+
+        public static Camera? main
+        {
+            get
+            {
+                if (_mainCache is not null
+                    && _mainCache.gameObject is not null
+                    && _mainCache.gameObject.activeInHierarchy)
+                    return _mainCache;
+                _mainCache = ResolverPrincipal();
+                return _mainCache;
+            }
+        }
+
+        /// <summary>Olvida la principal cacheada (al limpiar el mapa de entidades).</summary>
+        internal static void ReiniciarCache()
+        {
+            _mainCache = null;
+        }
+
+        private static Camera? ResolverPrincipal()
+        {
+            Camera? primera = null;
+            foreach (var cam in CamarasDeEscena(false))
+            {
+                primera ??= cam;
+                if (string.Equals(cam.gameObject.tag, "MainCamera", System.StringComparison.Ordinal))
+                {
+                    MarcarPrincipal(cam);
+                    return cam;
+                }
+            }
+            if (primera is not null)
+                MarcarPrincipal(primera);
+            return primera;
+        }
+
+        private static void MarcarPrincipal(Camera elegida)
+        {
+            foreach (var cam in allCameras)
+                cam.is_main = ReferenceEquals(cam, elegida);
+        }
+
+        /// <summary>
+        /// Las cámaras de la escena viva, materializadas como
+        /// componentes sobre su entidad (en orden de escena). El
+        /// puente solo enumera cámaras ACTIVAS: con
+        /// `includeInactive` tampoco aparecen las inactivas en v1.
+        /// </summary>
+        internal static System.Collections.Generic.List<Camera> CamarasDeEscena(bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Camera>();
+            for (uint i = 0; ; i++)
+            {
+                ulong id = RuntimeBridge.FindCameraEntity(i);
+                if (id == 0) break;
+                var go = GameObject.MaterializarDeEscena(id);
+                if (!includeInactive && !go.activeInHierarchy) continue;
+                var cam = go.GetComponent<Camera>() ?? go.AddComponent<Camera>();
+                if (cam is not null && !lista.Contains(cam))
+                    lista.Add(cam);
+            }
+            return lista;
         }
     }
 

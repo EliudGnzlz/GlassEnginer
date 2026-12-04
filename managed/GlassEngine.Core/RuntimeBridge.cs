@@ -2207,6 +2207,113 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         return _sceneSetCameraFov(fov) == 0;
     }
 
+    // -----------------------------------------------------------------------
+    // Puente de consultas de escena (paquete LookAt/Camera.main)
+    // -----------------------------------------------------------------------
+    // Export NUEVO e independiente (InitSceneQueryBridge): Rust entrega
+    // UN puntero a su tabla SceneQueryCallbacks (4 punteros a función en
+    // el mismo orden que aquí). Sin el puente (binario anterior), las
+    // consultas devuelven 0/vacío y las búsquedas de la fachada se
+    // quedan con los wrappers ya creados.
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SceneQueryCallbacks
+    {
+        public IntPtr FindEntityByName;
+        public IntPtr FindEntitiesByTag;
+        public IntPtr FindCameraEntity;
+        public IntPtr GetEntityTag;
+    }
+
+    private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
+    private delegate UIntPtr SceneFindEntitiesByTagDelegate(IntPtr ptr, UIntPtr len, ulong[]? ids, UIntPtr cap);
+    private delegate ulong SceneFindCameraEntityDelegate(uint index);
+    private delegate int SceneGetEntityTagDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+
+    private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
+    private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
+    private static SceneFindCameraEntityDelegate? _sceneFindCameraEntity;
+    private static SceneGetEntityTagDelegate? _sceneGetEntityTag;
+
+    /// <summary>True cuando Rust conectó el puente de consultas.</summary>
+    public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitSceneQueryBridge")]
+    public static unsafe void InitSceneQueryBridge(IntPtr callbacksPtr)
+    {
+        if (callbacksPtr == IntPtr.Zero)
+            return;
+        var cb = *(SceneQueryCallbacks*)callbacksPtr;
+        if (cb.FindEntityByName != IntPtr.Zero)
+            _sceneFindEntityByName = Marshal.GetDelegateForFunctionPointer<SceneFindEntityByNameDelegate>(cb.FindEntityByName);
+        if (cb.FindEntitiesByTag != IntPtr.Zero)
+            _sceneFindEntitiesByTag = Marshal.GetDelegateForFunctionPointer<SceneFindEntitiesByTagDelegate>(cb.FindEntitiesByTag);
+        if (cb.FindCameraEntity != IntPtr.Zero)
+            _sceneFindCameraEntity = Marshal.GetDelegateForFunctionPointer<SceneFindCameraEntityDelegate>(cb.FindCameraEntity);
+        if (cb.GetEntityTag != IntPtr.Zero)
+            _sceneGetEntityTag = Marshal.GetDelegateForFunctionPointer<SceneGetEntityTagDelegate>(cb.GetEntityTag);
+
+        Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Id de la primera entidad ACTIVA con ese nombre exacto (orden de
+    /// escena); 0 si no hay ninguna o no hay puente.
+    /// </summary>
+    public static ulong FindEntityByName(string name)
+    {
+        if (_sceneFindEntityByName is null || name is null) return 0;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _sceneFindEntityByName(utf8, (UIntPtr)System.Text.Encoding.UTF8.GetByteCount(name));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Ids de TODAS las entidades activas con ese tag exacto, en orden
+    /// de escena; array vacío si no hay ninguna o no hay puente.
+    /// </summary>
+    public static ulong[] FindEntitiesByTag(string tag)
+    {
+        if (_sceneFindEntitiesByTag is null || tag is null) return System.Array.Empty<ulong>();
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(tag);
+        try
+        {
+            var len = (UIntPtr)System.Text.Encoding.UTF8.GetByteCount(tag);
+            UIntPtr total = _sceneFindEntitiesByTag(utf8, len, null, UIntPtr.Zero);
+            if (total == UIntPtr.Zero) return System.Array.Empty<ulong>();
+            var ids = new ulong[(int)total];
+            _sceneFindEntitiesByTag(utf8, len, ids, (UIntPtr)ids.Length);
+            return ids;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Id de la entidad de cámara activa número `index` en orden de
+    /// escena; 0 si no hay tantas o no hay puente.
+    /// </summary>
+    public static ulong FindCameraEntity(uint index)
+    {
+        if (_sceneFindCameraEntity is null) return 0;
+        return _sceneFindCameraEntity(index);
+    }
+
+    /// <summary>El tag de una entidad; null si no existe o no hay puente.</summary>
+    public static string? GetEntityTag(ulong entityId)
+    {
+        if (_sceneGetEntityTag is null) return null;
+        return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
+    }
+
     /// <summary>Número de entidades de la escena viva, o -1 sin puente.</summary>
     public static int GetEntityCount()
     {
