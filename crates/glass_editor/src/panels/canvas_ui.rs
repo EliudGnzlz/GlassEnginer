@@ -8,6 +8,13 @@ use glass_core::scene::{SceneState, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
 
 use super::hierarchy::{EntityPreset, HierarchyPanel};
 
+/// Radio de las esquinas de los botones de creación (P1.5): 8 px sobre
+/// botones de 36×36 (~22 % del lado), claramente redondeado sin parecer
+/// píldora. Constante compartida por la estantería y la ventana «Canvas»
+/// para que ambos sitios no puedan divergir; la skin global (2 px) no se
+/// toca.
+const RADIO_BOTON_CREACION: egui::CornerRadius = egui::CornerRadius::same(8);
+
 /// Acción pedida durante el dibujo; se ejecuta después, con un lock nuevo.
 enum AccionCanvas {
     Canvas,
@@ -297,14 +304,16 @@ impl CanvasPanel {
         if activo.is_none() && seleccion_sin_canvas.is_none() {
             ui.label("Sin Canvas: crea uno para empezar.");
             let crear = ui
-                .add_sized([36.0, 36.0], egui::Button::new("➕"))
+                .add_sized([36.0, 36.0], egui::Button::new("➕").corner_radius(RADIO_BOTON_CREACION))
                 .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
                 .clicked();
             for boton in botones_estanteria() {
                 let _ = ui
                     .add_enabled(
                         false,
-                        egui::Button::new(boton.glifo).min_size(egui::vec2(36.0, 36.0)),
+                        egui::Button::new(boton.glifo)
+                            .corner_radius(RADIO_BOTON_CREACION)
+                            .min_size(egui::vec2(36.0, 36.0)),
                     )
                     .on_hover_text(format!(
                         "{} (crea primero un Canvas)",
@@ -337,7 +346,7 @@ impl CanvasPanel {
                     ),
                 };
                 if ui
-                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo))
+                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo).corner_radius(RADIO_BOTON_CREACION))
                     .on_hover_text(tooltip)
                     .clicked()
                 {
@@ -384,7 +393,7 @@ impl CanvasPanel {
             };
             for boton in botones_estanteria().into_iter().take(4) {
                 if ui
-                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo))
+                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo).corner_radius(RADIO_BOTON_CREACION))
                     .on_hover_text(boton.tooltip)
                     .clicked()
                 {
