@@ -2825,7 +2825,10 @@ impl ViewportPanel {
         ui.horizontal(|ui| {
             let mut z_efectivo = z_para_zoom;
             let respuesta = ui.add(
-                egui::Slider::new(&mut z_efectivo, 0.25..=4.0)
+                // Campo scroll: el mínimo era 0.25 y egui fija ahí el
+                // valor mostrado; con un ajuste real menor (hoja
+                // estrecha, ~14 %) la etiqueta mentía «25 %».
+                egui::Slider::new(&mut z_efectivo, 0.05..=4.0)
                     .logarithmic(true)
                     .text("Zoom"),
             );
@@ -2875,6 +2878,11 @@ impl ViewportPanel {
             ),
             total_restante.max,
         );
+        // Campo scroll: el área entera lleva el fondo del canvas, no
+        // solo el marco ajustado: en una hoja estrecha el marco queda
+        // pequeño y centrado y el resto de la hoja era un hueco muerto
+        // con el fill del panel (la vista Escena llena su rect igual).
+        ui.painter().rect_filled(area, 0.0, FONDO_CANVAS);
         // H3: medir lo que la barra consumió de verdad este frame y el
         // ajuste efectivo, para que el frame siguiente los muestre exactos.
         self.canvas_view.alto_barra_ultimo = total.height() - area.height();
