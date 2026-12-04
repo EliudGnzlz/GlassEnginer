@@ -3674,7 +3674,8 @@ impl InspectorPanel {
                 }
 
                                 egui::Grid::new(format!("transform_grid_{}", entity.id))
-                    .num_columns(4)
+                    .num_columns(2)
+                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         let red = Color32::from_rgb(235, 75, 75);
@@ -3705,36 +3706,50 @@ impl InspectorPanel {
                             // local; si el eje es mixto parte del valor de la
                             // primaria y se marca con "≠". Cualquier cambio se
                             // aplica a todas las seleccionadas.
-                            ui.label("Posición");
+                            etiqueta_fija(ui, "Posición");
                             let mut pos_local = [
                                 pos_comun[0].unwrap_or(entity.transform.position[0]),
                                 pos_comun[1].unwrap_or(entity.transform.position[1]),
                                 pos_comun[2].unwrap_or(entity.transform.position[2]),
                             ];
-                            let mut pos_cambios = [false; 3];
-                            ui.horizontal(|ui| {
-                                ui.colored_label(red, "X");
-                                if pos_comun[0].is_none() {
-                                    ui.label("≠");
-                                }
-                                pos_cambios[0] = ui
-                                    .add(DragValue::new(&mut pos_local[0]).speed(0.05))
-                                    .changed();
-                                ui.colored_label(green, "Y");
-                                if pos_comun[1].is_none() {
-                                    ui.label("≠");
-                                }
-                                pos_cambios[1] = ui
-                                    .add(DragValue::new(&mut pos_local[1]).speed(0.05))
-                                    .changed();
-                                ui.colored_label(blue, "Z");
-                                if pos_comun[2].is_none() {
-                                    ui.label("≠");
-                                }
-                                pos_cambios[2] = ui
-                                    .add(DragValue::new(&mut pos_local[2]).speed(0.05))
-                                    .changed();
+                            let (pos_cambio_x, pos_cambio_y, pos_cambio_z) = ui.columns(3, |cols| {
+                                (
+                                    cols[0].horizontal(|ui| {
+                                        ui.colored_label(red, "X");
+                                        if pos_comun[0].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut pos_local[0]).speed(0.05),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[1].horizontal(|ui| {
+                                        ui.colored_label(green, "Y");
+                                        if pos_comun[1].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut pos_local[1]).speed(0.05),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[2].horizontal(|ui| {
+                                        ui.colored_label(blue, "Z");
+                                        if pos_comun[2].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut pos_local[2]).speed(0.05),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                )
                             });
+                            let pos_cambios = [pos_cambio_x, pos_cambio_y, pos_cambio_z];
                             for (eje, cambio) in pos_cambios.iter().enumerate() {
                                 if *cambio {
                                     let nuevo = pos_local[eje];
@@ -3751,37 +3766,51 @@ impl InspectorPanel {
                             // Rotación (multi): se edita el Euler local y se
                             // reaplica el setter en cada entidad para no dejar
                             // el cuaternión autoritativo desactualizado.
-                            ui.label("Rotación");
+                            etiqueta_fija(ui, "Rotación");
                             let rot_primaria = entity.transform.rotation();
                             let mut rot_local = [
                                 rot_comun[0].unwrap_or(rot_primaria[0]),
                                 rot_comun[1].unwrap_or(rot_primaria[1]),
                                 rot_comun[2].unwrap_or(rot_primaria[2]),
                             ];
-                            let mut rot_cambios = [false; 3];
-                            ui.horizontal(|ui| {
-                                ui.colored_label(red, "X");
-                                if rot_comun[0].is_none() {
-                                    ui.label("≠");
-                                }
-                                rot_cambios[0] = ui
-                                    .add(DragValue::new(&mut rot_local[0]).speed(0.5).suffix("°"))
-                                    .changed();
-                                ui.colored_label(green, "Y");
-                                if rot_comun[1].is_none() {
-                                    ui.label("≠");
-                                }
-                                rot_cambios[1] = ui
-                                    .add(DragValue::new(&mut rot_local[1]).speed(0.5).suffix("°"))
-                                    .changed();
-                                ui.colored_label(blue, "Z");
-                                if rot_comun[2].is_none() {
-                                    ui.label("≠");
-                                }
-                                rot_cambios[2] = ui
-                                    .add(DragValue::new(&mut rot_local[2]).speed(0.5).suffix("°"))
-                                    .changed();
+                            let (rot_cambio_x, rot_cambio_y, rot_cambio_z) = ui.columns(3, |cols| {
+                                (
+                                    cols[0].horizontal(|ui| {
+                                        ui.colored_label(red, "X");
+                                        if rot_comun[0].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut rot_local[0]).speed(0.5).suffix("°"),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[1].horizontal(|ui| {
+                                        ui.colored_label(green, "Y");
+                                        if rot_comun[1].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut rot_local[1]).speed(0.5).suffix("°"),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[2].horizontal(|ui| {
+                                        ui.colored_label(blue, "Z");
+                                        if rot_comun[2].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut rot_local[2]).speed(0.5).suffix("°"),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                )
                             });
+                            let rot_cambios = [rot_cambio_x, rot_cambio_y, rot_cambio_z];
                             for (eje, cambio) in rot_cambios.iter().enumerate() {
                                 if *cambio {
                                     let nuevo = rot_local[eje];
@@ -3815,30 +3844,44 @@ impl InspectorPanel {
                                 esc_comun[1].unwrap_or(esc_primaria[1]),
                                 esc_comun[2].unwrap_or(esc_primaria[2]),
                             ];
-                            let mut esc_cambios = [false; 3];
-                            ui.horizontal(|ui| {
-                                ui.colored_label(red, "X");
-                                if esc_comun[0].is_none() {
-                                    ui.label("≠");
-                                }
-                                esc_cambios[0] = ui
-                                    .add(DragValue::new(&mut esc_local[0]).speed(0.02))
-                                    .changed();
-                                ui.colored_label(green, "Y");
-                                if esc_comun[1].is_none() {
-                                    ui.label("≠");
-                                }
-                                esc_cambios[1] = ui
-                                    .add(DragValue::new(&mut esc_local[1]).speed(0.02))
-                                    .changed();
-                                ui.colored_label(blue, "Z");
-                                if esc_comun[2].is_none() {
-                                    ui.label("≠");
-                                }
-                                esc_cambios[2] = ui
-                                    .add(DragValue::new(&mut esc_local[2]).speed(0.02))
-                                    .changed();
+                            let (esc_cambio_x, esc_cambio_y, esc_cambio_z) = ui.columns(3, |cols| {
+                                (
+                                    cols[0].horizontal(|ui| {
+                                        ui.colored_label(red, "X");
+                                        if esc_comun[0].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut esc_local[0]).speed(0.02),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[1].horizontal(|ui| {
+                                        ui.colored_label(green, "Y");
+                                        if esc_comun[1].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut esc_local[1]).speed(0.02),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                    cols[2].horizontal(|ui| {
+                                        ui.colored_label(blue, "Z");
+                                        if esc_comun[2].is_none() {
+                                            ui.label("≠");
+                                        }
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut esc_local[2]).speed(0.02),
+                                        )
+                                        .changed()
+                                    }).inner,
+                                )
                             });
+                            let esc_cambios = [esc_cambio_x, esc_cambio_y, esc_cambio_z];
                             for (eje, cambio) in esc_cambios.iter().enumerate() {
                                 if *cambio {
                                     let nuevo = esc_local[eje];
@@ -3866,29 +3909,50 @@ impl InspectorPanel {
                             ui.end_row();
                         } else {
                         // Posición
-                        ui.label("Posición");
-                        ui.horizontal(|ui| {
-                            ui.colored_label(red, "X");
-                            ui.add(DragValue::new(&mut entity.transform.position[0]).speed(0.05));
-                            ui.colored_label(green, "Y");
-                            ui.add(DragValue::new(&mut entity.transform.position[1]).speed(0.05));
-                            ui.colored_label(blue, "Z");
-                            ui.add(DragValue::new(&mut entity.transform.position[2]).speed(0.05));
+                        etiqueta_fija(ui, "Posición");
+                        ui.columns(3, |cols| {
+                            cols[0].horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut entity.transform.position[0]).speed(0.05));
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.colored_label(green, "Y");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut entity.transform.position[1]).speed(0.05));
+                            });
+                            cols[2].horizontal(|ui| {
+                                ui.colored_label(blue, "Z");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut entity.transform.position[2]).speed(0.05));
+                            });
                         });
                         ui.end_row();
 
                         // Rotación. Se edita una copia del Euler y se reaplica
                         // por el setter para que el cuaternión autoritativo no
                         // quede desactualizado cuando el usuario mueve un campo.
-                        ui.label("Rotación");
+                        etiqueta_fija(ui, "Rotación");
                         let mut rot_euler = entity.transform.rotation();
-                        ui.horizontal(|ui| {
-                            ui.colored_label(red, "X");
-                            ui.add(DragValue::new(&mut rot_euler[0]).speed(0.5).suffix("°"));
-                            ui.colored_label(green, "Y");
-                            ui.add(DragValue::new(&mut rot_euler[1]).speed(0.5).suffix("°"));
-                            ui.colored_label(blue, "Z");
-                            ui.add(DragValue::new(&mut rot_euler[2]).speed(0.5).suffix("°"));
+                        ui.columns(3, |cols| {
+                            cols[0].horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut rot_euler[0]).speed(0.5).suffix("°"),
+                                );
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.colored_label(green, "Y");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut rot_euler[1]).speed(0.5).suffix("°"),
+                                );
+                            });
+                            cols[2].horizontal(|ui| {
+                                ui.colored_label(blue, "Z");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut rot_euler[2]).speed(0.5).suffix("°"),
+                                );
+                            });
                         });
                         if rot_euler != entity.transform.rotation() {
                             entity.transform.set_rotation_euler(rot_euler);
@@ -3907,34 +3971,49 @@ impl InspectorPanel {
                             self.escala_bloqueada = !self.escala_bloqueada;
                         }
                         let escala_antes = entity.transform.scale;
-                        ui.horizontal(|ui| {
-                            ui.colored_label(red, "X");
-                            if ui
-                                .add(DragValue::new(&mut entity.transform.scale[0]).speed(0.02))
-                                .changed()
-                                && self.escala_bloqueada
-                            {
-                                let n = entity.transform.scale[0];
-                                entity.transform.scale = escala_proporcional(escala_antes, 0, n);
-                            }
-                            ui.colored_label(green, "Y");
-                            if ui
-                                .add(DragValue::new(&mut entity.transform.scale[1]).speed(0.02))
-                                .changed()
-                                && self.escala_bloqueada
-                            {
-                                let n = entity.transform.scale[1];
-                                entity.transform.scale = escala_proporcional(escala_antes, 1, n);
-                            }
-                            ui.colored_label(blue, "Z");
-                            if ui
-                                .add(DragValue::new(&mut entity.transform.scale[2]).speed(0.02))
-                                .changed()
-                                && self.escala_bloqueada
-                            {
-                                let n = entity.transform.scale[2];
-                                entity.transform.scale = escala_proporcional(escala_antes, 2, n);
-                            }
+                        ui.columns(3, |cols| {
+                            cols[0].horizontal(|ui| {
+                                ui.colored_label(red, "X");
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut entity.transform.scale[0]).speed(0.02),
+                                    )
+                                    .changed()
+                                    && self.escala_bloqueada
+                                {
+                                    let n = entity.transform.scale[0];
+                                    entity.transform.scale = escala_proporcional(escala_antes, 0, n);
+                                }
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.colored_label(green, "Y");
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut entity.transform.scale[1]).speed(0.02),
+                                    )
+                                    .changed()
+                                    && self.escala_bloqueada
+                                {
+                                    let n = entity.transform.scale[1];
+                                    entity.transform.scale = escala_proporcional(escala_antes, 1, n);
+                                }
+                            });
+                            cols[2].horizontal(|ui| {
+                                ui.colored_label(blue, "Z");
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut entity.transform.scale[2]).speed(0.02),
+                                    )
+                                    .changed()
+                                    && self.escala_bloqueada
+                                {
+                                    let n = entity.transform.scale[2];
+                                    entity.transform.scale = escala_proporcional(escala_antes, 2, n);
+                                }
+                            });
                         });
                         ui.end_row();
                         }
@@ -4800,22 +4879,24 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 let mut remove_ambient = false;
                 if let Some(ref mut amb) = entity.ambient {
                     seccion_componente(ui, "ambient", "🌍 Ambiente (Escena)", TipoComponente::Ambiente, true, self.portapapeles.as_ref(), &mut accion_ambient, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Cielo:");
-                            crate::color::color_edit_linear_rgb(ui, &mut amb.sky);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Ecuador:");
-                            crate::color::color_edit_linear_rgb(ui, &mut amb.equator);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Suelo:");
-                            crate::color::color_edit_linear_rgb(ui, &mut amb.ground);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Intensidad:");
-                            ui.add(DragValue::new(&mut amb.intensity).speed(0.01).range(0.0..=8.0));
-                        });
+                        egui::Grid::new(format!("ambient_grid_{}", entity.id))
+                            .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Cielo:");
+                                crate::color::color_edit_linear_rgb(ui, &mut amb.sky);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Ecuador:");
+                                crate::color::color_edit_linear_rgb(ui, &mut amb.equator);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Suelo:");
+                                crate::color::color_edit_linear_rgb(ui, &mut amb.ground);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Intensidad:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut amb.intensity).speed(0.01).range(0.0..=8.0));
+                                ui.end_row();
+                            });
                         ui.label(RichText::new("Sin efecto donde haya IBL activo.").weak());
                     });
                 }
@@ -4833,18 +4914,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 let mut remove_post = false;
                 if let Some(ref mut post) = entity.post {
                     seccion_componente(ui, "post", "🎛️ Post (Escena)", TipoComponente::Post, true, self.portapapeles.as_ref(), &mut accion_post, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Exposición:");
-                            ui.add(DragValue::new(&mut post.exposure).speed(0.01).range(0.0..=8.0));
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Bloom:");
-                            ui.add(DragValue::new(&mut post.intensity).speed(0.01).range(0.0..=4.0));
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Viñeta:");
-                            ui.add(DragValue::new(&mut post.vignette).speed(0.01).range(0.0..=1.0));
-                        });
+                        egui::Grid::new(format!("post_grid_{}", entity.id))
+                            .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Exposición:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut post.exposure).speed(0.01).range(0.0..=8.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Bloom:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut post.intensity).speed(0.01).range(0.0..=4.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Viñeta:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut post.vignette).speed(0.01).range(0.0..=1.0));
+                                ui.end_row();
+                            });
                         ui.label(RichText::new("Sin portador, la escena usa los valores heredados (exposición 1,5).").weak());
                     });
                 }
@@ -7335,15 +7419,30 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
 
                                 egui::Grid::new(format!("rect_transform_grid_{}", entity.id))
-                                    .num_columns(4)
+                                    .num_columns(2)
+                                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
                                     .spacing([6.0, 4.0])
                                     .show(ui, |ui| {
                                         etiqueta_fija(ui, "Posición Anclada:");
                                         let mixed = anchored_pos_comun.is_none();
                                         let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
                                         let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
-                                        let resp_x = ui.add(DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                        let resp_y = ui.add(DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        let (resp_x, resp_y) = ui.columns(2, |cols| {
+                                            (
+                                                cols[0].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }),
+                                                    )
+                                                }).inner,
+                                                cols[1].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }),
+                                                    )
+                                                }).inner,
+                                            )
+                                        });
                                         if resp_x.changed() || resp_y.changed() {
                                             if let Some(ref mut multis) = multi_entities {
                                                 for e in multis.iter_mut() {
@@ -7360,14 +7459,22 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         let mixed = size_delta_comun.is_none();
                                         let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
                                         let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
-                                        let resp_w = ui.add_enabled(
-                                            estilos_efectivos.width.is_none(),
-                                            DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
-                                        );
-                                        let resp_h = ui.add_enabled(
-                                            estilos_efectivos.height.is_none(),
-                                            DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
-                                        );
+                                        let (resp_w, resp_h) = ui.columns(2, |cols| {
+                                            (
+                                                cols[0].add_enabled_ui(estilos_efectivos.width.is_none(), |ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
+                                                    )
+                                                }).inner,
+                                                cols[1].add_enabled_ui(estilos_efectivos.height.is_none(), |ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
+                                                    )
+                                                }).inner,
+                                            )
+                                        });
                                         if resp_w.changed() || resp_h.changed() {
                                             if let Some(ref mut multis) = multi_entities {
                                                 for e in multis.iter_mut() {
@@ -7389,8 +7496,22 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         let mixed = pivot_comun.is_none();
                                         let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
                                         let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
-                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        let (resp_x, resp_y) = ui.columns(2, |cols| {
+                                            (
+                                                cols[0].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }),
+                                                    )
+                                                }).inner,
+                                                cols[1].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }),
+                                                    )
+                                                }).inner,
+                                            )
+                                        });
                                         if resp_x.changed() || resp_y.changed() {
                                             if let Some(ref mut multis) = multi_entities {
                                                 for e in multis.iter_mut() {
@@ -7407,8 +7528,22 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         let mixed = anchor_min_comun.is_none();
                                         let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
                                         let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
-                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        let (resp_x, resp_y) = ui.columns(2, |cols| {
+                                            (
+                                                cols[0].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }),
+                                                    )
+                                                }).inner,
+                                                cols[1].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }),
+                                                    )
+                                                }).inner,
+                                            )
+                                        });
                                         if resp_x.changed() || resp_y.changed() {
                                             if let Some(ref mut multis) = multi_entities {
                                                 for e in multis.iter_mut() {
@@ -7425,8 +7560,22 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         let mixed = anchor_max_comun.is_none();
                                         let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
                                         let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
-                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        let (resp_x, resp_y) = ui.columns(2, |cols| {
+                                            (
+                                                cols[0].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }),
+                                                    )
+                                                }).inner,
+                                                cols[1].horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }),
+                                                    )
+                                                }).inner,
+                                            )
+                                        });
                                         if resp_x.changed() || resp_y.changed() {
                                             if let Some(ref mut multis) = multi_entities {
                                                 for e in multis.iter_mut() {
@@ -7587,22 +7736,41 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             } else {
                                 // Ruta single: código original intacto
                                 egui::Grid::new(format!("rect_transform_grid_{}", entity.id))
-                                    .num_columns(4)
+                                    .num_columns(2)
+                                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
                                     .spacing([6.0, 4.0])
                                     .show(ui, |ui| {
                                         etiqueta_fija(ui, "Posición Anclada:");
-                                        ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
-                                        ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
+                                        ui.columns(2, |cols| {
+                                            cols[0].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "),
+                                                )
+                                            });
+                                            cols[1].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "),
+                                                )
+                                            });
+                                        });
                                         ui.end_row();
                                         etiqueta_fija(ui, "Tamaño Delta:");
-                                        ui.add_enabled(
-                                            estilos_efectivos.width.is_none(),
-                                            DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
-                                        );
-                                        ui.add_enabled(
-                                            estilos_efectivos.height.is_none(),
-                                            DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
-                                        );
+                                        ui.columns(2, |cols| {
+                                            cols[0].add_enabled_ui(estilos_efectivos.width.is_none(), |ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
+                                                )
+                                            });
+                                            cols[1].add_enabled_ui(estilos_efectivos.height.is_none(), |ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
+                                                )
+                                            });
+                                        });
                                         if estilos_efectivos.width.is_some()
                                             || estilos_efectivos.height.is_some()
                                         {
@@ -7610,16 +7778,52 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         }
                                         ui.end_row();
                                         etiqueta_fija(ui, "Pivote:");
-                                        ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                        ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.columns(2, |cols| {
+                                            cols[0].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "),
+                                                )
+                                            });
+                                            cols[1].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "),
+                                                )
+                                            });
+                                        });
                                         ui.end_row();
                                         etiqueta_fija(ui, "Ancla Mín:");
-                                        ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                        ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.columns(2, |cols| {
+                                            cols[0].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "),
+                                                )
+                                            });
+                                            cols[1].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "),
+                                                )
+                                            });
+                                        });
                                         ui.end_row();
                                         etiqueta_fija(ui, "Ancla Máx:");
-                                        ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                        ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.columns(2, |cols| {
+                                            cols[0].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "),
+                                                )
+                                            });
+                                            cols[1].horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "),
+                                                )
+                                            });
+                                        });
                                         ui.end_row();
                                     });
                                 ui.horizontal_wrapped(|ui| {
@@ -9339,31 +9543,37 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
                             let opciones = ["none", "min", "preferred"];
                             let actual_h = horizontal_comun.clone().unwrap_or_else(|| "—".to_string());
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Ajuste ancho");
-                                egui::ComboBox::from_id_salt("fitter_horizontal_multi")
-                                    .selected_text(actual_h)
-                                    .show_ui(ui, |ui| {
-                                        for v in opciones.iter() {
-                                            if ui.selectable_label(horizontal_comun.as_deref() == Some(*v), *v).clicked() {
-                                                cambio_horizontal = Some((*v).to_string());
-                                            }
-                                        }
-                                    });
-                            });
                             let actual_v = vertical_comun.clone().unwrap_or_else(|| "—".to_string());
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Ajuste alto");
-                                egui::ComboBox::from_id_salt("fitter_vertical_multi")
-                                    .selected_text(actual_v)
-                                    .show_ui(ui, |ui| {
-                                        for v in opciones.iter() {
-                                            if ui.selectable_label(vertical_comun.as_deref() == Some(*v), *v).clicked() {
-                                                cambio_vertical = Some((*v).to_string());
+                            egui::Grid::new(format!("fitter_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Ajuste ancho");
+                                    egui::ComboBox::from_id_salt("fitter_horizontal_multi")
+                                        .width(ui.available_width())
+                                        .selected_text(actual_h)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(horizontal_comun.as_deref() == Some(*v), *v).clicked() {
+                                                    cambio_horizontal = Some((*v).to_string());
+                                                }
                                             }
-                                        }
-                                    });
-                            });
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Ajuste alto");
+                                    egui::ComboBox::from_id_salt("fitter_vertical_multi")
+                                        .width(ui.available_width())
+                                        .selected_text(actual_v)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(vertical_comun.as_deref() == Some(*v), *v).clicked() {
+                                                    cambio_vertical = Some((*v).to_string());
+                                                }
+                                            }
+                                        });
+                                    ui.end_row();
+                                });
                         });
                         ui.separator();
 
@@ -9415,25 +9625,31 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if let Some(ref mut fitter) = entity.content_size_fitter {
                         seccion_componente(ui, "content_size_fitter", "📏 ContentSizeFitter", TipoComponente::ContentSizeFitter, true, self.portapapeles.as_ref(), &mut accion_fitter, |ui| {
                             let opciones = ["none", "min", "preferred"];
-                            for (etiqueta, campo) in [
-                                ("Ajuste ancho", &mut fitter.horizontal_fit),
-                                ("Ajuste alto", &mut fitter.vertical_fit),
-                            ] {
-                                let salt = format!("fitter_{}", etiqueta);
-                                let actual = campo.clone();
-                                ui.horizontal(|ui| {
-                                    ui.label(etiqueta);
-                                    egui::ComboBox::from_id_salt(salt)
-                                        .selected_text(actual)
-                                        .show_ui(ui, |ui| {
-                                            for v in opciones.iter() {
-                                                if ui.selectable_label(*campo == *v, *v).clicked() {
-                                                    *campo = (*v).to_string();
+                            egui::Grid::new(format!("fitter_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (etiqueta, campo) in [
+                                        ("Ajuste ancho", &mut fitter.horizontal_fit),
+                                        ("Ajuste alto", &mut fitter.vertical_fit),
+                                    ] {
+                                        let salt = format!("fitter_{}", etiqueta);
+                                        let actual = campo.clone();
+                                        etiqueta_fija(ui, etiqueta);
+                                        egui::ComboBox::from_id_salt(salt)
+                                            .width(ui.available_width())
+                                            .selected_text(actual)
+                                            .show_ui(ui, |ui| {
+                                                for v in opciones.iter() {
+                                                    if ui.selectable_label(*campo == *v, *v).clicked() {
+                                                        *campo = (*v).to_string();
+                                                    }
                                                 }
-                                            }
-                                        });
+                                            });
+                                        ui.end_row();
+                                    }
                                 });
-                            }
                         });
                         ui.separator();
                     }
@@ -9839,30 +10055,37 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut cambio_softness: Option<f32> = None;
 
                         seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Padding [izq, arr, der, aba]");
-                                for i in 0..4 {
-                                    if let Some(v) = padding_comun[i] {
+                            egui::Grid::new(format!("mask_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Padding:");
+                                    ui.horizontal(|ui| {
+                                        for i in 0..4 {
+                                            if let Some(v) = padding_comun[i] {
+                                                let mut v_mut = v;
+                                                if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                                    cambio_padding[i] = Some(v_mut);
+                                                }
+                                            } else {
+                                                ui.label("—");
+                                            }
+                                        }
+                                        ui.label(RichText::new("[izq, arr, der, aba]").weak());
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Softness");
+                                    if let Some(v) = softness_comun {
                                         let mut v_mut = v;
-                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
-                                            cambio_padding[i] = Some(v_mut);
+                                        if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.1)).changed() {
+                                            cambio_softness = Some(v_mut);
                                         }
                                     } else {
                                         ui.label("—");
                                     }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Softness");
-                                if let Some(v) = softness_comun {
-                                    let mut v_mut = v;
-                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.1)).changed() {
-                                        cambio_softness = Some(v_mut);
-                                    }
-                                } else {
-                                    ui.label("—");
-                                }
-                            });
+                                    ui.end_row();
+                                });
                         });
                         ui.separator();
 
@@ -9915,16 +10138,23 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut remove_mask = false;
                     if let Some(ref mut mask) = entity.rect_mask2d {
                         seccion_componente(ui, "rect_mask2d", "▦ RectMask2D", TipoComponente::RectMask2D, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Padding [izq, arr, der, aba]");
-                                for v in mask.padding.iter_mut() {
-                                    ui.add(DragValue::new(v).speed(0.5));
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Softness");
-                                ui.add(DragValue::new(&mut mask.softness).speed(0.1));
-                            });
+                            egui::Grid::new(format!("mask_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Padding:");
+                                    ui.horizontal(|ui| {
+                                        for v in mask.padding.iter_mut() {
+                                            ui.add(DragValue::new(v).speed(0.5));
+                                        }
+                                        ui.label(RichText::new("[izq, arr, der, aba]").weak());
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Softness");
+                                    ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut mask.softness).speed(0.1));
+                                    ui.end_row();
+                                });
                         });
                         ui.separator();
                     }
