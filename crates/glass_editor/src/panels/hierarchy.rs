@@ -30,6 +30,22 @@ pub enum EntityPreset {
     UIGrid,
 }
 
+impl EntityPreset {
+    pub fn es_ui(&self) -> bool {
+        matches!(
+            self,
+            EntityPreset::UIText
+                | EntityPreset::UIButton
+                | EntityPreset::UIPanel
+                | EntityPreset::UIImage
+                | EntityPreset::UIInputField
+                | EntityPreset::UIGroupRow
+                | EntityPreset::UIGroupColumn
+                | EntityPreset::UIGrid
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
     Before,
@@ -978,7 +994,12 @@ impl HierarchyPanel {
                 }
                 HierarchyAction::CreateChild(parent_id, preset) => {
                     let new_id = Self::instantiate_preset(&mut scene, preset);
-                    scene.reparent(new_id, Some(parent_id));
+                    let padre = padre_para_crear_ui(&mut scene, &preset, Some(parent_id));
+                    if let Some(p) = padre {
+                        scene.reparent(new_id, Some(p));
+                    } else {
+                        scene.reparent(new_id, Some(parent_id));
+                    }
                     self.nota_creacion(preset, new_id);
                 }
                                 HierarchyAction::Delete(id) => {
@@ -1037,6 +1058,11 @@ impl HierarchyPanel {
                 }
                 HierarchyAction::Create(preset) => {
                     let new_id = Self::instantiate_preset(&mut scene, preset);
+                    if let Some(p) =
+                        padre_para_crear_ui(&mut scene, &preset, self.selected_entity)
+                    {
+                        scene.reparent(new_id, Some(p));
+                    }
                     self.nota_creacion(preset, new_id);
                 }
                 HierarchyAction::DesempaquetarPrefab(id) => {
@@ -1369,8 +1395,95 @@ impl HierarchyPanel {
     }
 }
 
+/// Padre para crear un elemento UI desde el menú (H5): si el preset
+/// no es UI o no hay contexto, None (raíz, como hoy); si el contexto
+/// ya está bajo un Canvas, el propio contexto (el elemento nace hijo
+/// suyo, dentro de su canvas); si no, un Canvas World nuevo hijo del
+/// contexto (automatismo, creado por `canvas_para_elemento_ui`).
+fn padre_para_crear_ui(
+    scene: &mut SceneState,
+    preset: &EntityPreset,
+    contexto: Option<u64>,
+) -> Option<u64> {
+    if !preset.es_ui() {
+        return None;
+    }
+    let contexto = contexto?;
+    if scene.canvas_ancestro_de(contexto).is_some() {
+        Some(contexto)
+    } else {
+        scene.canvas_para_elemento_ui(contexto)
+    }
+}
+
 #[cfg(test)]
 mod preset_physics_tests {
+    #[test]
+    fn padre_para_crear_ui_crea_world_bajo_cubo() {
+        let mut scene = glass_core::SceneState::default();
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        let canvas =
+            super::padre_para_crear_ui(&mut scene, &super::EntityPreset::UIText, Some(cubo))
+                .expect("canvas world");
+        let ent = scene.get_entity(canvas).unwrap();
+        assert_eq!(ent.parent, Some(cubo));
+        assert_eq!(ent.canvas.as_ref().unwrap().render_mode, "WorldSpace");
+        assert_eq!(ent.transform.position, [0.0, 0.0, 1.05]);
+        assert_eq!(ent.transform.scale, [0.00625, 0.00625, 0.00625]);
+        assert_eq!(
+            ent.rect_transform.as_ref().unwrap().size_delta,
+            [200.0, 100.0]
+        );
+    }
+
+    #[test]
+    fn padre_para_crear_ui_respeta_canvas_existente() {
+        let mut scene = glass_core::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let texto = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::UIText,
+        );
+        assert!(scene.reparent(texto, Some(canvas)));
+
+        let padre = super::padre_para_crear_ui(
+            &mut scene,
+            &super::EntityPreset::UIText,
+            Some(texto),
+        );
+        assert_eq!(padre, Some(texto));
+        let canvases = scene
+            .entities
+            .iter()
+            .filter(|ent| ent.canvas.is_some())
+            .count();
+        assert_eq!(canvases, 1);
+    }
+
+    #[test]
+    fn padre_para_crear_ui_sin_contexto_o_no_ui() {
+        let mut scene = glass_core::SceneState::default();
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        assert_eq!(
+            super::padre_para_crear_ui(&mut scene, &super::EntityPreset::UIText, None),
+            None
+        );
+        assert_eq!(
+            super::padre_para_crear_ui(&mut scene, &super::EntityPreset::Cube, Some(cubo)),
+            None
+        );
+    }
     use super::*;
 
     #[test]

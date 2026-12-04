@@ -3326,6 +3326,66 @@ impl SceneState {
         id
     }
 
+    /// Canvas ancestro de la entidad (ella misma o el ancestro más cercano
+    /// con `canvas`), si lo hay. Sube por `parent` con límite de pasos.
+    pub fn canvas_ancestro_de(&self, mut id: u64) -> Option<u64> {
+        let mut pasos = self.entities.len() + 1;
+        while pasos > 0 {
+            pasos -= 1;
+            let ent = self.get_entity(id)?;
+            if ent.canvas.is_some() {
+                return Some(id);
+            }
+            id = ent.parent?;
+        }
+        None
+    }
+
+    /// Canvas bajo el que debe nacer un elemento UI para `entidad` (H5):
+    /// el ancestro Canvas si lo hay; si no, CREA un Canvas World hijo de
+    /// la entidad y devuelve su id. Llamarlo dos veces devuelve el mismo
+    /// canvas (la segunda vez lo encuentra como hijo directo de la
+    /// entidad, o como ancestro si se llamó sobre un descendiente).
+    /// None si la entidad no existe o el reparent falla.
+    /// Defaults del Canvas World nacido (decisión H5; el preset Canvas es
+    /// Overlay con escala 1 y rect 160x40, que en World serían 160x40 m):
+    /// render_mode World, posición local [0.0, 0.0, 1.05], escala local
+    /// [0.00625, 0.00625, 0.00625], rect size_delta [200.0, 100.0] (el
+    /// resto del RectTransform queda como lo deja el preset).
+    pub fn canvas_para_elemento_ui(&mut self, entidad: u64) -> Option<u64> {
+        if let Some(canvas) = self.canvas_ancestro_de(entidad) {
+            return Some(canvas);
+        }
+        self.get_entity(entidad)?;
+        // Si la entidad ya tiene un Canvas hijo (p. ej. un World creado
+        // por una llamada anterior), se reutiliza: no se duplica.
+        let hijos = self
+            .get_entity(entidad)
+            .map(|e| e.children.clone())
+            .unwrap_or_default();
+        for hijo in hijos {
+            if self.get_entity(hijo).is_some_and(|e| e.canvas.is_some()) {
+                return Some(hijo);
+            }
+        }
+        let id = self.create_ui_preset(UiPreset::Canvas, None);
+        if let Some(ent) = self.get_entity_mut(id) {
+            if let Some(canvas) = ent.canvas.as_mut() {
+                canvas.render_mode = MODO_WORLD.into();
+            }
+            ent.transform.position = [0.0, 0.0, 1.05];
+            ent.transform.scale = [0.00625, 0.00625, 0.00625];
+            if let Some(rt) = ent.rect_transform.as_mut() {
+                rt.size_delta = [200.0, 100.0];
+            }
+        }
+        if self.reparent(id, Some(entidad)) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
     pub fn delete_entity(&mut self, id: u64) -> bool {
         // Quitar de los hijos del padre si tenía
         let parent = self.get_entity(id).and_then(|e| e.parent);
@@ -4999,6 +5059,102 @@ mod tests {
         let img = ent.ui_image.as_ref().unwrap();
         assert!(img.style_extra.is_empty(), "C7: sin background-color en style_extra");
         assert_eq!(img.color, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn canvas_ancestro_de_devuelve_el_ancestro() {
+        let mut scene = SceneState::default();
+        let canvas = scene.create_ui_preset(UiPreset::Canvas, None);
+        let texto = scene.create_ui_preset(UiPreset::Texto, None);
+        assert!(scene.reparent(texto, Some(canvas)));
+        let boton = scene.create_ui_preset(UiPreset::Boton, None);
+        assert!(scene.reparent(boton, Some(texto)));
+        let suelta = scene.create_entity(
+            "Suelta".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        assert_eq!(scene.canvas_ancestro_de(boton), Some(canvas));
+        assert_eq!(scene.canvas_ancestro_de(texto), Some(canvas));
+        assert_eq!(scene.canvas_ancestro_de(canvas), Some(canvas));
+        assert_eq!(scene.canvas_ancestro_de(suelta), None);
+    }
+
+    #[test]
+    fn canvas_para_elemento_ui_crea_world_hijo_con_defaults() {
+        let mut scene = SceneState::default();
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        let id = scene.canvas_para_elemento_ui(cubo).unwrap();
+        let ent = scene.get_entity(id).unwrap();
+        assert_eq!(ent.parent, Some(cubo));
+        assert_eq!(ent.canvas.as_ref().unwrap().render_mode, "WorldSpace");
+        assert_eq!(ent.transform.position, [0.0, 0.0, 1.05]);
+        assert_eq!(ent.transform.scale, [0.00625, 0.00625, 0.00625]);
+        assert_eq!(
+            ent.rect_transform.as_ref().unwrap().size_delta,
+            [200.0, 100.0]
+        );
+
+        let cubo_ent = scene.get_entity(cubo).unwrap();
+        assert!(cubo_ent.children.contains(&id));
+    }
+
+    #[test]
+    fn canvas_para_elemento_ui_es_idempotente() {
+        let mut scene = SceneState::default();
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        let primero = scene.canvas_para_elemento_ui(cubo).unwrap();
+        let segundo = scene.canvas_para_elemento_ui(cubo).unwrap();
+        assert_eq!(primero, segundo);
+
+        let canvases = scene
+            .entities
+            .iter()
+            .filter(|ent| ent.canvas.is_some())
+            .count();
+        assert_eq!(canvases, 1);
+    }
+
+    #[test]
+    fn canvas_para_elemento_ui_devuelve_ancestro_existente() {
+        let mut scene = SceneState::default();
+        let canvas = scene.create_ui_preset(UiPreset::Canvas, None);
+        let texto = scene.create_ui_preset(UiPreset::Texto, None);
+        assert!(scene.reparent(texto, Some(canvas)));
+
+        let devuelto = scene.canvas_para_elemento_ui(texto).unwrap();
+        assert_eq!(devuelto, canvas);
+
+        let canvases = scene
+            .entities
+            .iter()
+            .filter(|ent| ent.canvas.is_some())
+            .count();
+        assert_eq!(canvases, 1);
+        assert_eq!(
+            scene
+                .get_entity(canvas)
+                .unwrap()
+                .canvas
+                .as_ref()
+                .unwrap()
+                .render_mode,
+            "ScreenSpaceOverlay"
+        );
+    }
+
+    #[test]
+    fn canvas_para_elemento_ui_none_si_no_existe() {
+        let mut scene = SceneState::default();
+        assert_eq!(scene.canvas_para_elemento_ui(9999), None);
     }
 
     #[test]

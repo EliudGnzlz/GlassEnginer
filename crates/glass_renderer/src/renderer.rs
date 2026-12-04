@@ -79,10 +79,14 @@ pub struct FrameDraws<'a> {
     pub game_wireframe: Option<&'a [MeshDrawItem<'a>]>,
     /// Quads de canvas en modo ScreenSpaceCamera / WorldSpace de la
     /// vista de JUEGO (vacío si ningún canvas está en esos modos).
-    /// Solo la vista de juego los dibuja: la vista de Escena no
-    /// muestra la UI runtime (igual que el Overlay, que tampoco
-    /// se pinta en la vista de Escena).
+    /// Juego y Escena tienen cada una su propia lista y dibujan la suya;
+    /// el doble pintado de cada RT es un coste aceptado en H4.
     pub game_canvas_quads: Option<&'a [CanvasQuadDrawItem]>,
+    /// Quads de canvas en modo ScreenSpaceCamera / WorldSpace de la
+    /// vista de ESCENA (editor; vacío si ningún canvas está en esos
+    /// modos). La vista de Escena los dibuja con su propia lista;
+    /// la de Juego usa `game_canvas_quads`.
+    pub scene_canvas_quads: Option<&'a [CanvasQuadDrawItem]>,
     pub particle_vps: Option<([f32; 16], [f32; 16])>,
 }
 
@@ -5352,8 +5356,8 @@ impl GlassRenderer {
         // Contorno de selección con piel (solo lo usa la vista de Escena).
         outline_skinned: &[SkinnedDrawItem],
         portal_draws: &[PortalDrawItem],
-        // Quads de canvas (V7, P2b): solo la vista de Juego los trae;
-        // la de Escena y las vistas de portal pasan &[].
+        // Quads de canvas (V7, P2b): la vista de Juego y, desde H4, la
+        // de Escena traen su propia lista; las vistas de portal pasan &[].
         canvas_quads: &[CanvasQuadDrawItem],
         _legacy: bool,
         _fallback_triangle: bool,
@@ -6106,6 +6110,7 @@ impl GlassRenderer {
             scene_portal_draws,
             game_portal_draws,
             game_canvas_quads,
+            scene_canvas_quads,
             particle_vps,
             scene_wireframe,
             game_wireframe,
@@ -6198,7 +6203,7 @@ impl GlassRenderer {
                     scene_skinned,
                     scene_outline_skinned,
                     scene_portal_draws,
-                    &[],
+                    scene_canvas_quads.unwrap_or(&[]),
                     legacy,
                     true,
                     particle_vps.map(|(vp, _)| (vp, false)),
@@ -6336,6 +6341,7 @@ impl GlassRenderer {
             scene_portal_draws: &[],
             game_portal_draws: None,
             game_canvas_quads: None,
+            scene_canvas_quads: None,
             particle_vps: None,
             scene_wireframe: &[],
             game_wireframe: None,
