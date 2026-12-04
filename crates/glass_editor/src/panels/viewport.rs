@@ -2655,6 +2655,9 @@ impl ViewportPanel {
                 &self.assets_root,
                 &mut self.sprites_overlay,
                 1.0,
+                // Escena: el overlay es el único pintor de la UI
+                // (la textura de Escena no lleva el lote UI).
+                true,
             );
         }
 
@@ -2945,6 +2948,9 @@ impl ViewportPanel {
                 &self.assets_root,
                 &mut self.sprites_overlay,
                 z,
+                // Ventana «Canvas»: el overlay es el único pintor
+                // (no hay pase UI runtime sobre esta ventana).
+                true,
             );
         }
 
@@ -3126,9 +3132,15 @@ impl ViewportPanel {
                     std::collections::HashMap::new()
                 };
 
-                // Contenido UI + marco de selección + asa (V4c1): el
-                // overlay pinta la UI porque la textura del editor no
-                // lleva el lote (ver render_in_game_canvas_ui).
+                // Contenido UI + marco de selección + asa (V4c1): en Edit
+                // el overlay pinta SOLO el marco de selección (ver
+                // render_in_game_canvas_ui): los elementos los pinta el
+                // pase UI runtime en la textura de la GameView
+                // (render_ui_pase en render_frame, D-V4-4), y pintarlos
+                // también aquí duplicaba cada texto (Campo «Texto UI
+                // doble»: copia grande del overlay + copia pequeña del
+                // runtime, con desplazamiento). En Play no se deriva
+                // nada: el overlay no dibuja y la UI la lleva el runtime.
                 if let Ok(scene) = scene_state.lock() {
                     Self::render_in_game_canvas_ui(
                         ui,
@@ -3140,6 +3152,9 @@ impl ViewportPanel {
                         &self.assets_root,
                         &mut self.sprites_overlay,
                         1.0,
+                        // Juego: los elementos los pinta el runtime;
+                        // el overlay solo deja el marco de selección.
+                        false,
                     );
                 }
 
@@ -3390,6 +3405,18 @@ impl ViewportPanel {
     /// sale SOLO de su propio `ui_text`; sin él, el botón se dibuja sin
     /// texto y el hijo dibuja el suyo una sola vez. Además, en edición,
     /// se dibuja el marco de selección + asa de la seleccionada.
+    /// Overlay de autorado (Escena, Juego, ventana «Canvas»): pinta los
+    /// elementos UI del primer documento Overlay como widgets egui sobre
+    /// la textura 3D, más el marco de selección. Campo «Texto UI doble»:
+    /// en la vista Juego los elementos NO se pintan aquí (`pintar_elementos
+    /// = false`) porque el pase UI runtime ya los pinta en la textura de
+    /// la GameView (render_ui_pase en render_frame); pintarlos dos veces
+    /// duplicaba cada texto (copia grande del overlay + copia pequeña del
+    /// runtime, con desplazamiento). En Escena y en la ventana «Canvas»
+    /// el overlay es el único pintor (`pintar_elementos = true`): la
+    /// textura de Escena no lleva el lote UI y la ventana no tiene pase
+    /// runtime. El marco de selección se pinta siempre (salvo en Play,
+    /// donde `rects` viene vacío y el overlay no dibuja nada).
     fn render_in_game_canvas_ui(
         ui: &mut Ui,
         game_rect: egui::Rect,
@@ -3400,8 +3427,13 @@ impl ViewportPanel {
         assets_root: &std::path::Path,
         sprites: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
         escala_texto: f32,
+        pintar_elementos: bool,
     ) {
-        for ent in entities {
+        // Sin elementos (vista Juego en Edit) el bucle no corre, pero el
+        // marco de selección de abajo sí (usa los mismos `rects`).
+        let entidades: &[glass_core::scene::EntityData] =
+            if pintar_elementos { entities } else { &[] };
+        for ent in entidades {
             if !ent.active {
                 continue;
             }
