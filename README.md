@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.72-beta**.
+Versión actual: **0.10.25.73-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.72-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.72-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.71-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.71-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.73-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.73-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.72-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.72-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.72-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.72-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.72-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.73-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.73-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.73-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
