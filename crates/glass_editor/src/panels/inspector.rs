@@ -3157,7 +3157,18 @@ impl InspectorPanel {
             })
             .unwrap_or(false);
 
-                let es_multi = selected_ids.len() >= 2 && selected_id.is_some();
+                // H2 (NO APTO P1): la primaria puede no estar en la
+                // multilista — las rutas de creación (ejecutar_accion, menú
+                // GameObject, menú contextual 3D, nota_creacion) fijan solo
+                // la primaria y la lista queda con los ids viejos. Si se
+                // tomara el camino multi, el `unwrap()` de `primary_idx`
+                // reventaría: se exige primaria presente en la lista y
+                // existente en la escena, y si no, se cae al camino single.
+                let es_multi = selected_ids.len() >= 2
+                    && selected_id.is_some_and(|pid| {
+                        selected_ids.contains(&pid)
+                            && scene.entities.iter().any(|e| e.id == pid)
+                    });
         let primary_id = selected_id;
         let mut multi_entities: Option<Vec<&mut EntityData>> = None;
         let entity: &mut EntityData;
@@ -7323,113 +7334,113 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
 
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Posición Anclada:");
-                                    let mixed = anchored_pos_comun.is_none();
-                                    let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
-                                    let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
-                                    let resp_x = ui.add(DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                    let resp_y = ui.add(DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
-                                    if resp_x.changed() || resp_y.changed() {
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchored_position = [x, y];
+                                egui::Grid::new(format!("rect_transform_grid_{}", entity.id))
+                                    .num_columns(4)
+                                    .spacing([6.0, 4.0])
+                                    .show(ui, |ui| {
+                                        etiqueta_fija(ui, "Posición Anclada:");
+                                        let mixed = anchored_pos_comun.is_none();
+                                        let mut x = anchored_pos_comun.map(|v| v[0]).unwrap_or(rt.anchored_position[0]);
+                                        let mut y = anchored_pos_comun.map(|v| v[1]).unwrap_or(rt.anchored_position[1]);
+                                        let resp_x = ui.add(DragValue::new(&mut x).speed(1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                        let resp_y = ui.add(DragValue::new(&mut y).speed(1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        if resp_x.changed() || resp_y.changed() {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut r) = e.rect_transform {
+                                                        r.anchored_position = [x, y];
+                                                    }
                                                 }
                                             }
+                                            rt.anchored_position = [x, y];
                                         }
-                                        rt.anchored_position = [x, y];
-                                    }
-                                });
+                                        ui.end_row();
 
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Tamaño Delta:");
-                                    let mixed = size_delta_comun.is_none();
-                                    let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
-                                    let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
-                                    let resp_w = ui.add_enabled(
-                                        estilos_efectivos.width.is_none(),
-                                        DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
-                                    );
-                                    let resp_h = ui.add_enabled(
-                                        estilos_efectivos.height.is_none(),
-                                        DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
-                                    );
-                                    if resp_w.changed() || resp_h.changed() {
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    if estilos_efectivos.width.is_none() { r.size_delta[0] = w; }
-                                                    if estilos_efectivos.height.is_none() { r.size_delta[1] = h; }
+                                        etiqueta_fija(ui, "Tamaño Delta:");
+                                        let mixed = size_delta_comun.is_none();
+                                        let mut w = size_delta_comun.map(|v| v[0]).unwrap_or(rt.size_delta[0]);
+                                        let mut h = size_delta_comun.map(|v| v[1]).unwrap_or(rt.size_delta[1]);
+                                        let resp_w = ui.add_enabled(
+                                            estilos_efectivos.width.is_none(),
+                                            DragValue::new(&mut w).speed(1.0).prefix(if mixed { "— W: " } else { "W: " }),
+                                        );
+                                        let resp_h = ui.add_enabled(
+                                            estilos_efectivos.height.is_none(),
+                                            DragValue::new(&mut h).speed(1.0).prefix(if mixed { "— H: " } else { "H: " }),
+                                        );
+                                        if resp_w.changed() || resp_h.changed() {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut r) = e.rect_transform {
+                                                        if estilos_efectivos.width.is_none() { r.size_delta[0] = w; }
+                                                        if estilos_efectivos.height.is_none() { r.size_delta[1] = h; }
+                                                    }
                                                 }
                                             }
+                                            if estilos_efectivos.width.is_none() { rt.size_delta[0] = w; }
+                                            if estilos_efectivos.height.is_none() { rt.size_delta[1] = h; }
                                         }
-                                        if estilos_efectivos.width.is_none() { rt.size_delta[0] = w; }
-                                        if estilos_efectivos.height.is_none() { rt.size_delta[1] = h; }
-                                    }
-                                    if estilos_efectivos.width.is_some() || estilos_efectivos.height.is_some() {
-                                        ui.label(RichText::new("controlado por estilo").small().italics());
-                                    }
-                                });
+                                        if estilos_efectivos.width.is_some() || estilos_efectivos.height.is_some() {
+                                            ui.label(RichText::new("controlado por estilo").small().italics());
+                                        }
+                                        ui.end_row();
 
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Pivote:");
-                                    let mixed = pivot_comun.is_none();
-                                    let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
-                                    let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
-                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
-                                    if resp_x.changed() || resp_y.changed() {
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.pivot = [x, y];
+                                        etiqueta_fija(ui, "Pivote:");
+                                        let mixed = pivot_comun.is_none();
+                                        let mut x = pivot_comun.map(|v| v[0]).unwrap_or(rt.pivot[0]);
+                                        let mut y = pivot_comun.map(|v| v[1]).unwrap_or(rt.pivot[1]);
+                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        if resp_x.changed() || resp_y.changed() {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut r) = e.rect_transform {
+                                                        r.pivot = [x, y];
+                                                    }
                                                 }
                                             }
+                                            rt.pivot = [x, y];
                                         }
-                                        rt.pivot = [x, y];
-                                    }
-                                });
+                                        ui.end_row();
 
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ancla Mín:");
-                                    let mixed = anchor_min_comun.is_none();
-                                    let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
-                                    let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
-                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
-                                    if resp_x.changed() || resp_y.changed() {
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = [x, y];
+                                        etiqueta_fija(ui, "Ancla Mín:");
+                                        let mixed = anchor_min_comun.is_none();
+                                        let mut x = anchor_min_comun.map(|v| v[0]).unwrap_or(rt.anchor_min[0]);
+                                        let mut y = anchor_min_comun.map(|v| v[1]).unwrap_or(rt.anchor_min[1]);
+                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        if resp_x.changed() || resp_y.changed() {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut r) = e.rect_transform {
+                                                        r.anchor_min = [x, y];
+                                                    }
                                                 }
                                             }
+                                            rt.anchor_min = [x, y];
                                         }
-                                        rt.anchor_min = [x, y];
-                                    }
-                                });
+                                        ui.end_row();
 
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ancla Máx:");
-                                    let mixed = anchor_max_comun.is_none();
-                                    let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
-                                    let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
-                                    let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
-                                    let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
-                                    if resp_x.changed() || resp_y.changed() {
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_max = [x, y];
+                                        etiqueta_fija(ui, "Ancla Máx:");
+                                        let mixed = anchor_max_comun.is_none();
+                                        let mut x = anchor_max_comun.map(|v| v[0]).unwrap_or(rt.anchor_max[0]);
+                                        let mut y = anchor_max_comun.map(|v| v[1]).unwrap_or(rt.anchor_max[1]);
+                                        let resp_x = ui.add(DragValue::new(&mut x).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— X: " } else { "X: " }));
+                                        let resp_y = ui.add(DragValue::new(&mut y).speed(0.05).range(0.0..=1.0).prefix(if mixed { "— Y: " } else { "Y: " }));
+                                        if resp_x.changed() || resp_y.changed() {
+                                            if let Some(ref mut multis) = multi_entities {
+                                                for e in multis.iter_mut() {
+                                                    if let Some(ref mut r) = e.rect_transform {
+                                                        r.anchor_max = [x, y];
+                                                    }
                                                 }
                                             }
+                                            rt.anchor_max = [x, y];
                                         }
-                                        rt.anchor_max = [x, y];
-                                    }
-                                });
+                                        ui.end_row();
+                                    });
 
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     etiqueta_fija(ui, "Preset:");
                                     if ui.button("Sup-Izq").clicked() {
                                         let nuevo_min = [0.0, 1.0];
@@ -7501,7 +7512,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 });
 
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     etiqueta_fija(ui, "");
                                     if ui.button("Centro").clicked() {
                                         let nuevo_min = [0.5, 0.5];
@@ -7575,43 +7586,43 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("Las anclas se escriben en el motor con V4d.").small().italics());
                             } else {
                                 // Ruta single: código original intacto
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Posición Anclada:");
-                                    ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
-                                    ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Tamaño Delta:");
-                                    ui.add_enabled(
-                                        estilos_efectivos.width.is_none(),
-                                        DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
-                                    );
-                                    ui.add_enabled(
-                                        estilos_efectivos.height.is_none(),
-                                        DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
-                                    );
-                                    if estilos_efectivos.width.is_some()
-                                        || estilos_efectivos.height.is_some()
-                                    {
-                                        ui.label(RichText::new("controlado por estilo").small().italics());
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Pivote:");
-                                    ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                    ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ancla Mín:");
-                                    ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                    ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ancla Máx:");
-                                    ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
-                                    ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
-                                });
-                                ui.horizontal(|ui| {
+                                egui::Grid::new(format!("rect_transform_grid_{}", entity.id))
+                                    .num_columns(4)
+                                    .spacing([6.0, 4.0])
+                                    .show(ui, |ui| {
+                                        etiqueta_fija(ui, "Posición Anclada:");
+                                        ui.add(DragValue::new(&mut rt.anchored_position[0]).speed(1.0).prefix("X: "));
+                                        ui.add(DragValue::new(&mut rt.anchored_position[1]).speed(1.0).prefix("Y: "));
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Tamaño Delta:");
+                                        ui.add_enabled(
+                                            estilos_efectivos.width.is_none(),
+                                            DragValue::new(&mut rt.size_delta[0]).speed(1.0).prefix("W: "),
+                                        );
+                                        ui.add_enabled(
+                                            estilos_efectivos.height.is_none(),
+                                            DragValue::new(&mut rt.size_delta[1]).speed(1.0).prefix("H: "),
+                                        );
+                                        if estilos_efectivos.width.is_some()
+                                            || estilos_efectivos.height.is_some()
+                                        {
+                                            ui.label(RichText::new("controlado por estilo").small().italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Pivote:");
+                                        ui.add(DragValue::new(&mut rt.pivot[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                        ui.add(DragValue::new(&mut rt.pivot[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Ancla Mín:");
+                                        ui.add(DragValue::new(&mut rt.anchor_min[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                        ui.add(DragValue::new(&mut rt.anchor_min[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Ancla Máx:");
+                                        ui.add(DragValue::new(&mut rt.anchor_max[0]).speed(0.05).range(0.0..=1.0).prefix("X: "));
+                                        ui.add(DragValue::new(&mut rt.anchor_max[1]).speed(0.05).range(0.0..=1.0).prefix("Y: "));
+                                        ui.end_row();
+                                    });
+                                ui.horizontal_wrapped(|ui| {
                                     etiqueta_fija(ui, "Preset:");
                                     if ui.button("Sup-Izq").clicked() {
                                         rt.anchor_min = [0.0, 1.0];
@@ -7634,7 +7645,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         rt.pivot = [1.0, 0.0];
                                     }
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     etiqueta_fija(ui, "");
                                     if ui.button("Centro").clicked() {
                                         rt.anchor_min = [0.5, 0.5];
@@ -11455,6 +11466,42 @@ mod tests {
         let pares = super::pares_debug_entidad(&ent);
         assert_eq!(pares.len(), 11);
         assert!(pares.iter().any(|(etiqueta, _)| etiqueta == "transform"));
+    }
+
+    #[test]
+    fn render_con_primaria_fuera_de_la_multilista_no_revienta() {
+        // H2 (NO APTO P1): con una multiselección activa [A, B], crear un
+        // elemento UI fija solo la primaria (C) y la multilista queda con
+        // los ids viejos. El camino multi asumía que la primaria estaba en
+        // la lista y el `unwrap()` de `primary_idx` reventaba. El render
+        // debe caer al camino single y mostrar C, sin pánico.
+        let mut scene = SceneState::default();
+        let a = scene.create_entity("A".into(), vec!["Transform".into()]);
+        let b = scene.create_entity("B".into(), vec!["Transform".into()]);
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let ctx = egui::Context::default();
+        let mut panel = super::InspectorPanel::default();
+        let mut salida = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel.render(
+                    ui,
+                    Some(c),
+                    &[a, b],
+                    &scene_state,
+                    &std::collections::HashMap::new(),
+                    std::path::Path::new("assets"),
+                    None,
+                    &std::collections::HashSet::new(),
+                );
+            });
+        });
+        // El atlas de fuentes queda como delta de texturas sin aplicar en
+        // este test sin backend: se descarta a propósito (si no, epaint
+        // revienta al soltar el `FullOutput`).
+        salida.textures_delta.clear();
+        // Llegar aquí sin pánico es la aserción: antes del arreglo el
+        // render reventaba en el `unwrap()` de `primary_idx`.
     }
 
     #[test]

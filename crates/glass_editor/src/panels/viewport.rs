@@ -4,6 +4,7 @@ use glass_core::scene::RectTransformData;
 use glass_core::SceneState;
 use std::sync::{Arc, Mutex};
 
+use super::canvas_ui::CanvasPanel;
 use super::gizmo_3d::{self, GizmoAxis};
 use super::hierarchy::{HierarchyPanel, ModoSeleccion};
 
@@ -12,6 +13,28 @@ const ROT_SPEED: f32 = 0.003;
 // Pitch casi cenital. El modelo esférico (look_at con up fijo [0,1,0])
 // degenera en el polo, así que no se cruza (limitación aceptada).
 const PITCH_LIMIT: f32 = 1.54;
+
+// Fondo del área del Canvas (P1-2): el marco solo (contorno gris claro
+// 1.5 px) no marca el área; el relleno oscuro — el mismo del Game tab —
+// la hace visible en la ventana «Canvas» y en la Escena.
+//
+// CALIBRACIÓN (medida en vivo 2026-12-03): el literal NO llega tal cual
+// a la pantalla — el pase del editor decodifica con gamma 2.2 y vuelve
+// a codificar sRGB, así que el literal (20,20,26) se veía como
+// (12,12,19), casi indistinguible del fondo de la Escena (12,12,15).
+// El literal (27,27,32) es el que, tras esa ida y vuelta, se ve como
+// (20,20,26) en pantalla (verificado en el físico P1-2).
+const FONDO_CANVAS: egui::Color32 = egui::Color32::from_rgb(27, 27, 32);
+
+// H1 (NO APTO P1): en la vista Escena el relleno OPACO tapaba TODA la
+// escena 3D (suelo, cubos y los quads World de H4). El área se distingue
+// igual con el relleno TRANSLÚCIDO: mismo color, alfa 128 (~50 %) — el
+// 3D se ve a través y el tinte + el marco marcan el área. La ventana
+// «Canvas» sigue con el opaco (ahí no hay 3D detrás que tapar).
+// (`from_rgba_unmultiplied` no es const fn: va en función, no en const.)
+fn fondo_canvas_escena() -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(27, 27, 32, 128)
+}
 
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
@@ -2607,6 +2630,7 @@ impl ViewportPanel {
                             egui::pos2(rect.min.x + r[0], rect.min.y + r[1]),
                             egui::vec2(r[2], r[3]),
                         );
+                        ui.painter().rect_filled(marco, 0.0, fondo_canvas_escena());
                         ui.painter().rect_stroke(
                             marco,
                             0.0,
@@ -2649,7 +2673,7 @@ impl ViewportPanel {
         ui: &mut Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         selected_entity_id: &mut Option<u64>,
-        canvas_elegido: &mut Option<u64>,
+        canvas_panel: &mut CanvasPanel,
     ) {
         if self.play_state != PlayState::Edit {
             ui.label("La ventana Canvas solo edita en modo Edición; detén el Play para usarla.");
@@ -2702,13 +2726,13 @@ impl ViewportPanel {
                 if let Ok(mut scene) = scene_state.lock() {
                     let id = scene.create_ui_preset(glass_core::scene::UiPreset::Canvas, None);
                     *selected_entity_id = Some(id);
-                    *canvas_elegido = Some(id);
+                    canvas_panel.canvas_elegido = Some(id);
                 }
             }
             return;
         }
 
-        let activo = match *canvas_elegido {
+        let activo = match canvas_panel.canvas_elegido {
             Some(id)
                 if overlays
                     .iter()
@@ -2721,7 +2745,7 @@ impl ViewportPanel {
                 .find_map(|doc| doc.nodos.get(doc.canvas_raiz).map(|n| n.entidad))
                 .unwrap_or(0),
         };
-        *canvas_elegido = Some(activo);
+        canvas_panel.canvas_elegido = Some(activo);
 
         let activo_idx = overlays
             .iter()
@@ -2751,10 +2775,10 @@ impl ViewportPanel {
                                     .map(|n| format!("{} (ID: {})", n, id))
                                     .unwrap_or_else(|| format!("Canvas (ID: {})", id));
                                 if ui
-                                    .selectable_label(*canvas_elegido == Some(id), nombre)
+                                    .selectable_label(canvas_panel.canvas_elegido == Some(id), nombre)
                                     .clicked()
                                 {
-                                    *canvas_elegido = Some(id);
+                                    canvas_panel.canvas_elegido = Some(id);
                                 }
                             }
                         }
@@ -2809,6 +2833,11 @@ impl ViewportPanel {
             ui.label(format!("{:.0} %", z_efectivo * 100.0));
         });
 
+        // P1-4: botones de creación en la propia ventana (misma maquinaria
+        // que la estantería; la fila va en la barra, así alto_barra_ultimo
+        // la absorbe como el deslizador).
+        canvas_panel.render_botones_creacion(ui, scene_state, selected_entity_id, activo);
+
         let area = ui.available_rect_before_wrap();
         // H3: medir lo que la barra consumió de verdad este frame y el
         // ajuste efectivo, para que el frame siguiente los muestre exactos.
@@ -2862,6 +2891,7 @@ impl ViewportPanel {
                     egui::pos2(contenido.min.x + r[0], contenido.min.y + r[1]),
                     egui::vec2(r[2], r[3]),
                 );
+                ui.painter().rect_filled(marco, 0.0, FONDO_CANVAS);
                 ui.painter().rect_stroke(
                     marco,
                     0.0,
