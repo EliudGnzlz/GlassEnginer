@@ -36,6 +36,11 @@ fn fondo_canvas_escena() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(27, 27, 32, 128)
 }
 
+// P1.6: ancho de la columna vertical de creación dentro de la ventana
+// «Canvas» — botones de 36 px + respiro; el área del Canvas se toma
+// tras ella.
+const ANCHO_COLUMNA_CREACION: f32 = 44.0;
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -2793,7 +2798,10 @@ impl ViewportPanel {
         // deslizador trabajan en el marco post-barra, que es el real.
         let total = ui.available_rect_before_wrap();
         let area_estimada = egui::Rect::from_min_max(
-            egui::pos2(total.min.x, total.min.y + self.canvas_view.alto_barra_ultimo),
+            egui::pos2(
+                total.min.x + ANCHO_COLUMNA_CREACION,
+                total.min.y + self.canvas_view.alto_barra_ultimo,
+            ),
             total.max,
         );
         let z_fit_para_zoom =
@@ -2833,12 +2841,37 @@ impl ViewportPanel {
             ui.label(format!("{:.0} %", z_efectivo * 100.0));
         });
 
-        // P1-4: botones de creación en la propia ventana (misma maquinaria
-        // que la estantería; la fila va en la barra, así alto_barra_ultimo
-        // la absorbe como el deslizador).
-        canvas_panel.render_botones_creacion(ui, scene_state, selected_entity_id, activo);
-
-        let area = ui.available_rect_before_wrap();
+        // P1.6: columna vertical de creación dentro de la ventana, a
+        // la izquierda del área del Canvas (ya no en la barra). La
+        // columna ocupa su ancho en el flujo y el área del Canvas se
+        // toma tras ella; alto_barra_ultimo sigue midiendo solo la
+        // barra de vista (selector + zoom), porque la columna es
+        // vertical y no consume altura de barra.
+        let total_restante = ui.available_rect_before_wrap();
+        let rect_columna = egui::Rect::from_min_size(
+            total_restante.min,
+            egui::vec2(ANCHO_COLUMNA_CREACION, total_restante.height()),
+        );
+        // `new_child` no mueve el cursor del padre: el área del Canvas
+        // se toma a mano tras la columna (mismo patrón que docking.rs).
+        let mut ui_columna = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect_columna)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        canvas_panel.render_columna_creacion(
+            &mut ui_columna,
+            scene_state,
+            selected_entity_id,
+            activo,
+        );
+        let area = egui::Rect::from_min_max(
+            egui::pos2(
+                total_restante.min.x + ANCHO_COLUMNA_CREACION,
+                total_restante.min.y,
+            ),
+            total_restante.max,
+        );
         // H3: medir lo que la barra consumió de verdad este frame y el
         // ajuste efectivo, para que el frame siguiente los muestre exactos.
         self.canvas_view.alto_barra_ultimo = total.height() - area.height();
