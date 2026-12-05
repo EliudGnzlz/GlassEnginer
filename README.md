@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.82-beta**.
+Versión actual: **0.10.25.83-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.82-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.82-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.81-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.81-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.83-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.83-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.82-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.82-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.82-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.82-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.82-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.83-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.83-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.83-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -29,6 +29,9 @@ Sistemas implementados hoy, verificados en el código:
 - Culling por frustum.
 - Texturas BC con compresión en GPU.
 - Sombras puntuales en atlas —4 cubos— y sombras de sol con PCF.
+- Sombras puntuales sin espejar (0.10.25.83): la sombra de una luz Point/Spot ya no sale del lado de la luz; la fórmula planar de profundidad está ahora en las cuatro variantes del shader PBR y la proyección de los cubos usa el signo correcto.
+- Luz Area de verdad (0.10.25.83): ya no es una Point con otro nombre — el emisor es el rectángulo (ancho × alto), solo emite por su cara frontal y su brillo escala con el ángulo sólido que subtiende, así que el charco sale alargado según el rectángulo.
+- El Inspector ya conoce las primitivas integradas (cube, sphere, capsule, cylinder, plane): una esfera o un plano ya no avisan «ese modelo no está en assets».
 - Sombras correctas también en la vista de escena del editor (las cascadas se ajustan a la cámara que mira, sin la cuña que salía al mover la vista), y luces Point/Spot/Area con interruptor de sombras propio: nacen encendidas como en Unity, con casilla en el Inspector y `Light.castShadow` en la API de C#. La luz direccional también obedece su interruptor: con «Proyecta sombra» apagado, el sol deja de proyectar (antes el flag se ignoraba y la sombra salía siempre).
 - Niebla.
 - Post-procesado HDR con ACES, bloom y viñeta.
