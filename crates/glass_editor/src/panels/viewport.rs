@@ -193,12 +193,6 @@ pub enum PivotMode {
     Center,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoordSpace {
-    Global,
-    Local,
-}
-
 /// Formatos de aspecto y resolución para la ventana de Game estilo Unity
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameResolution {
@@ -297,7 +291,6 @@ pub struct ViewportPanel {
     /// consume main.rs y se limpia al usarlo.
     pub step_once_requested: bool,
     pub gizmo_mode: GizmoMode,    pub pivot_mode: PivotMode,
-    pub coord_space: CoordSpace,
     pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
     // Cámara de editor
@@ -405,7 +398,6 @@ impl Default for ViewportPanel {
             play_state: PlayState::Edit,
             step_once_requested: false,
             gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
-            coord_space: CoordSpace::Global,
             overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
             editor_cam_yaw: 0.0,
@@ -865,12 +857,13 @@ impl ViewportPanel {
 
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
             if self.overlays_visibles {
-                let (pos_tools, pos_ajustes, pos_rejilla) =
+                let (pos_tools, _, pos_rejilla) =
                     posiciones_overlays_scene(rect.width(), rect.height());
 
                 // Campo 4: la columna de botones de herramientas se oculta
-                // desde la primera casilla del menú Gizmos. Pivot/Global y
-                // Rejilla son ajustes, no botones de herramienta: quedan.
+                // desde la primera casilla del menú Gizmos. La Rejilla es un
+                // ajuste, no un botón de herramienta: queda. (Punto 2: los
+                // botones Pivot/Global se eliminaron de la vista Escena.)
                 if self.gizmos.show_tool_buttons {
                 egui::Area::new(egui::Id::new("tools_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
@@ -901,44 +894,7 @@ impl ViewportPanel {
                     });
                 }
 
-                egui::Area::new(egui::Id::new("tool_settings_escena"))
-                    .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
-                    .show(ui.ctx(), |ui| {
-                        ui.set_min_width(96.0);
-                        ui.add_space(4.0);
-                        ui.spacing_mut().item_spacing.y = 4.0;
 
-                        let pivot_label = match self.pivot_mode {
-                            PivotMode::Pivot => "🌐 Pivot",
-                            PivotMode::Center => "🌐 Center",
-                        };
-                        let pivot_resp = ui.add_sized(
-                            egui::vec2(88.0, 24.0),
-                            egui::Button::new(pivot_label),
-                        );
-                        if pivot_resp.on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
-                            self.pivot_mode = match self.pivot_mode {
-                                PivotMode::Pivot => PivotMode::Center,
-                                PivotMode::Center => PivotMode::Pivot,
-                            };
-                        }
-
-                        let space_label = match self.coord_space {
-                            CoordSpace::Global => "🧭 Global",
-                            CoordSpace::Local => "🧭 Local",
-                        };
-                        let space_resp = ui.add_sized(
-                            egui::vec2(88.0, 24.0),
-                            egui::Button::new(space_label),
-                        );
-                        if space_resp.on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
-                            self.coord_space = match self.coord_space {
-                                CoordSpace::Global => CoordSpace::Local,
-                                CoordSpace::Local => CoordSpace::Global,
-                            };
-                        }
-                        ui.add_space(4.0);
-                    });
 
                 let rejilla_antes = self.gizmos.clone();
                 egui::Area::new(egui::Id::new("grid_snap_escena"))
