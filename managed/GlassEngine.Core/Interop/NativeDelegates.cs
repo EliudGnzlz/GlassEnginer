@@ -294,6 +294,8 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetRawImageTextureDelegate(ulong entityId, IntPtr textureUtf8);
     public delegate int UiSetRawImageColorDelegate(ulong entityId, float r, float g, float b, float a);
     public delegate int UiSetRawImageUvRectDelegate(ulong entityId, float x, float y, float w, float h);
+    public delegate int UiSetAspectRatioFitterModeDelegate(ulong entityId, IntPtr modeUtf8);
+    public delegate int UiSetAspectRatioFitterRatioDelegate(ulong entityId, float ratio);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

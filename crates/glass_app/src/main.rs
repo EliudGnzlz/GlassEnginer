@@ -1642,6 +1642,36 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_aspect_ratio_fitter_mode(&self, entity_id: u64, mode: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(fit) = ent.aspect_ratio_fitter.as_mut() else {
+            return false;
+        };
+        fit.aspect_mode = mode.to_string();
+        true
+    }
+
+    fn ui_set_aspect_ratio_fitter_ratio(&self, entity_id: u64, ratio: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(fit) = ent.aspect_ratio_fitter.as_mut() else {
+            return false;
+        };
+        fit.aspect_ratio = ratio;
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

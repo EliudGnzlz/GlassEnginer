@@ -894,7 +894,7 @@ impl McpServer {
                         },
                         {
                             "name": "glass_component_get",
-                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, RawImage, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, GridLayoutGroup, RectMask2D).",
+                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, RawImage, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, AspectRatioFitter, GridLayoutGroup, RectMask2D).",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
@@ -9011,6 +9011,22 @@ mod tests_catchup {
         );
         assert!(r.contains("preferred"), "get ContentSizeFitter: {r}");
         assert!(r.contains("min"), "get ContentSizeFitter: {r}");
+
+        // AspectRatioFitter también viaja por MCP.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4245, "component": "AspectRatioFitter", "values": { "aspect_mode": "width_controls_height", "aspect_ratio": 2.0 } }),
+        );
+        assert!(!r.contains("\"error\""), "set AspectRatioFitter: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4245, "component": "AspectRatioFitter" }),
+        );
+        assert!(r.contains("width_controls_height"), "get AspectRatioFitter: {r}");
+        assert!(r.contains("2.0"), "get AspectRatioFitter: {r}");
 
         // Flexible de LayoutElement también viaja por MCP.
         let r = llamar(

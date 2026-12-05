@@ -1643,6 +1643,58 @@ pub fn resolver_ajuste(fit: &str) -> ModoAjuste {
     }
 }
 
+/// Ajuste de proporción del propio RectTransform (Controles UI 2,
+/// AspectRatioFitter, estilo Unity): el tamaño se adapta para que
+/// ancho/alto sea `aspect_ratio`, sin tocar la posición.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UIAspectRatioFitterData {
+    /// "none" | "width_controls_height" | "height_controls_width" |
+    /// "fit_in_parent" | "envelope_parent".
+    #[serde(default = "default_aspect_none")]
+    pub aspect_mode: String,
+    /// Proporción ancho/alto (1.0 = cuadrado). <= 0 se trata como 1.0.
+    #[serde(default = "default_aspect_ratio")]
+    pub aspect_ratio: f32,
+}
+
+fn default_aspect_none() -> String {
+    "none".into()
+}
+
+fn default_aspect_ratio() -> f32 {
+    1.0
+}
+
+impl Default for UIAspectRatioFitterData {
+    fn default() -> Self {
+        Self {
+            aspect_mode: "none".into(),
+            aspect_ratio: 1.0,
+        }
+    }
+}
+
+/// Modo de ajuste de proporción de un AspectRatioFitter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModoAspecto {
+    Ninguno,
+    AnchoMandaAlto,
+    AltoMandaAncho,
+    AjustarAlPadre,
+    EnvolverAlPadre,
+}
+
+/// Resuelve un modo de aspecto. Valores desconocidos caen a Ninguno.
+pub fn resolver_modo_aspecto(mode: &str) -> ModoAspecto {
+    match mode {
+        "width_controls_height" => ModoAspecto::AnchoMandaAlto,
+        "height_controls_width" => ModoAspecto::AltoMandaAncho,
+        "fit_in_parent" => ModoAspecto::AjustarAlPadre,
+        "envelope_parent" => ModoAspecto::EnvolverAlPadre,
+        _ => ModoAspecto::Ninguno,
+    }
+}
+
 /// Resuelve `alignment` en la pareja (eje principal, eje cruzado) del
 /// grupo, cada componente en {"start", "center", "end"}. Acepta las 9
 /// posiciones (upper/middle/lower × left/center/right) y los alias
@@ -2092,6 +2144,55 @@ pub fn ajustar_fitter(
         ModoAjuste::Minimo => r[3] = min_contenido[1],
         ModoAjuste::Preferido => r[3] = pref_contenido[1],
         ModoAjuste::Ninguno => {}
+    }
+    r
+}
+
+/// Aplica el AspectRatioFitter a un rect (Controles UI 2): devuelve el
+/// rect con el tamaño ajustado a `aspect_ratio` según el modo. La
+/// posición no cambia. `rect_padre` solo se usa en fit_in_parent /
+/// envelope_parent; sin padre (o padre de tamaño 0) esos modos no
+/// cambian nada. Función pura.
+pub fn ajustar_aspecto(
+    rect: [f32; 4],
+    fitter: &UIAspectRatioFitterData,
+    rect_padre: Option<[f32; 4]>,
+) -> [f32; 4] {
+    let ratio = if fitter.aspect_ratio > 0.0 {
+        fitter.aspect_ratio
+    } else {
+        1.0
+    };
+    let mut r = rect;
+    match resolver_modo_aspecto(&fitter.aspect_mode) {
+        ModoAspecto::Ninguno => {}
+        ModoAspecto::AnchoMandaAlto => {
+            r[3] = r[2] / ratio;
+        }
+        ModoAspecto::AltoMandaAncho => {
+            r[2] = r[3] * ratio;
+        }
+        ModoAspecto::AjustarAlPadre | ModoAspecto::EnvolverAlPadre => {
+            let Some(padre) = rect_padre else {
+                return r;
+            };
+            if padre[2] <= 0.0 || padre[3] <= 0.0 {
+                return r;
+            }
+            let aspecto_padre = padre[2] / padre[3];
+            let manda_alto = match resolver_modo_aspecto(&fitter.aspect_mode) {
+                ModoAspecto::AjustarAlPadre => aspecto_padre > ratio,
+                ModoAspecto::EnvolverAlPadre => aspecto_padre <= ratio,
+                _ => false,
+            };
+            if manda_alto {
+                r[3] = padre[3];
+                r[2] = r[3] * ratio;
+            } else {
+                r[2] = padre[2];
+                r[3] = r[2] / ratio;
+            }
+        }
     }
     r
 }
@@ -2753,6 +2854,11 @@ pub struct EntityData {
     /// las escenas anteriores no traen el campo.
     #[serde(default)]
     pub content_size_fitter: Option<ContentSizeFitterData>,
+    /// Ajuste de proporción del propio RectTransform (Controles UI 2,
+    /// AspectRatioFitter). `#[serde(default)]`: las escenas anteriores
+    /// no traen el campo.
+    #[serde(default)]
+    pub aspect_ratio_fitter: Option<UIAspectRatioFitterData>,
     pub grid_layout_group: Option<GridLayoutGroupData>,
     /// Máscara rectangular (V5c, M1). `#[serde(default)]`: las escenas
     /// anteriores no traen el campo.
@@ -2958,6 +3064,11 @@ impl EntityData {
         } else {
             None
         };
+        let aspect_ratio_fitter = if components.iter().any(|c| c == "AspectRatioFitter") {
+            Some(UIAspectRatioFitterData::default())
+        } else {
+            None
+        };
         let grid_layout_group = if components.iter().any(|c| c == "GridLayoutGroup") {
             Some(GridLayoutGroupData::default())
         } else {
@@ -3011,6 +3122,7 @@ impl EntityData {
             layout_group,
             layout_element,
             content_size_fitter,
+            aspect_ratio_fitter,
             grid_layout_group,
             rect_mask2d,
             portal: None,
@@ -6849,6 +6961,123 @@ mod tests {
         let f2 = ContentSizeFitterData::default();
         assert_eq!(f2.horizontal_fit, "none");
         assert_eq!(f2.vertical_fit, "none");
+    }
+
+    #[test]
+    fn ajustar_aspecto_respeta_modos() {
+        let rect = [5.0, 7.0, 100.0, 50.0];
+        let padre = Some([0.0, 0.0, 200.0, 100.0]);
+        let modo = |m: &str, ratio: f32| UIAspectRatioFitterData {
+            aspect_mode: m.into(),
+            aspect_ratio: ratio,
+        };
+        // none: intacto.
+        assert_eq!(ajustar_aspecto(rect, &modo("none", 2.0), padre), rect);
+        // El ancho manda al alto: 100 / 2 = 50.
+        assert_eq!(
+            ajustar_aspecto(rect, &modo("width_controls_height", 2.0), padre),
+            [5.0, 7.0, 100.0, 50.0]
+        );
+        assert_eq!(
+            ajustar_aspecto(
+                [5.0, 7.0, 100.0, 80.0],
+                &modo("width_controls_height", 2.0),
+                padre
+            ),
+            [5.0, 7.0, 100.0, 50.0]
+        );
+        // El alto manda al ancho: 50 * 2 = 100.
+        assert_eq!(
+            ajustar_aspecto(
+                [5.0, 7.0, 60.0, 50.0],
+                &modo("height_controls_width", 2.0),
+                padre
+            ),
+            [5.0, 7.0, 100.0, 50.0]
+        );
+        // fit_in_parent: el padre es 200x100 (aspecto 2.0 = ratio) → cabe
+        // entero: 200x100.
+        assert_eq!(
+            ajustar_aspecto(rect, &modo("fit_in_parent", 2.0), padre),
+            [5.0, 7.0, 200.0, 100.0]
+        );
+        // fit_in_parent con padre más ancho (400x100, aspecto 4 > 2):
+        // manda el alto → 200x100.
+        assert_eq!(
+            ajustar_aspecto(
+                rect,
+                &modo("fit_in_parent", 2.0),
+                Some([0.0, 0.0, 400.0, 100.0])
+            ),
+            [5.0, 7.0, 200.0, 100.0]
+        );
+        // fit_in_parent con padre más alto (100x100, aspecto 1 < 2):
+        // manda el ancho → 100x50.
+        assert_eq!(
+            ajustar_aspecto(
+                rect,
+                &modo("fit_in_parent", 2.0),
+                Some([0.0, 0.0, 100.0, 100.0])
+            ),
+            [5.0, 7.0, 100.0, 50.0]
+        );
+        // envelope_parent con padre más ancho (400x100): manda el ancho
+        // → 400x200 (cubre al padre).
+        assert_eq!(
+            ajustar_aspecto(
+                rect,
+                &modo("envelope_parent", 2.0),
+                Some([0.0, 0.0, 400.0, 100.0])
+            ),
+            [5.0, 7.0, 400.0, 200.0]
+        );
+        // envelope_parent con padre más alto (100x100): manda el alto
+        // → 200x100.
+        assert_eq!(
+            ajustar_aspecto(
+                rect,
+                &modo("envelope_parent", 2.0),
+                Some([0.0, 0.0, 100.0, 100.0])
+            ),
+            [5.0, 7.0, 200.0, 100.0]
+        );
+        // Sin padre, fit/envelope no cambian nada.
+        assert_eq!(ajustar_aspecto(rect, &modo("fit_in_parent", 2.0), None), rect);
+        assert_eq!(
+            ajustar_aspecto(rect, &modo("envelope_parent", 2.0), None),
+            rect
+        );
+        // Ratio <= 0 se trata como 1.0.
+        assert_eq!(
+            ajustar_aspecto(
+                [5.0, 7.0, 100.0, 80.0],
+                &modo("width_controls_height", 0.0),
+                padre
+            ),
+            [5.0, 7.0, 100.0, 100.0]
+        );
+        // Valores desconocidos caen a none.
+        assert_eq!(
+            ajustar_aspecto(rect, &modo("expand", 2.0), padre),
+            rect
+        );
+        assert_eq!(resolver_modo_aspecto("width_controls_height"), ModoAspecto::AnchoMandaAlto);
+        assert_eq!(resolver_modo_aspecto("height_controls_width"), ModoAspecto::AltoMandaAncho);
+        assert_eq!(resolver_modo_aspecto("fit_in_parent"), ModoAspecto::AjustarAlPadre);
+        assert_eq!(resolver_modo_aspecto("envelope_parent"), ModoAspecto::EnvolverAlPadre);
+        assert_eq!(resolver_modo_aspecto("none"), ModoAspecto::Ninguno);
+        assert_eq!(resolver_modo_aspecto("otra"), ModoAspecto::Ninguno);
+    }
+
+    #[test]
+    fn aspect_fitter_serde_parcial_usa_defecto() {
+        let f: UIAspectRatioFitterData =
+            serde_json::from_str(r#"{"aspect_mode":"fit_in_parent"}"#).unwrap();
+        assert_eq!(f.aspect_mode, "fit_in_parent");
+        assert_eq!(f.aspect_ratio, 1.0);
+        let f2 = UIAspectRatioFitterData::default();
+        assert_eq!(f2.aspect_mode, "none");
+        assert_eq!(f2.aspect_ratio, 1.0);
     }
 
     fn grid_base_3x2() -> GridLayoutGroupData {

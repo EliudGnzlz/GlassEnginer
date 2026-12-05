@@ -4656,6 +4656,7 @@ mod tests {
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
             grid_layout_group: None,
             rect_mask2d: None,
             style_extra: String::new(),

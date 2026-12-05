@@ -1362,6 +1362,37 @@ pub unsafe extern "C" fn ui_set_raw_image_uv_rect(entity_id: u64, x: f32, y: f32
 
 #[no_mangle]
 /// # Safety
+/// No dereferencia punteros salvo la cadena UTF-8 del modo (validada
+/// antes de usarla); la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_aspect_ratio_fitter_mode(entity_id: u64, mode: *const c_char) -> i32 {
+    if mode.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let mode = match CStr::from_ptr(mode).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_aspect_ratio_fitter_mode(entity_id, mode) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_aspect_ratio_fitter_ratio(entity_id: u64, ratio: f32) -> i32 {
+    if crate::bridge::ui_set_aspect_ratio_fitter_ratio(entity_id, ratio) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
