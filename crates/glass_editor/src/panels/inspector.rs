@@ -9365,64 +9365,101 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut nuevo_bool: [Option<bool>; 4] = [None; 4];
 
                         seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
-                            // Dirección.
-                            let etiqueta_dir = dir_comun.clone().unwrap_or_else(|| "—".to_string());
-                            egui::ComboBox::from_id_salt("layout_dir_multi")
-                                .selected_text(etiqueta_dir)
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(dir_comun.as_deref() == Some("horizontal"), "Horizontal").clicked() {
-                                        nuevo_dir = Some("horizontal".into());
-                                    }
-                                    if ui.selectable_label(dir_comun.as_deref() == Some("vertical"), "Vertical").clicked() {
-                                        nuevo_dir = Some("vertical".into());
-                                    }
-                                });
+                            ui.label("Padding [izq, arriba, der, abajo]");
 
-                            // Espaciado.
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Espaciado");
+                            egui::Grid::new(format!("layout_group_grid_multi_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                etiqueta_fija(ui, "Dirección:");
+                                let etiqueta_dir = dir_comun.clone().unwrap_or_else(|| "—".to_string());
+                                egui::ComboBox::from_id_salt("layout_dir_multi")
+                                    .selected_text(etiqueta_dir)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(dir_comun.as_deref() == Some("horizontal"), "Horizontal").clicked() {
+                                            nuevo_dir = Some("horizontal".into());
+                                        }
+                                        if ui.selectable_label(dir_comun.as_deref() == Some("vertical"), "Vertical").clicked() {
+                                            nuevo_dir = Some("vertical".into());
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Espaciado:");
                                 if let Some(v) = spacing_comun {
                                     let mut v_mut = v;
-                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                    if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
                                         nuevo_spacing = Some(v_mut);
                                     }
                                 } else {
                                     ui.label("—");
                                 }
-                            });
-
-                            // Padding [izq, arriba, der, abajo].
-                            ui.label("Padding [izq, arriba, der, abajo]");
-                            ui.horizontal(|ui| {
-                                for (i, comun) in padding_comun.iter().enumerate() {
-                                    if let Some(v) = comun {
-                                        let mut v_mut = *v;
-                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
-                                            nuevo_padding[i] = Some(v_mut);
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    if let Some(v) = padding_comun[0] {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[0] = Some(v_mut);
                                         }
                                     } else {
                                         ui.label("—");
                                     }
-                                }
-                            });
-
-                            // Alineación.
-                            let opciones = [
-                                "upper_left", "upper_center", "upper_right",
-                                "middle_left", "center", "middle_right",
-                                "lower_left", "lower_center", "lower_right",
-                                "start", "end",
-                            ];
-                            let etiqueta_align = align_comun.clone().unwrap_or_else(|| "—".to_string());
-                            egui::ComboBox::from_id_salt("layout_align_multi")
-                                .selected_text(etiqueta_align)
-                                .show_ui(ui, |ui| {
-                                    for v in opciones.iter() {
-                                        if ui.selectable_label(align_comun.as_deref() == Some(*v), *v).clicked() {
-                                            nuevo_align = Some((*v).to_string());
+                                    if let Some(v) = padding_comun[1] {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[1] = Some(v_mut);
                                         }
+                                    } else {
+                                        ui.label("—");
                                     }
                                 });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    if let Some(v) = padding_comun[2] {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[2] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                    if let Some(v) = padding_comun[3] {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            nuevo_padding[3] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                });
+                                ui.end_row();
+
+                                let opciones = [
+                                    "upper_left", "upper_center", "upper_right",
+                                    "middle_left", "center", "middle_right",
+                                    "lower_left", "lower_center", "lower_right",
+                                    "start", "end",
+                                ];
+                                let etiqueta_align = align_comun.clone().unwrap_or_else(|| "—".to_string());
+                                etiqueta_fija(ui, "Alineación:");
+                                egui::ComboBox::from_id_salt("layout_align_multi")
+                                    .selected_text(etiqueta_align)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for v in opciones.iter() {
+                                            if ui.selectable_label(align_comun.as_deref() == Some(*v), *v).clicked() {
+                                                nuevo_align = Some((*v).to_string());
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+
+                            });
 
                             // Control Size y Force Expand.
                             ui.horizontal(|ui| {
@@ -9561,52 +9598,65 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut remove_layout = false;
                     if let Some(ref mut grupo) = entity.layout_group {
                         seccion_componente(ui, "layout_group", "🗂 LayoutGroup", TipoComponente::LayoutGroup, true, self.portapapeles.as_ref(), &mut accion_layout, |ui| {
-                            // Dirección.
-                            egui::ComboBox::from_id_salt("layout_dir")
-                                .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
-                                        grupo.direction = "horizontal".into();
-                                    }
-                                    if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
-                                        grupo.direction = "vertical".into();
-                                    }
-                                });
-
-                            // Espaciado.
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Espaciado");
-                                ui.add(egui::DragValue::new(&mut grupo.spacing).speed(0.5));
-                            });
-
-                            // Padding [izq, arriba, der, abajo].
                             ui.label("Padding [izq, arriba, der, abajo]");
-                            ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
-                                ui.add(egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
-                                ui.add(egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
-                                ui.add(egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
-                            });
 
-                            // Alineación: 9 posiciones + alias legados start/end
-                            // ("center" ya es una de las 9). Se muestra el valor
-                            // guardado tal cual, incluido un alias legado.
-                            let opciones = [
-                                "upper_left", "upper_center", "upper_right",
-                                "middle_left", "center", "middle_right",
-                                "lower_left", "lower_center", "lower_right",
-                                "start", "end",
-                            ];
-                            let etiqueta = grupo.alignment.clone();
-                            egui::ComboBox::from_id_salt("layout_align")
-                                .selected_text(etiqueta)
-                                .show_ui(ui, |ui| {
-                                    for v in opciones.iter() {
-                                        if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
-                                            grupo.alignment = (*v).to_string();
+                            egui::Grid::new(format!("layout_group_grid_single_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                etiqueta_fija(ui, "Dirección:");
+                                egui::ComboBox::from_id_salt("layout_dir")
+                                    .selected_text(if grupo.direction == "vertical" { "Vertical" } else { "Horizontal" })
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(grupo.direction == "horizontal", "Horizontal").clicked() {
+                                            grupo.direction = "horizontal".into();
                                         }
-                                    }
+                                        if ui.selectable_label(grupo.direction == "vertical", "Vertical").clicked() {
+                                            grupo.direction = "vertical".into();
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Espaciado:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut grupo.spacing).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut grupo.padding[0]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut grupo.padding[1]).speed(0.5));
                                 });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut grupo.padding[2]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut grupo.padding[3]).speed(0.5));
+                                });
+                                ui.end_row();
+
+                                let opciones = [
+                                    "upper_left", "upper_center", "upper_right",
+                                    "middle_left", "center", "middle_right",
+                                    "lower_left", "lower_center", "lower_right",
+                                    "start", "end",
+                                ];
+                                let etiqueta = grupo.alignment.clone();
+                                etiqueta_fija(ui, "Alineación:");
+                                egui::ComboBox::from_id_salt("layout_align")
+                                    .selected_text(etiqueta)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for v in opciones.iter() {
+                                            if ui.selectable_label(grupo.alignment == *v, *v).clicked() {
+                                                grupo.alignment = (*v).to_string();
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+
+                            });
 
                             // Control Size y Force Expand (V5b-1): con control
                             // el grupo toma el preferido del hijo; con expand
@@ -9690,9 +9740,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
 
                         seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
                             let fila_opcional = |ui: &mut Ui, etiqueta: &str, comun: Option<Option<f32>>, cambio: &mut Option<Option<f32>>| {
+                                etiqueta_fija(ui, etiqueta);
                                 ui.horizontal(|ui| {
                                     let mut check = matches!(comun, Some(Some(_)));
-                                    ui.label(etiqueta);
                                     if ui.checkbox(&mut check, "").changed() {
                                         if check {
                                             *cambio = Some(Some(0.0));
@@ -9705,49 +9755,57 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                             Some(Some(v)) => v,
                                             _ => 0.0,
                                         };
-                                        if ui.add(egui::DragValue::new(&mut valor).speed(0.5)).changed() {
+                                        if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut valor).speed(0.5)).changed() {
                                             *cambio = Some(Some(valor));
                                         }
                                     } else if comun.is_none() {
                                         ui.label("(mixto)");
                                     }
                                 });
+                                ui.end_row();
                             };
-                            fila_opcional(ui, "Mín. ancho", min_width_comun, &mut cambio_min_width);
-                            fila_opcional(ui, "Mín. alto", min_height_comun, &mut cambio_min_height);
-                            fila_opcional(ui, "Pref. ancho", preferred_width_comun, &mut cambio_preferred_width);
-                            fila_opcional(ui, "Pref. alto", preferred_height_comun, &mut cambio_preferred_height);
+                            egui::Grid::new(format!("layout_element_grid_multi_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                fila_opcional(ui, "Mín. ancho:", min_width_comun, &mut cambio_min_width);
+                                fila_opcional(ui, "Mín. alto:", min_height_comun, &mut cambio_min_height);
+                                fila_opcional(ui, "Pref. ancho:", preferred_width_comun, &mut cambio_preferred_width);
+                                fila_opcional(ui, "Pref. alto:", preferred_height_comun, &mut cambio_preferred_height);
 
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Flex. ancho");
+                                etiqueta_fija(ui, "Flex. ancho:");
                                 if let Some(v) = flexible_width_comun {
                                     let mut v_mut = v;
-                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                    if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
                                         cambio_flexible_width = Some(v_mut);
                                     }
                                 } else {
                                     ui.label("—");
                                 }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Flex. alto");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Flex. alto:");
                                 if let Some(v) = flexible_height_comun {
                                     let mut v_mut = v;
-                                    if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                    if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
                                         cambio_flexible_height = Some(v_mut);
                                     }
                                 } else {
                                     ui.label("—");
                                 }
+                                ui.end_row();
+
                             });
 
-                            let mut valor_ignore = ignore_layout_comun.unwrap_or(false);
-                            if ui.checkbox(&mut valor_ignore, "Ignorar en el layout").changed() {
-                                cambio_ignore_layout = Some(valor_ignore);
-                            }
-                            if ignore_layout_comun.is_none() {
-                                ui.label("(mixto)");
-                            }
+                            ui.horizontal(|ui| {
+                                let mut valor_ignore = ignore_layout_comun.unwrap_or(false);
+                                if ui.checkbox(&mut valor_ignore, "Ignorar en el layout").changed() {
+                                    cambio_ignore_layout = Some(valor_ignore);
+                                }
+                                if ignore_layout_comun.is_none() {
+                                    ui.label("(mixto)");
+                                }
+                            });
                         });
                         ui.separator();
 
@@ -9860,31 +9918,36 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     if let Some(ref mut el) = entity.layout_element {
                         seccion_componente(ui, "layout_element", "📐 LayoutElement", TipoComponente::LayoutElement, true, self.portapapeles.as_ref(), &mut accion_element, |ui| {
                             let fila_opcional = |ui: &mut Ui, etiqueta: &str, valor: &mut Option<f32>| {
+                                etiqueta_fija(ui, etiqueta);
                                 ui.horizontal(|ui| {
                                     let mut usar = valor.is_some();
-                                    ui.label(etiqueta);
                                     if ui.checkbox(&mut usar, "").changed() {
                                         *valor = if usar { Some(0.0) } else { None };
                                     }
                                     if let Some(v) = valor.as_mut() {
-                                        ui.add(egui::DragValue::new(v).speed(0.5));
+                                        ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(v).speed(0.5));
                                     }
                                 });
+                                ui.end_row();
                             };
-                            fila_opcional(ui, "Mín. ancho", &mut el.min_width);
-                            fila_opcional(ui, "Mín. alto", &mut el.min_height);
-                            fila_opcional(ui, "Pref. ancho", &mut el.preferred_width);
-                            fila_opcional(ui, "Pref. alto", &mut el.preferred_height);
+                            egui::Grid::new(format!("layout_element_grid_single_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                fila_opcional(ui, "Mín. ancho:", &mut el.min_width);
+                                fila_opcional(ui, "Mín. alto:", &mut el.min_height);
+                                fila_opcional(ui, "Pref. ancho:", &mut el.preferred_width);
+                                fila_opcional(ui, "Pref. alto:", &mut el.preferred_height);
                             // Pesos flexibles (V5b-2): con Force Expand en el
                             // grupo, el sobrante se reparte en proporción a
                             // estos pesos; 0 = sin peso.
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Flex. ancho");
-                                ui.add(egui::DragValue::new(&mut el.flexible_width).speed(0.5));
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Flex. alto");
-                                ui.add(egui::DragValue::new(&mut el.flexible_height).speed(0.5));
+                                etiqueta_fija(ui, "Flex. ancho:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut el.flexible_width).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Flex. alto:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut el.flexible_height).speed(0.5));
+                                ui.end_row();
                             });
                             ui.checkbox(&mut el.ignore_layout, "Ignorar en el layout");
                         });
@@ -10123,64 +10186,104 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut cambio_constraint_count: Option<u32> = None;
 
                         seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tamaño celda");
-                                for i in 0..2 {
-                                    if let Some(v) = cell_comun[i] {
+                            ui.label("Padding [izq, arr, der, aba]");
+
+                            egui::Grid::new(format!("grid_layout_grid_multi_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                etiqueta_fija(ui, "Tamaño celda:");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    for i in 0..2 {
+                                        if let Some(v) = cell_comun[i] {
+                                            let mut v_mut = v;
+                                            if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                                cambio_cell[i] = Some(v_mut);
+                                            }
+                                        } else {
+                                            ui.label("—");
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Espaciado:");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    for i in 0..2 {
+                                        if let Some(v) = spacing_comun[i] {
+                                            let mut v_mut = v;
+                                            if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                                cambio_spacing[i] = Some(v_mut);
+                                            }
+                                        } else {
+                                            ui.label("—");
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    if let Some(v) = padding_comun[0] {
                                         let mut v_mut = v;
-                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
-                                            cambio_cell[i] = Some(v_mut);
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[0] = Some(v_mut);
                                         }
                                     } else {
                                         ui.label("—");
                                     }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Espaciado");
-                                for i in 0..2 {
-                                    if let Some(v) = spacing_comun[i] {
+                                    if let Some(v) = padding_comun[1] {
                                         let mut v_mut = v;
-                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
-                                            cambio_spacing[i] = Some(v_mut);
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[1] = Some(v_mut);
                                         }
                                     } else {
                                         ui.label("—");
                                     }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Padding [izq, arr, der, aba]");
-                                for i in 0..4 {
-                                    if let Some(v) = padding_comun[i] {
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    if let Some(v) = padding_comun[2] {
                                         let mut v_mut = v;
-                                        if ui.add(egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
-                                            cambio_padding[i] = Some(v_mut);
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[2] = Some(v_mut);
                                         }
                                     } else {
                                         ui.label("—");
                                     }
-                                }
-                            });
+                                    if let Some(v) = padding_comun[3] {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.5)).changed() {
+                                            cambio_padding[3] = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                });
+                                ui.end_row();
 
                             let combo_string = |ui: &mut Ui, etiqueta: &str, actual: &Option<String>, salt: &str, opciones: &[&str], cambio: &mut Option<String>| {
                                 let texto = actual.clone().unwrap_or_else(|| "—".to_string());
-                                ui.horizontal(|ui| {
-                                    ui.label(etiqueta);
-                                    egui::ComboBox::from_id_salt(salt)
-                                        .selected_text(texto)
-                                        .show_ui(ui, |ui| {
-                                            for v in opciones.iter() {
-                                                if ui.selectable_label(actual.as_deref() == Some(*v), *v).clicked() {
-                                                    *cambio = Some((*v).to_string());
-                                                }
+                                etiqueta_fija(ui, etiqueta);
+                                egui::ComboBox::from_id_salt(salt)
+                                    .selected_text(texto)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for v in opciones.iter() {
+                                            if ui.selectable_label(actual.as_deref() == Some(*v), *v).clicked() {
+                                                *cambio = Some((*v).to_string());
                                             }
-                                        });
-                                });
+                                        }
+                                    });
+                                ui.end_row();
                             };
                             combo_string(
                                 ui,
-                                "Esquina inicio",
+                                "Esquina inicio:",
                                 &start_corner_comun,
                                 "grid_start_corner_multi",
                                 &["upper_left", "upper_right", "lower_left", "lower_right"],
@@ -10188,7 +10291,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             );
                             combo_string(
                                 ui,
-                                "Eje llenado",
+                                "Eje llenado:",
                                 &start_axis_comun,
                                 "grid_start_axis_multi",
                                 &["horizontal", "vertical"],
@@ -10196,7 +10299,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             );
                             combo_string(
                                 ui,
-                                "Alineación",
+                                "Alineación:",
                                 &alignment_comun,
                                 "grid_alignment_multi",
                                 &["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"],
@@ -10204,23 +10307,23 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             );
                             combo_string(
                                 ui,
-                                "Constraint",
+                                "Constraint:",
                                 &constraint_comun,
                                 "grid_constraint_multi",
                                 &["flexible", "fixed_column_count", "fixed_row_count"],
                                 &mut cambio_constraint,
                             );
 
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Nº columnas/filas");
+                                etiqueta_fija(ui, "Nº columnas/filas:");
                                 if let Some(v) = constraint_count_comun {
                                     let mut v_mut = v;
-                                    if ui.add(egui::DragValue::new(&mut v_mut)).changed() {
+                                    if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut)).changed() {
                                         cambio_constraint_count = Some(v_mut);
                                     }
                                 } else {
                                     ui.label("—");
                                 }
+                                ui.end_row();
                             });
                         });
                         ui.separator();
@@ -10351,34 +10454,53 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut remove_grid = false;
                     if let Some(ref mut grid) = entity.grid_layout_group {
                         seccion_componente(ui, "grid_layout_group", "▦ GridLayoutGroup", TipoComponente::GridLayoutGroup, true, self.portapapeles.as_ref(), &mut accion_grid, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tamaño celda");
-                                ui.add(DragValue::new(&mut grid.cell_size[0]).speed(0.5));
-                                ui.add(DragValue::new(&mut grid.cell_size[1]).speed(0.5));
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Espaciado");
-                                ui.add(DragValue::new(&mut grid.spacing[0]).speed(0.5));
-                                ui.add(DragValue::new(&mut grid.spacing[1]).speed(0.5));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Padding [izq, arr, der, aba]");
-                                for v in grid.padding.iter_mut() {
-                                    ui.add(DragValue::new(v).speed(0.5));
-                                }
-                            });
-                            for (etiqueta, campo, opciones) in [
-                                ("Esquina inicio", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
-                                ("Eje llenado", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
-                                ("Alineación", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
-                                ("Constraint", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
-                            ] {
-                                let salt = format!("grid_{}", etiqueta);
-                                let actual = campo.clone();
+                            ui.label("Padding [izq, arr, der, aba]");
+
+                            egui::Grid::new(format!("grid_layout_grid_single_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                etiqueta_fija(ui, "Tamaño celda:");
                                 ui.horizontal(|ui| {
-                                    ui.label(etiqueta);
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.cell_size[0]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.cell_size[1]).speed(0.5));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Espaciado:");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.spacing[0]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.spacing[1]).speed(0.5));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.padding[0]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.padding[1]).speed(0.5));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.padding[2]).speed(0.5));
+                                    ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut grid.padding[3]).speed(0.5));
+                                });
+                                ui.end_row();
+                                for (etiqueta, campo, opciones) in [
+                                    ("Esquina inicio:", &mut grid.start_corner, ["upper_left", "upper_right", "lower_left", "lower_right"].as_slice()),
+                                    ("Eje llenado:", &mut grid.start_axis, ["horizontal", "vertical"].as_slice()),
+                                    ("Alineación:", &mut grid.alignment, ["upper_left", "upper_center", "upper_right", "middle_left", "center", "middle_right", "lower_left", "lower_center", "lower_right", "start", "end"].as_slice()),
+                                    ("Constraint:", &mut grid.constraint, ["flexible", "fixed_column_count", "fixed_row_count"].as_slice()),
+                                ] {
+                                    let salt = format!("grid_{}", etiqueta);
+                                    let actual = campo.clone();
+                                    etiqueta_fija(ui, etiqueta);
                                     egui::ComboBox::from_id_salt(salt)
                                         .selected_text(actual)
+                                        .width(ui.available_width())
                                         .show_ui(ui, |ui| {
                                             for v in opciones.iter() {
                                                 if ui.selectable_label(*campo == *v, *v).clicked() {
@@ -10386,11 +10508,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                                 }
                                             }
                                         });
-                                });
-                            }
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Nº columnas/filas");
-                                ui.add(DragValue::new(&mut grid.constraint_count));
+                                    ui.end_row();
+                                }
+                                etiqueta_fija(ui, "Nº columnas/filas:");
+                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut grid.constraint_count));
+                                ui.end_row();
                             });
                         });
                         ui.separator();
