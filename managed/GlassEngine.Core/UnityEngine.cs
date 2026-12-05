@@ -3211,6 +3211,83 @@ public class Button : Component
 }
 
 /// <summary>
+/// Campo de entrada de texto (InputField finos, paquete 6): tipo de
+/// contenido y límite de caracteres. Sin V6 el tipo y el límite se
+/// aplican al fijar el valor; el tecleo en vivo llega en V6.
+/// </summary>
+public class InputField : Component
+{
+    private string _text = "";
+    private string _placeholder = "Escribe aquí...";
+    private float _fontSize = 18f;
+    private Color _color = Color.white;
+    private string _contentType = "Standard";
+    private int _characterLimit = 0;
+
+    public InputField() { }
+
+    public string text
+    {
+        get => _text;
+        set
+        {
+            _text = value;
+            RuntimeBridge.UiSetInputText(EntityId, value);
+        }
+    }
+
+    public string placeholder
+    {
+        get => _placeholder;
+        set
+        {
+            _placeholder = value;
+            RuntimeBridge.UiSetInputPlaceholder(EntityId, value);
+        }
+    }
+
+    public float fontSize
+    {
+        get => _fontSize;
+        set
+        {
+            _fontSize = value;
+            RuntimeBridge.UiSetInputFontSize(EntityId, value);
+        }
+    }
+
+    public Color color
+    {
+        get => _color;
+        set
+        {
+            _color = value;
+            RuntimeBridge.UiSetInputColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+
+    public string contentType
+    {
+        get => _contentType;
+        set
+        {
+            _contentType = value;
+            RuntimeBridge.UiSetInputContentType(EntityId, value);
+        }
+    }
+
+    public int characterLimit
+    {
+        get => _characterLimit;
+        set
+        {
+            _characterLimit = value;
+            RuntimeBridge.UiSetInputCharacterLimit(EntityId, value);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

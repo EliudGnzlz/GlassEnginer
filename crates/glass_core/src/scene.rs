@@ -2655,6 +2655,10 @@ fn default_input_color() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
 
+fn default_input_content_type() -> String {
+    "Standard".into()
+}
+
 /// Campo de entrada de texto del Canvas (V4, Q1): componente REAL, nada
 /// de cáscara. La presentación (fondo + texto, con placeholder cuando el
 /// valor está vacío) la deriva glass_ui; la conducta interactiva (teclear,
@@ -2671,6 +2675,13 @@ pub struct UIInputFieldData {
     pub font_size: f32,
     #[serde(default = "default_input_color")]
     pub color: [f32; 4],
+    /// Tipo de contenido (Unity): qué caracteres acepta el valor.
+    /// Sin V6 el filtro se aplica al fijar el valor y al pintar.
+    #[serde(default = "default_input_content_type")]
+    pub content_type: String,
+    /// Límite de caracteres del valor; 0 = sin límite.
+    #[serde(default)]
+    pub character_limit: i32,
 }
 
 impl Default for UIInputFieldData {
@@ -2680,8 +2691,89 @@ impl Default for UIInputFieldData {
             placeholder: "Escribe aquí...".into(),
             font_size: 18.0,
             color: [1.0, 1.0, 1.0, 1.0],
+            content_type: "Standard".into(),
+            character_limit: 0,
         }
     }
+}
+
+/// Tipo de contenido de un InputField (literales Unity): qué caracteres
+/// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
+/// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TipoContenido {
+    Estandar,
+    Autocorreccion,
+    Entero,
+    Decimal,
+    Alfanumerico,
+    Nombre,
+    Email,
+    Contrasena,
+    Pin,
+    Personalizado,
+}
+
+pub fn resolver_tipo_contenido(s: &str) -> TipoContenido {
+    match s {
+        "Standard" => TipoContenido::Estandar,
+        "Autocorrected" => TipoContenido::Autocorreccion,
+        "IntegerNumber" => TipoContenido::Entero,
+        "DecimalNumber" => TipoContenido::Decimal,
+        "Alphanumeric" => TipoContenido::Alfanumerico,
+        "Name" => TipoContenido::Nombre,
+        "EmailAddress" => TipoContenido::Email,
+        "Password" => TipoContenido::Contrasena,
+        "Pin" => TipoContenido::Pin,
+        "Custom" => TipoContenido::Personalizado,
+        _ => TipoContenido::Estandar,
+    }
+}
+
+/// Valida el valor de un InputField según su tipo y su límite: filtra
+/// los caracteres no aceptados y trunca a `character_limit` caracteres
+/// Unicode (limite <= 0 = sin límite). El filtrado va ANTES del truncado.
+pub fn validar_texto_input(texto: &str, content_type: &str, character_limit: i32) -> String {
+    let filtrado: String = match resolver_tipo_contenido(content_type) {
+        TipoContenido::Estandar
+        | TipoContenido::Autocorreccion
+        | TipoContenido::Contrasena
+        | TipoContenido::Personalizado => texto.to_string(),
+        TipoContenido::Entero => filtrar_numero(texto, false),
+        TipoContenido::Decimal => filtrar_numero(texto, true),
+        TipoContenido::Pin => texto.chars().filter(|c| c.is_ascii_digit()).collect(),
+        TipoContenido::Alfanumerico => {
+            texto.chars().filter(|c| c.is_alphanumeric()).collect()
+        }
+        TipoContenido::Nombre => texto
+            .chars()
+            .filter(|c| c.is_alphabetic() || *c == ' ' || *c == '\'' || *c == '-')
+            .collect(),
+        TipoContenido::Email => texto
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '+'))
+            .collect(),
+    };
+    if character_limit > 0 {
+        filtrado.chars().take(character_limit as usize).collect()
+    } else {
+        filtrado
+    }
+}
+
+/// Dígitos con `-` inicial opcional; con decimales, un solo `.`.
+fn filtrar_numero(texto: &str, con_decimal: bool) -> String {
+    let mut out = String::new();
+    let mut punto = false;
+    for (i, c) in texto.chars().enumerate() {
+        if (c == '-' && i == 0) || c.is_ascii_digit() {
+            out.push(c);
+        } else if con_decimal && c == '.' && !punto {
+            punto = true;
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Elemento Imagen del Canvas (v2): muestra un asset de imagen
@@ -7239,6 +7331,105 @@ mod tests {
         assert_eq!(b.transition, "None");
         assert_eq!(b.colors, UIColorBlockData::default());
         assert_eq!(b.style_extra, "");
+    }
+
+    #[test]
+    fn resolver_tipo_contenido_desconocido_es_estandar() {
+        assert_eq!(
+            resolver_tipo_contenido("Standard"),
+            TipoContenido::Estandar
+        );
+        assert_eq!(
+            resolver_tipo_contenido("IntegerNumber"),
+            TipoContenido::Entero
+        );
+        assert_eq!(
+            resolver_tipo_contenido("DecimalNumber"),
+            TipoContenido::Decimal
+        );
+        assert_eq!(
+            resolver_tipo_contenido("Password"),
+            TipoContenido::Contrasena
+        );
+        assert_eq!(resolver_tipo_contenido("Pin"), TipoContenido::Pin);
+        assert_eq!(
+            resolver_tipo_contenido("Wobble"),
+            TipoContenido::Estandar
+        );
+        assert_eq!(resolver_tipo_contenido(""), TipoContenido::Estandar);
+    }
+
+    #[test]
+    fn validar_texto_input_filtra_por_tipo() {
+        assert_eq!(
+            validar_texto_input("12a34", "IntegerNumber", 0),
+            "1234"
+        );
+        assert_eq!(
+            validar_texto_input("-12.5.6", "DecimalNumber", 0),
+            "-12.56"
+        );
+        assert_eq!(validar_texto_input("12a", "DecimalNumber", 0), "12");
+        assert_eq!(
+            validar_texto_input("a1!b2", "Alphanumeric", 0),
+            "a1b2"
+        );
+        assert_eq!(
+            validar_texto_input("Ana María-O'Neil 3", "Name", 0),
+            "Ana María-O'Neil "
+        );
+        assert_eq!(
+            validar_texto_input("a b@c.d-e_f+g", "EmailAddress", 0),
+            "ab@c.d-e_f+g"
+        );
+        assert_eq!(validar_texto_input("1234a", "Pin", 0), "1234");
+        assert_eq!(
+            validar_texto_input("todo vale!", "Standard", 0),
+            "todo vale!"
+        );
+        assert_eq!(
+            validar_texto_input("todo vale!", "Password", 0),
+            "todo vale!"
+        );
+        assert_eq!(
+            validar_texto_input("todo vale!", "Custom", 0),
+            "todo vale!"
+        );
+        assert_eq!(
+            validar_texto_input("todo vale!", "Autocorrected", 0),
+            "todo vale!"
+        );
+    }
+
+    #[test]
+    fn validar_texto_input_trunca_al_limite() {
+        assert_eq!(validar_texto_input("123456", "Standard", 3), "123");
+        assert_eq!(
+            validar_texto_input("12a34", "IntegerNumber", 3),
+            "123"
+        );
+        assert_eq!(
+            validar_texto_input("123456", "Standard", 0),
+            "123456"
+        );
+        assert_eq!(
+            validar_texto_input("123456", "Standard", -1),
+            "123456"
+        );
+        // Trunca por caracteres Unicode, no por bytes.
+        assert_eq!(validar_texto_input("aéiou", "Standard", 3), "aéi");
+    }
+
+    #[test]
+    fn ui_input_field_data_serde_parcial_usa_defecto() {
+        let c: UIInputFieldData = serde_json::from_value(serde_json::json!({
+            "text": "hola",
+            "placeholder": "Escribe..."
+        }))
+        .unwrap();
+        assert_eq!(c.content_type, "Standard");
+        assert_eq!(c.character_limit, 0);
+        assert_eq!(c.font_size, 18.0);
     }
 
     #[test]

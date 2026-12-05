@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::scene::{EntityData, PhysicsData};
+use crate::scene::{validar_texto_input, EntityData, PhysicsData};
 
 /// Nombres canónicos de los componentes soportados.
 const COMPONENTES: &[&str] = &[
@@ -126,7 +126,19 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         "Button" => set_opt(&mut ent.ui_button, &mut ent.components, n, parcial),
         "Image" => set_opt(&mut ent.ui_image, &mut ent.components, n, parcial),
         "RawImage" => set_opt(&mut ent.ui_raw_image, &mut ent.components, n, parcial),
-        "InputField" => set_opt(&mut ent.ui_input_field, &mut ent.components, n, parcial),
+        "InputField" => {
+            let r = set_opt(&mut ent.ui_input_field, &mut ent.components, n, parcial);
+            // Sin V6 el valor se valida al fijarlo: el set de MCP guarda
+            // ya el texto validado con el tipo y el límite vigentes
+            // (el set puede traer texto y tipo a la vez: el hook corre
+            // DESPUÉS de aplicar ambos).
+            if r.is_ok() {
+                if let Some(c) = ent.ui_input_field.as_mut() {
+                    c.text = validar_texto_input(&c.text, &c.content_type, c.character_limit);
+                }
+            }
+            r
+        }
         "DragDrop" => set_opt(&mut ent.ui_drag, &mut ent.components, n, parcial),
         "LayoutGroup" => set_opt(&mut ent.layout_group, &mut ent.components, n, parcial),
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),

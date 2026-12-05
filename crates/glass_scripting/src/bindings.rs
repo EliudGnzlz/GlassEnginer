@@ -1420,6 +1420,102 @@ pub unsafe extern "C" fn ui_set_button_transition(entity_id: u64, value: *const 
 
 #[no_mangle]
 /// # Safety
+/// No dereferencia punteros salvo la cadena UTF-8 del valor
+/// (validada antes de usarla); la invoca el host C# con el puente
+/// inicializado.
+pub unsafe extern "C" fn ui_set_input_text(entity_id: u64, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let value = match CStr::from_ptr(value).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_input_text(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros salvo la cadena UTF-8 del placeholder
+/// (validada antes de usarla); la invoca el host C# con el puente
+/// inicializado.
+pub unsafe extern "C" fn ui_set_input_placeholder(entity_id: u64, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let value = match CStr::from_ptr(value).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_input_placeholder(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_input_font_size(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_input_font_size(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_input_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
+    if crate::bridge::ui_set_input_color(entity_id, r, g, b, a) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros salvo la cadena UTF-8 del tipo
+/// (validada antes de usarla); la invoca el host C# con el puente
+/// inicializado.
+pub unsafe extern "C" fn ui_set_input_content_type(entity_id: u64, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let value = match CStr::from_ptr(value).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_input_content_type(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_input_character_limit(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_input_character_limit(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
