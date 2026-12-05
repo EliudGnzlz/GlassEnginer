@@ -7963,64 +7963,79 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut align_editado = false;
 
                         seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Texto:");
-                                if texto_comun {
-                                    ui.text_edit_singleline(&mut texto_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tamaño:");
-                                if tamano_comun {
-                                    ui.add_enabled(
-                                        estilos_efectivos.font_size.is_none(),
-                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
-                                    );
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.font_size.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Color:");
-                                if color_comun {
-                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
-                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
-                                    });
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.color.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Fuente:");
-                                if fuente_comun {
-                                    ui.text_edit_singleline(&mut fuente_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Alineación:");
-                                for (valor, etiqueta) in
-                                    [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
-                                {
-                                    if ui
-                                        .selectable_label(align_comun && align_local == valor, etiqueta)
-                                        .clicked()
-                                    {
-                                        align_local = valor.to_string();
-                                        align_editado = true;
+                            egui::Grid::new(format!("text_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Texto:");
+                                    if texto_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut texto_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
                                     }
-                                }
-                            });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño:");
+                                    if tamano_comun {
+                                        ui.add_enabled_ui(estilos_efectivos.font_size.is_none(), |ui| {
+                                            if estilos_efectivos.font_size.is_some() {
+                                                ui.add(
+                                                    DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                                );
+                                            } else {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                                );
+                                            }
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.font_size.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Color:");
+                                    if color_comun {
+                                        ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.color.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Fuente:");
+                                    if fuente_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut fuente_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Alineación:");
+                                    for (valor, etiqueta) in
+                                        [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
+                                    {
+                                        if ui
+                                            .selectable_label(align_comun && align_local == valor, etiqueta)
+                                            .clicked()
+                                        {
+                                            align_local = valor.to_string();
+                                            align_editado = true;
+                                        }
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
                             ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
                             if !raycast_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
@@ -8100,47 +8115,62 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 } else if let Some(ref mut txt) = entity.ui_text {
                     seccion_componente(ui, "text", "🔤 Text (TMP / UI Text)", TipoComponente::Texto, true, self.portapapeles.as_ref(), &mut accion_text, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Texto:");
-                            ui.text_edit_singleline(&mut txt.text);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Tamaño:");
-                            ui.add_enabled(
-                                estilos_efectivos.font_size.is_none(),
-                                DragValue::new(&mut txt.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
-                            );
-                            if estilos_efectivos.font_size.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Color:");
-                            ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
-                                ui.color_edit_button_rgba_unmultiplied(&mut txt.color);
-                            });
-                            if estilos_efectivos.color.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Fuente:");
-                            ui.text_edit_singleline(&mut txt.font);
-                        });
-                        ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Alineación:");
-                            for (valor, etiqueta) in
-                                [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
-                            {
-                                if ui
-                                    .selectable_label(txt.align == valor, etiqueta)
-                                    .clicked()
-                                {
-                                    txt.align = valor.to_string();
+                        egui::Grid::new(format!("text_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Texto:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut txt.text),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño:");
+                                ui.add_enabled_ui(estilos_efectivos.font_size.is_none(), |ui| {
+                                    if estilos_efectivos.font_size.is_some() {
+                                        ui.add(
+                                            DragValue::new(&mut txt.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                        );
+                                    } else {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut txt.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                        );
+                                    }
+                                });
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
-                            }
-                        });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Color:");
+                                ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut txt.color);
+                                });
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
+                                etiqueta_fija(ui, "Fuente:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut txt.font),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Alineación:");
+                                for (valor, etiqueta) in
+                                    [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
+                                {
+                                    if ui
+                                        .selectable_label(txt.align == valor, etiqueta)
+                                        .clicked()
+                                    {
+                                        txt.align = valor.to_string();
+                                    }
+                                }
+                                ui.end_row();
+                            });
+                        ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
                         ui.checkbox(&mut txt.raycast_target, "Raycast Target (recibe clics)");
                         if dueno_estilo == "Text" {
                             bloque_estilo_css(ui, &mut txt.style_extra);
@@ -8226,30 +8256,37 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             if !inter_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Color Botón:");
-                                if color_comun {
-                                    ui.add_enabled_ui(
-                                        estilos_efectivos.background_color.is_none(),
-                                        |ui| {
-                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
-                                        },
-                                    );
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.background_color.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "On Click Event:");
-                                if click_comun {
-                                    ui.text_edit_singleline(&mut click_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
+                            egui::Grid::new(format!("button_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Color Botón:");
+                                    if color_comun {
+                                        ui.add_enabled_ui(
+                                            estilos_efectivos.background_color.is_none(),
+                                            |ui| {
+                                                ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                            },
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.background_color.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "On Click Event:");
+                                    if click_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut click_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
                             if dueno_estilo == "Button" {
                                 bloque_estilo_css(ui, &mut style_local);
                             } else if !dueno_estilo.is_empty() {
@@ -8305,19 +8342,26 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 } else if let Some(ref mut btn) = entity.ui_button {
                     seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                         ui.checkbox(&mut btn.interactable, "Interactable (Habilitado)");
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Color Botón:");
-                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
-                                ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                        egui::Grid::new(format!("button_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Color Botón:");
+                                ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.target_graphic_color);
+                                });
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
+                                etiqueta_fija(ui, "On Click Event:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut btn.on_click_action),
+                                );
+                                ui.end_row();
                             });
-                            if estilos_efectivos.background_color.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "On Click Event:");
-                            ui.text_edit_singleline(&mut btn.on_click_action);
-                        });
                         if dueno_estilo == "Button" {
                             bloque_estilo_css(ui, &mut btn.style_extra);
                         } else if !dueno_estilo.is_empty() {
@@ -8398,38 +8442,47 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut style_local = style_prim.clone();
 
                         seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Sprite:");
-                                if sprite_comun {
-                                    campo_sprite_imagen(
-                                        ui,
-                                        "sprite_imagen_multi",
-                                        &mut sprite_local,
-                                        &self.imagenes_disponibles,
-                                        assets_root,
-                                    );
-                                    ui.text_edit_singleline(&mut sprite_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
+                            egui::Grid::new(format!("image_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Sprite:");
+                                    if sprite_comun {
+                                        ui.horizontal(|ui| {
+                                            campo_sprite_imagen(
+                                                ui,
+                                                "sprite_imagen_multi",
+                                                &mut sprite_local,
+                                                &self.imagenes_disponibles,
+                                                assets_root,
+                                            );
+                                            ui.add_sized(
+                                                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                egui::TextEdit::singleline(&mut sprite_local),
+                                            );
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tinte:");
+                                    if color_comun {
+                                        ui.add_enabled_ui(
+                                            estilos_efectivos.background_color.is_none(),
+                                            |ui| {
+                                                ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                            },
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.background_color.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                });
                             ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tinte:");
-                                if color_comun {
-                                    ui.add_enabled_ui(
-                                        estilos_efectivos.background_color.is_none(),
-                                        |ui| {
-                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
-                                        },
-                                    );
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.background_color.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
                             ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
                             if !aspecto_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
@@ -8489,27 +8542,31 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 } else if let Some(ref mut img) = entity.ui_image {
                     seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Sprite:");
-                            campo_sprite_imagen(
-                                ui,
-                                "sprite_imagen",
-                                &mut img.sprite,
-                                &self.imagenes_disponibles,
-                                assets_root,
-                            );
-                        });
+                        egui::Grid::new(format!("image_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Sprite:");
+                                campo_sprite_imagen(
+                                    ui,
+                                    "sprite_imagen",
+                                    &mut img.sprite,
+                                    &self.imagenes_disponibles,
+                                    assets_root,
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tinte:");
+                                ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut img.color);
+                                });
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
+                            });
                         ui.text_edit_singleline(&mut img.sprite);
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Tinte:");
-                            ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
-                                ui.color_edit_button_rgba_unmultiplied(&mut img.color);
-                            });
-                            if estilos_efectivos.background_color.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
                         ui.checkbox(&mut img.preserve_aspect, "Preserve Aspect (encajar sin deformar)");
                         ui.checkbox(&mut img.raycast_target, "Raycast Target (recibe clics)");
                         bloque_estilo_css(ui, &mut img.style_extra);
@@ -8581,49 +8638,65 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_local = color_prim;
 
                         seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Texto:");
-                                if texto_comun {
-                                    ui.text_edit_singleline(&mut texto_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Placeholder:");
-                                if placeholder_comun {
-                                    ui.text_edit_singleline(&mut placeholder_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tamaño:");
-                                if tamano_comun {
-                                    ui.add_enabled(
-                                        estilos_efectivos.font_size.is_none(),
-                                        DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
-                                    );
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.font_size.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Color:");
-                                if color_comun {
-                                    ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
-                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
-                                    });
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                                if estilos_efectivos.color.is_some() {
-                                    ui.label(RichText::new("controlado por estilo").small().italics());
-                                }
-                            });
+                            egui::Grid::new(format!("input_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Texto:");
+                                    if texto_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut texto_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Placeholder:");
+                                    if placeholder_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut placeholder_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño:");
+                                    if tamano_comun {
+                                        ui.add_enabled_ui(estilos_efectivos.font_size.is_none(), |ui| {
+                                            if estilos_efectivos.font_size.is_some() {
+                                                ui.add(
+                                                    DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                                );
+                                            } else {
+                                                ui.add_sized(
+                                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                    DragValue::new(&mut tamano_local).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                                );
+                                            }
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.font_size.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Color:");
+                                    if color_comun {
+                                        ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.color.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                });
                             ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
                             if !dueno_estilo.is_empty() {
                                 ui.label(
@@ -8677,33 +8750,49 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 } else if let Some(ref mut campo) = entity.ui_input_field {
                     seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Texto:");
-                            ui.text_edit_singleline(&mut campo.text);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Placeholder:");
-                            ui.text_edit_singleline(&mut campo.placeholder);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Tamaño:");
-                            ui.add_enabled(
-                                estilos_efectivos.font_size.is_none(),
-                                DragValue::new(&mut campo.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
-                            );
-                            if estilos_efectivos.font_size.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Color:");
-                            ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
-                                ui.color_edit_button_rgba_unmultiplied(&mut campo.color);
+                        egui::Grid::new(format!("input_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Texto:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut campo.text),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Placeholder:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut campo.placeholder),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño:");
+                                ui.add_enabled_ui(estilos_efectivos.font_size.is_none(), |ui| {
+                                    if estilos_efectivos.font_size.is_some() {
+                                        ui.add(
+                                            DragValue::new(&mut campo.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                        );
+                                    } else {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut campo.font_size).speed(0.5).range(8.0..=120.0).suffix(" px"),
+                                        );
+                                    }
+                                });
+                                if estilos_efectivos.font_size.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
+                                etiqueta_fija(ui, "Color:");
+                                ui.add_enabled_ui(estilos_efectivos.color.is_none(), |ui| {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut campo.color);
+                                });
+                                if estilos_efectivos.color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
                             });
-                            if estilos_efectivos.color.is_some() {
-                                ui.label(RichText::new("controlado por estilo").small().italics());
-                            }
-                        });
                         ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
                         if !dueno_estilo.is_empty() {
                             ui.label(
@@ -8801,30 +8890,42 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             if !drop_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "On Begin Drag:");
-                                if begin_comun {
-                                    ui.text_edit_singleline(&mut begin_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "On Drag End:");
-                                if end_comun {
-                                    ui.text_edit_singleline(&mut end_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "On Drop:");
-                                if dropact_comun {
-                                    ui.text_edit_singleline(&mut dropact_local);
-                                } else {
-                                    ui.label(RichText::new("—").italics());
-                                }
-                            });
+                            egui::Grid::new(format!("drag_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "On Begin Drag:");
+                                    if begin_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut begin_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "On Drag End:");
+                                    if end_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut end_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "On Drop:");
+                                    if dropact_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut dropact_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
                             ui.label("Métodos del script de esta entidad; DragDrop.DraggedEntityId / DropTargetEntityId dan la pareja del gesto.");
                         });
                         ui.separator();
@@ -8878,18 +8979,30 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     seccion_componente(ui, "drag", "✋ Drag & Drop (UI)", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
                         ui.checkbox(&mut drag.draggable, "Draggable (se puede arrastrar)");
                         ui.checkbox(&mut drag.accepts_drop, "Accepts Drop (recibe sueltas)");
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "On Begin Drag:");
-                            ui.text_edit_singleline(&mut drag.on_begin_drag);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "On Drag End:");
-                            ui.text_edit_singleline(&mut drag.on_drag_end);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "On Drop:");
-                            ui.text_edit_singleline(&mut drag.on_drop);
-                        });
+                        egui::Grid::new(format!("drag_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "On Begin Drag:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut drag.on_begin_drag),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "On Drag End:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut drag.on_drag_end),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "On Drop:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut drag.on_drop),
+                                );
+                                ui.end_row();
+                            });
                         ui.label("Métodos del script de esta entidad; DragDrop.DraggedEntityId / DropTargetEntityId dan la pareja del gesto.");
                     });
                     ui.separator();
