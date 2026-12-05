@@ -544,106 +544,255 @@ fn crear<T: serde::de::DeserializeOwned>(
 /// extra editable y los avisos de parseo en vivo (G-AUTOR4). Los campos
 /// escriben de vuelta en el `style_extra` de la componente que posee el
 /// estilo efectivo; los avisos se recalculan en cada frame.
-fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
+fn bloque_estilo_css(ui: &mut Ui, css: &mut String, id_salt: &str) {
     let extra = parsear_estilo_extra(css);
     let estilos = extra.base;
     ui.label(RichText::new("Estilo CSS (el CSS manda sobre los campos de la componente)").small().italics());
 
-    // border-radius: 4 esquinas, en dos filas (el panel es estrecho y
-    // las cuatro en una fila se salen por la derecha).
-    let mut radios = estilos.border_radius.unwrap_or([0.0; 4]);
-    for (n_fila, esquinas) in [[("TL", 0), ("TR", 1)], [("BR", 2), ("BL", 3)]]
-        .into_iter()
-        .enumerate()
-    {
-        ui.horizontal(|ui| {
-            ui.label(if n_fila == 0 { "Radio esquinas:" } else { "" });
-            let mut cambio = false;
-            for (etiqueta, i) in esquinas {
-                cambio |= ui
-                    .add(
-                        DragValue::new(&mut radios[i])
-                            .speed(0.5)
-                            .range(0.0..=200.0)
-                            .prefix(format!("{etiqueta}: "))
-                            .suffix(" px"),
-                    )
-                    .changed();
-            }
-            if cambio {
-                *css = establecer_declaracion(
-                    css,
-                    "border-radius",
-                    &format!(
-                        "{}px {}px {}px {}px",
-                        radios[0], radios[1], radios[2], radios[3]
-                    ),
-                );
-            }
-        });
-    }
-
-    // background-color.
-    let mut fondo = estilos.background_color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Fondo:");
-        if ui.color_edit_button_rgba_unmultiplied(&mut fondo).changed() {
-            *css = establecer_declaracion(css, "background-color", &color_a_css(fondo));
-        }
-    });
-
-    // background: degradado de 2 paradas (ángulo CSS + 2 colores).
-    if let Some((ang_motor, paradas)) = estilos.background_gradient {
-        if paradas.len() == 2 {
-            let mut ang_css = ang_motor + 90.0;
-            let mut c0 = paradas[0];
-            let mut c1 = paradas[1];
-            ui.horizontal(|ui| {
-                etiqueta_fija(ui, "Degradado:");
-                let mut cambio = ui
-                    .add(DragValue::new(&mut ang_css).speed(1.0).suffix("°"))
-                    .changed();
-                cambio |= ui.color_edit_button_rgba_unmultiplied(&mut c0).changed();
-                cambio |= ui.color_edit_button_rgba_unmultiplied(&mut c1).changed();
+    egui::Grid::new(format!("css_grid_{id_salt}"))
+        .num_columns(2)
+        .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            // border-radius: 4 esquinas, en dos filas (el panel es estrecho y
+            // las cuatro en una fila se salen por la derecha).
+            let mut radios = estilos.border_radius.unwrap_or([0.0; 4]);
+            for (n_fila, esquinas) in [[("TL", 0), ("TR", 1)], [("BR", 2), ("BL", 3)]]
+                .into_iter()
+                .enumerate()
+            {
+                if n_fila == 0 {
+                    etiqueta_fija(ui, "Radio esquinas:");
+                } else {
+                    etiqueta_fija(ui, "");
+                }
+                let cambio = ui.columns(2, |cols| {
+                    let mut cambio = false;
+                    for (col, (etiqueta, i)) in esquinas.into_iter().enumerate() {
+                        cambio |= cols[col]
+                            .horizontal(|ui| {
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut radios[i])
+                                        .speed(0.5)
+                                        .range(0.0..=200.0)
+                                        .prefix(format!("{etiqueta}: "))
+                                        .suffix(" px"),
+                                )
+                                .changed()
+                            })
+                            .inner;
+                    }
+                    cambio
+                });
                 if cambio {
                     *css = establecer_declaracion(
                         css,
-                        "background",
+                        "border-radius",
                         &format!(
-                            "linear-gradient({}deg, {}, {})",
-                            ang_css.round() as i32,
-                            color_a_css(c0),
-                            color_a_css(c1)
+                            "{}px {}px {}px {}px",
+                            radios[0], radios[1], radios[2], radios[3]
                         ),
                     );
                 }
+                ui.end_row();
+            }
+
+            // background-color.
+            let mut fondo = estilos.background_color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            etiqueta_fija(ui, "Fondo:");
+            if ui.color_edit_button_rgba_unmultiplied(&mut fondo).changed() {
+                *css = establecer_declaracion(css, "background-color", &color_a_css(fondo));
+            }
+            ui.end_row();
+
+            // background: degradado de 2 paradas (ángulo CSS + 2 colores).
+            if let Some((ang_motor, paradas)) = estilos.background_gradient {
+                if paradas.len() == 2 {
+                    let mut ang_css = ang_motor + 90.0;
+                    let mut c0 = paradas[0];
+                    let mut c1 = paradas[1];
+                    etiqueta_fija(ui, "Degradado:");
+                    ui.horizontal(|ui| {
+                        let mut cambio = ui
+                            .add(DragValue::new(&mut ang_css).speed(1.0).suffix("°"))
+                            .changed();
+                        cambio |= ui.color_edit_button_rgba_unmultiplied(&mut c0).changed();
+                        cambio |= ui.color_edit_button_rgba_unmultiplied(&mut c1).changed();
+                        if cambio {
+                            *css = establecer_declaracion(
+                                css,
+                                "background",
+                                &format!(
+                                    "linear-gradient({}deg, {}, {})",
+                                    ang_css.round() as i32,
+                                    color_a_css(c0),
+                                    color_a_css(c1)
+                                ),
+                            );
+                        }
+                    });
+                    ui.end_row();
+                }
+            }
+
+            // border: ancho + color.
+            let (mut ancho_borde, mut color_borde) = estilos.border.unwrap_or((0.0, [0.0, 0.0, 0.0, 1.0]));
+            etiqueta_fija(ui, "Borde:");
+            ui.horizontal(|ui| {
+                let mut cambio = ui
+                    .add(
+                        DragValue::new(&mut ancho_borde)
+                            .speed(0.5)
+                            .range(0.0..=50.0)
+                            .suffix(" px"),
+                    )
+                    .changed();
+                cambio |= ui.color_edit_button_rgba_unmultiplied(&mut color_borde).changed();
+                if cambio {
+                    *css = establecer_declaracion(
+                        css,
+                        "border",
+                        &format!("{}px {}", ancho_borde, color_a_css(color_borde)),
+                    );
+                }
             });
-        }
-    }
+            ui.end_row();
 
-    // border: ancho + color.
-    let (mut ancho_borde, mut color_borde) = estilos.border.unwrap_or((0.0, [0.0, 0.0, 0.0, 1.0]));
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Borde:");
-        let mut cambio = ui
-            .add(
-                DragValue::new(&mut ancho_borde)
-                    .speed(0.5)
-                    .range(0.0..=50.0)
-                    .suffix(" px"),
-            )
-            .changed();
-        cambio |= ui.color_edit_button_rgba_unmultiplied(&mut color_borde).changed();
-        if cambio {
-            *css = establecer_declaracion(
-                css,
-                "border",
-                &format!("{}px {}", ancho_borde, color_a_css(color_borde)),
-            );
-        }
-    });
+            // opacity.
+            let mut opacidad = estilos.opacity.unwrap_or(1.0);
+            etiqueta_fija(ui, "Opacidad:");
+            if ui
+                .add_sized(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    DragValue::new(&mut opacidad).speed(0.01).range(0.0..=1.0),
+                )
+                .changed()
+            {
+                *css = establecer_declaracion(css, "opacity", &format!("{opacidad:.2}"));
+            }
+            ui.end_row();
 
-    // box-shadow: dx dy blur + color.
+            // letter-spacing.
+            let mut espaciado = estilos.letter_spacing.unwrap_or(0.0);
+            etiqueta_fija(ui, "Espaciado letras:");
+            if ui
+                .add_sized(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    DragValue::new(&mut espaciado).speed(0.5).range(0.0..=50.0).suffix(" px"),
+                )
+                .changed()
+            {
+                *css = establecer_declaracion(css, "letter-spacing", &format!("{espaciado}px"));
+            }
+            ui.end_row();
+
+            // text-overflow.
+            let overflow_txt = estilos.text_overflow.unwrap_or(TextOverflow::Envolver);
+            etiqueta_fija(ui, "Desbordamiento:");
+            let etiqueta = match overflow_txt {
+                TextOverflow::Envolver => "Envolver",
+                TextOverflow::Truncar => "Truncar",
+                TextOverflow::PuntosSuspensivos => "Puntos suspensivos",
+            };
+            egui::ComboBox::from_id_salt("css_text_overflow")
+                .selected_text(etiqueta)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(matches!(overflow_txt, TextOverflow::Envolver), "Envolver").clicked() {
+                        *css = establecer_declaracion(css, "text-overflow", "wrap");
+                    }
+                    if ui.selectable_label(matches!(overflow_txt, TextOverflow::Truncar), "Truncar").clicked() {
+                        *css = establecer_declaracion(css, "text-overflow", "truncate");
+                    }
+                    if ui.selectable_label(matches!(overflow_txt, TextOverflow::PuntosSuspensivos), "Puntos suspensivos").clicked() {
+                        *css = establecer_declaracion(css, "text-overflow", "ellipsis");
+                    }
+                });
+            ui.end_row();
+
+            // overflow (visible/hidden): el parser lo guarda como texto.
+            let overflow_oculto = estilos.overflow.as_deref() == Some("hidden");
+            etiqueta_fija(ui, "Recorte:");
+            let etiqueta = if overflow_oculto { "Oculto" } else { "Visible" };
+            egui::ComboBox::from_id_salt("css_overflow")
+                .selected_text(etiqueta)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(!overflow_oculto, "Visible").clicked() {
+                        *css = establecer_declaracion(css, "overflow", "visible");
+                    }
+                    if ui.selectable_label(overflow_oculto, "Oculto").clicked() {
+                        *css = establecer_declaracion(css, "overflow", "hidden");
+                    }
+                });
+            ui.end_row();
+
+            // width / height / min / max (px).
+            for (prop, etiqueta, valor) in [
+                ("width", "Ancho", estilos.width),
+                ("height", "Alto", estilos.height),
+                ("min-width", "Mín. ancho", estilos.min_width),
+                ("min-height", "Mín. alto", estilos.min_height),
+                ("max-width", "Máx. ancho", estilos.max_width),
+                ("max-height", "Máx. alto", estilos.max_height),
+            ] {
+                let mut px = match valor {
+                    Some(glass_ui::estilos::Dimension::Px(v)) => v,
+                    _ => 0.0,
+                };
+                etiqueta_fija(ui, &format!("{etiqueta}:"));
+                if ui
+                    .add_sized(
+                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                        DragValue::new(&mut px).speed(1.0).range(0.0..=4000.0).suffix(" px"),
+                    )
+                    .changed()
+                {
+                    *css = establecer_declaracion(css, prop, &format!("{px}px"));
+                }
+                ui.end_row();
+            }
+
+            // aspect-ratio (W / H).
+            let ratio = estilos.aspect_ratio.unwrap_or(0.0);
+            let mut ratio_w = ratio;
+            let mut ratio_h = 1.0f32;
+            etiqueta_fija(ui, "Proporción:");
+            let cambio = ui.columns(2, |cols| {
+                let mut cambio = false;
+                cambio |= cols[0]
+                    .horizontal(|ui| {
+                        ui.add_sized(
+                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                            DragValue::new(&mut ratio_w).speed(0.1).range(0.0..=100.0).prefix("W: "),
+                        )
+                        .changed()
+                    })
+                    .inner;
+                cambio |= cols[1]
+                    .horizontal(|ui| {
+                        ui.add_sized(
+                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                            DragValue::new(&mut ratio_h).speed(0.1).range(0.1..=100.0).prefix("H: "),
+                        )
+                        .changed()
+                    })
+                    .inner;
+                cambio
+            });
+            if cambio && ratio_w > 0.0 {
+                *css = establecer_declaracion(css, "aspect-ratio", &format!("{ratio_w} / {ratio_h}"));
+            }
+            ui.end_row();
+        });
+
+    // box-shadow: dx dy blur + color. Fuera del Grid a propósito: sus 3
+    // DragValues + la muestra suman ~300 px y no caben en la columna de
+    // valor (156 px); dentro del Grid inflaban la columna entera (medido
+    // por diagnóstico: 482.75 px) y descolocaban Radio/Proporción. Aquí
+    // queda como antes de C: etiqueta alineada a 973 y valores en horizontal
+    // (la muestra puede quedar cortada en el borde, como antes).
     let mut sombra = estilos.box_shadow;
     ui.horizontal(|ui| {
         etiqueta_fija(ui, "Sombra:");
@@ -674,99 +823,6 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String) {
                     &format!("{}px {}px {}px {}", s.dx, s.dy, s.desenfoque, color_a_css(s.color)),
                 );
             }
-        }
-    });
-
-    // opacity.
-    let mut opacidad = estilos.opacity.unwrap_or(1.0);
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Opacidad:");
-        if ui.add(DragValue::new(&mut opacidad).speed(0.01).range(0.0..=1.0)).changed() {
-            *css = establecer_declaracion(css, "opacity", &format!("{opacidad:.2}"));
-        }
-    });
-
-    // letter-spacing.
-    let mut espaciado = estilos.letter_spacing.unwrap_or(0.0);
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Espaciado letras:");
-        if ui.add(DragValue::new(&mut espaciado).speed(0.5).range(0.0..=50.0).suffix(" px")).changed() {
-            *css = establecer_declaracion(css, "letter-spacing", &format!("{espaciado}px"));
-        }
-    });
-
-    // text-overflow.
-    let overflow_txt = estilos.text_overflow.unwrap_or(TextOverflow::Envolver);
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Desbordamiento:");
-        let etiqueta = match overflow_txt {
-            TextOverflow::Envolver => "Envolver",
-            TextOverflow::Truncar => "Truncar",
-            TextOverflow::PuntosSuspensivos => "Puntos suspensivos",
-        };
-        egui::ComboBox::from_id_salt("css_text_overflow")
-            .selected_text(etiqueta)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(matches!(overflow_txt, TextOverflow::Envolver), "Envolver").clicked() {
-                    *css = establecer_declaracion(css, "text-overflow", "wrap");
-                }
-                if ui.selectable_label(matches!(overflow_txt, TextOverflow::Truncar), "Truncar").clicked() {
-                    *css = establecer_declaracion(css, "text-overflow", "truncate");
-                }
-                if ui.selectable_label(matches!(overflow_txt, TextOverflow::PuntosSuspensivos), "Puntos suspensivos").clicked() {
-                    *css = establecer_declaracion(css, "text-overflow", "ellipsis");
-                }
-            });
-    });
-
-    // overflow (visible/hidden): el parser lo guarda como texto.
-    let overflow_oculto = estilos.overflow.as_deref() == Some("hidden");
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Recorte:");
-        let etiqueta = if overflow_oculto { "Oculto" } else { "Visible" };
-        egui::ComboBox::from_id_salt("css_overflow")
-            .selected_text(etiqueta)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(!overflow_oculto, "Visible").clicked() {
-                    *css = establecer_declaracion(css, "overflow", "visible");
-                }
-                if ui.selectable_label(overflow_oculto, "Oculto").clicked() {
-                    *css = establecer_declaracion(css, "overflow", "hidden");
-                }
-            });
-    });
-
-    // width / height / min / max (px).
-    for (prop, etiqueta, valor) in [
-        ("width", "Ancho", estilos.width),
-        ("height", "Alto", estilos.height),
-        ("min-width", "Mín. ancho", estilos.min_width),
-        ("min-height", "Mín. alto", estilos.min_height),
-        ("max-width", "Máx. ancho", estilos.max_width),
-        ("max-height", "Máx. alto", estilos.max_height),
-    ] {
-        let mut px = match valor {
-            Some(glass_ui::estilos::Dimension::Px(v)) => v,
-            _ => 0.0,
-        };
-        ui.horizontal(|ui| {
-            ui.label(format!("{etiqueta}:"));
-            if ui.add(DragValue::new(&mut px).speed(1.0).range(0.0..=4000.0).suffix(" px")).changed() {
-                *css = establecer_declaracion(css, prop, &format!("{px}px"));
-            }
-        });
-    }
-
-    // aspect-ratio (W / H).
-    let ratio = estilos.aspect_ratio.unwrap_or(0.0);
-    let mut ratio_w = ratio;
-    let mut ratio_h = 1.0f32;
-    ui.horizontal(|ui| {
-        etiqueta_fija(ui, "Proporción:");
-        let mut cambio = ui.add(DragValue::new(&mut ratio_w).speed(0.1).range(0.0..=100.0).prefix("W: ")).changed();
-        cambio |= ui.add(DragValue::new(&mut ratio_h).speed(0.1).range(0.1..=100.0).prefix("H: ")).changed();
-        if cambio && ratio_w > 0.0 {
-            *css = establecer_declaracion(css, "aspect-ratio", &format!("{ratio_w} / {ratio_h}"));
         }
     });
 
@@ -8022,17 +8078,30 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     ui.end_row();
                                     etiqueta_fija(ui, "Alineación:");
-                                    for (valor, etiqueta) in
-                                        [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
-                                    {
-                                        if ui
-                                            .selectable_label(align_comun && align_local == valor, etiqueta)
-                                            .clicked()
-                                        {
-                                            align_local = valor.to_string();
-                                            align_editado = true;
-                                        }
-                                    }
+                                    // C5C: ComboBox en vez de 3 selectable_label: en una celda
+                                    // del Grid cada widget avanza de columna y las 3 etiquetas
+                                    // marchaban 162 px cada una hasta fuera de la hoja (la 2ª y
+                                    // la 3ª quedaban invisibles) e inflaban el max_rect del
+                                    // cuerpo, lo que rompía las filas columns() del bloque CSS.
+                                    egui::ComboBox::from_id_salt(format!("text_align_{}", entity.id))
+                                        .selected_text(if align_comun {
+                                            match align_local.as_str() {
+                                                "Left" => "Izquierda",
+                                                "Center" => "Centro",
+                                                "Right" => "Derecha",
+                                                otro => otro,
+                                            }
+                                        } else {
+                                            "— (mixto)"
+                                        })
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            for (valor, etiqueta) in [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")] {
+                                                if ui.selectable_value(&mut align_local, valor.to_string(), etiqueta).clicked() {
+                                                    align_editado = true;
+                                                }
+                                            }
+                                        });
                                     ui.end_row();
                                 });
                             ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
@@ -8041,7 +8110,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
                             if dueno_estilo == "Text" {
-                                bloque_estilo_css(ui, &mut style_local);
+                                bloque_estilo_css(ui, &mut style_local, "text_multi");
                             } else if !dueno_estilo.is_empty() {
                                 ui.label(
                                     RichText::new(format!(
@@ -8158,22 +8227,28 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 );
                                 ui.end_row();
                                 etiqueta_fija(ui, "Alineación:");
-                                for (valor, etiqueta) in
-                                    [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")]
-                                {
-                                    if ui
-                                        .selectable_label(txt.align == valor, etiqueta)
-                                        .clicked()
-                                    {
-                                        txt.align = valor.to_string();
-                                    }
-                                }
+                                // C5C: ComboBox en vez de 3 selectable_label (ver la nota en la
+                                // rama multi: marchaban como celdas separadas e inflaban el
+                                // max_rect del cuerpo hasta 1616.75, rompiendo el bloque CSS).
+                                egui::ComboBox::from_id_salt(format!("text_align_{}", entity.id))
+                                    .selected_text(match txt.align.as_str() {
+                                        "Left" => "Izquierda",
+                                        "Center" => "Centro",
+                                        "Right" => "Derecha",
+                                        otro => otro,
+                                    })
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for (valor, etiqueta) in [("Left", "Izquierda"), ("Center", "Centro"), ("Right", "Derecha")] {
+                                            ui.selectable_value(&mut txt.align, valor.to_string(), etiqueta);
+                                        }
+                                    });
                                 ui.end_row();
                             });
                         ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
                         ui.checkbox(&mut txt.raycast_target, "Raycast Target (recibe clics)");
                         if dueno_estilo == "Text" {
-                            bloque_estilo_css(ui, &mut txt.style_extra);
+                            bloque_estilo_css(ui, &mut txt.style_extra, "text_single");
                         } else if !dueno_estilo.is_empty() {
                             ui.label(
                                 RichText::new(format!(
@@ -8288,7 +8363,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.end_row();
                                 });
                             if dueno_estilo == "Button" {
-                                bloque_estilo_css(ui, &mut style_local);
+                                bloque_estilo_css(ui, &mut style_local, "button_multi");
                             } else if !dueno_estilo.is_empty() {
                                 ui.label(
                                     RichText::new(format!(
@@ -8363,7 +8438,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 ui.end_row();
                             });
                         if dueno_estilo == "Button" {
-                            bloque_estilo_css(ui, &mut btn.style_extra);
+                            bloque_estilo_css(ui, &mut btn.style_extra, "button_single");
                         } else if !dueno_estilo.is_empty() {
                             ui.label(
                                 RichText::new(format!(
@@ -8491,7 +8566,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             if !raycast_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
                             }
-                            bloque_estilo_css(ui, &mut style_local);
+                            bloque_estilo_css(ui, &mut style_local, "image_multi");
                         });
                         ui.separator();
 
@@ -8569,7 +8644,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                         ui.checkbox(&mut img.preserve_aspect, "Preserve Aspect (encajar sin deformar)");
                         ui.checkbox(&mut img.raycast_target, "Raycast Target (recibe clics)");
-                        bloque_estilo_css(ui, &mut img.style_extra);
+                        bloque_estilo_css(ui, &mut img.style_extra, "image_single");
                     });
                     ui.separator();
                 }
