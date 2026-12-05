@@ -4204,6 +4204,8 @@ impl McpServer {
                     "Texto" => glass_core::UiPreset::Texto,
                     "Boton" => glass_core::UiPreset::Boton,
                     "InputField" => glass_core::UiPreset::InputField,
+                    "Toggle" => glass_core::UiPreset::Toggle,
+                    "ToggleGroup" => glass_core::UiPreset::ToggleGroup,
                     "Canvas" => glass_core::UiPreset::Canvas,
                     otro => {
                         return McpResponse::invalid_params(
@@ -5109,19 +5111,59 @@ impl McpServer {
                         )
                     }
                 };
-                let ent = match scene.entities.iter_mut().find(|e| e.id == entity_id) {
-                    Some(e) => e,
-                    None => {
-                        return McpResponse::error(
-                            id,
-                            -32001,
-                            format!("Entity #{} not found", entity_id),
-                        )
-                    }
+                // El préstamo mutable de la entidad termina aquí: la
+                // exclusividad del Toggle necesita recorrer la escena.
+                let resultado_aplicar = {
+                    let ent = match scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                        Some(e) => e,
+                        None => {
+                            return McpResponse::error(
+                                id,
+                                -32001,
+                                format!("Entity #{} not found", entity_id),
+                            )
+                        }
+                    };
+                    glass_core::componentes::aplicar_componente(ent, &nombre, &values)
                 };
-                match glass_core::componentes::aplicar_componente(ent, &nombre, &values) {
+                match resultado_aplicar {
                     Err(msg) => McpResponse::invalid_params(id, &msg),
                     Ok(()) => {
+                        // Toggle (paquete 7): al encender por MCP se
+                        // aplica la exclusividad del grupo sobre toda la
+                        // escena (el helper es puro).
+                        if nombre == "Toggle" {
+                            let encendido = scene
+                                .entities
+                                .iter()
+                                .find(|e| e.id == entity_id)
+                                .and_then(|e| e.ui_toggle.as_ref())
+                                .is_some_and(|t| t.is_on);
+                            if encendido {
+                                let escrituras =
+                                    glass_core::scene::escrituras_al_encender_toggle(
+                                        &scene.entities,
+                                        entity_id,
+                                    );
+                                for (eid, valor) in escrituras {
+                                    if eid == entity_id {
+                                        continue;
+                                    }
+                                    if let Some(e) =
+                                        scene.entities.iter_mut().find(|e| e.id == eid)
+                                    {
+                                        if let Some(t) = e.ui_toggle.as_mut() {
+                                            t.is_on = valor;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let ent = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == entity_id)
+                            .expect("la entidad existe: acabo de escribirla");
                         let actual = glass_core::componentes::componente_json(ent, &nombre)
                             .ok()
                             .flatten()
@@ -8064,6 +8106,72 @@ mod tests_catchup {
         assert!(r.contains("\\\"text\\\": \\\"123\\\""), "get InputField texto validado: {r}");
         assert!(r.contains("IntegerNumber"), "get InputField content_type: {r}");
         assert!(r.contains("\\\"character_limit\\\": 3"), "get InputField character_limit: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_toggle_exclusividad() {
+        // Paquete 7 (Toggle + ToggleGroup): el preset crea el Toggle
+        // con su casilla; el set de is_on=true en el segundo Toggle del
+        // mismo grupo apaga el primero (exclusividad de Unity).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "ToggleGroup", "canvas_id": canvas, "name": "GrupoTog" }),
+        );
+        let grupo = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["name"], "GrupoTog");
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Toggle", "canvas_id": canvas, "name": "TogA" }),
+        );
+        let tog_a = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["rect_transform"]["size_delta"], json!([160.0, 20.0]));
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Toggle", "canvas_id": canvas, "name": "TogB" }),
+        );
+        let tog_b = d["entity_id"].as_u64().unwrap();
+
+        // A y B en el grupo, A encendido primero.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": tog_a, "component": "Toggle", "values": { "is_on": true, "group": grupo } }),
+        );
+        assert!(!r.contains("\"error\""), "set Toggle A: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": tog_b, "component": "Toggle", "values": { "is_on": true, "group": grupo } }),
+        );
+        assert!(!r.contains("\"error\""), "set Toggle B: {r}");
+
+        // Encender B apagó A; B sigue encendido.
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": tog_a, "component": "Toggle" }),
+        );
+        assert!(r.contains("\\\"is_on\\\": false"), "get Toggle A apagado: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": tog_b, "component": "Toggle" }),
+        );
+        assert!(r.contains("\\\"is_on\\\": true"), "get Toggle B encendido: {r}");
+
+        // El grupo se lee con allow_switch_off en falso por defecto.
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": grupo, "component": "ToggleGroup" }),
+        );
+        assert!(r.contains("\\\"allow_switch_off\\\": false"), "get ToggleGroup: {r}");
     }
 
     #[test]

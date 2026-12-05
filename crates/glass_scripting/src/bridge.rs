@@ -505,6 +505,36 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_toggle.is_on` de la entidad indicada (Toggle,
+    /// paquete 7 de controles): al encender aplica la exclusividad del
+    /// grupo (los hermanos se apagan). Devuelve `false` si el puente
+    /// no está vinculado o la entidad no tiene Toggle.
+    fn ui_set_toggle_is_on(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_toggle.graphic` de la entidad indicada (Toggle).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no
+    /// tiene Toggle.
+    fn ui_set_toggle_graphic(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_toggle.group` de la entidad indicada (Toggle):
+    /// id de la entidad con el ToggleGroup (0 = sin grupo).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no
+    /// tiene Toggle.
+    fn ui_set_toggle_group(&self, _entity_id: u64, _value: u64) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_toggle_group.allow_switch_off` de la entidad
+    /// indicada (ToggleGroup). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene ToggleGroup.
+    fn ui_set_toggle_group_allow_switch_off(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1511,6 +1541,42 @@ pub(crate) fn ui_set_input_content_type(entity_id: u64, value: &str) -> bool {
 pub(crate) fn ui_set_input_character_limit(entity_id: u64, value: i32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_input_character_limit(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_toggle.is_on` al puente activo (Toggle).
+pub(crate) fn ui_set_toggle_is_on(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_toggle_is_on(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_toggle.graphic` al puente activo (Toggle).
+pub(crate) fn ui_set_toggle_graphic(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_toggle_graphic(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_toggle.group` al puente activo (Toggle).
+pub(crate) fn ui_set_toggle_group(entity_id: u64, value: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_toggle_group(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_toggle_group.allow_switch_off` al puente activo.
+pub(crate) fn ui_set_toggle_group_allow_switch_off(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_toggle_group_allow_switch_off(entity_id, value)
     } else {
         false
     }

@@ -16,7 +16,7 @@
 use crate::documento::{Documento, TipoGraphic};
 
 pub use crate::interaccion::{
-    color_objetivo_boton, estado_boton, RastreadorClic, UMBRAL_CLIC_PX,
+    color_objetivo_boton, estado_boton, ClicCompletado, RastreadorClic, UMBRAL_CLIC_PX,
 };
 use crate::estilos::StyleProps;
 

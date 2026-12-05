@@ -2697,6 +2697,36 @@ impl Default for UIInputFieldData {
     }
 }
 
+/// Interruptor del Canvas (Controles UI 7, Toggle+ToggleGroup):
+/// casilla con marca + etiqueta. Como en Unity, la marca (`graphic`)
+/// es el sprite que se muestra cuando está encendido; vacío = marca
+/// por defecto (glifo «✓»). El fondo lo pone la Image de la entidad
+/// (o una caja gris por defecto); la etiqueta es el Text de la entidad.
+/// `group` es el id de la entidad con el ToggleGroup (None = sin
+/// grupo); el grupo lo referencia como `CanvasData.camera`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UIToggleData {
+    /// Estado actual: encendido o apagado. Persistente en la escena.
+    #[serde(default)]
+    pub is_on: bool,
+    /// Sprite de la marca (ruta relativa a assets/); vacío = «✓».
+    #[serde(default)]
+    pub graphic: String,
+    /// Grupo de exclusividad (id de entidad con ToggleGroup).
+    #[serde(default)]
+    pub group: Option<u64>,
+}
+
+/// Grupo de exclusividad de Toggles (Controles UI 7): solo un Toggle
+/// del grupo puede estar encendido a la vez (como en Unity).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UIToggleGroupData {
+    /// Si es false (defecto Unity), el último Toggle encendido del
+    /// grupo NO se puede apagar con un clic.
+    #[serde(default)]
+    pub allow_switch_off: bool,
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -2774,6 +2804,75 @@ fn filtrar_numero(texto: &str, con_decimal: bool) -> String {
         }
     }
     out
+}
+
+/// Escrituras de `is_on` al ENCENDER el Toggle `id` (clic, setter,
+/// MCP, Inspector): el propio Toggle a true y sus hermanos encendidos
+/// del mismo grupo a false. Sin grupo (None) o con grupo huérfano (el
+/// id no apunta a una entidad con ToggleGroup), solo el propio.
+/// Función pura: no toca la escena.
+pub fn escrituras_al_encender_toggle(entidades: &[EntityData], id: u64) -> Vec<(u64, bool)> {
+    let Some(t) = entidades
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.ui_toggle.as_ref())
+    else {
+        return Vec::new();
+    };
+    let mut out = vec![(id, true)];
+    if let Some(g) = t.group {
+        if entidades
+            .iter()
+            .any(|e| e.id == g && e.ui_toggle_group.is_some())
+        {
+            for e in entidades {
+                if e.id != id
+                    && e.ui_toggle
+                        .as_ref()
+                        .is_some_and(|ot| ot.is_on && ot.group == Some(g))
+                {
+                    out.push((e.id, false));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// ¿Puede APAGARSE con un clic el Toggle `id`? No, si está encendido,
+/// tiene grupo válido con `allow_switch_off == false` y es el ÚNICO
+/// encendido del grupo. Apagar por setter/MCP/Inspector es escritura
+/// directa y no pasa por aquí. Función pura.
+pub fn puede_apagar_toggle(entidades: &[EntityData], id: u64) -> bool {
+    let Some(t) = entidades
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.ui_toggle.as_ref())
+    else {
+        return true;
+    };
+    if !t.is_on {
+        return true;
+    }
+    let Some(g) = t.group else {
+        return true;
+    };
+    let Some(grupo) = entidades
+        .iter()
+        .find(|e| e.id == g)
+        .and_then(|e| e.ui_toggle_group.as_ref())
+    else {
+        return true;
+    };
+    if grupo.allow_switch_off {
+        return true;
+    }
+    entidades.iter().any(|e| {
+        e.id != id
+            && e.ui_toggle
+                .as_ref()
+                .is_some_and(|ot| ot.is_on && ot.group == Some(g))
+    })
 }
 
 /// Elemento Imagen del Canvas (v2): muestra un asset de imagen
@@ -3099,6 +3198,14 @@ pub struct EntityData {
     /// las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_input_field: Option<UIInputFieldData>,
+    /// Interruptor del Canvas (Controles UI 7). `#[serde(default)]`:
+    /// las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_toggle: Option<UIToggleData>,
+    /// Grupo de exclusividad de Toggles (Controles UI 7).
+    /// `#[serde(default)]`: las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_toggle_group: Option<UIToggleGroupData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -3310,6 +3417,16 @@ impl EntityData {
         } else {
             None
         };
+        let ui_toggle = if components.iter().any(|c| c == "Toggle") {
+            Some(UIToggleData::default())
+        } else {
+            None
+        };
+        let ui_toggle_group = if components.iter().any(|c| c == "ToggleGroup") {
+            Some(UIToggleGroupData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -3382,6 +3499,8 @@ impl EntityData {
             ui_text,
             ui_button,
             ui_input_field,
+            ui_toggle,
+            ui_toggle_group,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -3546,6 +3665,8 @@ pub enum UiPreset {
     Imagen,
     RawImage,
     InputField,
+    Toggle,
+    ToggleGroup,
     GrupoFila,
     GrupoColumna,
     Rejilla,
@@ -3670,6 +3791,20 @@ impl SceneState {
                     "Image".into(),
                 ],
             ),
+            UiPreset::Toggle => (
+                "Toggle",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Toggle".into(),
+                    "Image".into(),
+                    "Text".into(),
+                ],
+            ),
+            UiPreset::ToggleGroup => (
+                "ToggleGroup",
+                vec!["Transform".into(), "ToggleGroup".into()],
+            ),
             UiPreset::GrupoFila => (
                 "Grupo Fila",
                 vec![
@@ -3764,6 +3899,15 @@ impl SceneState {
                     campo.color = [0.1, 0.1, 0.1, 1.0];
                 }
             }
+            UiPreset::Toggle => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [160.0, 20.0];
+                }
+                if let Some(txt) = &mut ent.ui_text {
+                    txt.text = "Toggle".into();
+                }
+            }
+            UiPreset::ToggleGroup => {}
         }
         id
     }
@@ -7433,6 +7577,102 @@ mod tests {
         assert_eq!(c.content_type, "Standard");
         assert_eq!(c.character_limit, 0);
         assert_eq!(c.font_size, 18.0);
+    }
+
+    #[test]
+    fn ui_toggle_data_serde_parcial_usa_defecto() {
+        let c: UIToggleData =
+            serde_json::from_value(serde_json::json!({ "is_on": true })).unwrap();
+        assert!(c.is_on);
+        assert_eq!(c.graphic, "");
+        assert_eq!(c.group, None);
+    }
+
+    #[test]
+    fn ui_toggle_group_data_serde_parcial_usa_defecto() {
+        let c: UIToggleGroupData =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!c.allow_switch_off);
+    }
+
+    fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {
+        let mut e = EntityData::new(id, format!("T{id}"), vec!["Toggle".into()]);
+        let t = e.ui_toggle.as_mut().unwrap();
+        t.group = grupo;
+        t.is_on = encendido;
+        e
+    }
+
+    fn entidad_grupo(id: u64, permitir_apagar: bool) -> EntityData {
+        let mut e = EntityData::new(id, format!("G{id}"), vec!["ToggleGroup".into()]);
+        e.ui_toggle_group.as_mut().unwrap().allow_switch_off = permitir_apagar;
+        e
+    }
+
+    #[test]
+    fn encender_toggle_apaga_hermanos_del_grupo() {
+        let entidades = vec![
+            entidad_grupo(10, false),
+            entidad_toggle(1, Some(10), true),
+            entidad_toggle(2, Some(10), false),
+            entidad_toggle(3, None, false),
+        ];
+        assert_eq!(
+            escrituras_al_encender_toggle(&entidades, 2),
+            vec![(2, true), (1, false)]
+        );
+    }
+
+    #[test]
+    fn encender_toggle_sin_grupo_solo_el_propio() {
+        let entidades = vec![
+            entidad_grupo(10, false),
+            entidad_toggle(1, Some(10), true),
+            entidad_toggle(3, None, false),
+        ];
+        assert_eq!(
+            escrituras_al_encender_toggle(&entidades, 3),
+            vec![(3, true)]
+        );
+    }
+
+    #[test]
+    fn clic_apagar_ultimo_sin_switch_off_no_cambia() {
+        let entidades = vec![
+            entidad_grupo(10, false),
+            entidad_toggle(1, Some(10), true),
+            entidad_toggle(2, Some(10), false),
+        ];
+        assert!(!puede_apagar_toggle(&entidades, 1));
+    }
+
+    #[test]
+    fn clic_apagar_con_otro_encendido_si_cambia() {
+        let entidades = vec![
+            entidad_grupo(10, false),
+            entidad_toggle(1, Some(10), true),
+            entidad_toggle(2, Some(10), true),
+        ];
+        assert!(puede_apagar_toggle(&entidades, 1));
+    }
+
+    #[test]
+    fn clic_apagar_con_allow_switch_off_si_cambia() {
+        let entidades = vec![
+            entidad_grupo(10, true),
+            entidad_toggle(1, Some(10), true),
+        ];
+        assert!(puede_apagar_toggle(&entidades, 1));
+    }
+
+    #[test]
+    fn grupo_huerfano_se_comporta_como_sin_grupo() {
+        let entidades = vec![entidad_toggle(1, Some(999), true)];
+        assert!(puede_apagar_toggle(&entidades, 1));
+        assert_eq!(
+            escrituras_al_encender_toggle(&entidades, 1),
+            vec![(1, true)]
+        );
     }
 
     #[test]

@@ -539,7 +539,11 @@ pub fn pintar_documento(
                 && (estilos.background_color == Some(img.color)
                     || nc.color_boton.is_some())
         });
-        if !tiene_fondo && !relleno_parcial {
+        // Toggle con Image: el tinte es de la caja, no de la fila; el
+        // fondo a tamaño completo no se pinta (lo pinta la rama Toggle).
+        let fondo_suprimido =
+            nd.graphic == TipoGraphic::Toggle && nd.imagen.is_some();
+        if !tiene_fondo && !relleno_parcial && !fondo_suprimido {
             if let Some(bg) = fondo_efectivo {
                 tiene_fondo = true;
                 let c = premultiplicar(bg, opacity);
@@ -676,6 +680,160 @@ pub fn pintar_documento(
                         orden: 0,
                         desenfoque: 0.0,
                     });
+                }
+            }
+        }
+
+        // --- Toggle (Controles UI 7): caja + marca + etiqueta ---
+        // El rect es el control entero: la caja es un cuadrado de lado
+        // min(ancho, alto) a la izquierda; la etiqueta ocupa el resto
+        // (hueco de 6 px). La marca es el sprite `graphic` o el glifo
+        // «✓» cuando está encendido.
+        if nd.graphic == TipoGraphic::Toggle {
+            if let Some(ref tog) = nd.toggle {
+                let lado = rect.ancho.min(rect.alto);
+                let caja = RectColocado {
+                    x: rect.x,
+                    y: rect.y + (rect.alto - lado) / 2.0,
+                    ancho: lado,
+                    alto: lado,
+                };
+                let mut caja_pintada = false;
+                if let Some(ref img) = nd.imagen {
+                    if !img.sprite.is_empty() {
+                        caja_pintada = true;
+                        let tint = premultiplicar(img.color, opacity);
+                        segs_nodo.push(Segmento {
+                            entidad: nc.entidad,
+                            modo: ModoPintado::Imagen,
+                            rect: caja,
+                            color: tint,
+                            degradado: None,
+                            radios,
+                            clip: clip_val,
+                            clip_radios,
+                            texto: None,
+                            sprite: Some(img.sprite.clone()),
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            capa_superior: sup,
+                            orden: 0,
+                            desenfoque: 0.0,
+                        });
+                    }
+                }
+                if !caja_pintada {
+                    let base = nd
+                        .imagen
+                        .as_ref()
+                        .map(|img| img.color)
+                        .unwrap_or([0.85, 0.85, 0.85, 1.0]);
+                    let bc = premultiplicar(base, opacity);
+                    segs_nodo.push(Segmento {
+                        entidad: nc.entidad,
+                        modo: ModoPintado::Color,
+                        rect: caja,
+                        color: bc,
+                        degradado: None,
+                        radios,
+                        clip: clip_val,
+                        clip_radios,
+                        texto: None,
+                        sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        capa_superior: sup,
+                        orden: 0,
+                        desenfoque: 0.0,
+                    });
+                }
+                if tog.is_on {
+                    if !tog.graphic.is_empty() {
+                        let inset = lado * 0.15;
+                        let marca = RectColocado {
+                            x: caja.x + inset,
+                            y: caja.y + inset,
+                            ancho: lado - 2.0 * inset,
+                            alto: lado - 2.0 * inset,
+                        };
+                        segs_nodo.push(Segmento {
+                            entidad: nc.entidad,
+                            modo: ModoPintado::Imagen,
+                            rect: marca,
+                            color: premultiplicar([1.0, 1.0, 1.0, 1.0], opacity),
+                            degradado: None,
+                            radios,
+                            clip: clip_val,
+                            clip_radios,
+                            texto: None,
+                            sprite: Some(tog.graphic.clone()),
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            capa_superior: sup,
+                            orden: 0,
+                            desenfoque: 0.0,
+                        });
+                    } else {
+                        segs_nodo.push(Segmento {
+                            entidad: nc.entidad,
+                            modo: ModoPintado::Texto,
+                            rect: caja,
+                            color: premultiplicar([0.12, 0.12, 0.12, 1.0], opacity),
+                            degradado: None,
+                            radios,
+                            clip: clip_val,
+                            clip_radios,
+                            texto: Some((
+                                "\u{2713}".to_string(),
+                                lado,
+                                "Center".to_string(),
+                                "default".to_string(),
+                                0.0,
+                                false,
+                                false,
+                            )),
+                            sprite: None,
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            capa_superior: sup,
+                            orden: 0,
+                            desenfoque: 0.0,
+                        });
+                    }
+                }
+                if let Some(ref txt) = nd.texto {
+                    tiene_texto = true;
+                    if !nc.mapa_texto.texto_visible.is_empty() {
+                        let base_color = estilos.color.unwrap_or(txt.color);
+                        let tc = premultiplicar(base_color, opacity);
+                        let fs = estilos.font_size.unwrap_or(txt.font_size);
+                        let etiqueta = RectColocado {
+                            x: rect.x + lado + 6.0,
+                            y: rect.y,
+                            ancho: (rect.ancho - lado - 6.0).max(0.0),
+                            alto: rect.alto,
+                        };
+                        segs_nodo.push(Segmento {
+                            entidad: nc.entidad,
+                            modo: ModoPintado::Texto,
+                            rect: etiqueta,
+                            color: tc,
+                            degradado: None,
+                            radios,
+                            clip: clip_val,
+                            clip_radios,
+                            texto: Some((
+                                nc.mapa_texto.texto_visible.clone(),
+                                fs,
+                                txt.align.clone(),
+                                txt.font.clone(),
+                                estilos.letter_spacing.unwrap_or(0.0),
+                                txt.bold,
+                                txt.italic,
+                            )),
+                            sprite: None,
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            capa_superior: sup,
+                            orden: 0,
+                            desenfoque: 0.0,
+                        });
+                    }
                 }
             }
         }
@@ -1016,7 +1174,7 @@ mod tests {
     };
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
-    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData};
+    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData, UIToggleData};
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
@@ -1038,7 +1196,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None,
+            boton: None, toggle: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1169,6 +1327,102 @@ rect_mask2d: None,
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].modo, ModoPintado::Imagen);
+        assert_eq!(segs[1].modo, ModoPintado::Texto);
+    }
+
+    fn nodo_toggle(encendido: bool, con_imagen: bool) -> NodoDocumento {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Toggle;
+        nodo.toggle = Some(UIToggleData {
+            is_on: encendido,
+            graphic: String::new(),
+            group: None,
+        });
+        nodo.texto = Some(glass_core::scene::UITextData {
+            text: "Opción".into(),
+            ..Default::default()
+        });
+        if con_imagen {
+            nodo.imagen = Some(UIImageData {
+                sprite: String::new(),
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            });
+        }
+        nodo
+    }
+
+    fn colocado_toggle() -> DocumentoColocado {
+        DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect: RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 20.0 },
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto {
+                    celdas: vec![],
+                    texto_visible: "Opción".into(),
+                },
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn pintor_toggle_apagado_emite_caja_y_etiqueta() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_toggle(false, false)],
+            avisos: vec![],
+        };
+        let segs = pintar_documento(&doc, &colocado_toggle(), &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        // Caja: cuadrado 20×20 a la izquierda, gris por defecto.
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 20.0, ancho: 20.0, alto: 20.0 });
+        assert_eq!(segs[0].color, [0.85, 0.85, 0.85, 1.0]);
+        // Etiqueta: a la derecha de la caja con hueco de 6 px.
+        assert_eq!(segs[1].modo, ModoPintado::Texto);
+        assert_eq!(segs[1].rect.x, 36.0);
+        assert_eq!(segs[1].rect.ancho, 134.0);
+    }
+
+    #[test]
+    fn pintor_toggle_encendido_emite_marca() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_toggle(true, false)],
+            avisos: vec![],
+        };
+        let segs = pintar_documento(&doc, &colocado_toggle(), &MedidaImagenNula);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        // Marca: glifo «✓» sobre la caja, oscuro.
+        assert_eq!(segs[1].modo, ModoPintado::Texto);
+        assert_eq!(segs[1].rect, RectColocado { x: 10.0, y: 20.0, ancho: 20.0, alto: 20.0 });
+        assert_eq!(segs[1].color, [0.12, 0.12, 0.12, 1.0]);
+        assert_eq!(
+            segs[1].texto.as_ref().unwrap().0,
+            "\u{2713}"
+        );
+        assert_eq!(segs[2].modo, ModoPintado::Texto);
+    }
+
+    #[test]
+    fn pintor_toggle_con_imagen_tinte_en_caja_no_en_fila() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_toggle(false, true)],
+            avisos: vec![],
+        };
+        let segs = pintar_documento(&doc, &colocado_toggle(), &MedidaImagenNula);
+        // Sin fondo a tamaño completo (el tinte rojo es de la caja):
+        // caja roja + etiqueta.
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].rect.ancho, 20.0);
+        assert_eq!(segs[0].color, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(segs[1].modo, ModoPintado::Texto);
     }
 

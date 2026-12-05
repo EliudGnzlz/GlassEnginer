@@ -18,7 +18,8 @@ use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
     EntityData, RectTransformData, SceneState, TipoContenido, UIImageData,
-    UIInputFieldData, UITextData, resolver_tipo_contenido, validar_texto_input,
+    UIInputFieldData, UITextData, resolver_tipo_contenido,
+    validar_texto_input,
 };
 
 /// Texto visible de un InputField (V4, Q1): el valor si no está vacío;
@@ -226,6 +227,7 @@ fn construir_nodo(
     let texto_real = ent.ui_text.clone();
     let boton = ent.ui_button.clone();
     let input = ent.ui_input_field.clone();
+    let toggle = ent.ui_toggle.clone();
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -236,10 +238,12 @@ fn construir_nodo(
         texto_real.clone()
     };
 
-    let graphic = if input.is_some() {
+    let graphic = if toggle.is_some() {
+        TipoGraphic::Toggle
+    } else if input.is_some() {
         TipoGraphic::InputField
     } else if imagen.is_some() {
-        if texto_real.is_some() {
+        if texto_real.is_some() && toggle.is_none() {
             avisos.push(format!(
                 "Entidad '{}' (id {}) tiene UIImage y UIText: manda la imagen; el texto queda fuera hasta que la migración lo separe en un hijo",
                 ent.name, ent.id
@@ -277,7 +281,7 @@ fn construir_nodo(
     } else if let Some(t) = &texto {
         t.raycast_target
     } else {
-        boton.is_some()
+        boton.is_some() || toggle.is_some()
     };
 
     NodoDocumento {
@@ -294,6 +298,7 @@ fn construir_nodo(
         imagen,
         texto,
         boton,
+        toggle,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -311,7 +316,7 @@ mod tests {
     use super::*;
     use glass_core::scene::{
         parsear_escena, CanvasData, UIButtonData, UIInputFieldData, UIImageData, UIRawImageData,
-        UITextData,
+        UITextData, UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -499,6 +504,47 @@ mod tests {
         let n = nodo_de(&docs[0], 2);
         let txt = n.texto.as_ref().expect("texto sintetizado");
         assert_eq!(txt.text, "123");
+    }
+
+    #[test]
+    fn toggle_gana_como_graphic_y_conserva_texto_sin_aviso() {
+        // Toggle (paquete 7): el nodo lleva imagen de fondo Y etiqueta
+        // por diseño (como InputField): no se emite la advertencia
+        // «UIImage y UIText» y el texto se conserva.
+        let mut hijo = entidad(2, "Opción");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_image = Some(imagen(""));
+        hijo.ui_text = Some(texto(""));
+        hijo.ui_toggle = Some(UIToggleData {
+            is_on: true,
+            graphic: String::new(),
+            group: None,
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let doc = &docs[0];
+        let n = nodo_de(doc, 2);
+        assert_eq!(n.graphic, TipoGraphic::Toggle);
+        assert!(n.toggle.as_ref().is_some_and(|t| t.is_on));
+        assert!(n.texto.is_some());
+        assert!(doc.avisos.is_empty());
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn toggle_sin_graphic_sigue_con_raycast() {
+        let mut hijo = entidad(2, "Solo");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_toggle = Some(UIToggleData::default());
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Toggle);
+        assert!(n.raycast_target);
     }
 
     #[test]

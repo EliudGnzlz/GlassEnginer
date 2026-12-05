@@ -271,6 +271,15 @@ impl Default for RastreadorClic {
     }
 }
 
+/// Control clickeado al soltar (Controles UI 7): un botón aporta su
+/// acción; un Toggle solo su entidad (el cambio de estado lo aplica
+/// quien recibe el clic, con la exclusividad del grupo).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClicCompletado {
+    Boton(u64, String),
+    Toggle(u64),
+}
+
 impl RastreadorClic {
     /// Crea un rastreador sin pulsación activa.
     pub fn new() -> Self {
@@ -304,7 +313,8 @@ impl RastreadorClic {
     /// (el propio nodo o su ancestro más cercano con botón interactable),
     /// no el nodo golpeado: si el clic cae sobre el texto hijo de un
     /// botón, la acción debe invocarse en el botón (ahí vive el script),
-    /// no en la etiqueta.
+    /// no en la etiqueta. Un clic en un Toggle devuelve None aquí
+    /// (no es un botón): usar `soltar_control`.
     pub fn soltar(
         &mut self,
         doc: &Documento,
@@ -312,6 +322,40 @@ impl RastreadorClic {
         x: f32,
         y: f32,
     ) -> Option<(u64, String)> {
+        match self.soltar_control(doc, colocado, x, y)? {
+            ClicCompletado::Boton(ent, accion) => Some((ent, accion)),
+            ClicCompletado::Toggle(_) => None,
+        }
+    }
+
+    /// Al soltar devuelve el control clickeado (botón o Toggle) si el
+    /// gesto es un clic válido (misma entidad pulsada y suelta, dentro
+    /// del umbral), y limpia el estado. El Toggle se resuelve como el
+    /// botón: el propio nodo o su ancestro más cercano con Toggle.
+    pub fn soltar_control(
+        &mut self,
+        doc: &Documento,
+        colocado: &DocumentoColocado,
+        x: f32,
+        y: f32,
+    ) -> Option<ClicCompletado> {
+        let idx = self.gesto_completado(doc, colocado, x, y)?;
+        if let Some((ent, accion)) = Self::accion_boton(doc, idx) {
+            return Some(ClicCompletado::Boton(ent, accion));
+        }
+        Self::toggle_en(doc, idx).map(ClicCompletado::Toggle)
+    }
+
+    /// Núcleo común del gesto: consume la pulsación y devuelve el índice
+    /// del nodo clickeado si la suelta cae en la misma entidad y dentro
+    /// del umbral de movimiento.
+    fn gesto_completado(
+        &mut self,
+        doc: &Documento,
+        colocado: &DocumentoColocado,
+        x: f32,
+        y: f32,
+    ) -> Option<usize> {
         let ent_pulsada = self.pulsado.take()?;
         let pulsacion = self.pulsacion.take()?;
         let dx = x - pulsacion[0];
@@ -319,18 +363,11 @@ impl RastreadorClic {
         if dx.hypot(dy) >= self.umbral_px {
             return None;
         }
-
         let ent_suelta = hit_test(doc, colocado, x, y)?;
-
         if ent_suelta != ent_pulsada {
             return None;
         }
-
-        // Buscar el índice del nodo pulsado
-        let idx = doc.nodos.iter().position(|n| n.entidad == ent_pulsada)?;
-
-        // Intentar obtener la acción: primero del propio nodo, luego burbujeando
-        Self::accion_boton(doc, idx)
+        doc.nodos.iter().position(|n| n.entidad == ent_pulsada)
     }
 
     /// Devuelve la entidad actualmente pulsada.
@@ -342,6 +379,24 @@ impl RastreadorClic {
     pub fn cancelar(&mut self) {
         self.pulsado = None;
         self.pulsacion = None;
+    }
+
+    /// Entidad del Toggle del nodo o de su ancestro más cercano con
+    /// Toggle. Un botón no interactable en la cadena bloquea la
+    /// burbuja (como en `accion_boton`).
+    fn toggle_en(doc: &Documento, mut idx: usize) -> Option<u64> {
+        loop {
+            let nodo = &doc.nodos[idx];
+            if nodo.toggle.is_some() {
+                return Some(nodo.entidad);
+            }
+            if let Some(ref btn) = nodo.boton {
+                if !btn.interactable {
+                    return None;
+                }
+            }
+            idx = nodo.padre?;
+        }
     }
 
     /// Busca (entidad del botón, acción) del nodo o de su ancestro más
@@ -393,7 +448,7 @@ mod tests {
                 canvas: None,
                 imagen: None,
                 texto: None,
-                boton: None,
+                boton: None, toggle: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -431,6 +486,7 @@ rect_mask2d: None,
                     colors: Default::default(),
                     transition: "None".into(),
                 }),
+                toggle: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -490,7 +546,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None,
+            boton: None, toggle: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -861,6 +917,39 @@ rect_mask2d: None,
         colocado_b.nodos.push(nc(2, 3, RectColocado { x: 600.0, y: 340.0, ancho: 80.0, alto: 20.0 }));
         assert_eq!(r.pulsar(&doc_b, &colocado_b, 640.0, 350.0), Some(3));
         assert_eq!(r.soltar(&doc_b, &colocado_b, 640.0, 350.0), Some((2, "StartGame".to_string())));
+    }
+
+    #[test]
+    fn rastreador_clic_toggle_devuelve_toggle_no_boton() {
+        // Toggle (paquete 7): el clic completo devuelve Toggle por
+        // soltar_control y None por soltar (no es un botón).
+        let mut tog = nodo_base(3, Some(0), vec![]);
+        tog.graphic = TipoGraphic::Toggle;
+        tog.toggle = Some(glass_core::scene::UIToggleData::default());
+        tog.raycast_target = true;
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![canvas_raiz(vec![3]), tog],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![
+                nc(0, 1, RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 }),
+                nc(1, 3, RectColocado { x: 100.0, y: 100.0, ancho: 160.0, alto: 20.0 }),
+            ],
+        };
+        let mut r = RastreadorClic::new();
+        assert_eq!(r.pulsar(&doc, &colocado, 110.0, 110.0), Some(3));
+        assert_eq!(
+            r.soltar_control(&doc, &colocado, 112.0, 108.0),
+            Some(ClicCompletado::Toggle(3))
+        );
+        // soltar (solo botones) no ve el Toggle.
+        assert_eq!(r.pulsar(&doc, &colocado, 110.0, 110.0), Some(3));
+        assert_eq!(r.soltar(&doc, &colocado, 112.0, 108.0), None);
+        // Suelta lejos: ni Toggle ni botón.
+        assert_eq!(r.pulsar(&doc, &colocado, 110.0, 110.0), Some(3));
+        assert_eq!(r.soltar_control(&doc, &colocado, 400.0, 400.0), None);
     }
 
     #[test]

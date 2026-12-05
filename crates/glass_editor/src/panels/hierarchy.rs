@@ -26,6 +26,8 @@ pub enum EntityPreset {
     UIImage,
     UIRawImage,
     UIInputField,
+    UIToggle,
+    UIToggleGroup,
     UIGroupRow,
     UIGroupColumn,
     UIGrid,
@@ -41,6 +43,8 @@ impl EntityPreset {
                 | EntityPreset::UIImage
                 | EntityPreset::UIRawImage
                 | EntityPreset::UIInputField
+                | EntityPreset::UIToggle
+                | EntityPreset::UIToggleGroup
                 | EntityPreset::UIGroupRow
                 | EntityPreset::UIGroupColumn
                 | EntityPreset::UIGrid
@@ -451,6 +455,14 @@ impl HierarchyPanel {
             }
             if ui.button("⌨ Campo de texto (InputField)").clicked() {
                 *pending_action = Some(HierarchyAction::Create(EntityPreset::UIInputField));
+                ui.close();
+            }
+            if ui.button("☑ Interruptor (Toggle)").clicked() {
+                *pending_action = Some(HierarchyAction::Create(EntityPreset::UIToggle));
+                ui.close();
+            }
+            if ui.button("☑ Grupo de interruptores (ToggleGroup)").clicked() {
+                *pending_action = Some(HierarchyAction::Create(EntityPreset::UIToggleGroup));
                 ui.close();
             }
             if ui.button("↔ Panel con fila").clicked() {
@@ -1402,6 +1414,12 @@ impl HierarchyPanel {
             EntityPreset::UIRawImage => scene.create_ui_preset(glass_core::UiPreset::RawImage, None),
             EntityPreset::UIInputField => {
                 scene.create_ui_preset(glass_core::UiPreset::InputField, None)
+            }
+            EntityPreset::UIToggle => {
+                scene.create_ui_preset(glass_core::UiPreset::Toggle, None)
+            }
+            EntityPreset::UIToggleGroup => {
+                scene.create_ui_preset(glass_core::UiPreset::ToggleGroup, None)
             }
         }
     }

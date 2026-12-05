@@ -371,6 +371,12 @@ struct UiBridgeCallbacks {
     ui_set_input_color: *const c_void,
     ui_set_input_content_type: *const c_void,
     ui_set_input_character_limit: *const c_void,
+    // Añadidos AL FINAL (Toggle + ToggleGroup, paquete 7 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_toggle_is_on: *const c_void,
+    ui_set_toggle_graphic: *const c_void,
+    ui_set_toggle_group: *const c_void,
+    ui_set_toggle_group_allow_switch_off: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1250,6 +1256,15 @@ impl ScriptHost {
                         as *const c_void,
                     ui_set_input_character_limit:
                         crate::bindings::ui_set_input_character_limit as *const c_void,
+                    ui_set_toggle_is_on: crate::bindings::ui_set_toggle_is_on
+                        as *const c_void,
+                    ui_set_toggle_graphic: crate::bindings::ui_set_toggle_graphic
+                        as *const c_void,
+                    ui_set_toggle_group: crate::bindings::ui_set_toggle_group
+                        as *const c_void,
+                    ui_set_toggle_group_allow_switch_off:
+                        crate::bindings::ui_set_toggle_group_allow_switch_off
+                            as *const c_void,
                 });
             }
         } else {

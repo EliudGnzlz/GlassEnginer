@@ -27,6 +27,8 @@ const COMPONENTES: &[&str] = &[
     "Image",
     "RawImage",
     "InputField",
+    "Toggle",
+    "ToggleGroup",
     "DragDrop",
     "Animator",
     "Fog",
@@ -82,6 +84,8 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "Image" => get_opt(&ent.ui_image, n),
         "RawImage" => get_opt(&ent.ui_raw_image, n),
         "InputField" => get_opt(&ent.ui_input_field, n),
+        "Toggle" => get_opt(&ent.ui_toggle, n),
+        "ToggleGroup" => get_opt(&ent.ui_toggle_group, n),
         "DragDrop" => get_opt(&ent.ui_drag, n),
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
@@ -139,6 +143,11 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
             }
             r
         }
+        // Toggle: la exclusividad del grupo NO se aplica aquí (esta fn
+        // solo ve la entidad): la aplica quien llama con la escena
+        // (MCP glass_component_set, setter C#, tarjeta del Inspector).
+        "Toggle" => set_opt(&mut ent.ui_toggle, &mut ent.components, n, parcial),
+        "ToggleGroup" => set_opt(&mut ent.ui_toggle_group, &mut ent.components, n, parcial),
         "DragDrop" => set_opt(&mut ent.ui_drag, &mut ent.components, n, parcial),
         "LayoutGroup" => set_opt(&mut ent.layout_group, &mut ent.components, n, parcial),
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),

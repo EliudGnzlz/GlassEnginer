@@ -4652,6 +4652,7 @@ mod tests {
             imagen: None,
             texto: None,
             boton: None,
+            toggle: None,
             drag: None,
             layout_group: None,
             layout_element: None,

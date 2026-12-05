@@ -2035,6 +2035,84 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_toggle_is_on(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(tog) = ent.ui_toggle.as_mut() else {
+            return false;
+        };
+        tog.is_on = value;
+        if value {
+            // Exclusividad del grupo: los hermanos encendidos se apagan
+            // (el helper es puro; se aplica sobre la escena ya bloqueada).
+            let escrituras = glass_core::scene::escrituras_al_encender_toggle(
+                &state.entities,
+                entity_id,
+            );
+            for (id, valor) in escrituras {
+                if id == entity_id {
+                    continue;
+                }
+                if let Some(e) = state.entities.iter_mut().find(|e| e.id == id) {
+                    if let Some(t) = e.ui_toggle.as_mut() {
+                        t.is_on = valor;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn ui_set_toggle_graphic(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(tog) = ent.ui_toggle.as_mut() else {
+            return false;
+        };
+        tog.graphic = value.to_string();
+        true
+    }
+
+    fn ui_set_toggle_group(&self, entity_id: u64, value: u64) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(tog) = ent.ui_toggle.as_mut() else {
+            return false;
+        };
+        tog.group = if value == 0 { None } else { Some(value) };
+        true
+    }
+
+    fn ui_set_toggle_group_allow_switch_off(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(grupo) = ent.ui_toggle_group.as_mut() else {
+            return false;
+        };
+        grupo.allow_switch_off = value;
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -10221,6 +10299,10 @@ let resueltos = if body.has_collider {
             // botón que crease un objeto colgaría el frame. Antes ningún
             // handler tocaba la escena y el riesgo era latente.
             let mut completed_click: Option<crate::ui_v2::CanvasButtonClick> = None;
+            // Toggle (Controles UI 7): escrituras de `is_on` que deja el
+            // clic (se calculan con la escena bloqueada y se aplican
+            // después, con otro lock, para no re-bloquear).
+            let mut escrituras_toggle: Vec<(u64, bool)> = Vec::new();
             if mouse_down_edge && self.ui_drag_session.is_none() {
                 // P5 (V7): el topmost decide qué canvas recibe la
                 // pulsación (antes solo se probaba el primer documento,
@@ -10299,33 +10381,70 @@ let resueltos = if body.has_collider {
                                     )
                                 {
                                     soltado = true;
-                                    if let Some((ent_boton, accion)) =
-                                        self.rastreador_clic.soltar(
-                                            &doc,
-                                            &colocado,
-                                            punto[0],
-                                            punto[1],
-                                        )
-                                    {
-                                        // La entidad es la del botón (no la del nodo
-                                        // golpeado, p. ej. su etiqueta hija): ahí vive
-                                        // el script que recibe la acción en C#.
-                                        let nombre = doc
-                                            .nodos
-                                            .iter()
-                                            .find(|n| n.entidad == ent_boton)
-                                            .map(|n| n.nombre.clone())
-                                            .unwrap_or_default();
-                                        completed_click =
-                                            Some(crate::ui_v2::CanvasButtonClick {
-                                                entity_id: ent_boton,
-                                                entity_name: nombre,
-                                                action: accion,
-                                            });
-                                        // Button finos (ColorTint): el botón
-                                        // clickeado queda seleccionado hasta
-                                        // que otro botón se clickee.
-                                        self.ui_seleccionado = Some(ent_boton);
+                                    match self.rastreador_clic.soltar_control(
+                                        &doc,
+                                        &colocado,
+                                        punto[0],
+                                        punto[1],
+                                    ) {
+                                        Some(glass_ui::api::ClicCompletado::Boton(
+                                            ent_boton,
+                                            accion,
+                                        )) => {
+                                            // La entidad es la del botón (no la del nodo
+                                            // golpeado, p. ej. su etiqueta hija): ahí vive
+                                            // el script que recibe la acción en C#.
+                                            let nombre = doc
+                                                .nodos
+                                                .iter()
+                                                .find(|n| n.entidad == ent_boton)
+                                                .map(|n| n.nombre.clone())
+                                                .unwrap_or_default();
+                                            completed_click =
+                                                Some(crate::ui_v2::CanvasButtonClick {
+                                                    entity_id: ent_boton,
+                                                    entity_name: nombre,
+                                                    action: accion,
+                                                });
+                                            // Button finos (ColorTint): el botón
+                                            // clickeado queda seleccionado hasta
+                                            // que otro botón se clickee.
+                                            self.ui_seleccionado = Some(ent_boton);
+                                        }
+                                        Some(glass_ui::api::ClicCompletado::Toggle(
+                                            ent_toggle,
+                                        )) => {
+                                            // Toggle (Controles UI 7): el clic
+                                            // conmuta el estado persistente en
+                                            // la escena, con la exclusividad
+                                            // del grupo (helpers puros).
+                                            let encendido = scene
+                                                .entities
+                                                .iter()
+                                                .find(|e| e.id == ent_toggle)
+                                                .and_then(|e| e.ui_toggle.as_ref())
+                                                .map(|t| t.is_on);
+                                            match encendido {
+                                                Some(true) => {
+                                                    if glass_core::scene::puede_apagar_toggle(
+                                                        &scene.entities,
+                                                        ent_toggle,
+                                                    ) {
+                                                        escrituras_toggle =
+                                                            vec![(ent_toggle, false)];
+                                                    }
+                                                }
+                                                Some(false) => {
+                                                    escrituras_toggle =
+                                                        glass_core::scene::escrituras_al_encender_toggle(
+                                                            &scene.entities,
+                                                            ent_toggle,
+                                                        );
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 }
                             }
@@ -10350,6 +10469,21 @@ let resueltos = if body.has_collider {
                 if !click.action.is_empty() && self.script_host.is_initialized {
                     self.script_host
                         .invoke_button_click(click.entity_id, &click.action);
+                }
+            }
+            // Toggle (Controles UI 7): aplicar las escrituras de `is_on`
+            // del clic (con exclusividad de grupo ya calculada).
+            if !escrituras_toggle.is_empty() {
+                if let Ok(mut scene) = self.scene_state.lock() {
+                    for (id, valor) in &escrituras_toggle {
+                        if let Some(ent) =
+                            scene.entities.iter_mut().find(|e| e.id == *id)
+                        {
+                            if let Some(t) = ent.ui_toggle.as_mut() {
+                                t.is_on = *valor;
+                            }
+                        }
+                    }
                 }
             }
         }

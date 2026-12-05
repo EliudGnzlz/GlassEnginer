@@ -4457,6 +4457,74 @@ public class InputField : Component
 }
 
 /// <summary>
+/// Interruptor del Canvas (Controles UI 7): casilla con marca +
+/// etiqueta. El estado persiste en la escena; el clic en Play lo
+/// conmuta con la exclusividad de su grupo.
+/// </summary>
+public class Toggle : Component
+{
+    private bool _isOn = false;
+    private string _graphic = "";
+    private ulong _group = 0;
+
+    public Toggle() { }
+
+    public bool isOn
+    {
+        get => _isOn;
+        set
+        {
+            _isOn = value;
+            RuntimeBridge.UiSetToggleIsOn(EntityId, value);
+        }
+    }
+
+    public string graphic
+    {
+        get => _graphic;
+        set
+        {
+            _graphic = value;
+            RuntimeBridge.UiSetToggleGraphic(EntityId, value);
+        }
+    }
+
+    /// <summary>
+    /// Id de la entidad con el ToggleGroup (0 = sin grupo).
+    /// </summary>
+    public ulong group
+    {
+        get => _group;
+        set
+        {
+            _group = value;
+            RuntimeBridge.UiSetToggleGroup(EntityId, value);
+        }
+    }
+}
+
+/// <summary>
+/// Grupo de exclusividad de Toggles (Controles UI 7): solo un Toggle
+/// del grupo puede estar encendido a la vez.
+/// </summary>
+public class ToggleGroup : Component
+{
+    private bool _allowSwitchOff = false;
+
+    public ToggleGroup() { }
+
+    public bool allowSwitchOff
+    {
+        get => _allowSwitchOff;
+        set
+        {
+            _allowSwitchOff = value;
+            RuntimeBridge.UiSetToggleGroupAllowSwitchOff(EntityId, value);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo
