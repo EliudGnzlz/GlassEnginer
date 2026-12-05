@@ -315,6 +315,13 @@ struct UiBridgeCallbacks {
     ui_set_text_auto_size: *const c_void,
     ui_set_text_min_size: *const c_void,
     ui_set_text_max_size: *const c_void,
+    // Añadidos AL FINAL (Image finos, paquete 4 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_image_type: *const c_void,
+    ui_set_image_border: *const c_void,
+    ui_set_image_fill_amount: *const c_void,
+    ui_set_image_fill_method: *const c_void,
+    ui_set_image_fill_origin: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1100,6 +1107,14 @@ impl ScriptHost {
                     ui_set_text_auto_size: crate::bindings::ui_set_text_auto_size as *const c_void,
                     ui_set_text_min_size: crate::bindings::ui_set_text_min_size as *const c_void,
                     ui_set_text_max_size: crate::bindings::ui_set_text_max_size as *const c_void,
+                    ui_set_image_type: crate::bindings::ui_set_image_type as *const c_void,
+                    ui_set_image_border: crate::bindings::ui_set_image_border as *const c_void,
+                    ui_set_image_fill_amount: crate::bindings::ui_set_image_fill_amount
+                        as *const c_void,
+                    ui_set_image_fill_method: crate::bindings::ui_set_image_fill_method
+                        as *const c_void,
+                    ui_set_image_fill_origin: crate::bindings::ui_set_image_fill_origin
+                        as *const c_void,
                 });
             }
         } else {

@@ -2132,6 +2132,41 @@ pub fn desplazamiento_negrita(tamano: f32) -> f32 {
     (tamano * 0.05).max(0.5)
 }
 
+/// Tipo de imagen (Image finos, paquete 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TipoImagen {
+    Simple,
+    Sliced,
+    Tiled,
+    Filled,
+}
+
+/// Resuelve un tipo de imagen. Valores desconocidos caen a Simple.
+pub fn resolver_tipo_imagen(tipo: &str) -> TipoImagen {
+    match tipo {
+        "Sliced" => TipoImagen::Sliced,
+        "Tiled" => TipoImagen::Tiled,
+        "Filled" => TipoImagen::Filled,
+        _ => TipoImagen::Simple,
+    }
+}
+
+/// Método de relleno (Image finos, paquete 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetodoRelleno {
+    Horizontal,
+    Vertical,
+}
+
+/// Resuelve un método de relleno. Los radiales (Radial90/180/360) no se
+/// pintan en este paquete y cualquier valor desconocido cae a Horizontal.
+pub fn resolver_metodo_relleno(metodo: &str) -> MetodoRelleno {
+    match metodo {
+        "Vertical" => MetodoRelleno::Vertical,
+        _ => MetodoRelleno::Horizontal,
+    }
+}
+
 /// Aplica el ContentSizeFitter a un rect de grupo (V5b-2): devuelve el
 /// rect con el tamaño ajustado por eje según el modo (none = intacto,
 /// min = contenido mínimo, preferred = contenido preferido). La posición
@@ -2600,6 +2635,26 @@ pub struct UIImageData {
     /// true = encajar la imagen conservando su proporción dentro
     /// del rect (letterbox); false = estirar al rect completo.
     pub preserve_aspect: bool,
+    /// Tipo de imagen (Image finos, paquete 4): "Simple" | "Sliced" |
+    /// "Tiled" | "Filled". Desconocido o vacío = Simple.
+    #[serde(default = "default_image_type")]
+    pub image_type: String,
+    /// Borde del 9-slice en píxeles de la textura, orden Unity
+    /// (izq, inf, der, sup). Solo se usa con Sliced.
+    #[serde(default)]
+    pub border: [f32; 4],
+    /// Cantidad de relleno 0..=1 (Filled). 1.0 = imagen entera.
+    #[serde(default = "default_fill_amount")]
+    pub fill_amount: f32,
+    /// Método de relleno (Filled): "Horizontal" | "Vertical".
+    /// "Radial90/180/360" NO se pinta (sin abanico en el pipeline) y el
+    /// resolver cae a Horizontal.
+    #[serde(default = "default_fill_method")]
+    pub fill_method: String,
+    /// Origen del relleno (Filled): 0/1. Horizontal: 0 Izquierda,
+    /// 1 Derecha. Vertical: 0 Abajo, 1 Arriba.
+    #[serde(default)]
+    pub fill_origin: i32,
     /// Estilo CSS extra del elemento (fase UI/Canvas), como en
     /// `UITextData::style_extra`.
     #[serde(default)]
@@ -2613,6 +2668,18 @@ fn default_uv_rect() -> [f32; 4] {
     [0.0, 0.0, 1.0, 1.0]
 }
 
+fn default_image_type() -> String {
+    "Simple".to_string()
+}
+
+fn default_fill_amount() -> f32 {
+    1.0
+}
+
+fn default_fill_method() -> String {
+    "Horizontal".to_string()
+}
+
 impl Default for UIImageData {
     fn default() -> Self {
         Self {
@@ -2620,6 +2687,11 @@ impl Default for UIImageData {
             color: [1.0, 1.0, 1.0, 1.0],
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             preserve_aspect: false,
+            image_type: "Simple".to_string(),
+            border: [0.0, 0.0, 0.0, 0.0],
+            fill_amount: 1.0,
+            fill_method: "Horizontal".to_string(),
+            fill_origin: 0,
             style_extra: String::new(),
             raycast_target: true,
         }
@@ -7012,6 +7084,50 @@ mod tests {
         assert_eq!(t.min_size, 10.0);
         assert_eq!(t.max_size, 0.0);
         assert_eq!(t.align, "Left");
+    }
+
+    #[test]
+    fn ui_image_data_serde_parcial_usa_defecto() {
+        let img: UIImageData =
+            serde_json::from_str(
+                r#"{"sprite":"textures/checker.png","color":[1,1,1,1],"preserve_aspect":false}"#,
+            )
+            .unwrap();
+        assert_eq!(img.image_type, "Simple");
+        assert_eq!(img.border, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(img.fill_amount, 1.0);
+        assert_eq!(img.fill_method, "Horizontal");
+        assert_eq!(img.fill_origin, 0);
+    }
+
+    #[test]
+    fn resolver_tipo_imagen_desconocido_es_simple() {
+        assert_eq!(resolver_tipo_imagen("Simple"), TipoImagen::Simple);
+        assert_eq!(resolver_tipo_imagen("Sliced"), TipoImagen::Sliced);
+        assert_eq!(resolver_tipo_imagen("Tiled"), TipoImagen::Tiled);
+        assert_eq!(resolver_tipo_imagen("Filled"), TipoImagen::Filled);
+        assert_eq!(resolver_tipo_imagen("Radial360"), TipoImagen::Simple);
+        assert_eq!(resolver_tipo_imagen(""), TipoImagen::Simple);
+    }
+
+    #[test]
+    fn resolver_metodo_relleno_radial_cae_a_horizontal() {
+        assert_eq!(
+            resolver_metodo_relleno("Horizontal"),
+            MetodoRelleno::Horizontal
+        );
+        assert_eq!(
+            resolver_metodo_relleno("Vertical"),
+            MetodoRelleno::Vertical
+        );
+        assert_eq!(
+            resolver_metodo_relleno("Radial90"),
+            MetodoRelleno::Horizontal
+        );
+        assert_eq!(
+            resolver_metodo_relleno("Radial360"),
+            MetodoRelleno::Horizontal
+        );
     }
 
     #[test]

@@ -338,6 +338,36 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_image.image_type` de la entidad indicada (Image finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_image_type(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_image.border` de la entidad indicada (Image finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_image_border(&self, _entity_id: u64, _l: f32, _b: f32, _r: f32, _t: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_image.fill_amount` de la entidad indicada (Image finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_image_fill_amount(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_image.fill_method` de la entidad indicada (Image finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_image_fill_method(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_image.fill_origin` de la entidad indicada (Image finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_image_fill_origin(&self, _entity_id: u64, _value: i32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1078,6 +1108,51 @@ pub(crate) fn ui_set_text_min_size(entity_id: u64, value: f32) -> bool {
 pub(crate) fn ui_set_text_max_size(entity_id: u64, value: f32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_text_max_size(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_image.image_type` al puente activo (Image finos).
+pub(crate) fn ui_set_image_type(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_image_type(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_image.border` al puente activo (Image finos).
+pub(crate) fn ui_set_image_border(entity_id: u64, l: f32, b: f32, r: f32, t: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_image_border(entity_id, l, b, r, t)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_image.fill_amount` al puente activo (Image finos).
+pub(crate) fn ui_set_image_fill_amount(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_image_fill_amount(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_image.fill_method` al puente activo (Image finos).
+pub(crate) fn ui_set_image_fill_method(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_image_fill_method(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_image.fill_origin` al puente activo (Image finos).
+pub(crate) fn ui_set_image_fill_origin(entity_id: u64, value: i32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_image_fill_origin(entity_id, value)
     } else {
         false
     }

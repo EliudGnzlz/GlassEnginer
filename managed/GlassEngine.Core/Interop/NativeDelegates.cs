@@ -277,6 +277,11 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetTextAutoSizeDelegate(ulong entityId, int value);
     public delegate int UiSetTextMinSizeDelegate(ulong entityId, float value);
     public delegate int UiSetTextMaxSizeDelegate(ulong entityId, float value);
+    public delegate int UiSetImageTypeDelegate(ulong entityId, IntPtr valueUtf8);
+    public delegate int UiSetImageBorderDelegate(ulong entityId, float l, float b, float r, float t);
+    public delegate int UiSetImageFillAmountDelegate(ulong entityId, float value);
+    public delegate int UiSetImageFillMethodDelegate(ulong entityId, IntPtr valueUtf8);
+    public delegate int UiSetImageFillOriginDelegate(ulong entityId, int value);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();
