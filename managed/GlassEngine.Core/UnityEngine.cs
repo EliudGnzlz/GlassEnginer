@@ -4305,6 +4305,22 @@ public class AspectRatioFitter : Component
 }
 
 
+/// <summary>Colores por estado de un Button (Button finos, paquete 5 de
+/// controles): normal, destacado (hover), pulsado, seleccionado y
+/// deshabilitado, más el multiplicador global y la duración del fundido
+/// entre estados. Es un valor: asignar `button.colors = bloque` escribe
+/// los 5 colores + multiplicador + fundido por el puente.</summary>
+public class ColorBlock
+{
+    public Color normalColor = new Color(0.25f, 0.55f, 0.85f, 1f);
+    public Color highlightedColor = new Color(0.35f, 0.65f, 0.95f, 1f);
+    public Color pressedColor = new Color(0.15f, 0.45f, 0.75f, 1f);
+    public Color selectedColor = new Color(0.35f, 0.65f, 0.95f, 1f);
+    public Color disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.5f);
+    public float colorMultiplier = 1f;
+    public float fadeDuration = 0.1f;
+}
+
 public class Button : Component
 {
     private Color _color = new Color(0.25f, 0.55f, 0.85f, 1f);
@@ -4330,6 +4346,35 @@ public class Button : Component
             {
                 _opacity = value;
                 RuntimeBridge.UiSetOpacity(EntityId, value);
+            }
+        }
+
+        // --- Button finos (paquete 5 de controles) ---
+        private ColorBlock _colors = new ColorBlock();
+        public ColorBlock colors
+        {
+            get => _colors;
+            set
+            {
+                _colors = value;
+                RuntimeBridge.UiSetButtonColorNormal(EntityId, value.normalColor.r, value.normalColor.g, value.normalColor.b, value.normalColor.a);
+                RuntimeBridge.UiSetButtonColorHighlighted(EntityId, value.highlightedColor.r, value.highlightedColor.g, value.highlightedColor.b, value.highlightedColor.a);
+                RuntimeBridge.UiSetButtonColorPressed(EntityId, value.pressedColor.r, value.pressedColor.g, value.pressedColor.b, value.pressedColor.a);
+                RuntimeBridge.UiSetButtonColorSelected(EntityId, value.selectedColor.r, value.selectedColor.g, value.selectedColor.b, value.selectedColor.a);
+                RuntimeBridge.UiSetButtonColorDisabled(EntityId, value.disabledColor.r, value.disabledColor.g, value.disabledColor.b, value.disabledColor.a);
+                RuntimeBridge.UiSetButtonColorMultiplier(EntityId, value.colorMultiplier);
+                RuntimeBridge.UiSetButtonFadeDuration(EntityId, value.fadeDuration);
+            }
+        }
+
+        private string _transition = "None";
+        public string transition
+        {
+            get => _transition;
+            set
+            {
+                _transition = value;
+                RuntimeBridge.UiSetButtonTransition(EntityId, value);
             }
         }
 }

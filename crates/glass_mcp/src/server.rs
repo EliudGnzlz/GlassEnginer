@@ -9081,6 +9081,30 @@ mod tests_catchup {
         assert!(r.contains("0.5"), "get Image fill_amount: {r}");
         assert!(r.contains("Vertical"), "get Image fill_method: {r}");
         assert!(r.contains("\\\"fill_origin\\\": 1"), "get Image fill_origin: {r}");
+
+        // Button finos (colores por estado + transición) también viajan por MCP.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4245, "component": "Button", "values": { "transition": "ColorTint", "colors": { "normal": [0.25, 0.55, 0.85, 1.0], "highlighted": [0.25, 0.75, 0.25, 1.0], "pressed": [0.5, 0.25, 0.25, 1.0], "selected": [0.75, 0.5, 0.125, 1.0], "disabled": [0.5, 0.5, 0.5, 0.5], "color_multiplier": 1.5, "fade_duration": 0.5 } } }),
+        );
+        assert!(!r.contains("\"error\""), "set Button finos: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4245, "component": "Button" }),
+        );
+        assert!(r.contains("\\\"transition\\\": \\\"ColorTint\\\""), "get Button transition: {r}");
+        // Los arrays se serializan con saltos de línea y los f32 no exactos
+        // (0.2, 0.9) se imprimen con su expansión binaria: se afirman valores
+        // sueltos exactos en f32 (0.75, 0.125) en vez del array entero.
+        assert!(r.contains("\\\"highlighted\\\""), "get Button highlighted: {r}");
+        assert!(r.contains("0.75"), "get Button highlighted valor: {r}");
+        assert!(r.contains("\\\"pressed\\\""), "get Button pressed: {r}");
+        assert!(r.contains("0.125"), "get Button selected valor: {r}");
+        assert!(r.contains("1.5"), "get Button color_multiplier: {r}");
+        assert!(r.contains("0.5"), "get Button fade_duration: {r}");
     }
 
     #[test]

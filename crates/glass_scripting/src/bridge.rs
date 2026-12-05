@@ -414,6 +414,54 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_button.colors.normal` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_normal(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.highlighted` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_highlighted(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.pressed` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_pressed(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.selected` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_selected(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.disabled` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_disabled(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.color_multiplier` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_color_multiplier(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.colors.fade_duration` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_fade_duration(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_button.transition` de la entidad indicada (Button finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_button_transition(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1294,6 +1342,78 @@ pub(crate) fn ui_set_image_fill_method(entity_id: u64, value: &str) -> bool {
 pub(crate) fn ui_set_image_fill_origin(entity_id: u64, value: i32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_image_fill_origin(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.normal` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_normal(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_normal(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.highlighted` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_highlighted(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_highlighted(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.pressed` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_pressed(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_pressed(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.selected` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_selected(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_selected(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.disabled` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_disabled(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_disabled(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.color_multiplier` al puente activo (Button finos).
+pub(crate) fn ui_set_button_color_multiplier(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_color_multiplier(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.colors.fade_duration` al puente activo (Button finos).
+pub(crate) fn ui_set_button_fade_duration(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_fade_duration(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_button.transition` al puente activo (Button finos).
+pub(crate) fn ui_set_button_transition(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_button_transition(entity_id, value)
     } else {
         false
     }

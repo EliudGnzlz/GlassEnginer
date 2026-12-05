@@ -496,6 +496,9 @@ pub fn orden_docs_overlay<'a>(
 /// (el lote agrupa por atlas dentro de cada documento y la concatenación
 /// preserva el orden entre documentos). Los World y los Camera con cámara
 /// válida no van aquí: los pintan sus pases con su RT y su quad.
+/// Sin estados: conveniencia para los tests (los pases usan la
+/// variante `_con_estados`).
+#[allow(dead_code)]
 pub fn build_canvas_batch_v2(
     scene: &SceneState,
     fonts: &mut UiFonts<'_>,
@@ -503,6 +506,30 @@ pub fn build_canvas_batch_v2(
     screen_w: f32,
     screen_h: f32,
     canvas_fallback: &std::collections::HashMap<u64, bool>,
+) -> Vec<UiSegment> {
+    build_canvas_batch_v2_con_estados(
+        scene,
+        fonts,
+        images,
+        screen_w,
+        screen_h,
+        canvas_fallback,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Lote Overlay con estados de pseudo-clase por entidad (D-V4-1) y
+/// colores de botón con fundido (Controles UI 5).
+pub fn build_canvas_batch_v2_con_estados(
+    scene: &SceneState,
+    fonts: &mut UiFonts<'_>,
+    images: &UiSceneImages,
+    screen_w: f32,
+    screen_h: f32,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    colores: &std::collections::HashMap<u64, [f32; 4]>,
 ) -> Vec<UiSegment> {
     use glass_ui::derivacion::derivar_documentos;
 
@@ -521,8 +548,8 @@ pub fn build_canvas_batch_v2(
         // mismo atlas conservan el orden exacto del pintor. Fusionar
         // aquí rompería el entrelazado entre atlases (p. ej. un
         // Font del documento superior antes de un Image del inferior).
-        segs.extend(build_canvas_batch_v2_documento(
-            fonts, images, doc, screen_w, screen_h,
+        segs.extend(build_canvas_batch_v2_documento_con_estados(
+            fonts, images, doc, screen_w, screen_h, estados, colores,
         ));
     }
     segs
@@ -532,6 +559,9 @@ pub fn build_canvas_batch_v2(
 /// lote del documento del canvas Camera con la pantalla = la
 /// extensión de su RT, para que el canvas llene la RT. El pase
 /// Overlay usa `build_canvas_batch_v2` (que elige el documento).
+/// Sin estados: conveniencia para los tests (los pases usan la
+/// variante `_con_estados`).
+#[allow(dead_code)]
 pub fn build_canvas_batch_v2_documento(
     fonts: &mut UiFonts<'_>,
     images: &UiSceneImages,
@@ -539,12 +569,36 @@ pub fn build_canvas_batch_v2_documento(
     screen_w: f32,
     screen_h: f32,
 ) -> Vec<UiSegment> {
-    use glass_ui::api::{colocar_documento, Viewport};
+    build_canvas_batch_v2_documento_con_estados(
+        fonts,
+        images,
+        doc,
+        screen_w,
+        screen_h,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Lote de UN documento con estados (D-V4-1) y colores de botón
+/// (Controles UI 5).
+pub fn build_canvas_batch_v2_documento_con_estados(
+    fonts: &mut UiFonts<'_>,
+    images: &UiSceneImages,
+    doc: &glass_ui::documento::Documento,
+    screen_w: f32,
+    screen_h: f32,
+    estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    colores: &std::collections::HashMap<u64, [f32; 4]>,
+) -> Vec<UiSegment> {
+    use glass_ui::api::{colocar_documento_con_estados, Viewport};
     use glass_ui::pintor::pintar_documento;
 
-    let colocado = colocar_documento(
+    let colocado = colocar_documento_con_estados(
         doc,
         Viewport { ancho: screen_w, alto: screen_h },
+        estados,
+        colores,
     );
     let medida = MedidaEscena { imagenes: images };
     let segmentos = pintar_documento(doc, &colocado, &medida);
@@ -580,12 +634,36 @@ pub fn build_canvas_batch_v2_documento(
 /// Las anclas y `anchored_position` del raíz se ignoran (el rect es
 /// el tamaño del canvas; su colocación en el mundo la fija el
 /// Transform + pivote).
+/// Sin estados: conveniencia para los tests (los pases usan la
+/// variante `_con_estados`).
+#[allow(dead_code)]
 pub fn build_canvas_batch_v2_documento_mundo(
     fonts: &mut UiFonts<'_>,
     images: &UiSceneImages,
     doc: &glass_ui::documento::Documento,
     rect_w: f32,
     rect_h: f32,
+) -> Vec<UiSegment> {
+    build_canvas_batch_v2_documento_mundo_con_estados(
+        fonts,
+        images,
+        doc,
+        rect_w,
+        rect_h,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Lote World con estados (D-V4-1) y colores de botón (Controles UI 5).
+pub fn build_canvas_batch_v2_documento_mundo_con_estados(
+    fonts: &mut UiFonts<'_>,
+    images: &UiSceneImages,
+    doc: &glass_ui::documento::Documento,
+    rect_w: f32,
+    rect_h: f32,
+    estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    colores: &std::collections::HashMap<u64, [f32; 4]>,
 ) -> Vec<UiSegment> {
     let mut doc_mundo = doc.clone();
     if let Some(canvas) = doc_mundo.nodos[doc_mundo.canvas_raiz]
@@ -594,7 +672,15 @@ pub fn build_canvas_batch_v2_documento_mundo(
     {
         canvas.reference_resolution = [rect_w, rect_h];
     }
-    build_canvas_batch_v2_documento(fonts, images, &doc_mundo, rect_w, rect_h)
+    build_canvas_batch_v2_documento_con_estados(
+        fonts,
+        images,
+        &doc_mundo,
+        rect_w,
+        rect_h,
+        estados,
+        colores,
+    )
 }
 
 /// Modelo del quad de un canvas World (V7, P3): T(centro) ·
@@ -1251,6 +1337,40 @@ pub fn picking_ordenado(
         });
     }
     entradas
+}
+
+/// Control bajo el puntero (Controles UI 5, D-V4-1): el topmost por
+/// `picking_ordenado`, ascendido a su control con `ascender_a_control`.
+/// Misma ruta que los clics (mismo mapeo, mismo hit_test, mismo clip):
+/// si el clic caería en un botón, el hover también lo señala. None si
+/// el puntero está fuera del offscreen o no hay control debajo.
+pub fn hover_control(
+    scene: &SceneState,
+    canvas_fallback: &std::collections::HashMap<u64, bool>,
+    selected_id: Option<u64>,
+    viewport: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<u64> {
+    for entrada in picking_ordenado(scene, canvas_fallback, selected_id, viewport, px, py) {
+        let Some((doc, colocado)) = colocar_documento_canvas(
+            scene,
+            entrada.canvas_id,
+            canvas_fallback,
+            viewport,
+        ) else {
+            continue;
+        };
+        if let Some(ent) = glass_ui::api::hit_test(
+            &doc,
+            &colocado,
+            entrada.punto_px[0],
+            entrada.punto_px[1],
+        ) {
+            return Some(glass_ui::api::ascender_a_control(&doc, ent));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -2161,6 +2281,93 @@ mod tests {
         let azul = no_vacios[1].batch.vertices().iter().any(|v| v.color == [0.0, 0.0, 1.0, 1.0]);
         assert!(blanco, "el primer segmento lleva el blanco (orden 0)");
         assert!(azul, "el segundo segmento lleva el azul (orden 1)");
+    }
+
+    #[test]
+    fn lote_overlay_boton_con_estados_pinta_color_destacado() {
+        // Canvas Overlay 1280x720 + un botón sin imagen (ColorTint).
+        use glass_core::{EntityData, RectTransformData};
+        let mut c = EntityData::new(1, "canvas".into(), Vec::new());
+        c.active = true;
+        c.children = vec![2];
+        c.canvas = Some(CanvasData {
+            render_mode: MODO_OVERLAY.to_string(),
+            reference_resolution: [1280.0, 720.0],
+            match_width_or_height: 0.5,
+            sorting_order: 0,
+            ..Default::default()
+        });
+        c.rect_transform = Some(RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [0.0, 0.0],
+            anchor_min: [0.0, 0.0],
+            anchor_max: [1.0, 1.0],
+            pivot: [0.5, 0.5],
+        });
+        let mut b = EntityData::new(2, "boton".into(), Vec::new());
+        b.active = true;
+        b.parent = Some(1);
+        b.rect_transform = Some(RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [200.0, 60.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        });
+        let mut btn = glass_core::UIButtonData::default();
+        btn.transition = "ColorTint".into();
+        btn.colors.highlighted = [0.2, 0.8, 0.2, 1.0];
+        b.ui_button = Some(btn);
+        let mut scene = SceneState::default();
+        scene.replace_entities(vec![c, b]);
+        let imgs = UiSceneImages::new();
+        let mut font = atlas();
+        let mut fonts = UiFonts {
+            default: &mut font,
+            named: &mut std::collections::HashMap::new(),
+        };
+        // Sin estados: el vértice es el azul normal.
+        let segs = build_canvas_batch_v2_con_estados(
+            &scene,
+            &mut fonts,
+            &imgs,
+            1280.0,
+            720.0,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        );
+        let hay_azul = segs
+            .iter()
+            .flat_map(|s| s.batch.vertices())
+            .any(|v| v.color == [0.25, 0.55, 0.85, 1.0]);
+        assert!(hay_azul, "sin estados, el botón pinta su azul normal");
+        // Con hover + color destacado: el vértice es verde.
+        let mut estados = std::collections::HashMap::new();
+        estados.insert(
+            2,
+            glass_ui::api::EstadoPseudo {
+                hover: true,
+                ..Default::default()
+            },
+        );
+        let mut colores = std::collections::HashMap::new();
+        colores.insert(2, [0.2, 0.8, 0.2, 1.0]);
+        let segs2 = build_canvas_batch_v2_con_estados(
+            &scene,
+            &mut fonts,
+            &imgs,
+            1280.0,
+            720.0,
+            &std::collections::HashMap::new(),
+            &estados,
+            &colores,
+        );
+        let hay_verde = segs2
+            .iter()
+            .flat_map(|s| s.batch.vertices())
+            .any(|v| v.color == [0.2, 0.8, 0.2, 1.0]);
+        assert!(hay_verde, "con hover, el botón pinta su verde destacado");
     }
 
     /// Función de búsqueda de UV de prueba.

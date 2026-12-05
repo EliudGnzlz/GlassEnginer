@@ -2167,6 +2167,26 @@ pub fn resolver_metodo_relleno(metodo: &str) -> MetodoRelleno {
     }
 }
 
+/// Transición de un Button entre estados (Controles UI 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransicionBoton {
+    Ninguna,
+    TinteColor,
+    CambioSprite,
+    Animacion,
+}
+
+/// Resuelve una transición de botón. Valores desconocidos caen a None
+/// (comportamiento legado: el color es target_graphic_color / el tinte).
+pub fn resolver_transicion_boton(transicion: &str) -> TransicionBoton {
+    match transicion {
+        "ColorTint" => TransicionBoton::TinteColor,
+        "SpriteSwap" => TransicionBoton::CambioSprite,
+        "Animation" => TransicionBoton::Animacion,
+        _ => TransicionBoton::Ninguna,
+    }
+}
+
 /// Aplica el ContentSizeFitter a un rect de grupo (V5b-2): devuelve el
 /// rect con el tamaño ajustado por eje según el modo (none = intacto,
 /// min = contenido mínimo, preferred = contenido preferido). La posición
@@ -2561,11 +2581,53 @@ impl Default for UITextData {
     }
 }
 
+/// Colores por estado de un Button (Controles UI 5, ColorBlock de Unity):
+/// normal, destacado (hover), pulsado, seleccionado y deshabilitado, más
+/// el multiplicador global y la duración del fundido entre estados.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UIColorBlockData {
+    pub normal: [f32; 4],
+    pub highlighted: [f32; 4],
+    pub pressed: [f32; 4],
+    pub selected: [f32; 4],
+    pub disabled: [f32; 4],
+    pub color_multiplier: f32,
+    pub fade_duration: f32,
+}
+
+impl Default for UIColorBlockData {
+    fn default() -> Self {
+        Self {
+            // El normal es el azul legado de target_graphic_color: al
+            // cambiar a ColorTint el aspecto en reposo no cambia.
+            normal: [0.25, 0.55, 0.85, 1.0],
+            highlighted: [0.35, 0.65, 0.95, 1.0],
+            pressed: [0.15, 0.45, 0.75, 1.0],
+            selected: [0.35, 0.65, 0.95, 1.0],
+            disabled: [0.5, 0.5, 0.5, 0.5],
+            color_multiplier: 1.0,
+            fade_duration: 0.1,
+        }
+    }
+}
+
+fn default_button_transition() -> String {
+    "None".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UIButtonData {
     pub interactable: bool,
     pub target_graphic_color: [f32; 4],
     pub on_click_action: String,
+    /// Colores por estado (solo se usan con transición ColorTint).
+    #[serde(default)]
+    pub colors: UIColorBlockData,
+    /// Transición entre estados: "None" (legado), "ColorTint",
+    /// "SpriteSwap" o "Animation". Solo ColorTint se aplica en este
+    /// paquete; las otras dos se parsean pero no se pintan (ANOTADO).
+    #[serde(default = "default_button_transition")]
+    pub transition: String,
     /// Estilo CSS extra del elemento (fase UI/Canvas), como en
     /// `UITextData::style_extra`.
     #[serde(default)]
@@ -2578,6 +2640,8 @@ impl Default for UIButtonData {
             interactable: true,
             target_graphic_color: [0.25, 0.55, 0.85, 1.0],
             on_click_action: "".into(),
+            colors: UIColorBlockData::default(),
+            transition: "None".into(),
             style_extra: String::new(),
         }
     }
@@ -7131,6 +7195,53 @@ mod tests {
             resolver_metodo_relleno("Radial360"),
             MetodoRelleno::Horizontal
         );
+    }
+
+    #[test]
+    fn resolver_transicion_boton_desconocida_es_none() {
+        assert_eq!(
+            resolver_transicion_boton("None"),
+            TransicionBoton::Ninguna
+        );
+        assert_eq!(
+            resolver_transicion_boton("ColorTint"),
+            TransicionBoton::TinteColor
+        );
+        assert_eq!(
+            resolver_transicion_boton("SpriteSwap"),
+            TransicionBoton::CambioSprite
+        );
+        assert_eq!(
+            resolver_transicion_boton("Animation"),
+            TransicionBoton::Animacion
+        );
+        assert_eq!(resolver_transicion_boton("Wobble"), TransicionBoton::Ninguna);
+        assert_eq!(resolver_transicion_boton(""), TransicionBoton::Ninguna);
+    }
+
+    #[test]
+    fn color_block_defecto_es_azul_legado() {
+        let c = UIColorBlockData::default();
+        assert_eq!(c.normal, [0.25, 0.55, 0.85, 1.0]);
+        assert_eq!(c.highlighted, [0.35, 0.65, 0.95, 1.0]);
+        assert_eq!(c.pressed, [0.15, 0.45, 0.75, 1.0]);
+        assert_eq!(c.selected, [0.35, 0.65, 0.95, 1.0]);
+        assert_eq!(c.disabled, [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(c.color_multiplier, 1.0);
+        assert_eq!(c.fade_duration, 0.1);
+    }
+
+    #[test]
+    fn ui_button_data_serde_parcial_usa_defecto() {
+        let b: UIButtonData = serde_json::from_value(serde_json::json!({
+            "interactable": true,
+            "target_graphic_color": [1.0, 0.0, 0.0, 1.0],
+            "on_click_action": "saludar"
+        }))
+        .unwrap();
+        assert_eq!(b.transition, "None");
+        assert_eq!(b.colors, UIColorBlockData::default());
+        assert_eq!(b.style_extra, "");
     }
 
     #[test]
