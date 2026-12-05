@@ -1597,6 +1597,51 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_raw_image_texture(&self, entity_id: u64, texture: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(raw) = ent.ui_raw_image.as_mut() else {
+            return false;
+        };
+        raw.texture = texture.to_string();
+        true
+    }
+
+    fn ui_set_raw_image_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(raw) = ent.ui_raw_image.as_mut() else {
+            return false;
+        };
+        raw.color = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_raw_image_uv_rect(&self, entity_id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(raw) = ent.ui_raw_image.as_mut() else {
+            return false;
+        };
+        raw.uv_rect = [x, y, w, h];
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -3805,9 +3850,20 @@ fn preparar_ui_estado(
                 .entities
                 .iter()
                 .filter(|e| e.active)
-                .filter_map(|e| e.ui_image.as_ref())
-                .map(|i| i.sprite.as_str())
-                .filter(|s| !s.is_empty())
+                .flat_map(|e| {
+                    let mut v = Vec::new();
+                    if let Some(i) = e.ui_image.as_ref() {
+                        if !i.sprite.is_empty() {
+                            v.push(i.sprite.as_str());
+                        }
+                    }
+                    if let Some(r) = e.ui_raw_image.as_ref() {
+                        if !r.texture.is_empty() {
+                            v.push(r.texture.as_str());
+                        }
+                    }
+                    v
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
             Err(_) => String::new(),

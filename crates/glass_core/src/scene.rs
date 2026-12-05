@@ -2454,6 +2454,10 @@ pub struct UIImageData {
     /// "textures/icono.png"; vacío = sin imagen (no se dibuja).
     pub sprite: String,
     pub color: [f32; 4],
+    /// Rect UV normalizado [x, y, w, h] dentro de la textura (RawImage):
+    /// [0,0,1,1] = textura entera. Image lo deja siempre en el defecto.
+    #[serde(default = "default_uv_rect")]
+    pub uv_rect: [f32; 4],
     /// true = encajar la imagen conservando su proporción dentro
     /// del rect (letterbox); false = estirar al rect completo.
     pub preserve_aspect: bool,
@@ -2466,12 +2470,52 @@ pub struct UIImageData {
     pub raycast_target: bool,
 }
 
+fn default_uv_rect() -> [f32; 4] {
+    [0.0, 0.0, 1.0, 1.0]
+}
+
 impl Default for UIImageData {
     fn default() -> Self {
         Self {
             sprite: String::new(),
             color: [1.0, 1.0, 1.0, 1.0],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             preserve_aspect: false,
+            style_extra: String::new(),
+            raycast_target: true,
+        }
+    }
+}
+
+/// Imagen cruda del Canvas (RawImage, paquete 1 de controles): muestra
+/// una textura de `assets/` con tinte multiplicativo y un rect UV
+/// normalizado [x, y, w, h] dentro de ella. Sin preserve_aspect (Unity no
+/// lo tiene en RawImage): la textura se estira al rect, recortada por el
+/// uvRect. Reutiliza el segmento Imagen entero (mismo atlas).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UIRawImageData {
+    /// Ruta de la textura relativa a assets/, p. ej.
+    /// "textures/icono.png"; vacío = sin imagen (no se dibuja).
+    pub texture: String,
+    /// Rect UV normalizado [x, y, w, h] dentro de la textura.
+    /// [0,0,1,1] = textura entera.
+    #[serde(default = "default_uv_rect")]
+    pub uv_rect: [f32; 4],
+    pub color: [f32; 4],
+    /// Estilo CSS extra del elemento, como en `UIImageData::style_extra`.
+    #[serde(default)]
+    pub style_extra: String,
+    /// Si el elemento participa en el hit-test de puntero.
+    #[serde(default = "default_raycast_target")]
+    pub raycast_target: bool,
+}
+
+impl Default for UIRawImageData {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
             style_extra: String::new(),
             raycast_target: true,
         }
@@ -2692,6 +2736,10 @@ pub struct EntityData {
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
     pub ui_image: Option<UIImageData>,
+    /// Imagen cruda del Canvas (RawImage, paquete 1 de controles).
+    /// `#[serde(default)]`: las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_raw_image: Option<UIRawImageData>,
 
     /// Grupo de layout del Canvas (Fase 5). `#[serde(default)]`: las
     /// escenas anteriores no traen el campo.
@@ -2749,6 +2797,8 @@ impl EntityData {
     pub fn style_extra_mut(&mut self) -> Option<&mut String> {
         if let Some(ref mut img) = self.ui_image {
             Some(&mut img.style_extra)
+        } else if let Some(ref mut raw) = self.ui_raw_image {
+            Some(&mut raw.style_extra)
         } else if let Some(ref mut txt) = self.ui_text {
             Some(&mut txt.style_extra)
         } else if let Some(ref mut btn) = self.ui_button {
@@ -2858,7 +2908,7 @@ impl EntityData {
         } else {
             None
         };
-        let rect_transform = if components.iter().any(|c| c == "RectTransform" || c == "Canvas" || c == "Text" || c == "Button" || c == "Image" || c == "InputField") {
+        let rect_transform = if components.iter().any(|c| c == "RectTransform" || c == "Canvas" || c == "Text" || c == "Button" || c == "Image" || c == "InputField" || c == "RawImage") {
             Some(RectTransformData::default())
         } else {
             None
@@ -2875,6 +2925,11 @@ impl EntityData {
         };
         let ui_image = if components.iter().any(|c| c == "Image") {
             Some(UIImageData::default())
+        } else {
+            None
+        };
+        let ui_raw_image = if components.iter().any(|c| c == "RawImage") {
+            Some(UIRawImageData::default())
         } else {
             None
         };
@@ -2951,6 +3006,7 @@ impl EntityData {
             ui_button,
             ui_input_field,
             ui_image,
+            ui_raw_image,
             ui_drag: None,
             layout_group,
             layout_element,
@@ -3110,6 +3166,7 @@ pub enum UiPreset {
     Boton,
     Panel,
     Imagen,
+    RawImage,
     InputField,
     GrupoFila,
     GrupoColumna,
@@ -3222,6 +3279,10 @@ impl SceneState {
                 "Imagen",
                 vec!["Transform".into(), "RectTransform".into(), "Image".into()],
             ),
+            UiPreset::RawImage => (
+                "RawImage",
+                vec!["Transform".into(), "RectTransform".into(), "RawImage".into()],
+            ),
             UiPreset::InputField => (
                 "InputField",
                 vec![
@@ -3282,7 +3343,7 @@ impl SceneState {
             // un segmento aparte). Ponerlo en el style_extra lo
             // convertía en una anulación que pisaba cualquier «Tinte»
             // que el usuario eligiera en el Inspector, en silencio.
-            UiPreset::Panel | UiPreset::Imagen => {
+            UiPreset::Panel | UiPreset::Imagen | UiPreset::RawImage => {
                 if let Some(rt) = &mut ent.rect_transform {
                     rt.size_delta = [200.0, 200.0];
                 }
@@ -5248,6 +5309,7 @@ mod tests {
         assert!(old.ui_image.is_none());
         e.ui_image = Some(UIImageData {
             sprite: "textures/icono.png".into(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             ..Default::default()
         });
         let back: EntityData =

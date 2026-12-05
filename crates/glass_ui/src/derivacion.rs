@@ -16,7 +16,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glass_core::scene::{EntityData, RectTransformData, SceneState, UIInputFieldData, UITextData};
+use glass_core::scene::{
+    EntityData, RectTransformData, SceneState, UIImageData, UIInputFieldData, UITextData,
+};
 
 /// Texto visible de un InputField (V4, Q1): el valor si no está vacío;
 /// si lo está, el placeholder con el alfa a la mitad. El resto sale del
@@ -183,7 +185,27 @@ fn construir_nodo(
     es_canvas_raiz: bool,
     avisos: &mut Vec<String>,
 ) -> NodoDocumento {
-    let imagen = ent.ui_image.clone();
+    // RawImage (paquete 1 de controles): se convierte a UIImageData con
+    // el uv_rect de la textura; el pintor recorta la UV por ese rect.
+    // Si hay Image Y RawImage, manda Image (misma regla que Imagen+Texto).
+    let mut imagen = ent.ui_image.clone();
+    if imagen.is_none() {
+        if let Some(raw) = &ent.ui_raw_image {
+            imagen = Some(UIImageData {
+                sprite: raw.texture.clone(),
+                color: raw.color,
+                preserve_aspect: false,
+                style_extra: raw.style_extra.clone(),
+                uv_rect: raw.uv_rect,
+                raycast_target: raw.raycast_target,
+            });
+        }
+    } else if ent.ui_raw_image.is_some() {
+        avisos.push(format!(
+            "Entidad '{}' (id {}) tiene UIImage y UIRawImage: manda la imagen; la RawImage queda fuera hasta que la migración la separe en un hijo",
+            ent.name, ent.id
+        ));
+    }
     let texto_real = ent.ui_text.clone();
     let boton = ent.ui_button.clone();
     let input = ent.ui_input_field.clone();
@@ -260,7 +282,9 @@ fn construir_nodo(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glass_core::scene::{parsear_escena, CanvasData, UIInputFieldData, UIImageData, UITextData};
+    use glass_core::scene::{
+        parsear_escena, CanvasData, UIInputFieldData, UIImageData, UIRawImageData, UITextData,
+    };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
         let mut e = EntityData::new(id, nombre.to_string(), Vec::new());
@@ -434,6 +458,50 @@ mod tests {
         let n = nodo_de(doc, 2);
         assert_eq!(n.graphic, TipoGraphic::Imagen);
         assert_eq!(n.style_extra, "color: red;");
+        assert!(!doc.avisos.is_empty());
+    }
+
+    #[test]
+    fn raw_image_deriva_como_imagen_con_su_uv_rect() {
+        // RawImage (paquete 1 de controles): se convierte a imagen con
+        // la textura, el tinte y el uvRect; el Graphic es Imagen.
+        let mut hijo = entidad(2, "Cruda");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_raw_image = Some(UIRawImageData {
+            texture: "textures/test_icon.png".into(),
+            uv_rect: [0.0, 0.0, 0.5, 0.5],
+            color: [1.0, 0.0, 1.0, 1.0],
+            style_extra: String::new(),
+            raycast_target: true,
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let doc = &docs[0];
+        let n = nodo_de(doc, 2);
+        assert_eq!(n.graphic, TipoGraphic::Imagen);
+        let img = n.imagen.as_ref().expect("imagen convertida");
+        assert_eq!(img.sprite, "textures/test_icon.png");
+        assert_eq!(img.uv_rect, [0.0, 0.0, 0.5, 0.5]);
+        assert_eq!(img.color, [1.0, 0.0, 1.0, 1.0]);
+        assert!(!img.preserve_aspect);
+        assert!(doc.avisos.is_empty());
+    }
+
+    #[test]
+    fn imagen_y_raw_image_avisa_y_manda_imagen() {
+        let mut hijo = entidad(2, "Ambas");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_image = Some(imagen(""));
+        hijo.ui_raw_image = Some(UIRawImageData::default());
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let doc = &docs[0];
+        let n = nodo_de(doc, 2);
+        assert_eq!(n.graphic, TipoGraphic::Imagen);
         assert!(!doc.avisos.is_empty());
     }
 

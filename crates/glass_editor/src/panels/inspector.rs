@@ -6,7 +6,7 @@ use glass_core::{
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
-    UIImageData, UIInputFieldData,
+    UIImageData, UIInputFieldData, UIRawImageData,
     UIDragData,
 };
 use glass_ui::estilos::{StyleProps, TextOverflow};
@@ -453,6 +453,7 @@ pub enum TipoComponente {
     ContentSizeFitter,
     GridLayoutGroup,
     RectMask2D,
+    RawImage,
 }
 
 impl TipoComponente {
@@ -482,6 +483,7 @@ impl TipoComponente {
             TipoComponente::ContentSizeFitter => "ContentSizeFitter",
             TipoComponente::GridLayoutGroup => "GridLayoutGroup",
             TipoComponente::RectMask2D => "RectMask2D",
+            TipoComponente::RawImage => "RawImage",
         }
     }
 }
@@ -1373,6 +1375,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Texto => ent.ui_text.as_ref().and_then(a_json),
         TipoComponente::Boton => ent.ui_button.as_ref().and_then(a_json),
         TipoComponente::Imagen => ent.ui_image.as_ref().and_then(a_json),
+        TipoComponente::RawImage => ent.ui_raw_image.as_ref().and_then(a_json),
         TipoComponente::InputField => ent.ui_input_field.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
@@ -1434,6 +1437,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Texto => sustituir(&mut ent.ui_text, json),
         TipoComponente::Boton => sustituir(&mut ent.ui_button, json),
         TipoComponente::Imagen => sustituir(&mut ent.ui_image, json),
+        TipoComponente::RawImage => sustituir(&mut ent.ui_raw_image, json),
         TipoComponente::InputField => sustituir(&mut ent.ui_input_field, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
@@ -1499,6 +1503,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::Texto => crear(&mut ent.ui_text, json, &mut ent.components, nombre),
         TipoComponente::Boton => crear(&mut ent.ui_button, json, &mut ent.components, nombre),
         TipoComponente::Imagen => crear(&mut ent.ui_image, json, &mut ent.components, nombre),
+        TipoComponente::RawImage => crear(&mut ent.ui_raw_image, json, &mut ent.components, nombre),
         TipoComponente::InputField => {
             crear(&mut ent.ui_input_field, json, &mut ent.components, nombre)
         }
@@ -7244,6 +7249,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     .ui_image
                     .as_ref()
                     .map(|i| i.style_extra.clone())
+                    .or_else(|| entity.ui_raw_image.as_ref().map(|r| r.style_extra.clone()))
                     .or_else(|| entity.ui_text.as_ref().map(|t| t.style_extra.clone()))
                     .or_else(|| entity.ui_button.as_ref().map(|b| b.style_extra.clone()));
                 let estilos_efectivos: StyleProps = css_efectivo
@@ -7255,6 +7261,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 // demás solo una nota.
                 let dueno_estilo: &str = if entity.ui_image.is_some() {
                     "Image"
+                } else if entity.ui_raw_image.is_some() {
+                    "RawImage"
                 } else if entity.ui_text.is_some() {
                     "Text"
                 } else if entity.ui_button.is_some() {
@@ -8888,6 +8896,258 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             for me in mes.iter_mut() {
                                 me.ui_image = None;
                                 me.components.retain(|c| c != "Image");
+                            }
+                        }
+                    }
+                }
+
+                let mut accion_raw = AccionCabecera::Nada;
+
+                let mut remove_raw = false;
+
+                if es_multi {
+                    let todas_tienen_raw = entity.ui_raw_image.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_raw_image.is_some()));
+                    if todas_tienen_raw {
+                        let (textura_prim, color_prim, uv_prim, raycast_prim, style_prim) = {
+                            let p = entity
+                                .ui_raw_image
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene RawImage");
+                            (p.texture.clone(), p.color, p.uv_rect, p.raycast_target, p.style_extra.clone())
+                        };
+
+                        let mut textura_comun = true;
+                        let mut color_comun = true;
+                        let mut uv_comun = true;
+                        let mut raycast_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref raw) = me.ui_raw_image {
+                                    if raw.texture != textura_prim {
+                                        textura_comun = false;
+                                    }
+                                    if raw.color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if raw.uv_rect != uv_prim {
+                                        uv_comun = false;
+                                    }
+                                    if raw.raycast_target != raycast_prim {
+                                        raycast_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut textura_local = textura_prim.clone();
+                        let mut color_local = color_prim;
+                        let mut uv_local = uv_prim;
+                        let mut raycast_local = raycast_prim;
+                        let mut style_local = style_prim.clone();
+
+                        seccion_componente(ui, "rawimage", "🖼 RawImage", TipoComponente::RawImage, true, self.portapapeles.as_ref(), &mut accion_raw, |ui| {
+                            egui::Grid::new(format!("raw_image_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Textura:");
+                                    if textura_comun {
+                                        ui.horizontal(|ui| {
+                                            campo_sprite_imagen(
+                                                ui,
+                                                "textura_raw_multi",
+                                                &mut textura_local,
+                                                &self.imagenes_disponibles,
+                                                assets_root,
+                                            );
+                                            ui.add_sized(
+                                                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                egui::TextEdit::singleline(&mut textura_local),
+                                            );
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    // UV Rect en 2 filas de 2 (mitades, G):
+                                    // 4 DragValue no caben en una sola fila.
+                                    etiqueta_fija(ui, "UV Rect:");
+                                    if uv_comun {
+                                        ui.horizontal(|ui| {
+                                            let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                            ui.add_sized(
+                                                egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut uv_local[0]).prefix("X ").speed(0.01).range(0.0..=1.0),
+                                            );
+                                            ui.add_sized(
+                                                egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut uv_local[1]).prefix("Y ").speed(0.01).range(0.0..=1.0),
+                                            );
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "");
+                                    if uv_comun {
+                                        ui.horizontal(|ui| {
+                                            let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                            ui.add_sized(
+                                                egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut uv_local[2]).prefix("W ").speed(0.01).range(0.0..=1.0),
+                                            );
+                                            ui.add_sized(
+                                                egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut uv_local[3]).prefix("H ").speed(0.01).range(0.0..=1.0),
+                                            );
+                                        });
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tinte:");
+                                    if color_comun {
+                                        ui.add_enabled_ui(
+                                            estilos_efectivos.background_color.is_none(),
+                                            |ui| {
+                                                ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                            },
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    if estilos_efectivos.background_color.is_some() {
+                                        ui.label(RichText::new("controlado por estilo").small().italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
+                            ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
+                            if !raycast_comun {
+                                ui.label(RichText::new("— (mixto)").small().italics());
+                            }
+                            bloque_estilo_css(ui, &mut style_local, "raw_image_multi");
+                        });
+                        ui.separator();
+
+                        let cambio_textura = textura_comun && textura_local != textura_prim;
+                        let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_uv = uv_comun && uv_local != uv_prim;
+                        let cambio_raycast = raycast_local != raycast_prim;
+                        let cambio_style = style_local != style_prim;
+
+                        if let Some(raw) = entity.ui_raw_image.as_mut() {
+                            if cambio_textura {
+                                raw.texture = textura_local.clone();
+                            }
+                            if cambio_color {
+                                raw.color = color_local;
+                            }
+                            if cambio_uv {
+                                raw.uv_rect = uv_local;
+                            }
+                            if cambio_raycast {
+                                raw.raycast_target = raycast_local;
+                            }
+                            if cambio_style {
+                                raw.style_extra = style_local.clone();
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(raw) = me.ui_raw_image.as_mut() {
+                                    if cambio_textura {
+                                        raw.texture = textura_local.clone();
+                                    }
+                                    if cambio_color {
+                                        raw.color = color_local;
+                                    }
+                                    if cambio_uv {
+                                        raw.uv_rect = uv_local;
+                                    }
+                                    if cambio_raycast {
+                                        raw.raycast_target = raycast_local;
+                                    }
+                                    if cambio_style {
+                                        raw.style_extra = style_local.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut raw) = entity.ui_raw_image {
+                    seccion_componente(ui, "rawimage", "🖼 RawImage", TipoComponente::RawImage, true, self.portapapeles.as_ref(), &mut accion_raw, |ui| {
+                        egui::Grid::new(format!("raw_image_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Textura:");
+                                campo_sprite_imagen(
+                                    ui,
+                                    "textura_raw",
+                                    &mut raw.texture,
+                                    &self.imagenes_disponibles,
+                                    assets_root,
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "UV Rect:");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(
+                                        egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                        DragValue::new(&mut raw.uv_rect[0]).prefix("X ").speed(0.01).range(0.0..=1.0),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                        DragValue::new(&mut raw.uv_rect[1]).prefix("Y ").speed(0.01).range(0.0..=1.0),
+                                    );
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "");
+                                ui.horizontal(|ui| {
+                                    let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                    ui.add_sized(
+                                        egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                        DragValue::new(&mut raw.uv_rect[2]).prefix("W ").speed(0.01).range(0.0..=1.0),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(ancho_mitad, ui.spacing().interact_size.y),
+                                        DragValue::new(&mut raw.uv_rect[3]).prefix("H ").speed(0.01).range(0.0..=1.0),
+                                    );
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tinte:");
+                                ui.add_enabled_ui(estilos_efectivos.background_color.is_none(), |ui| {
+                                    ui.color_edit_button_rgba_unmultiplied(&mut raw.color);
+                                });
+                                if estilos_efectivos.background_color.is_some() {
+                                    ui.label(RichText::new("controlado por estilo").small().italics());
+                                }
+                                ui.end_row();
+                            });
+                        ui.text_edit_singleline(&mut raw.texture);
+                        ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
+                        ui.checkbox(&mut raw.raycast_target, "Raycast Target (recibe clics)");
+                        bloque_estilo_css(ui, &mut raw.style_extra, "raw_image_single");
+                    });
+                    ui.separator();
+                }
+                if accion_raw == AccionCabecera::Quitar {
+                    remove_raw = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::RawImage, accion_raw);
+                }
+                if remove_raw {
+                    entity.ui_raw_image = None;
+                    entity.components.retain(|c| c != "RawImage");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_raw_image = None;
+                                me.components.retain(|c| c != "RawImage");
                             }
                         }
                     }
@@ -10777,6 +11037,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("Text");
                         hay_resultados |= coincide("Button");
                         hay_resultados |= coincide("Image");
+                        hay_resultados |= coincide("RawImage");
                         hay_resultados |= coincide("InputField");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
@@ -10955,6 +11216,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if entity.ui_image.is_none() && ui.button("🖼 Image").clicked() {
                             entity.ui_image = Some(UIImageData::default());
                             entity.components.push("Image".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("RawImage") && entity.ui_raw_image.is_none() && ui.button("🖼 RawImage").clicked() {
+                            entity.ui_raw_image = Some(UIRawImageData::default());
+                            entity.components.push("RawImage".into());
                             self.show_add_component_menu = false;
                         }
 

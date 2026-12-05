@@ -324,6 +324,24 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_raw_image.texture` de la entidad indicada (RawImage).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_raw_image_texture(&self, _entity_id: u64, _texture: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_raw_image.color` de la entidad indicada (RawImage).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_raw_image_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_raw_image.uv_rect` de la entidad indicada (RawImage).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_raw_image_uv_rect(&self, _entity_id: u64, _x: f32, _y: f32, _w: f32, _h: f32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1069,6 +1087,33 @@ pub(crate) fn ui_set_image_sprite(entity_id: u64, sprite: &str) -> bool {
 pub(crate) fn ui_set_image_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_image_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_raw_image.texture` al puente activo.
+pub(crate) fn ui_set_raw_image_texture(entity_id: u64, texture: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_raw_image_texture(entity_id, texture)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_raw_image.color` al puente activo.
+pub(crate) fn ui_set_raw_image_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_raw_image_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_raw_image.uv_rect` al puente activo.
+pub(crate) fn ui_set_raw_image_uv_rect(entity_id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_raw_image_uv_rect(entity_id, x, y, w, h)
     } else {
         false
     }

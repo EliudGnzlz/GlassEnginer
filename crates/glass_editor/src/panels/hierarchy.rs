@@ -24,6 +24,7 @@ pub enum EntityPreset {
     UIButton,
     UIPanel,
     UIImage,
+    UIRawImage,
     UIInputField,
     UIGroupRow,
     UIGroupColumn,
@@ -38,6 +39,7 @@ impl EntityPreset {
                 | EntityPreset::UIButton
                 | EntityPreset::UIPanel
                 | EntityPreset::UIImage
+                | EntityPreset::UIRawImage
                 | EntityPreset::UIInputField
                 | EntityPreset::UIGroupRow
                 | EntityPreset::UIGroupColumn
@@ -441,6 +443,10 @@ impl HierarchyPanel {
             }
             if ui.button("🖼 Imagen").clicked() {
                 *pending_action = Some(HierarchyAction::Create(EntityPreset::UIImage));
+                ui.close();
+            }
+            if ui.button("🖼 Imagen cruda (RawImage)").clicked() {
+                *pending_action = Some(HierarchyAction::Create(EntityPreset::UIRawImage));
                 ui.close();
             }
             if ui.button("⌨ Campo de texto (InputField)").clicked() {
@@ -1393,6 +1399,7 @@ impl HierarchyPanel {
             }
             EntityPreset::UIGrid => scene.create_ui_preset(glass_core::UiPreset::Rejilla, None),
             EntityPreset::UIImage => scene.create_ui_preset(glass_core::UiPreset::Imagen, None),
+            EntityPreset::UIRawImage => scene.create_ui_preset(glass_core::UiPreset::RawImage, None),
             EntityPreset::UIInputField => {
                 scene.create_ui_preset(glass_core::UiPreset::InputField, None)
             }
