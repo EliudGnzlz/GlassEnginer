@@ -8736,6 +8736,27 @@ mod tests_catchup {
             ent.ui_input_field.as_ref().unwrap().color,
             [0.1, 0.1, 0.1, 1.0]
         );
+
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "RawImage", "canvas_id": canvas }),
+        );
+        assert_eq!(d["name"], "RawImage");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([200.0, 200.0]));
+        let ent = srv
+            .scene
+            .lock()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == d["entity_id"].as_u64().unwrap())
+            .unwrap()
+            .clone();
+        let raw = ent.ui_raw_image.as_ref().unwrap();
+        assert_eq!(raw.texture, "");
+        assert_eq!(raw.uv_rect, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(raw.color, [1.0, 1.0, 1.0, 1.0]);
     }
 
     #[test]
