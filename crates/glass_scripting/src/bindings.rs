@@ -1518,6 +1518,62 @@ pub unsafe extern "C" fn ui_set_input_character_limit(entity_id: u64, value: i32
 /// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_toggle_is_on(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_toggle_is_on(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros salvo la cadena UTF-8 del valor
+/// (validada antes de usarla); la invoca el host C# con el puente
+/// inicializado.
+pub unsafe extern "C" fn ui_set_toggle_graphic(entity_id: u64, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let value = match CStr::from_ptr(value).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_toggle_graphic(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_toggle_group(entity_id: u64, value: u64) -> i32 {
+    if crate::bridge::ui_set_toggle_group(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_toggle_group_allow_switch_off(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_toggle_group_allow_switch_off(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
     if crate::bridge::ui_set_button_color(entity_id, r, g, b, a) {
         BRIDGE_OK

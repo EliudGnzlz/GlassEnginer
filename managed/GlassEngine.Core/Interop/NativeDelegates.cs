@@ -296,6 +296,10 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetInputColorDelegate(ulong entityId, float r, float g, float b, float a);
     public delegate int UiSetInputContentTypeDelegate(ulong entityId, IntPtr valueUtf8);
     public delegate int UiSetInputCharacterLimitDelegate(ulong entityId, int value);
+    public delegate int UiSetToggleIsOnDelegate(ulong entityId, int value);
+    public delegate int UiSetToggleGraphicDelegate(ulong entityId, IntPtr valueUtf8);
+    public delegate int UiSetToggleGroupDelegate(ulong entityId, ulong value);
+    public delegate int UiSetToggleGroupAllowSwitchOffDelegate(ulong entityId, int value);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

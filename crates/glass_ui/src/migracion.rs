@@ -81,9 +81,17 @@ pub fn migrar_entidades(
 
     // 2. Separar imagen y texto que conviven en una misma entidad.
     // Primero recogemos los índices para no modificar el Vec mientras lo iteramos.
+    // Toggle (Controles UI 7): su pintor maneja Imagen+Texto en un solo
+    // nodo (caja + marca + etiqueta); separarlos dejaría al padre sin
+    // etiqueta y crearía un Toggle fantasma hijo (con el mismo grupo)
+    // que participa en la exclusividad y pinta su propia caja en otra
+    // posición (su rect clonado se interpreta relativo al padre).
     let mut indices_a_separar = Vec::new();
     for (indice, entidad) in entities.iter().enumerate() {
-        if entidad.ui_image.is_some() && entidad.ui_text.is_some() {
+        if entidad.ui_image.is_some()
+            && entidad.ui_text.is_some()
+            && entidad.ui_toggle.is_none()
+        {
             indices_a_separar.push(indice);
         }
     }
@@ -398,6 +406,29 @@ mod tests {
         assert_eq!(rect_hija.size_delta, rect_padre.size_delta);
         assert_eq!(rect_hija.anchored_position, [12.0, -8.0]);
         assert_eq!(rect_hija.size_delta, [320.0, 180.0]);
+    }
+
+    #[test]
+    fn toggle_con_imagen_y_texto_no_se_separa() {
+        // Paquete 7: el Toggle pinta caja + marca + etiqueta desde un
+        // solo nodo; separarlo dejaría al padre sin etiqueta y crearía
+        // un Toggle fantasma hijo en el mismo grupo.
+        let mut toggle = panel_con_imagen_y_texto();
+        toggle.name = "Toggle".to_string();
+        toggle.ui_toggle = Some(Default::default());
+        let mut entities = vec![toggle];
+        let mut siguiente_id = 100;
+
+        let informe = migrar_entidades(&mut entities, &mut siguiente_id);
+
+        assert!(!informe.aplicada);
+        assert_eq!(informe.entidades_creadas, 0);
+        assert_eq!(entities.len(), 1);
+        assert_eq!(siguiente_id, 100);
+        assert!(entities[0].ui_text.is_some());
+        assert!(entities[0].ui_image.is_some());
+        assert!(entities[0].ui_toggle.is_some());
+        assert!(entities[0].children.is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use glass_core::scene::{
     CanvasData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
     RectMask2DData, RectTransformData, UIAspectRatioFitterData, UIButtonData, UIDragData,
-    UIImageData, UITextData,
+    UIImageData, UITextData, UIToggleData,
 };
 
 /// El único Graphic de un nodo (regla de Unity: un Graphic por
@@ -20,6 +20,7 @@ pub enum TipoGraphic {
     Imagen,
     Texto,
     InputField,
+    Toggle,
 }
 
 /// Un nodo del documento. Los índices (`padre`, `hijos`) son
@@ -47,6 +48,8 @@ pub struct NodoDocumento {
     pub imagen: Option<UIImageData>,
     pub texto: Option<UITextData>,
     pub boton: Option<UIButtonData>,
+    /// Interruptor (Controles UI 7): estado persistente + marca + grupo.
+    pub toggle: Option<UIToggleData>,
     pub drag: Option<UIDragData>,
     pub layout_group: Option<LayoutGroupData>,
     /// Tamaños de layout del hijo (V5b-1, G7-mínimo).

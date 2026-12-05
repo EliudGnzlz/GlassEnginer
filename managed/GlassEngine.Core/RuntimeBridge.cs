@@ -1559,6 +1559,12 @@ public struct UiBridgeCallbacks
         public IntPtr SetInputColor;
         public IntPtr SetInputContentType;
         public IntPtr SetInputCharacterLimit;
+        // Añadidos AL FINAL (Toggle + ToggleGroup, paquete 7 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetToggleIsOn;
+        public IntPtr SetToggleGraphic;
+        public IntPtr SetToggleGroup;
+        public IntPtr SetToggleGroupAllowSwitchOff;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1607,6 +1613,10 @@ private static UiSetInputFontSizeDelegate? _uiSetInputFontSize;
 private static UiSetInputColorDelegate? _uiSetInputColor;
 private static UiSetInputContentTypeDelegate? _uiSetInputContentType;
 private static UiSetInputCharacterLimitDelegate? _uiSetInputCharacterLimit;
+private static UiSetToggleIsOnDelegate? _uiSetToggleIsOn;
+private static UiSetToggleGraphicDelegate? _uiSetToggleGraphic;
+private static UiSetToggleGroupDelegate? _uiSetToggleGroup;
+private static UiSetToggleGroupAllowSwitchOffDelegate? _uiSetToggleGroupAllowSwitchOff;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1709,6 +1719,14 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetInputContentType = Marshal.GetDelegateForFunctionPointer<UiSetInputContentTypeDelegate>(callbacks->SetInputContentType);
     if (callbacks->SetInputCharacterLimit != IntPtr.Zero)
         _uiSetInputCharacterLimit = Marshal.GetDelegateForFunctionPointer<UiSetInputCharacterLimitDelegate>(callbacks->SetInputCharacterLimit);
+    if (callbacks->SetToggleIsOn != IntPtr.Zero)
+        _uiSetToggleIsOn = Marshal.GetDelegateForFunctionPointer<UiSetToggleIsOnDelegate>(callbacks->SetToggleIsOn);
+    if (callbacks->SetToggleGraphic != IntPtr.Zero)
+        _uiSetToggleGraphic = Marshal.GetDelegateForFunctionPointer<UiSetToggleGraphicDelegate>(callbacks->SetToggleGraphic);
+    if (callbacks->SetToggleGroup != IntPtr.Zero)
+        _uiSetToggleGroup = Marshal.GetDelegateForFunctionPointer<UiSetToggleGroupDelegate>(callbacks->SetToggleGroup);
+    if (callbacks->SetToggleGroupAllowSwitchOff != IntPtr.Zero)
+        _uiSetToggleGroupAllowSwitchOff = Marshal.GetDelegateForFunctionPointer<UiSetToggleGroupAllowSwitchOffDelegate>(callbacks->SetToggleGroupAllowSwitchOff);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -1999,6 +2017,38 @@ public static int UiSetInputCharacterLimit(ulong entityId, int value)
 {
     if (_uiSetInputCharacterLimit is null) return -4;
     return _uiSetInputCharacterLimit(entityId, value);
+}
+
+public static int UiSetToggleIsOn(ulong entityId, bool value)
+{
+    if (_uiSetToggleIsOn is null) return -4;
+    return _uiSetToggleIsOn(entityId, value ? 1 : 0);
+}
+
+public static int UiSetToggleGraphic(ulong entityId, string value)
+{
+    if (_uiSetToggleGraphic is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetToggleGraphic(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetToggleGroup(ulong entityId, ulong value)
+{
+    if (_uiSetToggleGroup is null) return -4;
+    return _uiSetToggleGroup(entityId, value);
+}
+
+public static int UiSetToggleGroupAllowSwitchOff(ulong entityId, bool value)
+{
+    if (_uiSetToggleGroupAllowSwitchOff is null) return -4;
+    return _uiSetToggleGroupAllowSwitchOff(entityId, value ? 1 : 0);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

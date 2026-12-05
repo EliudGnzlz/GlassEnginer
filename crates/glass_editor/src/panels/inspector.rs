@@ -7,6 +7,7 @@ use glass_core::{
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
+    UIToggleData, UIToggleGroupData,
     UIColorBlockData,
     UIDragData,
 };
@@ -438,6 +439,8 @@ pub enum TipoComponente {
     Boton,
     Imagen,
     InputField,
+    Toggle,
+    ToggleGroup,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -469,6 +472,8 @@ impl TipoComponente {
             TipoComponente::Boton => "Button",
             TipoComponente::Imagen => "Image",
             TipoComponente::InputField => "InputField",
+            TipoComponente::Toggle => "Toggle",
+            TipoComponente::ToggleGroup => "ToggleGroup",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1370,6 +1375,8 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Imagen => ent.ui_image.as_ref().and_then(a_json),
         TipoComponente::RawImage => ent.ui_raw_image.as_ref().and_then(a_json),
         TipoComponente::InputField => ent.ui_input_field.as_ref().and_then(a_json),
+        TipoComponente::Toggle => ent.ui_toggle.as_ref().and_then(a_json),
+        TipoComponente::ToggleGroup => ent.ui_toggle_group.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1433,6 +1440,8 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Imagen => sustituir(&mut ent.ui_image, json),
         TipoComponente::RawImage => sustituir(&mut ent.ui_raw_image, json),
         TipoComponente::InputField => sustituir(&mut ent.ui_input_field, json),
+        TipoComponente::Toggle => sustituir(&mut ent.ui_toggle, json),
+        TipoComponente::ToggleGroup => sustituir(&mut ent.ui_toggle_group, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1501,6 +1510,10 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::RawImage => crear(&mut ent.ui_raw_image, json, &mut ent.components, nombre),
         TipoComponente::InputField => {
             crear(&mut ent.ui_input_field, json, &mut ent.components, nombre)
+        }
+        TipoComponente::Toggle => crear(&mut ent.ui_toggle, json, &mut ent.components, nombre),
+        TipoComponente::ToggleGroup => {
+            crear(&mut ent.ui_toggle_group, json, &mut ent.components, nombre)
         }
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
@@ -2012,6 +2025,11 @@ pub struct InspectorPanel {
     rescan_for_model: Option<String>,
     /// Portapapeles de componentes de P6 (copiar datos / componente).
     portapapeles: Option<PortapapelesComponente>,
+    /// Toggles encendidos desde la tarjeta cuyo grupo aún no se ha
+    /// aplicado (Controles UI 7): la tarjeta no puede recorrer la
+    /// escena (la entidad está prestada en mutable); la exclusividad
+    /// se aplica al inicio del siguiente render, con la escena libre.
+    pendiente_toggle_exclusividad: Vec<u64>,
     /// Portapapeles propio de specs de collider (E3), independiente
     /// del portapapeles de componentes de P6.
     pub portapapeles_collider: Option<ColliderSpec>,
@@ -2115,6 +2133,7 @@ impl InspectorPanel {
             physmat_guardado: None,
             physmat_error_guardado: None,
             pending_physmat_refresh: None,
+            pendiente_toggle_exclusividad: Vec::new(),
         material_ruta: None,
         material_valor: None,
         material_error: None,
@@ -3167,6 +3186,22 @@ impl InspectorPanel {
             Err(_) => return,
         };
 
+        // Toggle (paquete 7): exclusividad aplazada por la tarjeta Is
+        // On (se aplica aquí, con la escena libre y antes de tomar la
+        // entidad en mutable).
+        let pendientes_toggle = std::mem::take(&mut self.pendiente_toggle_exclusividad);
+        for id in pendientes_toggle {
+            let escrituras =
+                glass_core::scene::escrituras_al_encender_toggle(&scene.entities, id);
+            for (eid, valor) in escrituras {
+                if let Some(e) = scene.entities.iter_mut().find(|e| e.id == eid) {
+                    if let Some(t) = e.ui_toggle.as_mut() {
+                        t.is_on = valor;
+                    }
+                }
+            }
+        }
+
         // Estado del vínculo de prefab de la seleccionada (Fase C): se
         // calcula con préstamos inmutables ANTES de tomar la entidad en
         // mutable, porque dentro del ScrollArea la entidad está prestada
@@ -3203,6 +3238,17 @@ impl InspectorPanel {
                     e.camera.as_ref().map(|c| c.fov).unwrap_or(60.0),
                 )
             })
+            .collect();
+
+        // Lista de grupos de Toggle de la escena (paquete 7): snapshot
+        // (id, nombre) para el picker de grupo de la tarjeta Toggle.
+        // Se calcula ANTES de tomar la entidad en mutable, igual que
+        // las cámaras.
+        let grupos_toggle_escena: Vec<(u64, String)> = scene
+            .entities
+            .iter()
+            .filter(|e| e.ui_toggle_group.is_some())
+            .map(|e| (e.id, e.name.clone()))
             .collect();
 
         // Fallback del Canvas seleccionado (P2b, V7): true si está en
@@ -9985,6 +10031,267 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
+                                // ---------- Toggle (Controles UI 7) ----------
+                                let mut accion_toggle = AccionCabecera::Nada;
+
+                let mut remove_toggle = false;
+
+                if es_multi {
+                    let todas_tienen_toggle = entity.ui_toggle.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_toggle.is_some()));
+                    if todas_tienen_toggle {
+                        let (on_prim, graphic_prim, group_prim) = {
+                            let p = entity
+                                .ui_toggle
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Toggle");
+                            (p.is_on, p.graphic.clone(), p.group)
+                        };
+
+                        let mut on_comun = true;
+                        let mut graphic_comun = true;
+                        let mut group_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref t) = me.ui_toggle {
+                                    if t.is_on != on_prim {
+                                        on_comun = false;
+                                    }
+                                    if t.graphic != graphic_prim {
+                                        graphic_comun = false;
+                                    }
+                                    if t.group != group_prim {
+                                        group_comun = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut on_local = on_prim;
+                        let mut graphic_local = graphic_prim.clone();
+                        let mut group_local = group_prim;
+
+                        seccion_componente(ui, "toggle", "☑ Toggle (Interruptor)", TipoComponente::Toggle, true, self.portapapeles.as_ref(), &mut accion_toggle, |ui| {
+                            egui::Grid::new(format!("toggle_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Encendido:");
+                                    ui.checkbox(&mut on_local, "");
+                                    if !on_comun {
+                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Graphic (marca):");
+                                    if graphic_comun {
+                                        campo_sprite_imagen(ui, &format!("toggle_graphic_{}", entity.id), &mut graphic_local, &self.imagenes_disponibles, assets_root);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Grupo:");
+                                    if group_comun {
+                                        let nombre_grupo = group_local.and_then(|id| grupos_toggle_escena.iter().find(|(gid, _)| *gid == id).map(|(_, n)| n.clone())).unwrap_or_else(|| "Sin grupo".to_string());
+                                        egui::ComboBox::from_id_salt(format!("toggle_group_{}", entity.id))
+                                            .selected_text(nombre_grupo)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut group_local, None, "Sin grupo");
+                                                for (gid, gnombre) in &grupos_toggle_escena {
+                                                    ui.selectable_value(&mut group_local, Some(*gid), gnombre.as_str());
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("El clic en Play conmuta el estado; en un grupo solo uno puede estar encendido. Sin grupo, la marca es el glifo «✓».");
+                        });
+                        ui.separator();
+
+                        let cambio_on = on_comun && on_local != on_prim;
+                        let cambio_graphic = graphic_comun && graphic_local != graphic_prim;
+                        let cambio_group = group_comun && group_local != group_prim;
+
+                        if let Some(t) = entity.ui_toggle.as_mut() {
+                            if cambio_on {
+                                t.is_on = on_local;
+                            }
+                            if cambio_graphic {
+                                t.graphic = graphic_local.clone();
+                            }
+                            if cambio_group {
+                                t.group = group_local;
+                            }
+                        }
+                        if cambio_on && on_local {
+                            self.pendiente_toggle_exclusividad.push(entity.id);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(t) = me.ui_toggle.as_mut() {
+                                    if cambio_on {
+                                        t.is_on = on_local;
+                                    }
+                                    if cambio_graphic {
+                                        t.graphic = graphic_local.clone();
+                                    }
+                                    if cambio_group {
+                                        t.group = group_local;
+                                    }
+                                }
+                                if cambio_on && on_local {
+                                    self.pendiente_toggle_exclusividad.push(me.id);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut tog) = entity.ui_toggle {
+                    let on_antes = tog.is_on;
+                    seccion_componente(ui, "toggle", "☑ Toggle (Interruptor)", TipoComponente::Toggle, true, self.portapapeles.as_ref(), &mut accion_toggle, |ui| {
+                        egui::Grid::new(format!("toggle_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Encendido:");
+                                ui.checkbox(&mut tog.is_on, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Graphic (marca):");
+                                campo_sprite_imagen(ui, &format!("toggle_graphic_{}", entity.id), &mut tog.graphic, &self.imagenes_disponibles, assets_root);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Grupo:");
+                                let nombre_grupo = tog.group.and_then(|id| grupos_toggle_escena.iter().find(|(gid, _)| *gid == id).map(|(_, n)| n.clone())).unwrap_or_else(|| "Sin grupo".to_string());
+                                egui::ComboBox::from_id_salt(format!("toggle_group_{}", entity.id))
+                                    .selected_text(nombre_grupo)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut tog.group, None, "Sin grupo");
+                                        for (gid, gnombre) in &grupos_toggle_escena {
+                                            ui.selectable_value(&mut tog.group, Some(*gid), gnombre.as_str());
+                                        }
+                                    });
+                                ui.end_row();
+                            });
+                        ui.label("El clic en Play conmuta el estado; en un grupo solo uno puede estar encendido. Sin grupo, la marca es el glifo «✓».");
+                    });
+                    ui.separator();
+                    if tog.is_on && !on_antes {
+                        self.pendiente_toggle_exclusividad.push(entity.id);
+                    }
+                }
+                if accion_toggle == AccionCabecera::Quitar {
+                    remove_toggle = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Toggle, accion_toggle);
+                }
+                if remove_toggle {
+                    entity.ui_toggle = None;
+                    entity.components.retain(|c| c != "Toggle");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_toggle = None;
+                                me.components.retain(|c| c != "Toggle");
+                            }
+                        }
+                    }
+                }
+
+                                // ---------- ToggleGroup (Controles UI 7) ----------
+                                let mut accion_togglegroup = AccionCabecera::Nada;
+
+                let mut remove_togglegroup = false;
+
+                if es_multi {
+                    let todas_tienen_grupo = entity.ui_toggle_group.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_toggle_group.is_some()));
+                    if todas_tienen_grupo {
+                        let allow_prim = entity
+                            .ui_toggle_group
+                            .as_ref()
+                            .expect("la sección solo se muestra si la primaria tiene ToggleGroup")
+                            .allow_switch_off;
+                        let mut allow_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref g) = me.ui_toggle_group {
+                                    if g.allow_switch_off != allow_prim {
+                                        allow_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut allow_local = allow_prim;
+                        seccion_componente(ui, "togglegroup", "☑ ToggleGroup (Exclusividad)", TipoComponente::ToggleGroup, true, self.portapapeles.as_ref(), &mut accion_togglegroup, |ui| {
+                            egui::Grid::new(format!("togglegroup_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Permitir apagar:");
+                                    ui.checkbox(&mut allow_local, "");
+                                    if !allow_comun {
+                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Si está apagado, el último Toggle encendido del grupo no se puede apagar con un clic.");
+                        });
+                        ui.separator();
+                        let cambio_allow = allow_comun && allow_local != allow_prim;
+                        if let Some(g) = entity.ui_toggle_group.as_mut() {
+                            if cambio_allow {
+                                g.allow_switch_off = allow_local;
+                            }
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(g) = me.ui_toggle_group.as_mut() {
+                                    if cambio_allow {
+                                        g.allow_switch_off = allow_local;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut grupo) = entity.ui_toggle_group {
+                    seccion_componente(ui, "togglegroup", "☑ ToggleGroup (Exclusividad)", TipoComponente::ToggleGroup, true, self.portapapeles.as_ref(), &mut accion_togglegroup, |ui| {
+                        egui::Grid::new(format!("togglegroup_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Permitir apagar:");
+                                ui.checkbox(&mut grupo.allow_switch_off, "");
+                                ui.end_row();
+                            });
+                        ui.label("Si está apagado, el último Toggle encendido del grupo no se puede apagar con un clic.");
+                    });
+                    ui.separator();
+                }
+                if accion_togglegroup == AccionCabecera::Quitar {
+                    remove_togglegroup = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::ToggleGroup, accion_togglegroup);
+                }
+                if remove_togglegroup {
+                    entity.ui_toggle_group = None;
+                    entity.components.retain(|c| c != "ToggleGroup");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_toggle_group = None;
+                                me.components.retain(|c| c != "ToggleGroup");
+                            }
+                        }
+                    }
+                }
+
                                 let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
@@ -11785,6 +12092,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("Image");
                         hay_resultados |= coincide("RawImage");
                         hay_resultados |= coincide("InputField");
+                        hay_resultados |= coincide("Toggle");
+                        hay_resultados |= coincide("ToggleGroup");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -11975,6 +12284,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("InputField") && entity.ui_input_field.is_none() && ui.button("⌨ InputField").clicked() {
                             entity.ui_input_field = Some(UIInputFieldData::default());
                             entity.components.push("InputField".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Toggle") && entity.ui_toggle.is_none() && ui.button("☑ Toggle").clicked() {
+                            entity.ui_toggle = Some(UIToggleData::default());
+                            entity.components.push("Toggle".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("ToggleGroup") && entity.ui_toggle_group.is_none() && ui.button("☑ ToggleGroup").clicked() {
+                            entity.ui_toggle_group = Some(UIToggleGroupData::default());
+                            entity.components.push("ToggleGroup".into());
                             self.show_add_component_menu = false;
                         }
 
