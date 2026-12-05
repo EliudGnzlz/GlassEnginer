@@ -41,8 +41,9 @@ pub struct Segmento {
     /// Viajan aparte del rect porque el clip es LOCAL al nodo y los
     /// radios son invariantes a traslación (px de pantalla).
     pub clip_radios: [f32; 4],
-    /// (texto, font_size, align, font, letter_spacing) — solo para Texto.
-    pub texto: Option<(String, f32, String, String, f32)>,
+    /// (texto, font_size, align, font, letter_spacing, bold, italic) —
+    /// solo para Texto (bold/italic: Text finos, sintéticos).
+    pub texto: Option<(String, f32, String, String, f32, bool, bool)>,
     /// Ruta del sprite — solo para Imagen.
     pub sprite: Option<String>,
     /// Rect UV normalizado [x, y, w, h] dentro de la textura (RawImage);
@@ -422,6 +423,8 @@ pub fn pintar_documento(
                             txt.align.clone(),
                             txt.font.clone(),
                             estilos.letter_spacing.unwrap_or(0.0),
+                            txt.bold,
+                            txt.italic,
                         )),
                         sprite: None,
                         uv_rect: [0.0, 0.0, 1.0, 1.0],
@@ -914,6 +917,42 @@ rect_mask2d: None,
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].modo, ModoPintado::Imagen);
         assert_eq!(segs[1].modo, ModoPintado::Texto);
+    }
+
+    #[test]
+    fn pintor_texto_lleva_negrita_y_cursiva_del_dato() {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Texto;
+        nodo.texto = Some(glass_core::scene::UITextData {
+            text: "Hola".into(),
+            bold: true,
+            italic: true,
+            ..Default::default()
+        });
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect: RectColocado { x: 10.0, y: 20.0, ancho: 200.0, alto: 40.0 },
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto {
+                    celdas: vec![],
+                    texto_visible: "Hola".into(),
+                },
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].modo, ModoPintado::Texto);
+        let (texto, _, _, _, _, bold, italic) = segs[0].texto.as_ref().unwrap();
+        assert_eq!(texto, "Hola");
+        assert!(*bold);
+        assert!(*italic);
     }
 
     #[test]

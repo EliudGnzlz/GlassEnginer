@@ -453,7 +453,7 @@ fn texto_extendido_pinta_glifos() {
         let alto_linea = atlas.line_height_at(48.0);
         let ox = 80.0 + (400.0 - w_txt) * 0.5;
         let oy = 380.0 + (160.0 - alto_linea) * 0.5;
-        lote.push_text_extendido(atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0);
+        lote.push_text_extendido(atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false);
         (w_txt, ox, oy, alto_linea)
     };
     ctx.una_vez(|cmd| {
@@ -567,7 +567,7 @@ fn texto_clasico_vs_extendido_vertices() {
     let w = atlas.measure("JUGAR", 48.0);
     let ox = 80.0 + (400.0 - w) * 0.5;
     let oy = 380.0 + (160.0 - atlas.line_height_at(48.0)) * 0.5;
-    b.push_text_extendido(&mut atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0);
+    b.push_text_extendido(&mut atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false);
     let va = a.vertices();
     let vb = b.vertices();
     eprintln!("vértices clásico: {}, extendido: {}", va.len(), vb.len());
@@ -812,6 +812,8 @@ fn ancho_borde_sdf_12_y_96() {
             None,
             [0.0; 4],
             0.0,
+            false,
+            false,
         );
         ctx.una_vez(|cmd| {
             ui.record(cmd, &target, &lote);

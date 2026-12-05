@@ -1672,6 +1672,81 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_text_bold(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(t) = ent.ui_text.as_mut() else {
+            return false;
+        };
+        t.bold = value;
+        true
+    }
+
+    fn ui_set_text_italic(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(t) = ent.ui_text.as_mut() else {
+            return false;
+        };
+        t.italic = value;
+        true
+    }
+
+    fn ui_set_text_auto_size(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(t) = ent.ui_text.as_mut() else {
+            return false;
+        };
+        t.auto_size = value;
+        true
+    }
+
+    fn ui_set_text_min_size(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(t) = ent.ui_text.as_mut() else {
+            return false;
+        };
+        t.min_size = value;
+        true
+    }
+
+    fn ui_set_text_max_size(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(t) = ent.ui_text.as_mut() else {
+            return false;
+        };
+        t.max_size = value;
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

@@ -243,12 +243,13 @@ pub fn push_segmento(
             // Obtener datos de texto; si no hay o el texto está vacío → omitir
             // El nombre de fuente viaja en la tupla, pero el atlas lo
             // resuelve el llamador y llega aquí como `atlas_fuente`.
-            let (texto, font_size, align, _font, espaciado) = match &seg.texto {
-                Some((t, fs, a, f, ls)) if !t.is_empty() => (t.as_str(), *fs, a.as_str(), f.as_str(), *ls),
+            let (texto, font_size, align, _font, espaciado, bold, italic) = match &seg.texto {
+                Some((t, fs, a, f, ls, b, i)) if !t.is_empty() => (t.as_str(), *fs, a.as_str(), f.as_str(), *ls, *b, *i),
                 _ => return false,
             };
-            // Medir ancho del texto para alineación (con letter-spacing).
-            let medido = atlas_fuente.measure_con_espaciado(texto, font_size, espaciado);
+            // Medir ancho del texto para alineación (con letter-spacing
+            // y negrita: la medida incluye el desplazamiento).
+            let medido = atlas_fuente.measure_con_espaciado(texto, font_size, espaciado, bold);
             // Calcular origen X según alineación
             let ox = if medido <= 0.0 {
                 rect[0]
@@ -271,6 +272,8 @@ pub fn push_segmento(
                 cl,
                 seg.clip_radios,
                 espaciado,
+                bold,
+                italic,
             );
             true
         }
@@ -2202,7 +2205,7 @@ mod tests {
             radios: [0.0; 4],
             clip: None,
             clip_radios: [0.0; 4],
-            texto: Some((texto.to_string(), font_size, align.to_string(), "default".to_string(), 0.0)),
+            texto: Some((texto.to_string(), font_size, align.to_string(), "default".to_string(), 0.0, false, false)),
             sprite: None,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             capa_superior: false,
@@ -2281,6 +2284,40 @@ mod tests {
         }
         // El texto está centrado: el primer vértice no empieza en x=0
         assert!(verts[0].pos[0] > 0.0, "El texto centrado no debe empezar en x=0");
+    }
+
+    #[test]
+    fn segmento_texto_negrita_duplica_vertices() {
+        let mut at = atlas();
+        let seg = seg_texto([0.0, 0.0, 200.0, 40.0], [1.0, 1.0, 1.0, 1.0], "AB", 32.0, "Left");
+        let mut lote = UiBatch::new();
+        assert!(push_segmento(&mut lote, &mut at, &seg, &uv_prueba));
+        assert_eq!(lote.vertex_count(), 12, "AB normal: 2 glifos x 6 vértices");
+        let mut seg_b = seg_texto([0.0, 0.0, 200.0, 40.0], [1.0, 1.0, 1.0, 1.0], "AB", 32.0, "Left");
+        seg_b.texto.as_mut().unwrap().5 = true;
+        let mut lote_b = UiBatch::new();
+        assert!(push_segmento(&mut lote_b, &mut at, &seg_b, &uv_prueba));
+        assert_eq!(lote_b.vertex_count(), 24, "AB negrita: doble pasada por glifo");
+    }
+
+    #[test]
+    fn segmento_texto_cursiva_cizalla_la_parte_superior() {
+        let mut at = atlas();
+        let seg = seg_texto([0.0, 0.0, 200.0, 40.0], [1.0, 1.0, 1.0, 1.0], "H", 32.0, "Left");
+        let mut lote = UiBatch::new();
+        assert!(push_segmento(&mut lote, &mut at, &seg, &uv_prueba));
+        let mut seg_i = seg_texto([0.0, 0.0, 200.0, 40.0], [1.0, 1.0, 1.0, 1.0], "H", 32.0, "Left");
+        seg_i.texto.as_mut().unwrap().6 = true;
+        let mut lote_i = UiBatch::new();
+        assert!(push_segmento(&mut lote_i, &mut at, &seg_i, &uv_prueba));
+        let v = lote.vertices();
+        let vi = lote_i.vertices();
+        assert_eq!(v.len(), 6);
+        assert_eq!(vi.len(), 6);
+        // Vértice 0 = tl (superior): desplazado a la derecha.
+        assert!(vi[0].pos[0] > v[0].pos[0] + 0.5, "la parte superior se cizalla");
+        // Vértice 1 = bl (inferior): intacto.
+        assert!((vi[1].pos[0] - v[1].pos[0]).abs() < 0.01, "la base no se mueve");
     }
 
     #[test]

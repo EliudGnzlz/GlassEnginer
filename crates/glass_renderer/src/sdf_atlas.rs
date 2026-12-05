@@ -801,13 +801,20 @@ impl SdfAtlas {
     /// Ancho de una cadena en píxeles a un tamaño de fuente dado
     /// (suma de avances, sin kerning — igual que el atlas de bits).
     pub fn measure(&self, text: &str, font_size: f32) -> f32 {
-        self.measure_con_espaciado(text, font_size, 0.0)
+        self.measure_con_espaciado(text, font_size, 0.0, false)
     }
 
     /// Como `measure`, con letter-spacing en px de documento (Q3):
     /// se suma al avance de cada glifo, igual que en el mapa de layout.
-    pub fn measure_con_espaciado(&self, text: &str, font_size: f32, espaciado: f32) -> f32 {
+    pub fn measure_con_espaciado(&self, text: &str, font_size: f32, espaciado: f32, bold: bool) -> f32 {
         let k = font_size / ATLAS_RASTER_PX;
+        // Negrita sintética: cada glifo avanza además el desplazamiento
+        // de la segunda pasada (misma definición que mapa y pintor).
+        let desp = if bold {
+            glass_core::scene::desplazamiento_negrita(font_size)
+        } else {
+            0.0
+        };
         let mut widest = 0.0f32;
         let mut line = 0.0f32;
         for c in text.chars() {
@@ -816,7 +823,7 @@ impl SdfAtlas {
                 line = 0.0;
                 continue;
             }
-            line += self.glifo(c).advance * k + espaciado;
+            line += self.glifo(c).advance * k + espaciado + desp;
         }
         widest.max(line)
     }

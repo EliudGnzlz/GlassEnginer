@@ -2124,6 +2124,14 @@ fn calcular_tamanos_bottom_up(
     tam
 }
 
+/// Desplazamiento horizontal de la negrita sintética (Text finos):
+/// la segunda pasada del glifo se pinta a este desplazamiento, y el
+/// avance de cada glifo crece en lo mismo — UNA sola definición para
+/// que mapa, medida y pintor coincidan. Función pura.
+pub fn desplazamiento_negrita(tamano: f32) -> f32 {
+    (tamano * 0.05).max(0.5)
+}
+
 /// Aplica el ContentSizeFitter a un rect de grupo (V5b-2): devuelve el
 /// rect con el tamaño ajustado por eje según el modo (none = intacto,
 /// min = contenido mínimo, preferred = contenido preferido). La posición
@@ -2450,6 +2458,16 @@ fn default_ui_align() -> String {
     "Left".into()
 }
 
+/// Tamaño mínimo por defecto del auto-size de texto (Text finos).
+fn default_text_min_size() -> f32 {
+    10.0
+}
+
+/// Tamaño máximo por defecto del auto-size: 0.0 = sin tope (manda font_size).
+fn default_text_max_size() -> f32 {
+    0.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UITextData {
     pub text: String,
@@ -2472,6 +2490,21 @@ pub struct UITextData {
     /// Si el elemento participa en el hit-test de puntero.
     #[serde(default = "default_raycast_target")]
     pub raycast_target: bool,
+    /// Negrita sintética (Text finos): doble pasada con desplazamiento.
+    #[serde(default)]
+    pub bold: bool,
+    /// Cursiva sintética (Text finos): cizalla de ~12° en el pintor.
+    #[serde(default)]
+    pub italic: bool,
+    /// Auto-size (Text finos): encoge la fuente hasta que el texto cabe.
+    #[serde(default)]
+    pub auto_size: bool,
+    /// Tamaño mínimo del auto-size (unidades de referencia).
+    #[serde(default = "default_text_min_size")]
+    pub min_size: f32,
+    /// Tamaño máximo del auto-size; 0.0 = sin tope (manda font_size).
+    #[serde(default = "default_text_max_size")]
+    pub max_size: f32,
 }
 
 impl Default for UITextData {
@@ -2484,6 +2517,11 @@ impl Default for UITextData {
             align: "Left".into(),
             style_extra: String::new(),
             raycast_target: true,
+            bold: false,
+            italic: false,
+            auto_size: false,
+            min_size: 10.0,
+            max_size: 0.0,
         }
     }
 }
@@ -6961,6 +6999,22 @@ mod tests {
         let f2 = ContentSizeFitterData::default();
         assert_eq!(f2.horizontal_fit, "none");
         assert_eq!(f2.vertical_fit, "none");
+    }
+
+    #[test]
+    fn desplazamiento_negrita_es_cinco_por_ciento_con_minimo() {
+        assert!((desplazamiento_negrita(20.0) - 1.0).abs() < 1e-6);
+        assert!((desplazamiento_negrita(4.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ui_text_data_serde_parcial_usa_defecto() {
+        let t: UITextData =
+            serde_json::from_str(r#"{"text":"Hola","font_size":18.0,"color":[1,1,1,1]}"#).unwrap();
+        assert!(!t.bold && !t.italic && !t.auto_size);
+        assert_eq!(t.min_size, 10.0);
+        assert_eq!(t.max_size, 0.0);
+        assert_eq!(t.align, "Left");
     }
 
     #[test]

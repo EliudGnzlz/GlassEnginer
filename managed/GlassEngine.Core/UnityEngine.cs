@@ -3998,6 +3998,62 @@ public class Text : Component
                 RuntimeBridge.UiSetLetterSpacing(EntityId, value);
             }
         }
+
+        // --- Text finos (paquete 3 de controles): negrita/cursiva sintéticas + auto-size ---
+        private bool _bold;
+        public bool bold
+        {
+            get => _bold;
+            set
+            {
+                _bold = value;
+                RuntimeBridge.UiSetTextBold(EntityId, value);
+            }
+        }
+
+        private bool _italic;
+        public bool italic
+        {
+            get => _italic;
+            set
+            {
+                _italic = value;
+                RuntimeBridge.UiSetTextItalic(EntityId, value);
+            }
+        }
+
+        private bool _autoSize;
+        public bool autoSize
+        {
+            get => _autoSize;
+            set
+            {
+                _autoSize = value;
+                RuntimeBridge.UiSetTextAutoSize(EntityId, value);
+            }
+        }
+
+        private float _minSize = 10f;
+        public float minSize
+        {
+            get => _minSize;
+            set
+            {
+                _minSize = value;
+                RuntimeBridge.UiSetTextMinSize(EntityId, value);
+            }
+        }
+
+        private float _maxSize;
+        public float maxSize
+        {
+            get => _maxSize;
+            set
+            {
+                _maxSize = value;
+                RuntimeBridge.UiSetTextMaxSize(EntityId, value);
+            }
+        }
 }
 
 public class Image : Component
