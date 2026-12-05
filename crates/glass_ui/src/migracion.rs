@@ -1,8 +1,13 @@
 //! Migración del formato de UI anterior a la fase (versión 0) al
-//! actual (versión 1), en memoria, idempotente. La conversión corre
+//! actual (versión 2), en memoria, idempotente. La conversión corre
 //! en el cargador (editor y runtime); la copia de seguridad en disco
 //! solo la escribe el editor, una sola vez, con
 //! `escribir_copia_pre_ui`.
+//!
+//! Versión 2 = SIGNO X (.84): la X guardada sigue la convención de
+//! Unity (positiva apunta abajo). Al cargar una escena con versión < 2
+//! se niega la X de cada entidad; con la fórmula nueva, el cuaternión
+//! resultante es idéntico al viejo, así que nada cambia de aspecto.
 
 use std::path::{Path, PathBuf};
 
@@ -185,6 +190,7 @@ pub fn migrar_escena_cargada(
     if !necesita_migracion(scene.ui_schema_version) {
         return;
     }
+    let version_cargada = scene.ui_schema_version;
     if escribir_copia {
         if let Some(ruta) = ruta {
             match escribir_copia_pre_ui(Path::new(ruta)) {
@@ -199,6 +205,28 @@ pub fn migrar_escena_cargada(
         }
     }
     let mut siguiente_id = scene.next_entity_id;
+    // SIGNO X (.84): escenas con versión < 2 guardan la X con la
+    // convención vieja (-55° apuntaba abajo). Negar la X de cada
+    // entidad: con la fórmula nueva, el cuaternión resultante es
+    // idéntico al viejo, así que la escena se ve igual. Solo se hace
+    // una vez (la versión sube a 2 al final de esta función).
+    if version_cargada < 2 {
+        let mut cambiadas = 0usize;
+        for entidad in scene.entities.iter_mut() {
+            let rot = entidad.transform.rotation();
+            if rot[0] != 0.0 {
+                entidad
+                    .transform
+                    .set_rotation_euler([-rot[0], rot[1], rot[2]]);
+                cambiadas += 1;
+            }
+        }
+        if cambiadas > 0 {
+            log::info!(
+                "Migración SIGNO X: X negada en {cambiadas} entidades (la orientación queda idéntica)"
+            );
+        }
+    }
     let informe = migrar_entidades(&mut scene.entities, &mut siguiente_id);
     if siguiente_id > scene.next_entity_id {
         scene.next_entity_id = siguiente_id;
@@ -419,11 +447,13 @@ mod tests {
     }
 
     #[test]
-    fn puerta_version_v0_corrige_v1_no_toca() {
+    fn puerta_version_v0_corrige_v2_no_toca() {
         // P6 (A1, DS-4): el gate de versión. Una escena v0 con
         // cámara inexistente y distancia negativa se corrige y sube
-        // a v1; la misma escena en v1 NO se toca (los campos
+        // a v2; la misma escena en v2 NO se toca (los campos
         // inválidos se conservan en disco y los protege el runtime).
+        // SIGNO X (.84): una escena v1 también migra (sube a v2 y se
+        // le niega la X); la v2 es la que ya está al día.
         use glass_core::scene::SceneState;
         let mut scene = SceneState::new();
         let cam_id = scene.create_entity(
@@ -447,24 +477,24 @@ mod tests {
         }
         scene.ui_schema_version = 0;
         migrar_escena_cargada(&mut scene, None, false);
-        assert_eq!(scene.ui_schema_version, 1);
+        assert_eq!(scene.ui_schema_version, 2);
         let c = scene.get_entity(canvas_id).unwrap().canvas.as_ref().unwrap();
         assert_eq!(c.camera, None);
         assert_eq!(c.plane_distance, None);
 
-        // Misma escena, ya en v1: no se toca.
-        let mut scene_v1 = SceneState::new();
-        let _ = scene_v1.create_entity(
+        // Misma escena, ya en v2: no se toca.
+        let mut scene_v2 = SceneState::new();
+        let _ = scene_v2.create_entity(
             "Cam".into(),
             vec!["Transform".into(), "Camera".into()],
         );
-        let canvas_v1 = scene_v1.create_entity(
+        let canvas_v2 = scene_v2.create_entity(
             "Canvas".into(),
             vec!["Transform".into(), "RectTransform".into(), "Canvas".into()],
         );
         {
-            let c = scene_v1
-                .get_entity_mut(canvas_v1)
+            let c = scene_v2
+                .get_entity_mut(canvas_v2)
                 .unwrap()
                 .canvas
                 .as_mut()
@@ -473,10 +503,11 @@ mod tests {
             c.camera = Some(9999);
             c.plane_distance = Some(-100.0);
         }
-        assert_eq!(scene_v1.ui_schema_version, 1);
-        migrar_escena_cargada(&mut scene_v1, None, false);
-        let c = scene_v1
-            .get_entity(canvas_v1)
+        scene_v2.ui_schema_version = 2;
+        migrar_escena_cargada(&mut scene_v2, None, false);
+        assert_eq!(scene_v2.ui_schema_version, 2);
+        let c = scene_v2
+            .get_entity(canvas_v2)
             .unwrap()
             .canvas
             .as_ref()
@@ -484,6 +515,68 @@ mod tests {
         assert_eq!(c.camera, Some(9999));
         assert_eq!(c.plane_distance, Some(-100.0));
         let _ = cam_id;
+    }
+
+    #[test]
+    fn signo_x_migra_x_y_conserva_orientacion() {
+        // SIGNO X (.84): una escena v1 con un sol en X = -55° (que
+        // apuntaba abajo con la convención vieja) migra a X = +55° y
+        // su cuaternión queda IDÉNTICO al viejo (la orientación no
+        // cambia). La escena se construye parseando el JSON, como la
+        // cargaría el editor: sin rotation_quat guardado.
+        use glass_core::scene::{parsear_escena, SceneState};
+        let json = r#"{
+            "ui_schema_version": 1,
+            "entities": [{
+                "id": 1, "active": true, "name": "Sol", "tag": "Untagged",
+                "layer": "Default", "is_static": false,
+                "components": ["Transform", "Light"],
+                "transform": {
+                    "position": [0.0, 5.0, 2.0],
+                    "rotation": [-55.0, 0.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0]
+                },
+                "mesh": null, "script": null, "script_data": null,
+                "physics": null, "audio": null, "camera": null,
+                "light": {"light_type": "Directional", "color": [1.0, 1.0, 1.0],
+                          "intensity": 1.5, "range": 0.0, "cast_shadow": true,
+                          "spot_outer_deg": 45, "spot_inner_deg": 30,
+                          "area_width": 1.0, "area_height": 1.0},
+                "canvas": null, "rect_transform": null, "ui_text": null,
+                "ui_button": null, "ui_image": null, "ui_input_field": null,
+                "parent": null, "children": []
+            }]
+        }"#;
+        let (version, entities) = parsear_escena(json).expect("parsear la escena v1");
+        assert_eq!(version, 1);
+        let mut scene = SceneState::new();
+        scene.replace_entities(entities);
+        scene.ui_schema_version = version;
+        // El cuaternión viejo (fórmula anterior) para X = -55°: Qx(-55°).
+        let mitad = (-55.0_f32).to_radians() * 0.5;
+        let q_viejo = [mitad.sin(), 0.0, 0.0, mitad.cos()];
+
+        migrar_escena_cargada(&mut scene, None, false);
+        assert_eq!(scene.ui_schema_version, 2);
+        let t = &scene.get_entity(1).unwrap().transform;
+        assert!(
+            (t.rotation()[0] - 55.0).abs() < 1.0e-4,
+            "la X migrada debe ser +55, es {}",
+            t.rotation()[0]
+        );
+        let q_despues = t.rotation_quat();
+        let dot = q_viejo[0] * q_despues[0]
+            + q_viejo[1] * q_despues[1]
+            + q_viejo[2] * q_despues[2]
+            + q_viejo[3] * q_despues[3];
+        assert!(
+            (dot.abs() - 1.0).abs() < 1.0e-5,
+            "el cuaternión debe quedar idéntico al viejo: dot = {dot}"
+        );
+        // Y una segunda pasada no vuelve a negar (idempotente por versión).
+        migrar_escena_cargada(&mut scene, None, false);
+        let t2 = &scene.get_entity(1).unwrap().transform;
+        assert!((t2.rotation()[0] - 55.0).abs() < 1.0e-4, "segunda pasada no debe tocar");
     }
 
     #[test]

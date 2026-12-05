@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use glass_core::scene::EntityData;
+use glass_core::scene::{parsear_escena, EntityData};
 
 /// Raíz del workspace (`crates/glass_core` -> `../..`).
 fn workspace_root() -> PathBuf {
@@ -47,12 +47,16 @@ fn todos_los_assets_de_escena_parsean() {
     for path in &assets {
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("no se pudo leer {}: {e}", path.display()));
-        let entities: Vec<EntityData> = serde_json::from_str(&text).unwrap_or_else(|e| {
-            panic!(
-                "el asset {} no parsea como Vec<EntityData>: {e}",
-                path.display()
-            )
-        });
+        // SIGNO X (.84): los assets ya son objeto v2; se parsean por
+        // el punto único (parsear_escena), no como array desnudo.
+        let entities: Vec<EntityData> = parsear_escena(&text)
+            .map(|(_, entities)| entities)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "el asset {} no parsea como escena: {e}",
+                    path.display()
+                )
+            });
         assert!(
             !entities.is_empty(),
             "el asset {} no declara ninguna entidad",
@@ -65,7 +69,9 @@ fn todos_los_assets_de_escena_parsean() {
 fn los_ids_de_entidad_son_unicos_y_las_jerarquias_son_coherentes() {
     for path in scene_assets() {
         let text = std::fs::read_to_string(&path).unwrap();
-        let entities: Vec<EntityData> = serde_json::from_str(&text).unwrap();
+        let entities: Vec<EntityData> = parsear_escena(&text)
+            .map(|(_, entities)| entities)
+            .unwrap();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
 
         let mut ids: Vec<u64> = entities.iter().map(|e| e.id).collect();
@@ -109,7 +115,9 @@ fn los_ids_de_entidad_son_unicos_y_las_jerarquias_son_coherentes() {
 fn el_round_trip_de_serializacion_no_pierde_campos() {
     for path in scene_assets() {
         let text = std::fs::read_to_string(&path).unwrap();
-        let entities: Vec<EntityData> = serde_json::from_str(&text).unwrap();
+        let entities: Vec<EntityData> = parsear_escena(&text)
+            .map(|(_, entities)| entities)
+            .unwrap();
         let reencoded = serde_json::to_string(&entities).unwrap();
         let again: Vec<EntityData> = serde_json::from_str(&reencoded).unwrap();
 

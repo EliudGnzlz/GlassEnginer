@@ -25,10 +25,23 @@
 //! Note: Unity's `Transform.eulerAngles` uses intrinsic Z-X-Y. That is a
 //! deliberate known deviation, documented here rather than silently changed,
 //! because switching orders would rotate every already-authored scene.
+//!
+//! # Sign of the X rotation (SIGNO X, .84)
+//!
+//! The stored X angle follows Unity: a **positive** X pitches the forward
+//! DOWN (`+55°` points a light at the floor, as in Unity). The engine's
+//! forward is `-Z` (Unity's is `+Z`), so the conversion negates X when it
+//! builds the rotation (`Qx(-x)`): `+55°` stored gives the same orientation
+//! Unity gives for `+55°`. Scenes authored under the old convention (where
+//! `-55°` pointed down) are migrated by negating the stored X
+//! (`UI_SCHEMA_VERSION_ACTUAL` 2, `glass_ui::migracion`); the resulting
+//! quaternion is bit-identical to the old one, so nothing changes aspect.
 
 /// Converts Euler angles in **degrees** to a normalized quaternion `[x, y, z, w]`.
+/// The stored X follows Unity (SIGNO X, .84): positive X pitches down, so the
+/// conversion uses `-X` (the engine's forward is `-Z`).
 pub fn euler_deg_to_quat(euler_deg: [f32; 3]) -> [f32; 4] {
-    let half_x = (euler_deg[0].to_radians()) * 0.5;
+    let half_x = ((-euler_deg[0]).to_radians()) * 0.5;
     let half_y = (euler_deg[1].to_radians()) * 0.5;
     let half_z = (euler_deg[2].to_radians()) * 0.5;
 
@@ -47,6 +60,8 @@ pub fn euler_deg_to_quat(euler_deg: [f32; 3]) -> [f32; 4] {
 }
 
 /// Converts a quaternion `[x, y, z, w]` back to Euler angles in **degrees**.
+/// The inverse of `euler_deg_to_quat`: the returned X is negated back
+/// (SIGNO X, .84), so the round trip Euler -> quat -> Euler is identity.
 ///
 /// Gimbal lock (|y| approaching 90 degrees) is handled explicitly by pinning the
 /// Z angle to zero, which is the standard resolution and keeps the result stable
@@ -69,6 +84,7 @@ pub fn quat_to_euler_deg(quat: [f32; 4]) -> [f32; 3] {
     let m22 = 1.0 - 2.0 * (x * x + y * y);
 
     // For R = Rz * Ry * Rx: m20 = -sin(y), m21 = sin(x)cos(y), m22 = cos(x)cos(y).
+    // (x here is the rotation actually applied, i.e. -X stored; see SIGNO X.)
     let sin_y = (-m20).clamp(-1.0, 1.0);
     let angle_y = sin_y.asin();
 
@@ -80,7 +96,7 @@ pub fn quat_to_euler_deg(quat: [f32; 4]) -> [f32; 3] {
     };
 
     [
-        angle_x.to_degrees(),
+        -angle_x.to_degrees(),
         angle_y.to_degrees(),
         angle_z.to_degrees(),
     ]
@@ -220,7 +236,9 @@ pub fn mat4_identity() -> [f32; 16] {
 /// `model_matrix_trs_euler`; it now lives here so that the hierarchical world
 /// transform and the flat rendering path cannot drift apart.
 pub fn mat4_from_trs_euler(pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3]) -> [f32; 16] {
-    let rx = rot_deg[0].to_radians();
+    // SIGNO X (.84): the stored X follows Unity (positive X pitches down),
+    // so the matrix is built with -X, like euler_deg_to_quat.
+    let rx = (-rot_deg[0]).to_radians();
     let ry = rot_deg[1].to_radians();
     let rz = rot_deg[2].to_radians();
 
@@ -1062,6 +1080,72 @@ mod tests {
     }
 
     #[test]
+    fn signo_x_positivo_apunta_abajo_como_unity() {
+        // SIGNO X (.84): el forward es R·(0,0,-1). Con X = +55° el
+        // forward debe apuntar hacia ABAJO (Y negativa), como en Unity;
+        // con X = -55° debe apuntar hacia arriba (la convención vieja).
+        let abajo = quat_rotate_vec3(euler_deg_to_quat([55.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
+        assert!(
+            abajo[1] < -0.5,
+            "X=+55 debe apuntar abajo, forward = {:?}",
+            abajo
+        );
+        let arriba = quat_rotate_vec3(euler_deg_to_quat([-55.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
+        assert!(
+            arriba[1] > 0.5,
+            "X=-55 debe apuntar arriba, forward = {:?}",
+            arriba
+        );
+        // Y la matriz TRS dice lo mismo que el cuaternión: el forward es
+        // R·(0,0,-1), el negativo de la columna 2 (m[8], m[9], m[10]).
+        let m = mat4_from_trs_euler([0.0; 3], [55.0, 0.0, 0.0], [1.0; 3]);
+        let fwd_m = [-m[8], -m[9], -m[10]];
+        assert!(
+            fwd_m[1] < -0.5,
+            "la matriz TRS debe apuntar abajo con X=+55, forward = {:?}",
+            fwd_m
+        );
+        assert!(
+            approx_eq(fwd_m[0], abajo[0])
+                && approx_eq(fwd_m[1], abajo[1])
+                && approx_eq(fwd_m[2], abajo[2]),
+            "cuaternión y matriz deben coincidir: {:?} vs {:?}",
+            abajo,
+            fwd_m
+        );
+    }
+
+    #[test]
+    fn signo_x_negar_x_guardado_conserva_la_orientacion() {
+        // Propiedad en la que se apoya la migración: negar la X guardada
+        // con la fórmula nueva da el MISMO cuaternión que la X vieja con
+        // la fórmula vieja (Qx(-(-x)) = Qx(x)). Aquí se comprueba contra
+        // el cuaternión que daría la fórmula vieja, reconstruido a mano.
+        for angles in [[55.0, 0.0, 0.0], [-30.0, 20.0, 10.0], [5.0, -45.0, 90.0]] {
+            let nuevo = euler_deg_to_quat([-angles[0], angles[1], angles[2]]);
+            // Fórmula vieja (sin negar X): q = qz * qy * qx con qx = Qx(x).
+            let half = |d: f32| (d.to_radians()) * 0.5;
+            let (sx, cx) = half(angles[0]).sin_cos();
+            let (sy, cy) = half(angles[1]).sin_cos();
+            let (sz, cz) = half(angles[2]).sin_cos();
+            let qx = [sx, 0.0, 0.0, cx];
+            let qy = [0.0, sy, 0.0, cy];
+            let qz = [0.0, 0.0, sz, cz];
+            let viejo = quat_mul(qz, quat_mul(qy, qx));
+            let dot = nuevo[0] * viejo[0]
+                + nuevo[1] * viejo[1]
+                + nuevo[2] * viejo[2]
+                + nuevo[3] * viejo[3];
+            assert!(
+                (dot.abs() - 1.0).abs() < 1.0e-5,
+                "negar X debe conservar la orientación: {:?} vs {:?}",
+                nuevo,
+                viejo
+            );
+        }
+    }
+
+    #[test]
     fn compound_rotation_round_trips() {
         for angles in [
             [20.0, 35.0, -15.0],
@@ -1120,11 +1204,12 @@ mod tests {
     fn euler_matches_legacy_matrix_convention() {
         // Reproduces the exact matrix that glass_app's model_matrix_trs_euler
         // used to build, and checks the quaternion path agrees with it.
+        // SIGNO X (.84): the matrix is built with -X, like the conversion.
         let angles = [23.0_f32, -41.0, 67.0];
         let m = quat_to_mat3(euler_deg_to_quat(angles));
 
         let (rx, ry, rz) = (
-            angles[0].to_radians(),
+            (-angles[0]).to_radians(),
             angles[1].to_radians(),
             angles[2].to_radians(),
         );
@@ -1175,8 +1260,9 @@ mod tests {
     /// The inline implementation that `glass_app` used before this module
     /// existed. Kept verbatim so the new helper is proven bit-for-bit
     /// compatible instead of "looks about right".
+    /// SIGNO X (.84): the matrix is built with -X, like the conversion.
     fn legacy_trs(pos: [f32; 3], scale: [f32; 3], rot_deg: [f32; 3]) -> [f32; 16] {
-        let (sx, cx) = rot_deg[0].to_radians().sin_cos();
+        let (sx, cx) = (-rot_deg[0]).to_radians().sin_cos();
         let (sy, cy) = rot_deg[1].to_radians().sin_cos();
         let (sz, cz) = rot_deg[2].to_radians().sin_cos();
 

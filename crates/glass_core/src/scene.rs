@@ -2978,6 +2978,9 @@ pub struct SceneState {
     /// 1 = raíz objeto con `ui_schema_version`. La migración vive en
     /// el crate `glass_ui`; aquí solo se conserva el número al
     /// cargar/guardar.
+    /// 2 = SIGNO X (.84): la X guardada sigue la convención de Unity
+    /// (positiva apunta abajo). Al cargar una escena con versión < 2 se
+    /// niega la X de cada entidad y su cuaternión queda idéntico.
     pub ui_schema_version: u32,
     pub viewport_snapshot_png: Option<Vec<u8>>,
     pub shaders_reloaded_flag: bool,
@@ -3059,7 +3062,7 @@ fn snapshot_previous_version(path: &str) {
 /// Versión actual del esquema de UI al guardar una escena nueva
 /// (fase UI/Canvas). La versión 0 es el formato anterior a la fase:
 /// la raíz del JSON es directamente el array de entidades.
-pub const UI_SCHEMA_VERSION_ACTUAL: u32 = 1;
+pub const UI_SCHEMA_VERSION_ACTUAL: u32 = 2;
 
 /// Parsea el JSON de una escena aceptando las dos formas de raíz:
 /// el array desnudo de entidades (versión 0) y el objeto
@@ -5785,7 +5788,7 @@ mod tests {
         }
         {
             // Cámara inexistente + distancia negativa + modo inválido:
-            // en disco se conservan tal cual (v1, sin migración).
+            // en disco se conservan tal cual (v2, sin migración).
             let c = scene
                 .get_entity_mut(canvas_inv_id)
                 .unwrap()
@@ -5803,7 +5806,7 @@ mod tests {
 
         let mut loaded = SceneState::new();
         assert!(loaded.load_from_json(temp_str).is_ok());
-        assert_eq!(loaded.ui_schema_version, 1);
+        assert_eq!(loaded.ui_schema_version, 2);
         let cw = loaded
             .get_entity(canvas_w_id)
             .unwrap()
@@ -7499,8 +7502,8 @@ const TOL: f32 = 1e-6;
     #[test]
     fn escena_antigua_real_carga_con_legado() {
         let texto = include_str!("../../../assets/scenes/PrimitivesPhysicsTest.scene.json");
-        let escena: Vec<EntityData> =
-            serde_json::from_str(texto).expect("la escena antigua debe deserializar");
+        let (_, escena): (u32, Vec<EntityData>) =
+            parsear_escena(texto).expect("la escena antigua debe deserializar");
 
         // «Suelo Fisico»
         let suelo = entidad(&escena, "Suelo Fisico");
@@ -8777,7 +8780,10 @@ mod g5_demo_values {
     #[test]
     fn g5_demo_values() {
         let data = include_str!("../../../assets/scenes/DemoFpsPolygon.scene.json");
-        let entities: Vec<EntityData> = serde_json::from_str(data)
+        // SIGNO X (.84): la escena ya es objeto v2; se parsea por el
+        // punto único (parsear_escena), no como array desnudo.
+        let entities: Vec<EntityData> = parsear_escena(data)
+            .map(|(_, entities)| entities)
             .unwrap_or_else(|e| panic!("JSON inválido en DemoFpsPolygon.scene.json: {e}"));
 
         let post = resolve_post(&entities);
@@ -8837,7 +8843,8 @@ mod g5_demo_values {
             ),
         ];
         for (nombre, data) in escenas {
-            let entities: Vec<EntityData> = serde_json::from_str(data)
+            let entities: Vec<EntityData> = parsear_escena(data)
+                .map(|(_, entities)| entities)
                 .unwrap_or_else(|e| panic!("JSON inválido en {nombre}.scene.json: {e}"));
 
             let post = resolve_post(&entities);
@@ -8884,7 +8891,8 @@ mod g5_demo_values {
     #[test]
     fn g5_fase9_valores() {
         let data = include_str!("../../../assets/scenes/Fase9Escaparate.scene.json");
-        let entities: Vec<EntityData> = serde_json::from_str(data)
+        let entities: Vec<EntityData> = parsear_escena(data)
+            .map(|(_, entities)| entities)
             .unwrap_or_else(|e| panic!("JSON inválido en Fase9Escaparate.scene.json: {e}"));
 
         let ambient = resolve_ambient(&entities);
@@ -8956,7 +8964,8 @@ mod g5_demo_values {
     #[test]
     fn g5_daynight_valores() {
         let data = include_str!("../../../assets/scenes/DayNightTest.scene.json");
-        let entities: Vec<EntityData> = serde_json::from_str(data)
+        let entities: Vec<EntityData> = parsear_escena(data)
+            .map(|(_, entities)| entities)
             .unwrap_or_else(|e| panic!("JSON inválido en DayNightTest.scene.json: {e}"));
 
         let ambient = resolve_ambient(&entities);
@@ -9295,7 +9304,8 @@ mod sombras_dato_escena {
     /// como dato en su entidad de ajustes y resuelven a esos valores;
     /// una escena sin autorar resuelve a los históricos (25 m / 2048).
     fn resuelta(archivo: &str) -> ResolvedShadow {
-        let entities: Vec<EntityData> = serde_json::from_str(archivo)
+        let entities: Vec<EntityData> = parsear_escena(archivo)
+            .map(|(_, entities)| entities)
             .unwrap_or_else(|e| panic!("JSON inválido: {e}"));
         resolve_shadow(&entities)
     }

@@ -1492,11 +1492,15 @@ mod tests {
         let f = forward_camara([0.0, 180.0, 0.0]);
         assert!((f[2] - 1.0).abs() < 1e-5, "f = {f:?}");
         // P4c (pez Opus3-m5): pitch puro 90° — cubre Rx, que la
-        // rotación pura en Y no distingue. Convención del motor
-        // (Rz·Ry·Rx, regla de la mano derecha): pitch POSITIVO mira
-        // ARRIBA (R_x(90°)·[0,0,-1] = [0,1,0]); el test original lo
-        // esperaba al revés y el motor tenía razón.
+        // rotación pura en Y no distingue. SIGNO X (.84): el pitch
+        // POSITIVO mira ABAJO, como en Unity (R_x(-90°)·[0,0,-1] =
+        // [0,-1,0]); antes del flip era al revés y el test lo
+        // documentaba así. El −90° mira arriba.
         let f = forward_camara([90.0, 0.0, 0.0]);
+        assert!((f[0]).abs() < 1e-5, "f = {f:?}");
+        assert!((f[1] + 1.0).abs() < 1e-5, "f = {f:?}");
+        assert!((f[2]).abs() < 1e-5, "f = {f:?}");
+        let f = forward_camara([-90.0, 0.0, 0.0]);
         assert!((f[0]).abs() < 1e-5, "f = {f:?}");
         assert!((f[1] - 1.0).abs() < 1e-5, "f = {f:?}");
         assert!((f[2]).abs() < 1e-5, "f = {f:?}");

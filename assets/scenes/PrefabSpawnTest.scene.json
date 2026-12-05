@@ -1,4 +1,6 @@
-[
+{
+ "ui_schema_version": 2,
+ "entities": [
  {
   "active": true,
   "animator": null,
@@ -36,7 +38,7 @@
     50.0
    ],
    "rotation": [
-    -33.0,
+    33.0,
     0.0,
     0.0
    ],
@@ -338,3 +340,4 @@
   }
  }
 ]
+}

@@ -1,4 +1,6 @@
-[
+{
+ "ui_schema_version": 2,
+ "entities": [
  {
   "id": 1,
   "name": "Camara",
@@ -166,3 +168,4 @@
   "fog": null
  }
 ]
+}
