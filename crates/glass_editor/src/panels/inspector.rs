@@ -6671,34 +6671,52 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let desc_script = self.descriptores_script.get(&nombre_script).cloned();
 
                     seccion_componente_ext(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, desc_script.as_ref().map(|d| d.context_menu.as_slice()).unwrap_or(&[]), &mut metodo_contexto, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Script:");
-                            ui.text_edit_singleline(&mut nombre_script);
-                        });
-
+                        egui::Grid::new(format!("script_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Script:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut nombre_script),
+                                );
+                                ui.end_row();
+                            });
+                        
                         if todas_script_data {
                             ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
-
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Move Speed:");
-                                if ui.add(DragValue::new(&mut move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
-                                    cambio_move_speed = true;
-                                }
-                                if move_speed_mixto {
-                                    ui.label("(mixto)");
-                                }
-                            });
-
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Jump Velocity:");
-                                if ui.add(DragValue::new(&mut jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
-                                    cambio_jump_velocity = true;
-                                }
-                                if jump_velocity_mixto {
-                                    ui.label("(mixto)");
-                                }
-                            });
-
+                        
+                            egui::Grid::new(format!("script_vars_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Move Speed:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if move_speed_mixto { 36.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
+                                            cambio_move_speed = true;
+                                        }
+                                        if move_speed_mixto {
+                                            ui.label("(mixto)");
+                                        }
+                                    });
+                                    ui.end_row();
+                        
+                                    etiqueta_fija(ui, "Jump Velocity:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if jump_velocity_mixto { 36.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
+                                            cambio_jump_velocity = true;
+                                        }
+                                        if jump_velocity_mixto {
+                                            ui.label("(mixto)");
+                                        }
+                                    });
+                                    ui.end_row();
+                                });
+                        
                             let etiqueta_auto_demo = if auto_demo_mixto {
                                 "AutoDemo (Simulación Guiada) (mixto)"
                             } else {
@@ -6708,7 +6726,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 cambio_auto_demo = true;
                             }
                         }
-
+                        
                         // Campos serializados reales de la clase (con
                         // sus atributos), si el huésped la describió.
                         if let Some(desc) = &desc_script {
@@ -6728,9 +6746,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 }
                             }
                         }
-
+                        
                         ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
-
+                        
                     });
                     ui.separator();
 
@@ -6827,36 +6845,54 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         .cloned();
                     if let Some(ref mut script_name) = entity.script {
                         seccion_componente_ext(ui, "script", "§ Script C# (.NET CoreCLR)", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, desc_script.as_ref().map(|d| d.context_menu.as_slice()).unwrap_or(&[]), &mut metodo_contexto, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Script:");
-                                ui.text_edit_singleline(script_name);
-                            });
-
+                            egui::Grid::new(format!("script_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Script:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        egui::TextEdit::singleline(script_name),
+                                    );
+                                    ui.end_row();
+                                });
+                            
                             if let Some(ref mut script_data) = entity.script_data {
                                 ui.label(RichText::new("Variables Públicas (Inspector):").strong().color(Color32::from_rgb(255, 220, 100)));
-
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Move Speed:");
-                                    if ui.add(DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s")).changed() {
-                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                            move_speed: script_data.move_speed,
-                                            jump_velocity: script_data.jump_velocity,
-                                            auto_demo: script_data.auto_demo as u8,
-                                        });
-                                    }
-                                });
-
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Jump Velocity:");
-                                    if ui.add(DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s")).changed() {
-                                        glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
-                                            move_speed: script_data.move_speed,
-                                            jump_velocity: script_data.jump_velocity,
-                                            auto_demo: script_data.auto_demo as u8,
-                                        });
-                                    }
-                                });
-
+                            
+                                egui::Grid::new(format!("script_vars_grid_{}", entity.id))
+                                    .num_columns(2)
+                                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                    .spacing([6.0, 4.0])
+                                    .show(ui, |ui| {
+                                        etiqueta_fija(ui, "Move Speed:");
+                                        if ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut script_data.move_speed).speed(0.1).range(0.5..=25.0).suffix(" m/s"),
+                                        ).changed() {
+                                            glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                                move_speed: script_data.move_speed,
+                                                jump_velocity: script_data.jump_velocity,
+                                                auto_demo: script_data.auto_demo as u8,
+                                            });
+                                        }
+                                        ui.end_row();
+                            
+                                        etiqueta_fija(ui, "Jump Velocity:");
+                                        if ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut script_data.jump_velocity).speed(0.1).range(1.0..=30.0).suffix(" m/s"),
+                                        ).changed() {
+                                            glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
+                                                move_speed: script_data.move_speed,
+                                                jump_velocity: script_data.jump_velocity,
+                                                auto_demo: script_data.auto_demo as u8,
+                                            });
+                                        }
+                                        ui.end_row();
+                                    });
+                            
                                 if ui.checkbox(&mut script_data.auto_demo, "AutoDemo (Simulación Guiada)").changed() {
                                     glass_scripting::set_script_params(glass_scripting::ScriptParamsFfi {
                                         move_speed: script_data.move_speed,
@@ -6865,7 +6901,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     });
                                 }
                             }
-
+                            
                             // Campos serializados reales de la clase
                             // (con sus atributos), si el huésped la
                             // describió: se pintan sobre script_data.
@@ -6886,9 +6922,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     crate::panels::script_fields::pintar_campos(ui, &desc.fields, &mut datos.campos, &format!("script_{}", entity.id));
                                 }
                             }
-
+                            
                             ui.label(RichText::new("● Runtime .NET 8.0 CoreCLR Activo").color(Color32::from_rgb(60, 220, 110)));
-
+                            
                         });
                         ui.separator();
                     }
@@ -6958,26 +6994,44 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut probar_audio = false;
 
                     seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Audio Clip:");
-                            egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity_id))
-                                .selected_text(&clip_name)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
-                                    ui.selectable_value(&mut clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                        egui::Grid::new(format!("audio_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Audio Clip:");
+                                egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity_id))
+                                    .selected_text(&clip_name)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                        ui.selectable_value(&mut clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Volumen:");
+                                ui.horizontal(|ui| {
+                                    let ancho = ui.available_width() - if volumen_mixto { 16.0 } else { 0.0 };
+                                    if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), Slider::new(&mut volumen, 0.0..=1.0)).changed() {
+                                        cambio_volumen = true;
+                                    }
+                                    if volumen_mixto {
+                                        ui.label("≠");
+                                    }
                                 });
-                        });
-
-                        let texto_volumen = if volumen_mixto { "Volumen (mixto)" } else { "Volumen" };
-                        if ui.add(Slider::new(&mut volumen, 0.0..=1.0).text(texto_volumen)).changed() {
-                            cambio_volumen = true;
-                        }
-
-                        let texto_pitch = if pitch_mixto { "Pitch (mixto)" } else { "Pitch" };
-                        if ui.add(Slider::new(&mut pitch, 0.1..=3.0).text(texto_pitch)).changed() {
-                            cambio_pitch = true;
-                        }
-
+                                ui.end_row();
+                                etiqueta_fija(ui, "Pitch:");
+                                ui.horizontal(|ui| {
+                                    let ancho = ui.available_width() - if pitch_mixto { 16.0 } else { 0.0 };
+                                    if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), Slider::new(&mut pitch, 0.1..=3.0)).changed() {
+                                        cambio_pitch = true;
+                                    }
+                                    if pitch_mixto {
+                                        ui.label("≠");
+                                    }
+                                });
+                                ui.end_row();
+                            });
+                        
                         ui.horizontal(|ui| {
                             if ui.button("▶ Probar Audio (Preescucha)").clicked() {
                                 probar_audio = true;
@@ -7054,19 +7108,34 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     let mut remove_audio = false;
                     if let Some(ref mut audio) = entity.audio {
                         seccion_componente(ui, "audio", "♫ AudioSource (Kira CPAL)", TipoComponente::AudioSource, true, self.portapapeles.as_ref(), &mut accion_audio, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Audio Clip:");
-                                egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
-                                    .selected_text(&audio.clip_name)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
-                                        ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
-                                    });
-                            });
-
-                            ui.add(Slider::new(&mut audio.volume, 0.0..=1.0).text("Volumen"));
-                            ui.add(Slider::new(&mut audio.pitch, 0.1..=3.0).text("Pitch"));
-
+                            egui::Grid::new(format!("audio_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Audio Clip:");
+                                    egui::ComboBox::from_id_salt(format!("audio_clip_{}", entity.id))
+                                        .selected_text(&audio.clip_name)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut audio.clip_name, "beep_440".into(), "beep_440 (Tono grave 440 Hz)");
+                                            ui.selectable_value(&mut audio.clip_name, "beep_880".into(), "beep_880 (Tono agudo 880 Hz)");
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Volumen:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        Slider::new(&mut audio.volume, 0.0..=1.0),
+                                    );
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Pitch:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        Slider::new(&mut audio.pitch, 0.1..=3.0),
+                                    );
+                                    ui.end_row();
+                                });
+                            
                             ui.horizontal(|ui| {
                                 if ui.button("▶ Probar Audio (Preescucha)").clicked() {
                                     if let Some(audio_sys) = glass_audio::get_global_audio_system() {
