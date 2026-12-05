@@ -1107,6 +1107,49 @@ pub unsafe extern "C" fn ui_set_image_color(entity_id: u64, r: f32, g: f32, b: f
 /// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_raw_image_texture(entity_id: u64, texture: *const c_char) -> i32 {
+    if texture.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let texture = match CStr::from_ptr(texture).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_raw_image_texture(entity_id, texture) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_raw_image_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
+    if crate::bridge::ui_set_raw_image_color(entity_id, r, g, b, a) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_raw_image_uv_rect(entity_id: u64, x: f32, y: f32, w: f32, h: f32) -> i32 {
+    if crate::bridge::ui_set_raw_image_uv_rect(entity_id, x, y, w, h) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
     if crate::bridge::ui_set_button_color(entity_id, r, g, b, a) {
         BRIDGE_OK

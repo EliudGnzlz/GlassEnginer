@@ -212,6 +212,7 @@ fn imagen_y_luego_boton_orden_de_pintado() {
     img.rect_transform = Some(rect_centrado([0.0, 0.0], [100.0, 100.0]));
     img.ui_image = Some(UIImageData {
         sprite: "sprite.png".into(),
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     });
     let mut ents = vec![canvas_raiz(1), img, boton(3, "boton", "OK", [100.0, 40.0])];
@@ -232,6 +233,7 @@ fn preserve_aspect_encaja_y_centra() {
     e.rect_transform = Some(rect_centrado([0.0, 0.0], [100.0, 100.0]));
     e.ui_image = Some(UIImageData {
         sprite: "sprite.png".into(),
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
         preserve_aspect: true,
         ..Default::default()
     });

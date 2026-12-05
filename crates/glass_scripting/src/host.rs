@@ -299,6 +299,11 @@ struct UiBridgeCallbacks {
     ui_set_anchor_min: *const c_void,
     ui_set_anchor_max: *const c_void,
     ui_set_pivot: *const c_void,
+    // Añadidos AL FINAL (RawImage, paquete 1 de controles): el orden
+    // debe ser idéntico en RuntimeBridge.cs o los delegados quedan basura.
+    ui_set_raw_image_texture: *const c_void,
+    ui_set_raw_image_color: *const c_void,
+    ui_set_raw_image_uv_rect: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1069,6 +1074,12 @@ impl ScriptHost {
                     ui_set_anchor_min: crate::bindings::ui_set_anchor_min as *const c_void,
                     ui_set_anchor_max: crate::bindings::ui_set_anchor_max as *const c_void,
                     ui_set_pivot: crate::bindings::ui_set_pivot as *const c_void,
+                    ui_set_raw_image_texture: crate::bindings::ui_set_raw_image_texture
+                        as *const c_void,
+                    ui_set_raw_image_color: crate::bindings::ui_set_raw_image_color
+                        as *const c_void,
+                    ui_set_raw_image_uv_rect: crate::bindings::ui_set_raw_image_uv_rect
+                        as *const c_void,
                 });
             }
         } else {

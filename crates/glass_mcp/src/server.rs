@@ -894,7 +894,7 @@ impl McpServer {
                         },
                         {
                             "name": "glass_component_get",
-                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, GridLayoutGroup, RectMask2D).",
+                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, RawImage, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, GridLayoutGroup, RectMask2D).",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
@@ -3737,6 +3737,9 @@ impl McpServer {
                         if e.ui_image.is_some() {
                             kinds.push("Image");
                         }
+                        if e.ui_raw_image.is_some() {
+                            kinds.push("RawImage");
+                        }
                         if e.layout_group.is_some() {
                             kinds.push("LayoutGroup");
                         }
@@ -3880,6 +3883,8 @@ impl McpServer {
                 let (dueno, style_extra): (Option<&str>, String) =
                     if let Some(img) = &ent.ui_image {
                         (Some("Image"), img.style_extra.clone())
+                    } else if let Some(raw) = &ent.ui_raw_image {
+                        (Some("RawImage"), raw.style_extra.clone())
                     } else if let Some(txt) = &ent.ui_text {
                         (Some("Text"), txt.style_extra.clone())
                     } else if let Some(btn) = &ent.ui_button {
@@ -3975,6 +3980,8 @@ impl McpServer {
                     };
                     let dueno: &'static str = if ent.ui_image.is_some() {
                         "Image"
+                    } else if ent.ui_raw_image.is_some() {
+                        "RawImage"
                     } else if ent.ui_text.is_some() {
                         "Text"
                     } else if ent.ui_button.is_some() {
@@ -3983,7 +3990,7 @@ impl McpServer {
                         return McpResponse::invalid_params(
                             id,
                             &format!(
-                                "Entity #{entity_id} has no style owner (no Image, Text or Button component)"
+                                "Entity #{entity_id} has no style owner (no Image, RawImage, Text or Button component)"
                             ),
                         );
                     };
@@ -4193,6 +4200,7 @@ impl McpServer {
                 let preset = match preset_nombre {
                     "Panel" => glass_core::UiPreset::Panel,
                     "Imagen" => glass_core::UiPreset::Imagen,
+                    "RawImage" => glass_core::UiPreset::RawImage,
                     "Texto" => glass_core::UiPreset::Texto,
                     "Boton" => glass_core::UiPreset::Boton,
                     "InputField" => glass_core::UiPreset::InputField,
@@ -4201,7 +4209,7 @@ impl McpServer {
                         return McpResponse::invalid_params(
                             id,
                             &format!(
-                                "Invalid preset: '{otro}' (Panel, Imagen, Texto, Boton, InputField, Canvas)"
+                                "Invalid preset: '{otro}' (Panel, Imagen, RawImage, Texto, Boton, InputField, Canvas)"
                             ),
                         )
                     }

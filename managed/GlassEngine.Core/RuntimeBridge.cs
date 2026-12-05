@@ -1518,6 +1518,11 @@ public struct UiBridgeCallbacks
         public IntPtr SetAnchorMin;
         public IntPtr SetAnchorMax;
         public IntPtr SetPivot;
+        // Añadidos AL FINAL (RawImage, paquete 1 de controles): el orden
+        // debe ser idéntico al struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetRawImageTexture;
+        public IntPtr SetRawImageColor;
+        public IntPtr SetRawImageUvRect;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1537,6 +1542,9 @@ private static UiSetBorderDelegate? _uiSetBorder;
 private static UiSetAnchorMinDelegate? _uiSetAnchorMin;
 private static UiSetAnchorMaxDelegate? _uiSetAnchorMax;
 private static UiSetPivotDelegate? _uiSetPivot;
+private static UiSetRawImageTextureDelegate? _uiSetRawImageTexture;
+private static UiSetRawImageColorDelegate? _uiSetRawImageColor;
+private static UiSetRawImageUvRectDelegate? _uiSetRawImageUvRect;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1581,6 +1589,12 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetAnchorMax = Marshal.GetDelegateForFunctionPointer<UiSetAnchorMaxDelegate>(callbacks->SetAnchorMax);
     if (callbacks->SetPivot != IntPtr.Zero)
         _uiSetPivot = Marshal.GetDelegateForFunctionPointer<UiSetPivotDelegate>(callbacks->SetPivot);
+    if (callbacks->SetRawImageTexture != IntPtr.Zero)
+        _uiSetRawImageTexture = Marshal.GetDelegateForFunctionPointer<UiSetRawImageTextureDelegate>(callbacks->SetRawImageTexture);
+    if (callbacks->SetRawImageColor != IntPtr.Zero)
+        _uiSetRawImageColor = Marshal.GetDelegateForFunctionPointer<UiSetRawImageColorDelegate>(callbacks->SetRawImageColor);
+    if (callbacks->SetRawImageUvRect != IntPtr.Zero)
+        _uiSetRawImageUvRect = Marshal.GetDelegateForFunctionPointer<UiSetRawImageUvRectDelegate>(callbacks->SetRawImageUvRect);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -1633,6 +1647,32 @@ public static int UiSetImageColor(ulong entityId, float r, float g, float b, flo
 {
     if (_uiSetImageColor is null) return -4;
     return _uiSetImageColor(entityId, r, g, b, a);
+}
+
+public static int UiSetRawImageTexture(ulong entityId, string texture)
+{
+    if (_uiSetRawImageTexture is null) return -4;
+    IntPtr textureUtf8 = Marshal.StringToCoTaskMemUTF8(texture);
+    try
+    {
+        return _uiSetRawImageTexture(entityId, textureUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(textureUtf8);
+    }
+}
+
+public static int UiSetRawImageColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetRawImageColor is null) return -4;
+    return _uiSetRawImageColor(entityId, r, g, b, a);
+}
+
+public static int UiSetRawImageUvRect(ulong entityId, float x, float y, float w, float h)
+{
+    if (_uiSetRawImageUvRect is null) return -4;
+    return _uiSetRawImageUvRect(entityId, x, y, w, h);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

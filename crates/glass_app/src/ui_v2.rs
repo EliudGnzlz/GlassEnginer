@@ -60,12 +60,19 @@ pub fn build_ui_scene_images(
 ) -> (UiSceneImages, Option<glass_renderer::UiImageAtlas>) {
     let mut mapa: UiSceneImages = UiSceneImages::new();
 
-    // 1) nombres distintos, orden determinista = orden de aparición
+    // 1) nombres distintos, orden determinista = orden de aparición.
+    // Las texturas de RawImage entran igual que los sprites de Image:
+    // el atlas es el mismo y el uvRect recorta dentro de él.
     let mut nombres: Vec<String> = Vec::new();
     for ent in scene.entities.iter().filter(|e| e.active) {
         if let Some(img) = &ent.ui_image {
             if !img.sprite.is_empty() && !nombres.iter().any(|n| n == &img.sprite) {
                 nombres.push(img.sprite.clone());
+            }
+        }
+        if let Some(raw) = &ent.ui_raw_image {
+            if !raw.texture.is_empty() && !nombres.iter().any(|n| n == &raw.texture) {
+                nombres.push(raw.texture.clone());
             }
         }
     }
@@ -201,10 +208,24 @@ pub fn push_segmento(
                 _ => return false,
             };
             // Buscar UV en el atlas de imágenes
-            let uv = match uv_imagen(nombre) {
+            let uv_atlas = match uv_imagen(nombre) {
                 Some(uv) => uv,
                 None => return false,
             };
+            // RawImage: recortar la UV del atlas por el rect UV del
+            // segmento ([0,0,1,1] = textura entera, el caso de Image).
+            // Los componentes se fijan a 0..=1: fuera de la textura
+            // muestrearía el sprite vecino del atlas.
+            let rx = seg.uv_rect[0].clamp(0.0, 1.0);
+            let ry = seg.uv_rect[1].clamp(0.0, 1.0);
+            let rw = seg.uv_rect[2].clamp(0.0, 1.0);
+            let rh = seg.uv_rect[3].clamp(0.0, 1.0);
+            let uv = [
+                uv_atlas[0] + (uv_atlas[2] - uv_atlas[0]) * rx,
+                uv_atlas[1] + (uv_atlas[3] - uv_atlas[1]) * ry,
+                uv_atlas[0] + (uv_atlas[2] - uv_atlas[0]) * (rx + rw),
+                uv_atlas[1] + (uv_atlas[3] - uv_atlas[1]) * (ry + rh),
+            ];
             lote.push_quad_extendido(
                 rect,
                 uv,
@@ -1683,6 +1704,7 @@ mod tests {
             p.ui_image = Some(glass_core::UIImageData {
                 color: [1.0, 1.0, 1.0, 1.0],
                 sprite: String::new(),
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
                 style_extra: String::new(),
                 ..Default::default()
             });
@@ -1787,6 +1809,7 @@ mod tests {
             p.ui_image = Some(glass_core::UIImageData {
                 color: [1.0, 1.0, 1.0, 1.0],
                 sprite: String::new(),
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
                 style_extra: String::new(),
                 ..Default::default()
             });
@@ -2104,6 +2127,7 @@ mod tests {
             p.ui_image = Some(glass_core::UIImageData {
                 color,
                 sprite: String::new(),
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
                 style_extra: String::new(),
                 ..Default::default()
             });
@@ -2154,6 +2178,7 @@ mod tests {
             clip_radios: [0.0; 4],
             texto: None,
             sprite: None,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             capa_superior: false,
             orden: 0,
             desenfoque: 0.0,
@@ -2175,6 +2200,7 @@ mod tests {
             clip_radios: [0.0; 4],
             texto: Some((texto.to_string(), font_size, align.to_string(), "default".to_string(), 0.0)),
             sprite: None,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             capa_superior: false,
             orden: 0,
             desenfoque: 0.0,
@@ -2275,6 +2301,32 @@ mod tests {
     }
 
     #[test]
+    fn segmento_imagen_uv_rect_recorta_la_uv_del_atlas() {
+        // RawImage (paquete 1 de controles): uv_rect [0,0,0.5,0.5] sobre
+        // una textura cuya UV de atlas es [0,0,0.5,0.5] debe componer
+        // [0,0,0.25,0.25]: el quad muestra solo el cuarto superior
+        // izquierdo de la textura.
+        let mut at = atlas();
+        let mut lote = UiBatch::new();
+        let mut seg = seg_color([0.0, 0.0, 64.0, 64.0], [1.0, 1.0, 1.0, 1.0]);
+        seg.modo = ModoPintado::Imagen;
+        seg.sprite = Some("textures/cuadro.png".to_string());
+        seg.uv_rect = [0.0, 0.0, 0.5, 0.5];
+        assert!(push_segmento(&mut lote, &mut at, &seg, &uv_prueba));
+        assert_eq!(lote.vertex_count(), 6);
+        let max_u = lote.vertices().iter().map(|v| v.uv[0]).fold(0.0f32, f32::max);
+        let max_v = lote.vertices().iter().map(|v| v.uv[1]).fold(0.0f32, f32::max);
+        assert!((max_u - 0.25).abs() < 1e-6, "max_u debe ser 0.25, es {max_u}");
+        assert!((max_v - 0.25).abs() < 1e-6, "max_v debe ser 0.25, es {max_v}");
+        // Control: con el rect entero la UV llega completa ([0,0,0.5,0.5]).
+        let mut lote2 = UiBatch::new();
+        seg.uv_rect = [0.0, 0.0, 1.0, 1.0];
+        assert!(push_segmento(&mut lote2, &mut at, &seg, &uv_prueba));
+        let max_u2 = lote2.vertices().iter().map(|v| v.uv[0]).fold(0.0f32, f32::max);
+        assert!((max_u2 - 0.5).abs() < 1e-6, "max_u debe ser 0.5, es {max_u2}");
+    }
+
+    #[test]
     fn segmento_clip_se_convierte_a_local() {
         let mut at = atlas();
         let mut lote = UiBatch::new();
@@ -2358,6 +2410,7 @@ mod tests {
         });
         e_img.ui_image = Some(glass_core::UIImageData {
             sprite: "sprite.png".to_string(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             ..Default::default()
         });
         let mut e_btn = EntityData::new(3, "boton".to_string(), Vec::new());
@@ -2591,6 +2644,7 @@ mod tests {
         panel.ui_image = Some(glass_core::UIImageData {
             color: [1.0, 0.0, 0.0, 1.0],
             sprite: String::new(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             style_extra: String::new(),
             ..Default::default()
         });
@@ -2731,6 +2785,7 @@ mod tests {
         panel.ui_image = Some(glass_core::UIImageData {
             color: [0.0, 0.0, 1.0, 0.5],
             sprite: String::new(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             style_extra: String::new(),
             ..Default::default()
         });

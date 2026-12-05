@@ -2948,6 +2948,48 @@ public class Image : Component
         }
 }
 
+/// <summary>Imagen cruda del Canvas (RawImage, paquete 1 de controles):
+/// muestra una textura de assets/ con tinte multiplicativo, recortada
+/// por un rect UV normalizado (x, y, w, h). Sin preserveAspect.</summary>
+public class RawImage : Component
+{
+    private string _texture = "";
+    private Color _color = Color.white;
+    private Vector4 _uvRect = new(0f, 0f, 1f, 1f);
+
+    public RawImage() { }
+
+    public string texture
+    {
+        get => _texture;
+        set
+        {
+            _texture = value;
+            RuntimeBridge.UiSetRawImageTexture(EntityId, value);
+        }
+    }
+
+    public Color color
+    {
+        get => _color;
+        set
+        {
+            _color = value;
+            RuntimeBridge.UiSetRawImageColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+
+    public Vector4 uvRect
+    {
+        get => _uvRect;
+        set
+        {
+            _uvRect = value;
+            RuntimeBridge.UiSetRawImageUvRect(EntityId, value.x, value.y, value.z, value.w);
+        }
+    }
+}
+
 
 public class Button : Component
 {

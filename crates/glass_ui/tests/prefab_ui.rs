@@ -51,6 +51,7 @@ fn instancia_prefab_con_ui_coloca_rects() {
     });
     raiz.ui_image = Some(UIImageData {
         sprite: String::new(),
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
         color: [0.25, 0.55, 0.85, 1.0],
         preserve_aspect: false,
         style_extra: String::new(),

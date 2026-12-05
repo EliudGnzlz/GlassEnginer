@@ -45,6 +45,9 @@ pub struct Segmento {
     pub texto: Option<(String, f32, String, String, f32)>,
     /// Ruta del sprite — solo para Imagen.
     pub sprite: Option<String>,
+    /// Rect UV normalizado [x, y, w, h] dentro de la textura (RawImage);
+    /// [0,0,1,1] = textura entera. Solo para Imagen.
+    pub uv_rect: [f32; 4],
     /// Pertenece a capa superior (override_sorting).
     pub capa_superior: bool,
     /// Posición final en la lista de pintado (0 = primero).
@@ -227,6 +230,7 @@ pub fn pintar_documento(
                         clip_radios,
                         texto: None,
                         sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
                         capa_superior: sup,
                         orden: 0, // se asigna después
                         desenfoque: sombra.desenfoque,
@@ -244,6 +248,7 @@ pub fn pintar_documento(
                     clip_radios,
                     texto: None,
                     sprite: None,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
                     capa_superior: sup,
                     orden: 0,
                     desenfoque: sombra.desenfoque,
@@ -273,6 +278,7 @@ pub fn pintar_documento(
                         clip_radios,
                         texto: None,
                         sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
                         capa_superior: sup,
                         orden: 0,
                         desenfoque: 0.0,
@@ -292,6 +298,7 @@ pub fn pintar_documento(
                     clip_radios,
                     texto: None,
                     sprite: None,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
                     capa_superior: sup,
                     orden: 0,
                     desenfoque: 0.0,
@@ -313,6 +320,7 @@ pub fn pintar_documento(
                     clip_radios,
                     texto: None,
                     sprite: None,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
                     capa_superior: sup,
                     orden: 0,
                     desenfoque: 0.0,
@@ -335,6 +343,7 @@ pub fn pintar_documento(
                     clip_radios,
                     texto: None,
                     sprite: None,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
                     capa_superior: sup,
                     orden: 0,
                     desenfoque: ancho,
@@ -378,6 +387,7 @@ pub fn pintar_documento(
                         clip_radios,
                         texto: None,
                         sprite: Some(img.sprite.clone()),
+                        uv_rect: img.uv_rect,
                         capa_superior: sup,
                         orden: 0,
                         desenfoque: 0.0,
@@ -414,6 +424,7 @@ pub fn pintar_documento(
                             estilos.letter_spacing.unwrap_or(0.0),
                         )),
                         sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
                         capa_superior: sup,
                         orden: 0,
                         desenfoque: 0.0,
@@ -437,6 +448,7 @@ pub fn pintar_documento(
                 clip_radios,
                 texto: None,
                 sprite: None,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
                 capa_superior: sup,
                 orden: 0,
                 desenfoque: 0.0,
@@ -873,6 +885,7 @@ rect_mask2d: None,
         nodo.graphic = TipoGraphic::InputField;
         nodo.imagen = Some(UIImageData {
             sprite: "textures/campo.png".into(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             ..Default::default()
         });
         nodo.texto = Some(glass_core::scene::UITextData {
@@ -1482,6 +1495,7 @@ rect_mask2d: None,
         nd.graphic = TipoGraphic::Imagen;
         nd.imagen = Some(UIImageData {
             sprite: "textures/cuadro.png".to_string(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
             color: [1.0, 1.0, 1.0, 1.0],
             preserve_aspect: true,
             style_extra: String::new(),
