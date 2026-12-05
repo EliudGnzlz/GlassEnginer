@@ -4206,6 +4206,7 @@ impl McpServer {
                     "InputField" => glass_core::UiPreset::InputField,
                     "Toggle" => glass_core::UiPreset::Toggle,
                     "ToggleGroup" => glass_core::UiPreset::ToggleGroup,
+                    "Slider" => glass_core::UiPreset::Slider,
                     "Canvas" => glass_core::UiPreset::Canvas,
                     otro => {
                         return McpResponse::invalid_params(
@@ -8172,6 +8173,40 @@ mod tests_catchup {
             json!({ "entity_id": grupo, "component": "ToggleGroup" }),
         );
         assert!(r.contains("\\\"allow_switch_off\\\": false"), "get ToggleGroup: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_slider_clamp() {
+        // Paquete 8 (Slider): el preset crea el Slider con su pista; el
+        // set de value=2 con max=1 guarda 1 (clamp del post-hook) y la
+        // dirección se guarda tal cual.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Slider", "canvas_id": canvas, "name": "Volumen" }),
+        );
+        let slider = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["name"], "Volumen");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([160.0, 20.0]));
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": slider, "component": "Slider", "values": { "min_value": 0.0, "max_value": 1.0, "value": 2.0, "direction": "BottomToTop" } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Slider: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": slider, "component": "Slider" }),
+        );
+        assert!(r.contains("\\\"value\\\": 1.0"), "get Slider clampado a 1: {r}");
+        assert!(r.contains("\\\"direction\\\": \\\"BottomToTop\\\""), "get Slider dirección: {r}");
+        assert!(r.contains("\\\"whole_numbers\\\": false"), "get Slider enteros: {r}");
     }
 
     #[test]

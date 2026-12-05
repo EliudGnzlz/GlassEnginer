@@ -441,6 +441,7 @@ pub enum TipoComponente {
     InputField,
     Toggle,
     ToggleGroup,
+    Slider,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -474,6 +475,7 @@ impl TipoComponente {
             TipoComponente::InputField => "InputField",
             TipoComponente::Toggle => "Toggle",
             TipoComponente::ToggleGroup => "ToggleGroup",
+            TipoComponente::Slider => "Slider",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1377,6 +1379,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::InputField => ent.ui_input_field.as_ref().and_then(a_json),
         TipoComponente::Toggle => ent.ui_toggle.as_ref().and_then(a_json),
         TipoComponente::ToggleGroup => ent.ui_toggle_group.as_ref().and_then(a_json),
+        TipoComponente::Slider => ent.ui_slider.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1442,6 +1445,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::InputField => sustituir(&mut ent.ui_input_field, json),
         TipoComponente::Toggle => sustituir(&mut ent.ui_toggle, json),
         TipoComponente::ToggleGroup => sustituir(&mut ent.ui_toggle_group, json),
+        TipoComponente::Slider => sustituir(&mut ent.ui_slider, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1515,6 +1519,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::ToggleGroup => {
             crear(&mut ent.ui_toggle_group, json, &mut ent.components, nombre)
         }
+        TipoComponente::Slider => crear(&mut ent.ui_slider, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -10287,6 +10292,252 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             for me in mes.iter_mut() {
                                 me.ui_toggle_group = None;
                                 me.components.retain(|c| c != "ToggleGroup");
+                            }
+                        }
+                    }
+                }
+
+                                // ---------- Slider (Controles UI 8) ----------
+                                let mut accion_slider = AccionCabecera::Nada;
+
+                let mut remove_slider = false;
+
+                if es_multi {
+                    let todas_tienen_slider = entity.ui_slider.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_slider.is_some()));
+                    if todas_tienen_slider {
+                        let (min_prim, max_prim, valor_prim, enteros_prim, dir_prim, relleno_prim, asa_prim) = {
+                            let p = entity
+                                .ui_slider
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Slider");
+                            (
+                                p.min_value,
+                                p.max_value,
+                                p.value,
+                                p.whole_numbers,
+                                p.direction.clone(),
+                                p.fill_color,
+                                p.handle_color,
+                            )
+                        };
+                        let mut min_comun = true;
+                        let mut max_comun = true;
+                        let mut valor_comun = true;
+                        let mut enteros_comun = true;
+                        let mut dir_comun = true;
+                        let mut relleno_comun = true;
+                        let mut asa_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref s) = me.ui_slider {
+                                    if s.min_value != min_prim {
+                                        min_comun = false;
+                                    }
+                                    if s.max_value != max_prim {
+                                        max_comun = false;
+                                    }
+                                    if s.value != valor_prim {
+                                        valor_comun = false;
+                                    }
+                                    if s.whole_numbers != enteros_prim {
+                                        enteros_comun = false;
+                                    }
+                                    if s.direction != dir_prim {
+                                        dir_comun = false;
+                                    }
+                                    if s.fill_color != relleno_prim {
+                                        relleno_comun = false;
+                                    }
+                                    if s.handle_color != asa_prim {
+                                        asa_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut min_local = min_prim;
+                        let mut max_local = max_prim;
+                        let mut valor_local = valor_prim;
+                        let mut enteros_local = enteros_prim;
+                        let mut dir_local = dir_prim.clone();
+                        let mut relleno_local = relleno_prim;
+                        let mut asa_local = asa_prim;
+                        seccion_componente(ui, "slider", "▭ Slider (Deslizador)", TipoComponente::Slider, true, self.portapapeles.as_ref(), &mut accion_slider, |ui| {
+                            egui::Grid::new(format!("slider_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Mínimo:");
+                                    if min_comun {
+                                        ui.add(egui::DragValue::new(&mut min_local).speed(0.1));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Máximo:");
+                                    if max_comun {
+                                        ui.add(egui::DragValue::new(&mut max_local).speed(0.1));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Valor:");
+                                    if valor_comun {
+                                        ui.add(egui::DragValue::new(&mut valor_local).speed(0.1));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Números enteros:");
+                                    ui.checkbox(&mut enteros_local, "");
+                                    if !enteros_comun {
+                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Dirección:");
+                                    if dir_comun {
+                                        egui::ComboBox::from_id_salt(format!("slider_direction_{}", entity.id))
+                                            .selected_text(match dir_local.as_str() {
+                                                "RightToLeft" => "Derecha → Izquierda",
+                                                "BottomToTop" => "Abajo → Arriba",
+                                                "TopToBottom" => "Arriba → Abajo",
+                                                _ => "Izquierda → Derecha",
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut dir_local, "LeftToRight".to_string(), "Izquierda → Derecha");
+                                                ui.selectable_value(&mut dir_local, "RightToLeft".to_string(), "Derecha → Izquierda");
+                                                ui.selectable_value(&mut dir_local, "BottomToTop".to_string(), "Abajo → Arriba");
+                                                ui.selectable_value(&mut dir_local, "TopToBottom".to_string(), "Arriba → Abajo");
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Relleno:");
+                                    if relleno_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut relleno_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Asa:");
+                                    if asa_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut asa_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("El arrastre en Play mueve el valor; un clic en la pista salta a esa posición. La pista es el color de la Image.");
+                        });
+                        ui.separator();
+                        let cambio_min = min_comun && min_local != min_prim;
+                        let cambio_max = max_comun && max_local != max_prim;
+                        let cambio_valor = valor_comun && valor_local != valor_prim;
+                        let cambio_enteros = enteros_comun && enteros_local != enteros_prim;
+                        let cambio_dir = dir_comun && dir_local != dir_prim;
+                        let cambio_relleno = relleno_comun && relleno_local != relleno_prim;
+                        let cambio_asa = asa_comun && asa_local != asa_prim;
+                        let aplicar = |s: &mut glass_core::scene::UISliderData| {
+                            if cambio_min {
+                                s.min_value = min_local;
+                            }
+                            if cambio_max {
+                                s.max_value = max_local;
+                            }
+                            if cambio_valor {
+                                s.value = valor_local;
+                            }
+                            if cambio_enteros {
+                                s.whole_numbers = enteros_local;
+                            }
+                            if cambio_dir {
+                                s.direction = dir_local.clone();
+                            }
+                            if cambio_relleno {
+                                s.fill_color = relleno_local;
+                            }
+                            if cambio_asa {
+                                s.handle_color = asa_local;
+                            }
+                            let v = s.value;
+                            glass_core::scene::fijar_valor_slider(s, v);
+                        };
+                        if let Some(s) = entity.ui_slider.as_mut() {
+                            aplicar(s);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(s) = me.ui_slider.as_mut() {
+                                    aplicar(s);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut sld) = entity.ui_slider {
+                    seccion_componente(ui, "slider", "▭ Slider (Deslizador)", TipoComponente::Slider, true, self.portapapeles.as_ref(), &mut accion_slider, |ui| {
+                        egui::Grid::new(format!("slider_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Mínimo:");
+                                ui.add(egui::DragValue::new(&mut sld.min_value).speed(0.1));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Máximo:");
+                                ui.add(egui::DragValue::new(&mut sld.max_value).speed(0.1));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Valor:");
+                                ui.add(egui::DragValue::new(&mut sld.value).speed(0.1));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Números enteros:");
+                                ui.checkbox(&mut sld.whole_numbers, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Dirección:");
+                                egui::ComboBox::from_id_salt(format!("slider_direction_{}", entity.id))
+                                    .selected_text(match sld.direction.as_str() {
+                                        "RightToLeft" => "Derecha → Izquierda",
+                                        "BottomToTop" => "Abajo → Arriba",
+                                        "TopToBottom" => "Arriba → Abajo",
+                                        _ => "Izquierda → Derecha",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sld.direction, "LeftToRight".to_string(), "Izquierda → Derecha");
+                                        ui.selectable_value(&mut sld.direction, "RightToLeft".to_string(), "Derecha → Izquierda");
+                                        ui.selectable_value(&mut sld.direction, "BottomToTop".to_string(), "Abajo → Arriba");
+                                        ui.selectable_value(&mut sld.direction, "TopToBottom".to_string(), "Arriba → Abajo");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Relleno:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut sld.fill_color);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Asa:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut sld.handle_color);
+                                ui.end_row();
+                            });
+                        ui.label("El arrastre en Play mueve el valor; un clic en la pista salta a esa posición. La pista es el color de la Image.");
+                    });
+                    ui.separator();
+                    // El valor se clampa al editar mínimo/máximo/valor.
+                    let v = sld.value;
+                    glass_core::scene::fijar_valor_slider(sld, v);
+                }
+                if accion_slider == AccionCabecera::Quitar {
+                    remove_slider = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Slider, accion_slider);
+                }
+                if remove_slider {
+                    entity.ui_slider = None;
+                    entity.components.retain(|c| c != "Slider");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_slider = None;
+                                me.components.retain(|c| c != "Slider");
                             }
                         }
                     }

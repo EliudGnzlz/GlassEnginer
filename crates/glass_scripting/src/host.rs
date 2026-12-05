@@ -346,6 +346,15 @@ struct UiBridgeCallbacks {
     ui_set_toggle_graphic: *const c_void,
     ui_set_toggle_group: *const c_void,
     ui_set_toggle_group_allow_switch_off: *const c_void,
+    // Añadidos AL FINAL (Slider, paquete 8 de controles): mismo orden
+    // en RuntimeBridge.cs.
+    ui_set_slider_min_value: *const c_void,
+    ui_set_slider_max_value: *const c_void,
+    ui_set_slider_value: *const c_void,
+    ui_set_slider_whole_numbers: *const c_void,
+    ui_set_slider_direction: *const c_void,
+    ui_set_slider_fill_color: *const c_void,
+    ui_set_slider_handle_color: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1174,6 +1183,20 @@ impl ScriptHost {
                     ui_set_toggle_group_allow_switch_off:
                         crate::bindings::ui_set_toggle_group_allow_switch_off
                             as *const c_void,
+                    ui_set_slider_min_value: crate::bindings::ui_set_slider_min_value
+                        as *const c_void,
+                    ui_set_slider_max_value: crate::bindings::ui_set_slider_max_value
+                        as *const c_void,
+                    ui_set_slider_value: crate::bindings::ui_set_slider_value
+                        as *const c_void,
+                    ui_set_slider_whole_numbers:
+                        crate::bindings::ui_set_slider_whole_numbers as *const c_void,
+                    ui_set_slider_direction: crate::bindings::ui_set_slider_direction
+                        as *const c_void,
+                    ui_set_slider_fill_color: crate::bindings::ui_set_slider_fill_color
+                        as *const c_void,
+                    ui_set_slider_handle_color:
+                        crate::bindings::ui_set_slider_handle_color as *const c_void,
                 });
             }
         } else {

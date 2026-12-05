@@ -1822,6 +1822,117 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_slider_min_value(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.min_value = value;
+        let v = sld.value;
+        glass_core::scene::fijar_valor_slider(sld, v);
+        true
+    }
+
+    fn ui_set_slider_max_value(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.max_value = value;
+        let v = sld.value;
+        glass_core::scene::fijar_valor_slider(sld, v);
+        true
+    }
+
+    fn ui_set_slider_value(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        glass_core::scene::fijar_valor_slider(sld, value);
+        true
+    }
+
+    fn ui_set_slider_whole_numbers(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.whole_numbers = value;
+        let v = sld.value;
+        glass_core::scene::fijar_valor_slider(sld, v);
+        true
+    }
+
+    fn ui_set_slider_direction(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.direction = value.to_string();
+        true
+    }
+
+    fn ui_set_slider_fill_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.fill_color = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_slider_handle_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sld) = ent.ui_slider.as_mut() else {
+            return false;
+        };
+        sld.handle_color = [r, g, b, a];
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -10190,6 +10301,71 @@ let resueltos = if body.has_collider {
                         {
                             if let Some(t) = ent.ui_toggle.as_mut() {
                                 t.is_on = *valor;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Slider (Controles UI 8): mientras el botón está pulsado sobre
+        // un Slider, el valor sigue al puntero cada frame (arrastre).
+        // Corre también en el frame de la pulsación, así que un clic en
+        // la pista salta el valor a esa posición. Se escribe solo si el
+        // valor cambió (el arrastre repite el mismo valor muchos frames
+        // y no hay que ensuciar la escena con él).
+        if ui_clicks_active && self.mouse.left_held {
+            if let Some(control) = self.ui_pulsado_control {
+                if let Some((canvas_id, _modo)) = self.clic_canvas.as_ref() {
+                    let canvas_id = *canvas_id;
+                    let escritura: Option<(u64, f32)> = (|| {
+                        let scene = self.scene_state.lock().ok()?;
+                        let punto = crate::ui_v2::mapear_puntero_en_canvas(
+                            &scene,
+                            canvas_id,
+                            &self.canvas_fallback,
+                            selected_id,
+                            (off_w, off_h),
+                            mouse_render_x,
+                            mouse_render_y,
+                        )?;
+                        let (doc, colocado) =
+                            crate::ui_v2::colocar_documento_canvas(
+                                &scene,
+                                canvas_id,
+                                &self.canvas_fallback,
+                                (off_w, off_h),
+                            )?;
+                        let idx =
+                            doc.nodos.iter().position(|n| n.entidad == control)?;
+                        let slider = doc.nodos[idx].slider.as_ref()?;
+                        let rect = colocado.nodos[idx].rect;
+                        let nuevo =
+                            glass_core::scene::valor_slider_desde_puntero(
+                                slider,
+                                [rect.x, rect.y, rect.ancho, rect.alto],
+                                punto[0],
+                                punto[1],
+                            );
+                        let actual = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == control)
+                            .and_then(|e| e.ui_slider.as_ref())
+                            .map(|s| s.value)?;
+                        if (nuevo - actual).abs() < 1e-6 {
+                            return None;
+                        }
+                        Some((control, nuevo))
+                    })();
+                    if let Some((id, nuevo)) = escritura {
+                        if let Ok(mut scene) = self.scene_state.lock() {
+                            if let Some(ent) =
+                                scene.entities.iter_mut().find(|e| e.id == id)
+                            {
+                                if let Some(s) = ent.ui_slider.as_mut() {
+                                    glass_core::scene::fijar_valor_slider(s, nuevo);
+                                }
                             }
                         }
                     }

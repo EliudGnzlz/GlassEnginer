@@ -489,6 +489,56 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_slider.min_value` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_min_value(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.max_value` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_max_value(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.value` de la entidad indicada (Slider),
+    /// con clamp a [min,max] + redondeo si whole_numbers. Devuelve
+    /// `false` si el puente no está vinculado o la entidad no tiene
+    /// Slider.
+    fn ui_set_slider_value(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.whole_numbers` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_whole_numbers(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.direction` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_direction(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.fill_color` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_fill_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_slider.handle_color` de la entidad indicada
+    /// (Slider). Devuelve `false` si el puente no está vinculado o la
+    /// entidad no tiene Slider.
+    fn ui_set_slider_handle_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1436,6 +1486,69 @@ pub(crate) fn ui_set_toggle_group(entity_id: u64, value: u64) -> bool {
 pub(crate) fn ui_set_toggle_group_allow_switch_off(entity_id: u64, value: bool) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_toggle_group_allow_switch_off(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.min_value` al puente activo.
+pub(crate) fn ui_set_slider_min_value(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_min_value(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.max_value` al puente activo.
+pub(crate) fn ui_set_slider_max_value(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_max_value(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.value` al puente activo.
+pub(crate) fn ui_set_slider_value(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_value(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.whole_numbers` al puente activo.
+pub(crate) fn ui_set_slider_whole_numbers(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_whole_numbers(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.direction` al puente activo.
+pub(crate) fn ui_set_slider_direction(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_direction(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.fill_color` al puente activo.
+pub(crate) fn ui_set_slider_fill_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_fill_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_slider.handle_color` al puente activo.
+pub(crate) fn ui_set_slider_handle_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_slider_handle_color(entity_id, r, g, b, a)
     } else {
         false
     }

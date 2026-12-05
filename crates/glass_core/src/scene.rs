@@ -2727,6 +2727,183 @@ pub struct UIToggleGroupData {
     pub allow_switch_off: bool,
 }
 
+/// Deslizador del Canvas (Controles UI 8, Slider): pista + relleno +
+/// asa. Como en Unity, el valor vive en [min_value, max_value];
+/// `whole_numbers` lo redondea al entero; la dirección dice por qué
+/// borde entra el relleno. La pista la pone la Image de la entidad
+/// (su color); el relleno y el asa son colores propios del dato.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UISliderData {
+    /// Valor mínimo (defecto Unity: 0).
+    #[serde(default)]
+    pub min_value: f32,
+    /// Valor máximo (defecto Unity: 1).
+    #[serde(default = "max_value_por_defecto")]
+    pub max_value: f32,
+    /// Valor actual, siempre en [min_value, max_value].
+    #[serde(default)]
+    pub value: f32,
+    /// Si es true, el valor se redondea al entero más cercano.
+    #[serde(default)]
+    pub whole_numbers: bool,
+    /// Dirección del relleno (literal Unity): "LeftToRight",
+    /// "RightToLeft", "BottomToTop" o "TopToBottom".
+    #[serde(default = "direccion_slider_por_defecto")]
+    pub direction: String,
+    /// Color del relleno (de la pista al centro del asa).
+    #[serde(default = "color_relleno_slider_por_defecto")]
+    pub fill_color: [f32; 4],
+    /// Color del asa (cuadrado de lado = eje menor del rect).
+    #[serde(default = "color_asa_slider_por_defecto")]
+    pub handle_color: [f32; 4],
+}
+
+fn max_value_por_defecto() -> f32 {
+    1.0
+}
+
+fn direccion_slider_por_defecto() -> String {
+    "LeftToRight".to_string()
+}
+
+fn color_relleno_slider_por_defecto() -> [f32; 4] {
+    [0.2, 0.7, 0.3, 1.0]
+}
+
+fn color_asa_slider_por_defecto() -> [f32; 4] {
+    [0.95, 0.95, 0.95, 1.0]
+}
+
+impl Default for UISliderData {
+    fn default() -> Self {
+        Self {
+            min_value: 0.0,
+            max_value: 1.0,
+            value: 0.0,
+            whole_numbers: false,
+            direction: "LeftToRight".to_string(),
+            fill_color: color_relleno_slider_por_defecto(),
+            handle_color: color_asa_slider_por_defecto(),
+        }
+    }
+}
+
+/// Dirección del relleno de un Slider (literales Unity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DireccionSlider {
+    IzquierdaDerecha,
+    DerechaIzquierda,
+    AbajoArriba,
+    ArribaAbajo,
+}
+
+/// Resuelve la dirección de un Slider desde su literal; cualquier
+/// literal desconocido cae a IzquierdaDerecha (defecto Unity).
+/// Función pura.
+pub fn resolver_direccion_slider(direccion: &str) -> DireccionSlider {
+    match direccion {
+        "RightToLeft" => DireccionSlider::DerechaIzquierda,
+        "BottomToTop" => DireccionSlider::AbajoArriba,
+        "TopToBottom" => DireccionSlider::ArribaAbajo,
+        _ => DireccionSlider::IzquierdaDerecha,
+    }
+}
+
+/// Si la dirección es horizontal (el valor avanza en X).
+/// Función pura.
+pub fn direccion_slider_es_horizontal(direccion: DireccionSlider) -> bool {
+    matches!(
+        direccion,
+        DireccionSlider::IzquierdaDerecha | DireccionSlider::DerechaIzquierda
+    )
+}
+
+/// Valor normalizado de un Slider en 0..=1. Si max<=min devuelve 0.0
+/// (rango degenerado: el asa queda en el borde inicial).
+/// Función pura.
+pub fn normalizar_slider(slider: &UISliderData) -> f32 {
+    if slider.max_value <= slider.min_value {
+        return 0.0;
+    }
+    ((slider.value - slider.min_value) / (slider.max_value - slider.min_value)).clamp(0.0, 1.0)
+}
+
+/// Valor de un Slider desde una fracción 0..=1 del recorrido.
+/// Aplica el redondeo a entero si whole_numbers. Rango degenerado
+/// (max<=min): devuelve min_value. Función pura.
+pub fn valor_slider_desde_fraccion(slider: &UISliderData, frac: f32) -> f32 {
+    if slider.max_value <= slider.min_value {
+        return slider.min_value;
+    }
+    let frac = frac.clamp(0.0, 1.0);
+    let mut valor = slider.min_value + frac * (slider.max_value - slider.min_value);
+    if slider.whole_numbers {
+        valor = valor.round();
+    }
+    valor.clamp(slider.min_value, slider.max_value)
+}
+
+/// Valor de un Slider desde la posición del puntero sobre su rect
+/// [x, y, ancho, alto] (unidades del canvas). Fuera del rect, la
+/// fracción se clampa: arrastrar más allá del borde fija el valor en
+/// el extremo. Ojo: el eje Y del canvas crece hacia abajo, así que
+/// BottomToTop sube el valor al subir el puntero. Función pura.
+pub fn valor_slider_desde_puntero(
+    slider: &UISliderData,
+    rect: [f32; 4],
+    px: f32,
+    py: f32,
+) -> f32 {
+    let direccion = resolver_direccion_slider(&slider.direction);
+    let frac = match direccion {
+        DireccionSlider::IzquierdaDerecha => {
+            if rect[2] <= 0.0 {
+                0.0
+            } else {
+                (px - rect[0]) / rect[2]
+            }
+        }
+        DireccionSlider::DerechaIzquierda => {
+            if rect[2] <= 0.0 {
+                0.0
+            } else {
+                1.0 - (px - rect[0]) / rect[2]
+            }
+        }
+        DireccionSlider::AbajoArriba => {
+            if rect[3] <= 0.0 {
+                0.0
+            } else {
+                1.0 - (py - rect[1]) / rect[3]
+            }
+        }
+        DireccionSlider::ArribaAbajo => {
+            if rect[3] <= 0.0 {
+                0.0
+            } else {
+                (py - rect[1]) / rect[3]
+            }
+        }
+    };
+    valor_slider_desde_fraccion(slider, frac)
+}
+
+/// Fija el valor de un Slider con su contrato: clamp a [min,max] +
+/// redondeo si whole_numbers. Rango degenerado (max<=min): el valor
+/// queda en min_value. La usan el post-hook de componentes, los
+/// setters C# y la tarjeta del Inspector.
+pub fn fijar_valor_slider(slider: &mut UISliderData, valor: f32) {
+    if slider.max_value <= slider.min_value {
+        slider.value = slider.min_value;
+        return;
+    }
+    let mut v = valor.clamp(slider.min_value, slider.max_value);
+    if slider.whole_numbers {
+        v = v.round().clamp(slider.min_value, slider.max_value);
+    }
+    slider.value = v;
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -3206,6 +3383,10 @@ pub struct EntityData {
     /// `#[serde(default)]`: las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_toggle_group: Option<UIToggleGroupData>,
+    /// Deslizador del Canvas (Controles UI 8). `#[serde(default)]`:
+    /// las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_slider: Option<UISliderData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -3427,6 +3608,11 @@ impl EntityData {
         } else {
             None
         };
+        let ui_slider = if components.iter().any(|c| c == "Slider") {
+            Some(UISliderData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -3501,6 +3687,7 @@ impl EntityData {
             ui_input_field,
             ui_toggle,
             ui_toggle_group,
+            ui_slider,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -3664,6 +3851,7 @@ pub enum UiPreset {
     InputField,
     Toggle,
     ToggleGroup,
+    Slider,
     GrupoFila,
     GrupoColumna,
     Rejilla,
@@ -3802,6 +3990,15 @@ impl SceneState {
                 "ToggleGroup",
                 vec!["Transform".into(), "ToggleGroup".into()],
             ),
+            UiPreset::Slider => (
+                "Slider",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Slider".into(),
+                    "Image".into(),
+                ],
+            ),
             UiPreset::GrupoFila => (
                 "Grupo Fila",
                 vec![
@@ -3905,6 +4102,17 @@ impl SceneState {
                 }
             }
             UiPreset::ToggleGroup => {}
+            UiPreset::Slider => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [160.0, 20.0];
+                }
+                // Pista gris oscuro sobre la que el relleno verde y el
+                // asa casi blanca se distinguen (con la pista blanca del
+                // defecto no se vería el relleno).
+                if let Some(img) = &mut ent.ui_image {
+                    img.color = [0.35, 0.35, 0.35, 1.0];
+                }
+            }
         }
         id
     }
@@ -7590,6 +7798,120 @@ mod tests {
         let c: UIToggleGroupData =
             serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!c.allow_switch_off);
+    }
+
+    #[test]
+    fn ui_slider_data_serde_parcial_usa_defecto() {
+        let s: UISliderData =
+            serde_json::from_value(serde_json::json!({"value": 0.5})).unwrap();
+        assert_eq!(s.min_value, 0.0);
+        assert_eq!(s.max_value, 1.0);
+        assert_eq!(s.value, 0.5);
+        assert!(!s.whole_numbers);
+        assert_eq!(s.direction, "LeftToRight");
+        assert_eq!(s.fill_color, [0.2, 0.7, 0.3, 1.0]);
+        assert_eq!(s.handle_color, [0.95, 0.95, 0.95, 1.0]);
+    }
+
+    #[test]
+    fn ui_slider_data_serde_vacio_usa_defecto() {
+        let s: UISliderData =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(s.min_value, 0.0);
+        assert_eq!(s.max_value, 1.0);
+        assert_eq!(s.value, 0.0);
+        assert_eq!(s.direction, "LeftToRight");
+    }
+
+    fn slider(min: f32, max: f32, valor: f32) -> UISliderData {
+        UISliderData {
+            min_value: min,
+            max_value: max,
+            value: valor,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn normalizar_slider_clampa_a_cero_uno() {
+        assert_eq!(normalizar_slider(&slider(0.0, 10.0, 5.0)), 0.5);
+        assert_eq!(normalizar_slider(&slider(0.0, 10.0, -3.0)), 0.0);
+        assert_eq!(normalizar_slider(&slider(0.0, 10.0, 99.0)), 1.0);
+        assert_eq!(normalizar_slider(&slider(5.0, 5.0, 5.0)), 0.0);
+        assert_eq!(normalizar_slider(&slider(10.0, 0.0, 5.0)), 0.0);
+    }
+
+    #[test]
+    fn valor_slider_desde_puntero_horizontal() {
+        let s = slider(0.0, 1.0, 0.0);
+        let rect = [100.0, 50.0, 160.0, 20.0];
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 100.0, 60.0), 0.0);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 180.0, 60.0), 0.5);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 260.0, 60.0), 1.0);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 0.0, 60.0), 0.0);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 999.0, 60.0), 1.0);
+    }
+
+    #[test]
+    fn valor_slider_desde_puntero_derecha_a_izquierda() {
+        let s = {
+            let mut s = slider(0.0, 1.0, 0.0);
+            s.direction = "RightToLeft".to_string();
+            s
+        };
+        let rect = [100.0, 50.0, 160.0, 20.0];
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 100.0, 60.0), 1.0);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 180.0, 60.0), 0.5);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 260.0, 60.0), 0.0);
+    }
+
+    #[test]
+    fn valor_slider_desde_puntero_vertical_abajo_arriba() {
+        let s = {
+            let mut s = slider(0.0, 1.0, 0.0);
+            s.direction = "BottomToTop".to_string();
+            s
+        };
+        let rect = [100.0, 50.0, 20.0, 160.0];
+        // El eje Y crece hacia abajo: arriba del todo es el máximo.
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 110.0, 50.0), 1.0);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 110.0, 130.0), 0.5);
+        assert_eq!(valor_slider_desde_puntero(&s, rect, 110.0, 210.0), 0.0);
+    }
+
+    #[test]
+    fn valor_slider_numeros_enteros_redondea() {
+        let mut s = slider(0.0, 10.0, 0.0);
+        s.whole_numbers = true;
+        assert_eq!(valor_slider_desde_fraccion(&s, 0.36), 4.0);
+        assert_eq!(valor_slider_desde_fraccion(&s, 0.34), 3.0);
+        let mut v = slider(0.0, 10.0, 0.0);
+        v.whole_numbers = true;
+        fijar_valor_slider(&mut v, 3.6);
+        assert_eq!(v.value, 4.0);
+        fijar_valor_slider(&mut v, 99.0);
+        assert_eq!(v.value, 10.0);
+        fijar_valor_slider(&mut v, -5.0);
+        assert_eq!(v.value, 0.0);
+    }
+
+    #[test]
+    fn resolver_direccion_slider_desconocida_es_izquierda_derecha() {
+        assert_eq!(
+            resolver_direccion_slider("LeftToRight"),
+            DireccionSlider::IzquierdaDerecha
+        );
+        assert_eq!(
+            resolver_direccion_slider("TopToBottom"),
+            DireccionSlider::ArribaAbajo
+        );
+        assert_eq!(
+            resolver_direccion_slider("Inventada"),
+            DireccionSlider::IzquierdaDerecha
+        );
+        assert!(!direccion_slider_es_horizontal(
+            DireccionSlider::AbajoArriba
+        ));
     }
 
     fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {
