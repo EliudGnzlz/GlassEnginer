@@ -1747,6 +1747,81 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_image_type(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(img) = ent.ui_image.as_mut() else {
+            return false;
+        };
+        img.image_type = value.to_string();
+        true
+    }
+
+    fn ui_set_image_border(&self, entity_id: u64, l: f32, b: f32, r: f32, t: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(img) = ent.ui_image.as_mut() else {
+            return false;
+        };
+        img.border = [l, b, r, t];
+        true
+    }
+
+    fn ui_set_image_fill_amount(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(img) = ent.ui_image.as_mut() else {
+            return false;
+        };
+        img.fill_amount = value;
+        true
+    }
+
+    fn ui_set_image_fill_method(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(img) = ent.ui_image.as_mut() else {
+            return false;
+        };
+        img.fill_method = value.to_string();
+        true
+    }
+
+    fn ui_set_image_fill_origin(&self, entity_id: u64, value: i32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(img) = ent.ui_image.as_mut() else {
+            return false;
+        };
+        img.fill_origin = value;
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

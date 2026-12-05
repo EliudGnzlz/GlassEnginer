@@ -54,6 +54,11 @@ fn instancia_prefab_con_ui_coloca_rects() {
         uv_rect: [0.0, 0.0, 1.0, 1.0],
         color: [0.25, 0.55, 0.85, 1.0],
         preserve_aspect: false,
+        image_type: "Simple".to_string(),
+        border: [0.0; 4],
+        fill_amount: 1.0,
+        fill_method: "Horizontal".to_string(),
+        fill_origin: 0,
         style_extra: String::new(),
         raycast_target: true,
     });

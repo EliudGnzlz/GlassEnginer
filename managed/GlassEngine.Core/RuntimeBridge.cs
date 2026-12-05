@@ -1783,6 +1783,13 @@ public struct UiBridgeCallbacks
         public IntPtr SetTextAutoSize;
         public IntPtr SetTextMinSize;
         public IntPtr SetTextMaxSize;
+        // Añadidos AL FINAL (Image finos, paquete 4 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetImageType;
+        public IntPtr SetImageBorder;
+        public IntPtr SetImageFillAmount;
+        public IntPtr SetImageFillMethod;
+        public IntPtr SetImageFillOrigin;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1812,6 +1819,11 @@ private static UiSetTextItalicDelegate? _uiSetTextItalic;
 private static UiSetTextAutoSizeDelegate? _uiSetTextAutoSize;
 private static UiSetTextMinSizeDelegate? _uiSetTextMinSize;
 private static UiSetTextMaxSizeDelegate? _uiSetTextMaxSize;
+private static UiSetImageTypeDelegate? _uiSetImageType;
+private static UiSetImageBorderDelegate? _uiSetImageBorder;
+private static UiSetImageFillAmountDelegate? _uiSetImageFillAmount;
+private static UiSetImageFillMethodDelegate? _uiSetImageFillMethod;
+private static UiSetImageFillOriginDelegate? _uiSetImageFillOrigin;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1876,6 +1888,16 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetTextMinSize = Marshal.GetDelegateForFunctionPointer<UiSetTextMinSizeDelegate>(callbacks->SetTextMinSize);
     if (callbacks->SetTextMaxSize != IntPtr.Zero)
         _uiSetTextMaxSize = Marshal.GetDelegateForFunctionPointer<UiSetTextMaxSizeDelegate>(callbacks->SetTextMaxSize);
+    if (callbacks->SetImageType != IntPtr.Zero)
+        _uiSetImageType = Marshal.GetDelegateForFunctionPointer<UiSetImageTypeDelegate>(callbacks->SetImageType);
+    if (callbacks->SetImageBorder != IntPtr.Zero)
+        _uiSetImageBorder = Marshal.GetDelegateForFunctionPointer<UiSetImageBorderDelegate>(callbacks->SetImageBorder);
+    if (callbacks->SetImageFillAmount != IntPtr.Zero)
+        _uiSetImageFillAmount = Marshal.GetDelegateForFunctionPointer<UiSetImageFillAmountDelegate>(callbacks->SetImageFillAmount);
+    if (callbacks->SetImageFillMethod != IntPtr.Zero)
+        _uiSetImageFillMethod = Marshal.GetDelegateForFunctionPointer<UiSetImageFillMethodDelegate>(callbacks->SetImageFillMethod);
+    if (callbacks->SetImageFillOrigin != IntPtr.Zero)
+        _uiSetImageFillOrigin = Marshal.GetDelegateForFunctionPointer<UiSetImageFillOriginDelegate>(callbacks->SetImageFillOrigin);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2004,6 +2026,52 @@ public static int UiSetTextMaxSize(ulong entityId, float value)
 {
     if (_uiSetTextMaxSize is null) return -4;
     return _uiSetTextMaxSize(entityId, value);
+}
+
+public static int UiSetImageType(ulong entityId, string value)
+{
+    if (_uiSetImageType is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetImageType(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetImageBorder(ulong entityId, float l, float b, float r, float t)
+{
+    if (_uiSetImageBorder is null) return -4;
+    return _uiSetImageBorder(entityId, l, b, r, t);
+}
+
+public static int UiSetImageFillAmount(ulong entityId, float value)
+{
+    if (_uiSetImageFillAmount is null) return -4;
+    return _uiSetImageFillAmount(entityId, value);
+}
+
+public static int UiSetImageFillMethod(ulong entityId, string value)
+{
+    if (_uiSetImageFillMethod is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetImageFillMethod(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetImageFillOrigin(ulong entityId, int value)
+{
+    if (_uiSetImageFillOrigin is null) return -4;
+    return _uiSetImageFillOrigin(entityId, value);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

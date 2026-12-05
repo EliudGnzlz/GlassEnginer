@@ -4171,6 +4171,62 @@ public class Image : Component
                 RuntimeBridge.UiSetOpacity(EntityId, value);
             }
         }
+
+        // --- Image finos (paquete 4 de controles) ---
+        private string _imageType = "Simple";
+        public string type
+        {
+            get => _imageType;
+            set
+            {
+                _imageType = value;
+                RuntimeBridge.UiSetImageType(EntityId, value);
+            }
+        }
+
+        private Vector4 _border = new(0f, 0f, 0f, 0f);
+        public Vector4 border
+        {
+            get => _border;
+            set
+            {
+                _border = value;
+                RuntimeBridge.UiSetImageBorder(EntityId, value.x, value.y, value.z, value.w);
+            }
+        }
+
+        private float _fillAmount = 1f;
+        public float fillAmount
+        {
+            get => _fillAmount;
+            set
+            {
+                _fillAmount = value;
+                RuntimeBridge.UiSetImageFillAmount(EntityId, value);
+            }
+        }
+
+        private string _fillMethod = "Horizontal";
+        public string fillMethod
+        {
+            get => _fillMethod;
+            set
+            {
+                _fillMethod = value;
+                RuntimeBridge.UiSetImageFillMethod(EntityId, value);
+            }
+        }
+
+        private int _fillOrigin = 0;
+        public int fillOrigin
+        {
+            get => _fillOrigin;
+            set
+            {
+                _fillOrigin = value;
+                RuntimeBridge.UiSetImageFillOrigin(EntityId, value);
+            }
+        }
 }
 
 /// <summary>Imagen cruda del Canvas (RawImage, paquete 1 de controles):

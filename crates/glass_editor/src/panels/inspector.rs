@@ -8851,18 +8851,23 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_image.is_some()));
                     if todas_tienen_img {
-                        let (sprite_prim, color_prim, aspecto_prim, raycast_prim, style_prim) = {
+                        let (sprite_prim, color_prim, aspecto_prim, raycast_prim, style_prim, tipo_prim, borde_prim, fill_prim, metodo_prim, origen_prim) = {
                             let p = entity
                                 .ui_image
                                 .as_ref()
                                 .expect("la sección solo se muestra si la primaria tiene Image");
-                            (p.sprite.clone(), p.color, p.preserve_aspect, p.raycast_target, p.style_extra.clone())
+                            (p.sprite.clone(), p.color, p.preserve_aspect, p.raycast_target, p.style_extra.clone(), p.image_type.clone(), p.border, p.fill_amount, p.fill_method.clone(), p.fill_origin)
                         };
 
                         let mut sprite_comun = true;
                         let mut color_comun = true;
                         let mut aspecto_comun = true;
                         let mut raycast_comun = true;
+                        let mut tipo_comun = true;
+                        let mut borde_comun = true;
+                        let mut fill_comun = true;
+                        let mut metodo_comun = true;
+                        let mut origen_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref img) = me.ui_image {
@@ -8878,6 +8883,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if img.raycast_target != raycast_prim {
                                         raycast_comun = false;
                                     }
+                                    if img.image_type != tipo_prim {
+                                        tipo_comun = false;
+                                    }
+                                    if img.border != borde_prim {
+                                        borde_comun = false;
+                                    }
+                                    if img.fill_amount != fill_prim {
+                                        fill_comun = false;
+                                    }
+                                    if img.fill_method != metodo_prim {
+                                        metodo_comun = false;
+                                    }
+                                    if img.fill_origin != origen_prim {
+                                        origen_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -8887,6 +8907,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut aspecto_local = aspecto_prim;
                         let mut raycast_local = raycast_prim;
                         let mut style_local = style_prim.clone();
+                        let mut tipo_local = tipo_prim.clone();
+                        let mut borde_local = borde_prim;
+                        let mut fill_local = fill_prim;
+                        let mut metodo_local = metodo_prim.clone();
+                        let mut origen_local = origen_prim;
 
                         seccion_componente(ui, "image", "🖼 Image", TipoComponente::Imagen, true, self.portapapeles.as_ref(), &mut accion_img, |ui| {
                             egui::Grid::new(format!("image_grid_{}", entity.id))
@@ -8928,6 +8953,86 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         ui.label(RichText::new("controlado por estilo").small().italics());
                                     }
                                     ui.end_row();
+                                    // Image finos (paquete 4): Tipo + Borde (Sliced)
+                                    // + Cantidad/Método/Origen (Filled).
+                                    etiqueta_fija(ui, "Tipo:");
+                                    if tipo_comun {
+                                        egui::ComboBox::from_id_salt(format!("image_type_{}", entity.id))
+                                            .selected_text(tipo_local.as_str())
+                                            .show_ui(ui, |ui| {
+                                                for t in ["Simple", "Sliced", "Tiled", "Filled"] {
+                                                    ui.selectable_value(&mut tipo_local, t.to_string(), t);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    if tipo_comun && tipo_local == "Sliced" {
+                                        etiqueta_fija(ui, "Borde:");
+                                        if borde_comun {
+                                            ui.horizontal(|ui| {
+                                                let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                                ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[0]).prefix("Izq ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                                ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[2]).prefix("Der ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                            });
+                                        } else {
+                                            ui.label(RichText::new("— (mixto)").small().italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "");
+                                        if borde_comun {
+                                            ui.horizontal(|ui| {
+                                                let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                                ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[1]).prefix("Inf ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                                ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[3]).prefix("Sup ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                            });
+                                        } else {
+                                            ui.label(RichText::new("— (mixto)").small().italics());
+                                        }
+                                        ui.end_row();
+                                    }
+                                    if tipo_comun && tipo_local == "Filled" {
+                                        etiqueta_fija(ui, "Cantidad:");
+                                        if fill_comun {
+                                            ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut fill_local).speed(0.01).range(0.0..=1.0));
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Método:");
+                                        if metodo_comun {
+                                            egui::ComboBox::from_id_salt(format!("image_fill_method_{}", entity.id))
+                                                .selected_text(metodo_local.as_str())
+                                                .show_ui(ui, |ui| {
+                                                    for m in ["Horizontal", "Vertical"] {
+                                                        ui.selectable_value(&mut metodo_local, m.to_string(), m);
+                                                    }
+                                                });
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Origen:");
+                                        if origen_comun {
+                                            let opciones: [(&str, i32); 2] = if metodo_local == "Vertical" {
+                                                [("Abajo", 0), ("Arriba", 1)]
+                                            } else {
+                                                [("Izquierda", 0), ("Derecha", 1)]
+                                            };
+                                            let texto_origen = opciones.iter().find(|(_, v)| *v == origen_local).map(|(t, _)| *t).unwrap_or("Izquierda");
+                                            egui::ComboBox::from_id_salt(format!("image_fill_origin_{}", entity.id))
+                                                .selected_text(texto_origen)
+                                                .show_ui(ui, |ui| {
+                                                    for (t, v) in opciones {
+                                                        ui.selectable_value(&mut origen_local, v, t);
+                                                    }
+                                                });
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                    }
                                 });
                             ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                             ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
@@ -8947,6 +9052,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_aspecto = aspecto_local != aspecto_prim;
                         let cambio_raycast = raycast_local != raycast_prim;
                         let cambio_style = style_local != style_prim;
+                        let cambio_tipo = tipo_comun && tipo_local != tipo_prim;
+                        let cambio_borde = tipo_comun && tipo_local == "Sliced" && borde_comun && borde_local != borde_prim;
+                        let cambio_fill = tipo_comun && tipo_local == "Filled" && fill_comun && fill_local != fill_prim;
+                        let cambio_metodo = tipo_comun && tipo_local == "Filled" && metodo_comun && metodo_local != metodo_prim;
+                        let cambio_origen = tipo_comun && tipo_local == "Filled" && origen_comun && origen_local != origen_prim;
 
                         if let Some(img) = entity.ui_image.as_mut() {
                             if cambio_sprite {
@@ -8963,6 +9073,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_style {
                                 img.style_extra = style_local.clone();
+                            }
+                            if cambio_tipo {
+                                img.image_type = tipo_local.clone();
+                            }
+                            if cambio_borde {
+                                img.border = borde_local;
+                            }
+                            if cambio_fill {
+                                img.fill_amount = fill_local;
+                            }
+                            if cambio_metodo {
+                                img.fill_method = metodo_local.clone();
+                            }
+                            if cambio_origen {
+                                img.fill_origin = origen_local;
                             }
                         }
                         if let Some(ref mut mes) = multi_entities {
@@ -8982,6 +9107,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_style {
                                         img.style_extra = style_local.clone();
+                                    }
+                                    if cambio_tipo {
+                                        img.image_type = tipo_local.clone();
+                                    }
+                                    if cambio_borde {
+                                        img.border = borde_local;
+                                    }
+                                    if cambio_fill {
+                                        img.fill_amount = fill_local;
+                                    }
+                                    if cambio_metodo {
+                                        img.fill_method = metodo_local.clone();
+                                    }
+                                    if cambio_origen {
+                                        img.fill_origin = origen_local;
                                     }
                                 }
                             }
@@ -9011,6 +9151,64 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                                 ui.end_row();
+                                // Image finos (paquete 4): Tipo + Borde (Sliced)
+                                // + Cantidad/Método/Origen (Filled).
+                                etiqueta_fija(ui, "Tipo:");
+                                egui::ComboBox::from_id_salt(format!("image_type_{}", entity.id))
+                                    .selected_text(img.image_type.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for t in ["Simple", "Sliced", "Tiled", "Filled"] {
+                                            ui.selectable_value(&mut img.image_type, t.to_string(), t);
+                                        }
+                                    });
+                                ui.end_row();
+                                if img.image_type == "Sliced" {
+                                    etiqueta_fija(ui, "Borde:");
+                                    ui.horizontal(|ui| {
+                                        let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                        ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut img.border[0]).prefix("Izq ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                        ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut img.border[2]).prefix("Der ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "");
+                                    ui.horizontal(|ui| {
+                                        let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                        ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut img.border[1]).prefix("Inf ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                        ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut img.border[3]).prefix("Sup ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
+                                    });
+                                    ui.end_row();
+                                }
+                                if img.image_type == "Filled" {
+                                    etiqueta_fija(ui, "Cantidad:");
+                                    ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut img.fill_amount).speed(0.01).range(0.0..=1.0));
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Método:");
+                                    egui::ComboBox::from_id_salt(format!("image_fill_method_{}", entity.id))
+                                        .selected_text(img.fill_method.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for m in ["Horizontal", "Vertical"] {
+                                                ui.selectable_value(&mut img.fill_method, m.to_string(), m);
+                                            }
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Origen:");
+                                    {
+                                        let opciones: [(&str, i32); 2] = if img.fill_method == "Vertical" {
+                                            [("Abajo", 0), ("Arriba", 1)]
+                                        } else {
+                                            [("Izquierda", 0), ("Derecha", 1)]
+                                        };
+                                        let texto_origen = opciones.iter().find(|(_, v)| *v == img.fill_origin).map(|(t, _)| *t).unwrap_or("Izquierda");
+                                        egui::ComboBox::from_id_salt(format!("image_fill_origin_{}", entity.id))
+                                            .selected_text(texto_origen)
+                                            .show_ui(ui, |ui| {
+                                                for (t, v) in opciones {
+                                                    ui.selectable_value(&mut img.fill_origin, v, t);
+                                                }
+                                            });
+                                    }
+                                    ui.end_row();
+                                }
                             });
                         ui.text_edit_singleline(&mut img.sprite);
                         ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");

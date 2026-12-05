@@ -1,7 +1,10 @@
 use crate::api::{DocumentoColocado, NodoColocado, RectColocado};
 use crate::documento::{Documento, NodoDocumento, TipoGraphic};
 use crate::estilos::StyleProps;
-use glass_core::scene::canvas_scale_factor;
+use glass_core::scene::{
+    canvas_scale_factor, resolver_metodo_relleno, resolver_tipo_imagen, MetodoRelleno,
+    TipoImagen, UIImageData,
+};
 
 /// Tipo de primitiva de pintado.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +112,213 @@ fn es_capa_superior(estilos: &StyleProps) -> bool {
 }
 
 /// Pinta un documento colocado y devuelve la lista de segmentos ordenada.
+/// Divide el rect de una imagen en piezas (rect, UV) según su tipo
+/// (Image finos, paquete 4). La UV de salida ya viene compuesta con
+/// `img.uv_rect` (`v = 0` es la parte SUPERIOR de la textura, como en
+/// RawImage). El pintor emite un Segmento por pieza; sin shader nuevo.
+/// Función pura.
+pub fn dividir_imagen(
+    rect: RectColocado,
+    tamano_textura: Option<(f32, f32)>,
+    img: &UIImageData,
+    escala: f32,
+) -> Vec<(RectColocado, [f32; 4])> {
+    let base = img.uv_rect;
+    // Compone una UV en espacio de textura (0..1) con el uv_rect base.
+    let componer = |u: [f32; 4]| -> [f32; 4] {
+        [
+            base[0] + u[0] * base[2],
+            base[1] + u[1] * base[3],
+            u[2] * base[2],
+            u[3] * base[3],
+        ]
+    };
+    let simple = || vec![(rect, componer([0.0, 0.0, 1.0, 1.0]))];
+    if rect.ancho <= 0.0 || rect.alto <= 0.0 {
+        return Vec::new();
+    }
+    match resolver_tipo_imagen(&img.image_type) {
+        TipoImagen::Simple => simple(),
+        TipoImagen::Filled => {
+            let amount = img.fill_amount.clamp(0.0, 1.0);
+            if amount <= 0.0 {
+                return Vec::new();
+            }
+            if amount >= 1.0 {
+                return simple();
+            }
+            match resolver_metodo_relleno(&img.fill_method) {
+                MetodoRelleno::Horizontal => {
+                    if img.fill_origin == 1 {
+                        // Derecha: visible = derecha.
+                        vec![(
+                            RectColocado {
+                                x: rect.x + rect.ancho * (1.0 - amount),
+                                y: rect.y,
+                                ancho: rect.ancho * amount,
+                                alto: rect.alto,
+                            },
+                            componer([1.0 - amount, 0.0, amount, 1.0]),
+                        )]
+                    } else {
+                        vec![(
+                            RectColocado {
+                                x: rect.x,
+                                y: rect.y,
+                                ancho: rect.ancho * amount,
+                                alto: rect.alto,
+                            },
+                            componer([0.0, 0.0, amount, 1.0]),
+                        )]
+                    }
+                }
+                MetodoRelleno::Vertical => {
+                    if img.fill_origin == 0 {
+                        // Abajo: visible = mitad inferior (v = 0 arriba).
+                        vec![(
+                            RectColocado {
+                                x: rect.x,
+                                y: rect.y + rect.alto * (1.0 - amount),
+                                ancho: rect.ancho,
+                                alto: rect.alto * amount,
+                            },
+                            componer([0.0, 1.0 - amount, 1.0, amount]),
+                        )]
+                    } else {
+                        // Arriba: visible = mitad superior.
+                        vec![(
+                            RectColocado {
+                                x: rect.x,
+                                y: rect.y,
+                                ancho: rect.ancho,
+                                alto: rect.alto * amount,
+                            },
+                            componer([0.0, 0.0, 1.0, amount]),
+                        )]
+                    }
+                }
+            }
+        }
+        TipoImagen::Sliced => {
+            let Some((sw, sh)) = tamano_textura else {
+                return simple();
+            };
+            if sw <= 0.0 || sh <= 0.0 {
+                return simple();
+            }
+            // Borde en px, orden Unity (izq, inf, der, sup). Negativos a 0;
+            // si izq+der supera el ancho (o inf+sup el alto), ambas se
+            // reescalan en proporción para que la UV no se invierta.
+            let mut b = img.border;
+            b[0] = b[0].max(0.0);
+            b[1] = b[1].max(0.0);
+            b[2] = b[2].max(0.0);
+            b[3] = b[3].max(0.0);
+            if b[0] + b[2] > sw {
+                let k = sw / (b[0] + b[2]);
+                b[0] *= k;
+                b[2] *= k;
+            }
+            if b[1] + b[3] > sh {
+                let k = sh / (b[1] + b[3]);
+                b[1] *= k;
+                b[3] *= k;
+            }
+            // Las esquinas NO escalan con el rect (como en Unity: el borde se
+            // mide en px de textura, 1 ref/px — la misma convención que Tiled
+            // y que preserve_aspect). Si el rect es menor que las dos esquinas,
+            // se reescalan en proporción (GetAdjustedBorders).
+            // El rect llega ya escalado por el canvas (colocar_documento
+            // aplica `s`); el borde viene en px de textura sin escalar, así
+            // que se multiplica por `escala` para comparar en el mismo
+            // espacio. Sin esto, con s < 1 el reescalado se disparaba
+            // siempre y la esquina acababa siendo la mitad del rect.
+            let mut cl = b[0] * escala;
+            let mut cr = b[2] * escala;
+            let mut ct = b[3] * escala;
+            let mut cb = b[1] * escala;
+            if cl + cr > rect.ancho && cl + cr > 0.0 {
+                let k = rect.ancho / (cl + cr);
+                cl *= k;
+                cr *= k;
+            }
+            if ct + cb > rect.alto && ct + cb > 0.0 {
+                let k = rect.alto / (ct + cb);
+                ct *= k;
+                cb *= k;
+            }
+            let u = [0.0, b[0] / sw, 1.0 - b[2] / sw, 1.0];
+            let v = [0.0, b[3] / sh, 1.0 - b[1] / sh, 1.0];
+            let xs = [
+                rect.x,
+                rect.x + cl,
+                rect.x + rect.ancho - cr,
+                rect.x + rect.ancho,
+            ];
+            let ys = [
+                rect.y,
+                rect.y + ct,
+                rect.y + rect.alto - cb,
+                rect.y + rect.alto,
+            ];
+            let mut piezas = Vec::new();
+            for j in 0..3 {
+                for i in 0..3 {
+                    let w = xs[i + 1] - xs[i];
+                    let h = ys[j + 1] - ys[j];
+                    if w > 0.0 && h > 0.0 {
+                        piezas.push((
+                            RectColocado {
+                                x: xs[i],
+                                y: ys[j],
+                                ancho: w,
+                                alto: h,
+                            },
+                            componer([u[i], v[j], u[i + 1] - u[i], v[j + 1] - v[j]]),
+                        ));
+                    }
+                }
+            }
+            piezas
+        }
+        TipoImagen::Tiled => {
+            let Some((sw, sh)) = tamano_textura else {
+                return simple();
+            };
+            if sw <= 0.0 || sh <= 0.0 {
+                return simple();
+            }
+            // Baldosa = textura entera a 1 ref/px (en el espacio escalado
+            // del rect: sw * escala); las de borde se recortan en rect y UV.
+            let tw = sw * escala;
+            let th = sh * escala;
+            let nx = (rect.ancho / tw).ceil().max(1.0) as i32;
+            let ny = (rect.alto / th).ceil().max(1.0) as i32;
+            let mut piezas = Vec::new();
+            for j in 0..ny {
+                for i in 0..nx {
+                    let x0 = rect.x + i as f32 * tw;
+                    let y0 = rect.y + j as f32 * th;
+                    let w = (rect.x + rect.ancho - x0).min(tw);
+                    let h = (rect.y + rect.alto - y0).min(th);
+                    if w > 0.0 && h > 0.0 {
+                        piezas.push((
+                            RectColocado {
+                                x: x0,
+                                y: y0,
+                                ancho: w,
+                                alto: h,
+                            },
+                            componer([0.0, 0.0, w / tw, h / th]),
+                        ));
+                    }
+                }
+            }
+            piezas
+        }
+    }
+}
+
 pub fn pintar_documento(
     doc: &Documento,
     colocado: &DocumentoColocado,
@@ -306,7 +516,25 @@ pub fn pintar_documento(
                 });
             }
         }
-        if !tiene_fondo {
+        // Image finos (Filled): el tinte viaja como background_color
+        // (parser.rs: capa_componente) y se pinta como rect de color a
+        // tamaño completo ANTES de las piezas. Con Simple/Sliced/Tiled
+        // las piezas cubren el rect y el rect queda oculto; con Filled
+        // parcial el rect asomaba en la zona sin rellenar (blanco por
+        // defecto) y tapaba el fondo. El tinte ya va aplicado en cada
+        // pieza (tint), así que el rect sobra solo cuando el fondo ES
+        // el tinte (sin background-color CSS) y la imagen emite piezas.
+        // Con sprite vacío se conserva el rect (una Image sin sprite
+        // pinta su color).
+        let relleno_parcial = nd.imagen.as_ref().map_or(false, |img| {
+            matches!(
+                resolver_tipo_imagen(&img.image_type),
+                TipoImagen::Filled
+            ) && img.fill_amount < 1.0
+                && !img.sprite.is_empty()
+                && estilos.background_color == Some(img.color)
+        });
+        if !tiene_fondo && !relleno_parcial {
             if let Some(bg) = estilos.background_color {
                 tiene_fondo = true;
                 let c = premultiplicar(bg, opacity);
@@ -360,8 +588,9 @@ pub fn pintar_documento(
                     tiene_imagen = true;
                     let tint = premultiplicar(img.color, opacity);
                     let mut ir = rect;
+                    let tamano_tex = imagenes.tamano(&img.sprite);
                     if img.preserve_aspect {
-                        if let Some((sw, sh)) = imagenes.tamano(&img.sprite) {
+                        if let Some((sw, sh)) = tamano_tex {
                             if sw > 0.0 && sh > 0.0 {
                                 let escala_w = rect.ancho / sw;
                                 let escala_h = rect.alto / sh;
@@ -377,22 +606,29 @@ pub fn pintar_documento(
                             }
                         }
                     }
-                    segs_nodo.push(Segmento {
-                        entidad: nc.entidad,
-                        modo: ModoPintado::Imagen,
-                        rect: ir,
-                        color: tint,
-                        degradado: None,
-                        radios,
-                        clip: clip_val,
-                        clip_radios,
-                        texto: None,
-                        sprite: Some(img.sprite.clone()),
-                        uv_rect: img.uv_rect,
-                        capa_superior: sup,
-                        orden: 0,
-                        desenfoque: 0.0,
-                    });
+                    // Image finos: Simple emite una pieza; Sliced 9,
+                    // Tiled la rejilla, Filled una recortada. La escala del
+                    // canvas se pasa para que borde/baldosa (px de textura)
+                    // se comparen con el rect ya escalado en el mismo espacio.
+                    let escala = escala_del_canvas(doc, colocado);
+                    for (sub_rect, sub_uv) in dividir_imagen(ir, tamano_tex, img, escala) {
+                        segs_nodo.push(Segmento {
+                            entidad: nc.entidad,
+                            modo: ModoPintado::Imagen,
+                            rect: sub_rect,
+                            color: tint,
+                            degradado: None,
+                            radios,
+                            clip: clip_val,
+                            clip_radios,
+                            texto: None,
+                            sprite: Some(img.sprite.clone()),
+                            uv_rect: sub_uv,
+                            capa_superior: sup,
+                            orden: 0,
+                            desenfoque: 0.0,
+                        });
+                    }
                 }
             }
         }
@@ -1538,6 +1774,11 @@ rect_mask2d: None,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             color: [1.0, 1.0, 1.0, 1.0],
             preserve_aspect: true,
+            image_type: "Simple".to_string(),
+            border: [0.0; 4],
+            fill_amount: 1.0,
+            fill_method: "Horizontal".to_string(),
+            fill_origin: 0,
             style_extra: String::new(),
             raycast_target: false,
         });
@@ -1571,5 +1812,291 @@ rect_mask2d: None,
         assert_eq!(segs2.len(), 1);
         assert_eq!(segs2[0].rect.ancho, 200.0);
         assert_eq!(segs2[0].rect.alto, 100.0);
+    }
+
+    fn img_finos(sprite: &str) -> UIImageData {
+        UIImageData {
+            sprite: sprite.to_string(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        }
+    }
+
+    fn rect_prueba(x: f32, y: f32, w: f32, h: f32) -> RectColocado {
+        RectColocado {
+            x,
+            y,
+            ancho: w,
+            alto: h,
+        }
+    }
+
+    #[test]
+    fn dividir_imagen_simple_devuelve_una_pieza() {
+        let img = img_finos("textures/checker.png");
+        let piezas = dividir_imagen(rect_prueba(10.0, 20.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0.x, 10.0);
+        assert_eq!(piezas[0].0.ancho, 90.0);
+        assert_eq!(piezas[0].1, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn dividir_imagen_sliced_nueve_piezas_esquinas_fijas() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Sliced".to_string();
+        img.border = [32.0, 32.0, 32.0, 32.0];
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 9);
+        // Esquina superior-izquierda: 32 ref fijos (borde en px, 1 ref/px).
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 32.0, 32.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 0.25, 0.25]);
+        // Esquina superior-derecha.
+        assert_eq!(piezas[2].0, rect_prueba(58.0, 0.0, 32.0, 32.0));
+        assert_eq!(piezas[2].1, [0.75, 0.0, 0.25, 0.25]);
+        // Centro: 26x26 ref, UV central.
+        assert_eq!(piezas[4].0, rect_prueba(32.0, 32.0, 26.0, 26.0));
+        assert_eq!(piezas[4].1, [0.25, 0.25, 0.5, 0.5]);
+        // Esquina inferior-derecha.
+        assert_eq!(piezas[8].0, rect_prueba(58.0, 58.0, 32.0, 32.0));
+        assert_eq!(piezas[8].1, [0.75, 0.75, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn dividir_imagen_sliced_escala_reduce_la_esquina_sin_reescalar() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Sliced".to_string();
+        img.border = [32.0, 32.0, 32.0, 32.0];
+        // Rect 45x45 a escala 0.5 (90 ref en pantalla): la esquina es
+        // 32 * 0.5 = 16 y NO se dispara el reescalado (32 < 45).
+        // Sin el factor, 32 + 32 > 45 reescalaba la esquina a 22.5.
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 45.0, 45.0), Some((128.0, 128.0)), &img, 0.5);
+        assert_eq!(piezas.len(), 9);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 16.0, 16.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 0.25, 0.25]);
+        assert_eq!(piezas[4].0, rect_prueba(16.0, 16.0, 13.0, 13.0));
+    }
+
+    #[test]
+    fn dividir_imagen_sliced_rect_pequeno_reescala_bordes() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Sliced".to_string();
+        img.border = [32.0, 32.0, 32.0, 32.0];
+        // Rect 30x30 < 32+32: las esquinas se reescalan a 15 ref y el
+        // centro y los bordes quedan a cero (solo 4 piezas).
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 30.0, 30.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 4);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 15.0, 15.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 0.25, 0.25]);
+        assert_eq!(piezas[3].0, rect_prueba(15.0, 15.0, 15.0, 15.0));
+    }
+
+    #[test]
+    fn dividir_imagen_sliced_borde_mayor_que_textura_se_reescala() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Sliced".to_string();
+        img.border = [100.0, 100.0, 100.0, 100.0];
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        // 100+100 > 128: se reescala a 64 por lado; el centro y los bordes
+        // quedan a cero y solo sobreviven las 4 esquinas.
+        assert_eq!(piezas.len(), 4);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 45.0, 45.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 0.5, 0.5]);
+        assert_eq!(piezas[3].0, rect_prueba(45.0, 45.0, 45.0, 45.0));
+        assert_eq!(piezas[3].1, [0.5, 0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn dividir_imagen_tiled_repite_la_textura() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Tiled".to_string();
+        // Rect 256x256, textura 128: 2x2 baldosas con UV entera.
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 256.0, 256.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 4);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 128.0, 128.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(piezas[3].0, rect_prueba(128.0, 128.0, 128.0, 128.0));
+        // Rect 200x200: 2x2 baldosas, las de borde recortadas (72/128).
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 200.0, 200.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 4);
+        assert_eq!(piezas[1].0, rect_prueba(128.0, 0.0, 72.0, 128.0));
+        assert!((piezas[1].1[2] - 0.5625).abs() < 1e-6);
+        assert_eq!(piezas[3].0, rect_prueba(128.0, 128.0, 72.0, 72.0));
+    }
+
+    #[test]
+    fn dividir_imagen_filled_horizontal_mitad() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Filled".to_string();
+        img.fill_amount = 0.5;
+        img.fill_method = "Horizontal".to_string();
+        img.fill_origin = 0;
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 45.0, 90.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 0.5, 1.0]);
+        // Origen Derecha: la mitad pintada queda a la derecha.
+        img.fill_origin = 1;
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0, rect_prueba(45.0, 0.0, 45.0, 90.0));
+        assert_eq!(piezas[0].1, [0.5, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn dividir_imagen_filled_vertical_mitad() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Filled".to_string();
+        img.fill_amount = 0.5;
+        img.fill_method = "Vertical".to_string();
+        // Origen Abajo: visible = mitad inferior (v = 0 arriba).
+        img.fill_origin = 0;
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 45.0, 90.0, 45.0));
+        assert_eq!(piezas[0].1, [0.0, 0.5, 1.0, 0.5]);
+        // Origen Arriba: visible = mitad superior.
+        img.fill_origin = 1;
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 90.0, 45.0));
+        assert_eq!(piezas[0].1, [0.0, 0.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn dividir_imagen_filled_cero_no_emite_y_uno_es_simple() {
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Filled".to_string();
+        img.fill_amount = 0.0;
+        assert!(dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0).is_empty());
+        img.fill_amount = 1.0;
+        let piezas = dividir_imagen(rect_prueba(0.0, 0.0, 90.0, 90.0), Some((128.0, 128.0)), &img, 1.0);
+        assert_eq!(piezas.len(), 1);
+        assert_eq!(piezas[0].0, rect_prueba(0.0, 0.0, 90.0, 90.0));
+    }
+
+    #[test]
+    fn pintor_imagen_sliced_emite_nueve_segmentos() {
+        struct MedidaPrueba;
+        impl MedidaImagen for MedidaPrueba {
+            fn tamano(&self, sprite: &str) -> Option<(f32, f32)> {
+                if sprite == "textures/checker.png" {
+                    Some((128.0, 128.0))
+                } else {
+                    None
+                }
+            }
+        }
+        let mut nd = nodo_base(60, None, vec![]);
+        nd.graphic = TipoGraphic::Imagen;
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Sliced".to_string();
+        img.border = [32.0, 32.0, 32.0, 32.0];
+        nd.imagen = Some(img);
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 60,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 90.0,
+                    alto: 90.0,
+                },
+                estilos: StyleProps {
+                    ..Default::default()
+                },
+                mapa_texto: MapaTexto::default(),
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaPrueba);
+        assert_eq!(segs.len(), 9);
+        assert!(segs.iter().all(|s| s.modo == ModoPintado::Imagen));
+        assert_eq!(segs[0].rect, rect_prueba(0.0, 0.0, 32.0, 32.0));
+        assert_eq!(segs[0].uv_rect, [0.0, 0.0, 0.25, 0.25]);
+        assert_eq!(segs[4].rect, rect_prueba(32.0, 32.0, 26.0, 26.0));
+    }
+
+    #[test]
+    fn pintor_imagen_filled_parcial_no_emite_rect_de_tinte() {
+        // El tinte viaja como background_color (parser.rs: capa_componente)
+        // y se pinta como rect de color a tamaño completo. Con Filled
+        // parcial ese rect tapaba la zona sin rellenar: solo debe quedar
+        // la pieza recortada. Con Simple el rect sí se emite (control).
+        struct MedidaPrueba;
+        impl MedidaImagen for MedidaPrueba {
+            fn tamano(&self, sprite: &str) -> Option<(f32, f32)> {
+                if sprite == "textures/checker.png" {
+                    Some((128.0, 128.0))
+                } else {
+                    None
+                }
+            }
+        }
+        let mut nd = nodo_base(61, None, vec![]);
+        nd.graphic = TipoGraphic::Imagen;
+        let mut img = img_finos("textures/checker.png");
+        img.image_type = "Filled".to_string();
+        img.fill_amount = 0.5;
+        nd.imagen = Some(img);
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd],
+            avisos: vec![],
+        };
+        let estilos_tinte = StyleProps {
+            background_color: Some([1.0, 1.0, 1.0, 1.0]),
+            ..Default::default()
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 61,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 90.0,
+                    alto: 90.0,
+                },
+                estilos: estilos_tinte.clone(),
+                mapa_texto: MapaTexto::default(),
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaPrueba);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].modo, ModoPintado::Imagen);
+        assert_eq!(segs[0].rect, rect_prueba(0.0, 0.0, 45.0, 90.0));
+        // Control: Simple con el mismo tinte sí emite el rect de fondo.
+        let mut nd2 = nodo_base(62, None, vec![]);
+        nd2.graphic = TipoGraphic::Imagen;
+        nd2.imagen = Some(img_finos("textures/checker.png"));
+        let doc2 = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd2],
+            avisos: vec![],
+        };
+        let colocado2 = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 62,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 90.0,
+                    alto: 90.0,
+                },
+                estilos: estilos_tinte,
+                mapa_texto: MapaTexto::default(),
+            }],
+        };
+        let segs2 = pintar_documento(&doc2, &colocado2, &MedidaPrueba);
+        assert_eq!(segs2.len(), 2);
+        assert_eq!(segs2[0].modo, ModoPintado::Color);
+        assert_eq!(segs2[1].modo, ModoPintado::Imagen);
     }
 }

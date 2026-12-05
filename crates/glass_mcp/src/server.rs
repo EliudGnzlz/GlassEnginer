@@ -9061,6 +9061,26 @@ mod tests_catchup {
         assert!(r.contains("\\\"auto_size\\\": true"), "get Text auto_size: {r}");
         assert!(r.contains("12.0"), "get Text min_size: {r}");
         assert!(r.contains("24.0"), "get Text max_size: {r}");
+
+        // Image finos (Sliced/Tiled/Filled + Fill Amount) también viajan por MCP.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4245, "component": "Image", "values": { "image_type": "Sliced", "border": [32.0, 32.0, 32.0, 32.0], "fill_amount": 0.5, "fill_method": "Vertical", "fill_origin": 1 } }),
+        );
+        assert!(!r.contains("\"error\""), "set Image finos: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4245, "component": "Image" }),
+        );
+        // La respuesta JSON-RPC escapa las comillas internas: buscar la forma escapada.
+        assert!(r.contains("\\\"image_type\\\": \\\"Sliced\\\""), "get Image type: {r}");
+        assert!(r.contains("32.0"), "get Image border: {r}");
+        assert!(r.contains("0.5"), "get Image fill_amount: {r}");
+        assert!(r.contains("Vertical"), "get Image fill_method: {r}");
+        assert!(r.contains("\\\"fill_origin\\\": 1"), "get Image fill_origin: {r}");
     }
 
     #[test]
