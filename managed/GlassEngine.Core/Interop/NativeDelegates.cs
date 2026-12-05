@@ -282,6 +282,14 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetImageFillAmountDelegate(ulong entityId, float value);
     public delegate int UiSetImageFillMethodDelegate(ulong entityId, IntPtr valueUtf8);
     public delegate int UiSetImageFillOriginDelegate(ulong entityId, int value);
+    public delegate int UiSetButtonColorNormalDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetButtonColorHighlightedDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetButtonColorPressedDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetButtonColorSelectedDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetButtonColorDisabledDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetButtonColorMultiplierDelegate(ulong entityId, float value);
+    public delegate int UiSetButtonFadeDurationDelegate(ulong entityId, float value);
+    public delegate int UiSetButtonTransitionDelegate(ulong entityId, IntPtr valueUtf8);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

@@ -526,16 +526,21 @@ pub fn pintar_documento(
         // el tinte (sin background-color CSS) y la imagen emite piezas.
         // Con sprite vacío se conserva el rect (una Image sin sprite
         // pinta su color).
-        let relleno_parcial = nd.imagen.as_ref().map_or(false, |img| {
+        // Button finos (ColorTint): el color de estado con fundido
+        // manda sobre el fondo (y sobre el tinte, abajo). Sin override,
+        // el fondo es el de la cascada, como siempre.
+        let fondo_efectivo = nc.color_boton.or(estilos.background_color);
+        let relleno_parcial = nd.imagen.as_ref().is_some_and(|img| {
             matches!(
                 resolver_tipo_imagen(&img.image_type),
                 TipoImagen::Filled
             ) && img.fill_amount < 1.0
                 && !img.sprite.is_empty()
-                && estilos.background_color == Some(img.color)
+                && (estilos.background_color == Some(img.color)
+                    || nc.color_boton.is_some())
         });
         if !tiene_fondo && !relleno_parcial {
-            if let Some(bg) = estilos.background_color {
+            if let Some(bg) = fondo_efectivo {
                 tiene_fondo = true;
                 let c = premultiplicar(bg, opacity);
                 segs_nodo.push(Segmento {
@@ -586,7 +591,10 @@ pub fn pintar_documento(
             if let Some(ref img) = nd.imagen {
                 if !img.sprite.is_empty() {
                     tiene_imagen = true;
-                    let tint = premultiplicar(img.color, opacity);
+                    let tint = premultiplicar(
+                        nc.color_boton.unwrap_or(img.color),
+                        opacity,
+                    );
                     let mut ir = rect;
                     let tamano_tex = imagenes.tamano(&img.sprite);
                     if img.preserve_aspect {
@@ -675,7 +683,10 @@ pub fn pintar_documento(
         // --- Botón sin graphic propio ---
         if !tiene_fondo && !tiene_imagen && !tiene_texto {
             if let Some(boton) = nd.boton.as_ref() {
-            let bc = premultiplicar(boton.target_graphic_color, opacity);
+            let bc = premultiplicar(
+                nc.color_boton.unwrap_or(boton.target_graphic_color),
+                opacity,
+            );
             segs_nodo.push(Segmento {
                 entidad: nc.entidad,
                 modo: ModoPintado::Color,
@@ -1000,10 +1011,12 @@ impl Pintor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{DocumentoColocado, MapaTexto, NodoColocado, RectColocado};
+    use crate::api::{
+        DocumentoColocado, EstadoPseudo, MapaTexto, NodoColocado, RectColocado,
+    };
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
-    use glass_core::scene::{CanvasData, RectMask2DData, UIImageData};
+    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData};
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
@@ -1059,7 +1072,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 2,
                     rect: RectColocado { x: 5.1, y: 5.9, ancho: 50.0, alto: 30.0 },
@@ -1068,7 +1082,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1106,7 +1121,8 @@ rect_mask2d: None,
                     ..Default::default()
                 },
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 2);
@@ -1147,7 +1163,8 @@ rect_mask2d: None,
                     celdas: vec![],
                     texto_visible: "Escribe...".into(),
                 },
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 2);
@@ -1180,7 +1197,8 @@ rect_mask2d: None,
                     celdas: vec![],
                     texto_visible: "Hola".into(),
                 },
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 1);
@@ -1211,7 +1229,8 @@ rect_mask2d: None,
                     ..Default::default()
                 },
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 2);
@@ -1252,7 +1271,8 @@ rect_mask2d: None,
                     ..Default::default()
                 },
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert_eq!(segs.len(), 1, "solo el fondo del color semitransparente");
@@ -1284,7 +1304,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 21,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 50.0, alto: 50.0 },
@@ -1294,7 +1315,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1337,7 +1359,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 500.0, alto: 500.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 10.0, y: 10.0, ancho: 200.0, alto: 200.0 },
@@ -1347,7 +1370,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 20.0, y: 20.0, ancho: 50.0, alto: 50.0 },
@@ -1356,7 +1380,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 3, entidad: 103,
                     rect: RectColocado { x: 15.0, y: 15.0, ancho: 60.0, alto: 60.0 },
@@ -1367,7 +1392,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1407,7 +1433,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1418,7 +1445,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 200.0, y: 160.0, ancho: 600.0, alto: 100.0 },
@@ -1427,7 +1455,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1469,7 +1498,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1478,7 +1508,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 200.0, y: 160.0, ancho: 600.0, alto: 100.0 },
@@ -1487,7 +1518,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1531,7 +1563,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1540,7 +1573,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 200.0, y: 160.0, ancho: 600.0, alto: 100.0 },
@@ -1549,7 +1583,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1588,7 +1623,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 50.0, y: 50.0, ancho: 700.0, alto: 500.0 },
@@ -1598,7 +1634,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1607,7 +1644,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 3, entidad: 103,
                     rect: RectColocado { x: 200.0, y: 160.0, ancho: 600.0, alto: 100.0 },
@@ -1616,7 +1654,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1653,7 +1692,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1662,7 +1702,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 100.0, y: 100.0, ancho: 600.0, alto: 400.0 },
@@ -1672,7 +1713,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 3, entidad: 103,
                     rect: RectColocado { x: 200.0, y: 160.0, ancho: 600.0, alto: 100.0 },
@@ -1681,7 +1723,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -1713,7 +1756,8 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps { ..Default::default() },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1, entidad: 101,
                     rect: RectColocado { x: 50.0, y: 50.0, ancho: 200.0, alto: 200.0 },
@@ -1723,7 +1767,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 102,
                     rect: RectColocado { x: 400.0, y: 400.0, ancho: 200.0, alto: 200.0 },
@@ -1733,7 +1778,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 3, entidad: 103,
                     rect: RectColocado { x: 450.0, y: 450.0, ancho: 100.0, alto: 100.0 },
@@ -1742,7 +1788,8 @@ rect_mask2d: None,
                         ..Default::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         assert_eq!(
@@ -1794,7 +1841,8 @@ rect_mask2d: None,
                 rect: RectColocado { x: 0.0, y: 0.0, ancho: 200.0, alto: 100.0 },
                 estilos: StyleProps { ..Default::default() },
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
 
         // Con medidor que devuelve tamaño → letterbox.
@@ -2012,7 +2060,8 @@ rect_mask2d: None,
                     ..Default::default()
                 },
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaPrueba);
         assert_eq!(segs.len(), 9);
@@ -2065,7 +2114,8 @@ rect_mask2d: None,
                 },
                 estilos: estilos_tinte.clone(),
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs = pintar_documento(&doc, &colocado, &MedidaPrueba);
         assert_eq!(segs.len(), 1);
@@ -2092,11 +2142,121 @@ rect_mask2d: None,
                 },
                 estilos: estilos_tinte,
                 mapa_texto: MapaTexto::default(),
-            }],
+                estado: EstadoPseudo::default(),
+                color_boton: None}],
         };
         let segs2 = pintar_documento(&doc2, &colocado2, &MedidaPrueba);
         assert_eq!(segs2.len(), 2);
         assert_eq!(segs2[0].modo, ModoPintado::Color);
         assert_eq!(segs2[1].modo, ModoPintado::Imagen);
+    }
+
+    #[test]
+    fn pintor_boton_colortint_usa_color_de_estado() {
+        // Botón sin graphic propio, ColorTint, estado pulsado y color
+        // con fundido rojo: el fondo es el rojo, no el azul de la
+        // cascada. Sin override, manda la cascada (control).
+        let boton = UIButtonData {
+            transition: "ColorTint".into(),
+            ..UIButtonData::default()
+        };
+        let mut nd = nodo_base(70, None, vec![]);
+        nd.boton = Some(boton);
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd],
+            avisos: vec![],
+        };
+        let estilos_fondo = StyleProps {
+            background_color: Some([0.25, 0.55, 0.85, 1.0]),
+            ..Default::default()
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 70,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 200.0,
+                    alto: 60.0,
+                },
+                estilos: estilos_fondo.clone(),
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo {
+                    active: true,
+                    hover: true,
+                    ..EstadoPseudo::default()
+                },
+                color_boton: Some([0.9, 0.1, 0.1, 1.0]),
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].color, [0.9, 0.1, 0.1, 1.0]);
+        // Control: sin override, el fondo es el azul de la cascada.
+        let colocado2 = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 70,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 200.0,
+                    alto: 60.0,
+                },
+                estilos: estilos_fondo,
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        };
+        let segs2 = pintar_documento(&doc, &colocado2, &MedidaImagenNula);
+        assert_eq!(segs2.len(), 1);
+        assert_eq!(segs2[0].modo, ModoPintado::Color);
+        assert_eq!(segs2[0].color, [0.25, 0.55, 0.85, 1.0]);
+
+        // Botón CON imagen: el tinte de la pieza es el override y el
+        // fondo también (fondo + pieza, los dos rojos).
+        let mut nd2 = nodo_base(71, None, vec![]);
+        nd2.graphic = TipoGraphic::Imagen;
+        nd2.imagen = Some(img_finos("textures/checker.png"));
+        nd2.boton = Some(UIButtonData {
+            transition: "ColorTint".into(),
+            ..UIButtonData::default()
+        });
+        let doc2 = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd2],
+            avisos: vec![],
+        };
+        let colocado3 = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 71,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 90.0,
+                    alto: 90.0,
+                },
+                estilos: StyleProps {
+                    background_color: Some([1.0, 1.0, 1.0, 1.0]),
+                    ..Default::default()
+                },
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo {
+                    hover: true,
+                    ..EstadoPseudo::default()
+                },
+                color_boton: Some([0.9, 0.1, 0.1, 1.0]),
+            }],
+        };
+        let segs3 = pintar_documento(&doc2, &colocado3, &MedidaImagenNula);
+        assert_eq!(segs3.len(), 2);
+        assert_eq!(segs3[0].modo, ModoPintado::Color);
+        assert_eq!(segs3[1].modo, ModoPintado::Imagen);
+        assert!(segs3.iter().all(|s| s.color == [0.9, 0.1, 0.1, 1.0]));
     }
 }

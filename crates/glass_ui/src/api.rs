@@ -15,7 +15,9 @@
 
 use crate::documento::{Documento, TipoGraphic};
 
-pub use crate::interaccion::{RastreadorClic, UMBRAL_CLIC_PX};
+pub use crate::interaccion::{
+    color_objetivo_boton, estado_boton, RastreadorClic, UMBRAL_CLIC_PX,
+};
 use crate::estilos::StyleProps;
 
 /// Tamaño del viewport en píxeles físicos (1280×720 en los tests).
@@ -72,6 +74,13 @@ pub struct NodoColocado {
     pub estilos: StyleProps,
     /// Mapa carácter→posición del texto (vacío si no es texto).
     pub mapa_texto: MapaTexto,
+    /// Estado de pseudo-clase con el que se resolvieron los estilos
+    /// (Controles UI 5, D-V4-1): el pintor lo lee para el ColorBlock.
+    pub estado: EstadoPseudo,
+    /// Color de botón con fundido ya aplicado (Controles UI 5): Some
+    /// solo para botones con transición ColorTint; el pintor lo usa
+    /// como fondo/tinte en vez del color de la cascada.
+    pub color_boton: Option<[f32; 4]>,
 }
 
 /// El documento colocado: la salida del layout (P2).
@@ -162,6 +171,23 @@ pub trait MedidaTexto {
 /// Layout completo del documento en el viewport (P2).
 pub fn colocar_documento(doc: &Documento, viewport: Viewport) -> DocumentoColocado {
     crate::layout::colocar_documento(doc, viewport)
+}
+
+/// Layout con estados de pseudo-clase por entidad (D-V4-1) y colores
+/// de botón con fundido (Controles UI 5).
+pub fn colocar_documento_con_estados(
+    doc: &Documento,
+    viewport: Viewport,
+    estados: &std::collections::HashMap<u64, EstadoPseudo>,
+    colores: &std::collections::HashMap<u64, [f32; 4]>,
+) -> DocumentoColocado {
+    crate::layout::colocar_documento_con_medidor_con_estados(
+        doc,
+        viewport,
+        &crate::layout::MedidorTexto::new(),
+        estados,
+        colores,
+    )
 }
 
 /// Devuelve la entidad bajo (x, y) según orden de pintado. Necesita `doc`

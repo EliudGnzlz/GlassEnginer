@@ -322,6 +322,16 @@ struct UiBridgeCallbacks {
     ui_set_image_fill_amount: *const c_void,
     ui_set_image_fill_method: *const c_void,
     ui_set_image_fill_origin: *const c_void,
+    // Añadidos AL FINAL (Button finos, paquete 5 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_button_color_normal: *const c_void,
+    ui_set_button_color_highlighted: *const c_void,
+    ui_set_button_color_pressed: *const c_void,
+    ui_set_button_color_selected: *const c_void,
+    ui_set_button_color_disabled: *const c_void,
+    ui_set_button_color_multiplier: *const c_void,
+    ui_set_button_fade_duration: *const c_void,
+    ui_set_button_transition: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1114,6 +1124,22 @@ impl ScriptHost {
                     ui_set_image_fill_method: crate::bindings::ui_set_image_fill_method
                         as *const c_void,
                     ui_set_image_fill_origin: crate::bindings::ui_set_image_fill_origin
+                        as *const c_void,
+                    ui_set_button_color_normal: crate::bindings::ui_set_button_color_normal
+                        as *const c_void,
+                    ui_set_button_color_highlighted:
+                        crate::bindings::ui_set_button_color_highlighted as *const c_void,
+                    ui_set_button_color_pressed: crate::bindings::ui_set_button_color_pressed
+                        as *const c_void,
+                    ui_set_button_color_selected: crate::bindings::ui_set_button_color_selected
+                        as *const c_void,
+                    ui_set_button_color_disabled: crate::bindings::ui_set_button_color_disabled
+                        as *const c_void,
+                    ui_set_button_color_multiplier:
+                        crate::bindings::ui_set_button_color_multiplier as *const c_void,
+                    ui_set_button_fade_duration: crate::bindings::ui_set_button_fade_duration
+                        as *const c_void,
+                    ui_set_button_transition: crate::bindings::ui_set_button_transition
                         as *const c_void,
                 });
             }

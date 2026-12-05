@@ -254,6 +254,15 @@ fn construir_nodo(
     } else {
         String::new()
     };
+    // D-V4-1 (Button finos): si el Graphic ganador no trae CSS, el
+    // style_extra del Botón sí llega a la cascada. Sin esto, un
+    // Botón+Texto con el CSS vacío en el Texto dejaba muerto el
+    // `:hover`/`:active` del Botón (el caso más común: cada Casilla).
+    let style_extra = if style_extra.is_empty() {
+        boton.as_ref().map_or_default(|b| b.style_extra.clone())
+    } else {
+        style_extra
+    };
 
     // Un botón sin Graphic sigue recibiendo eventos.
     let raycast_target = if let Some(i) = &imagen {
@@ -294,7 +303,8 @@ fn construir_nodo(
 mod tests {
     use super::*;
     use glass_core::scene::{
-        parsear_escena, CanvasData, UIInputFieldData, UIImageData, UIRawImageData, UITextData,
+        parsear_escena, CanvasData, UIButtonData, UIInputFieldData, UIImageData, UIRawImageData,
+        UITextData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -453,6 +463,40 @@ mod tests {
         assert_eq!(n.graphic, TipoGraphic::Imagen);
         assert!(doc.nodos[0].hijos.contains(&1));
         comprobar_consistencia(doc);
+    }
+
+    #[test]
+    fn boton_texto_con_css_vacio_hereda_hover_del_boton() {
+        let mut hijo = entidad(2, "BotonTexto");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_text = Some(texto(""));
+        hijo.ui_button = Some(UIButtonData {
+            style_extra: ":hover{ background-color: #00ff00; }".to_string(),
+            ..Default::default()
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.style_extra, ":hover{ background-color: #00ff00; }");
+    }
+
+    #[test]
+    fn boton_texto_con_css_en_texto_manda_texto() {
+        let mut hijo = entidad(2, "BotonTexto");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_text = Some(texto("color: blue;"));
+        hijo.ui_button = Some(UIButtonData {
+            style_extra: ":hover{ background-color: #00ff00; }".to_string(),
+            ..Default::default()
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.style_extra, "color: blue;");
     }
 
     #[test]

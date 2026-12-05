@@ -962,8 +962,8 @@ pub fn fusionar_estilo_extra(actual: &str, nuevo: &str) -> (String, Vec<String>)
 /// Posición del primer bloque de pseudo-clase (`:hover{`, `:active{`,
 /// ...) en el CSS extra. Todo lo anterior es el bloque base. Las
 /// declaraciones se escriben siempre en el bloque base; los bloques de
-/// pseudo-clase no se tocan (su contenido no tiene efecto en runtime
-/// hasta V6, deuda D-V4-1).
+/// pseudo-clase no se tocan (su contenido lo aplica el runtime según el
+/// estado del control; deuda D-V4-1 cerrada en el paquete 5).
 fn fin_bloque_base(css: &str) -> usize {
     let b = css.as_bytes();
     let mut i = 0;

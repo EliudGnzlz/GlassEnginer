@@ -521,6 +521,30 @@ pub fn colocar_documento_con_medidor(
     viewport: Viewport,
     medidor: &dyn MedidaTexto,
 ) -> DocumentoColocado {
+    colocar_documento_con_medidor_con_estados(
+        doc,
+        viewport,
+        medidor,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Versión con estados de pseudo-clase por entidad (D-V4-1) y colores
+/// de botón con fundido (Controles UI 5). El paso 1 (preferidos, flex,
+/// grid) usa estado por defecto para que la geometría no dependa del
+/// hover; el paso 2 resuelve los estilos con el estado de cada nodo.
+pub fn colocar_documento_con_medidor_con_estados(
+    doc: &Documento,
+    viewport: Viewport,
+    medidor: &dyn MedidaTexto,
+    estados: &std::collections::HashMap<u64, EstadoPseudo>,
+    colores: &std::collections::HashMap<u64, [f32; 4]>,
+) -> DocumentoColocado {
+    // Estado de pseudo-clase POR NODO: el mapa lo alimenta el runtime
+    // (hover/pulsado/seleccionado/deshabilitado); sin entrada, default.
+    let estado_de =
+        |entidad: u64| estados.get(&entidad).copied().unwrap_or_default();
     let n = doc.nodos.len();
     // rects en unidades de referencia (antes de escalar)
     let mut rects_ref: Vec<[f32; 4]> = vec![[0.0, 0.0, 0.0, 0.0]; n];
@@ -614,11 +638,11 @@ pub fn colocar_documento_con_medidor(
     aplicar_aspect_ratio_fitter(doc, &mut rects_ref);
 
     // Segundo paso: aplicar estilos y convertir a píxeles.
-    let estado = EstadoPseudo::default();
     let mut nodos_colocados = Vec::with_capacity(n);
 
     for idx in 0..n {
         let nodo = &doc.nodos[idx];
+        let estado = estado_de(nodo.entidad);
         let estilos = resolver_estilos(nodo, &estado);
         let s = escala[idx];
 
@@ -644,6 +668,8 @@ pub fn colocar_documento_con_medidor(
                     rect: RectColocado::default(),
                     estilos,
                     mapa_texto: MapaTexto::default(),
+                    estado,
+                    color_boton: colores.get(&nodo.entidad).copied(),
                 });
                 continue;
             }
@@ -661,7 +687,10 @@ pub fn colocar_documento_con_medidor(
 
         // Despacho por display del padre (para P2b/P2c).
         let display_padre = if let Some(pidx) = nodo.padre {
-            let est_padre = resolver_estilos(&doc.nodos[pidx], &estado);
+            let est_padre = resolver_estilos(
+                &doc.nodos[pidx],
+                &estado_de(doc.nodos[pidx].entidad),
+            );
             est_padre.display
         } else {
             None
@@ -839,6 +868,8 @@ pub fn colocar_documento_con_medidor(
             rect,
             estilos: estilos_pintado,
             mapa_texto,
+            estado,
+            color_boton: colores.get(&nodo.entidad).copied(),
         });
     }
 
@@ -3533,5 +3564,130 @@ mod tests_v5b3 {
         ];
         let pref = calcular_preferidos_bottom_up(&entradas, &medir);
         assert_eq!(pref[1], [210.0, 50.0]);
+    }
+
+    #[test]
+    fn colocar_con_estados_aplica_hover_al_estilo() {
+        use crate::documento::{Documento, NodoDocumento};
+        use glass_core::scene::{CanvasData, RectTransformData, UIButtonData};
+
+        let rt = RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [200.0, 60.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        };
+        let canvas = NodoDocumento {
+            entidad: 1,
+            nombre: String::new(),
+            padre: None,
+            hijos: vec![1],
+            graphic: TipoGraphic::Ninguno,
+            es_canvas: true,
+            es_canvas_raiz: true,
+            activo: true,
+            rect_transform: RectTransformData {
+                anchored_position: [0.0, 0.0],
+                size_delta: [0.0, 0.0],
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                pivot: [0.5, 0.5],
+            },
+            canvas: Some(CanvasData::default()),
+            imagen: None,
+            texto: None,
+            boton: None,
+            drag: None,
+            layout_group: None,
+            layout_element: None,
+            content_size_fitter: None,
+            aspect_ratio_fitter: None,
+            grid_layout_group: None,
+            rect_mask2d: None,
+            style_extra: String::new(),
+            raycast_target: false,
+        };
+        let mut boton = UIButtonData::default();
+        boton.style_extra = ":hover{ background-color: #00ff00; }".into();
+        let nodo_boton = NodoDocumento {
+            entidad: 2,
+            nombre: "Boton".into(),
+            padre: Some(0),
+            hijos: vec![],
+            graphic: TipoGraphic::Ninguno,
+            es_canvas: false,
+            es_canvas_raiz: false,
+            activo: true,
+            rect_transform: rt,
+            canvas: None,
+            imagen: None,
+            texto: None,
+            boton: Some(boton),
+            drag: None,
+            layout_group: None,
+            layout_element: None,
+            content_size_fitter: None,
+            aspect_ratio_fitter: None,
+            grid_layout_group: None,
+            rect_mask2d: None,
+            // La cascada lee el style_extra DEL NODO (la derivación lo
+            // copia del componente: imagen > texto > botón).
+            style_extra: ":hover{ background-color: #00ff00; }".into(),
+            raycast_target: true,
+        };
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![canvas, nodo_boton],
+            avisos: vec![],
+        };
+        let viewport = Viewport {
+            ancho: 1920.0,
+            alto: 1080.0,
+        };
+        // Sin estados: manda el azul legado del botón.
+        let colocado = colocar_documento_con_medidor_con_estados(
+            &doc,
+            viewport,
+            &MedidorTexto::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        );
+        assert_eq!(
+            colocado.nodos[1].estilos.background_color,
+            Some([0.25, 0.55, 0.85, 1.0])
+        );
+        // Con hover: el :hover del style_extra manda (verde).
+        let mut estados = std::collections::HashMap::new();
+        estados.insert(
+            2,
+            EstadoPseudo {
+                hover: true,
+                ..EstadoPseudo::default()
+            },
+        );
+        let colocado = colocar_documento_con_medidor_con_estados(
+            &doc,
+            viewport,
+            &MedidorTexto::new(),
+            &estados,
+            &std::collections::HashMap::new(),
+        );
+        assert_eq!(
+            colocado.nodos[1].estilos.background_color,
+            Some([0.0, 1.0, 0.0, 1.0])
+        );
+        assert!(colocado.nodos[1].estado.hover);
+        // El color con fundido viaja en el colocado cuando el mapa lo trae.
+        let mut colores = std::collections::HashMap::new();
+        colores.insert(2, [0.9, 0.1, 0.1, 1.0]);
+        let colocado = colocar_documento_con_medidor_con_estados(
+            &doc,
+            viewport,
+            &MedidorTexto::new(),
+            &estados,
+            &colores,
+        );
+        assert_eq!(colocado.nodos[1].color_boton, Some([0.9, 0.1, 0.1, 1.0]));
     }
 }

@@ -7,6 +7,7 @@ use glass_core::{
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
+    UIColorBlockData,
     UIDragData,
 };
 use glass_ui::estilos::{StyleProps, TextOverflow};
@@ -843,7 +844,7 @@ fn bloque_estilo_css(ui: &mut Ui, css: &mut String, id_salt: &str) {
         || extra.selected != StyleProps::default()
     {
         ui.label(
-            RichText::new("Los bloques :hover / :active / :disabled / :focus / :selected se parsean pero NO tienen efecto en runtime hasta V6.")
+            RichText::new("Los bloques :hover / :active / :disabled / :focus / :selected se aplican en runtime según el estado del control.")
                 .small()
                 .italics(),
         );
@@ -7236,17 +7237,24 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 // 6.5. COMPONENTES DE UI (CANVAS, RECTTRANSFORM, TEXT, BUTTON)
                 // ==========================================
                 // Estilo CSS efectivo del nodo (V4a): la derivación toma el
-                // style_extra de la primera componente UI presente, en el
-                // orden Imagen > Texto > Botón (derivacion.rs). Los campos
-                // de componente que el estilo pisa se muestran desactivados
-                // con la marca «controlado por estilo».
-                let css_efectivo = entity
-                    .ui_image
-                    .as_ref()
-                    .map(|i| i.style_extra.clone())
-                    .or_else(|| entity.ui_raw_image.as_ref().map(|r| r.style_extra.clone()))
-                    .or_else(|| entity.ui_text.as_ref().map(|t| t.style_extra.clone()))
-                    .or_else(|| entity.ui_button.as_ref().map(|b| b.style_extra.clone()));
+                // style_extra efectivo, en el orden Imagen > Texto > Botón
+                // (derivacion.rs): manda el primer CSS NO VACÍO; si
+                // ninguno trae CSS, el editor lo muestra el primer
+                // componente presente (comportamiento anterior). Sin esto,
+                // un Botón+Texto con el CSS vacío en el Texto dejaba el
+                // `:hover` del Botón fuera del editor y de la cascada.
+                // Los campos de componente que el estilo pisa se muestran
+                // desactivados con la marca «controlado por estilo».
+                let estilos_candidatos: [(&str, Option<String>); 4] = [
+                    ("Image", entity.ui_image.as_ref().map(|i| i.style_extra.clone())),
+                    ("RawImage", entity.ui_raw_image.as_ref().map(|r| r.style_extra.clone())),
+                    ("Text", entity.ui_text.as_ref().map(|t| t.style_extra.clone())),
+                    ("Button", entity.ui_button.as_ref().map(|b| b.style_extra.clone())),
+                ];
+                let css_efectivo = estilos_candidatos
+                    .iter()
+                    .find_map(|(_, css)| css.as_ref().filter(|c| !c.is_empty()).cloned())
+                    .or_else(|| estilos_candidatos.iter().find_map(|(_, css)| css.clone()));
                 let estilos_efectivos: StyleProps = css_efectivo
                     .as_deref()
                     .map(|css| parsear_estilo_extra(css).base)
@@ -7254,17 +7262,17 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                 // Componente que posee el estilo efectivo (mismo orden que
                 // la derivación): su sección muestra el editor CSS; las
                 // demás solo una nota.
-                let dueno_estilo: &str = if entity.ui_image.is_some() {
-                    "Image"
-                } else if entity.ui_raw_image.is_some() {
-                    "RawImage"
-                } else if entity.ui_text.is_some() {
-                    "Text"
-                } else if entity.ui_button.is_some() {
-                    "Button"
-                } else {
-                    ""
-                };
+                let dueno_estilo: &str = estilos_candidatos
+                    .iter()
+                    .find(|(_, css)| css.as_ref().is_some_and(|c| !c.is_empty()))
+                    .map(|(dueno, _)| *dueno)
+                    .unwrap_or_else(|| {
+                        estilos_candidatos
+                            .iter()
+                            .find(|(_, css)| css.is_some())
+                            .map(|(dueno, _)| *dueno)
+                            .unwrap_or("")
+                    });
 
                                 let mut accion_canvas = AccionCabecera::Nada;
                 let mut remove_canvas = false;
@@ -8651,7 +8659,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_button.is_some()));
                     if todas_tienen_btn {
-                        let (inter_prim, color_prim, click_prim, style_prim) = {
+                        let (inter_prim, color_prim, click_prim, style_prim, trans_prim, colors_prim) = {
                             let p = entity
                                 .ui_button
                                 .as_ref()
@@ -8661,12 +8669,16 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 p.target_graphic_color,
                                 p.on_click_action.clone(),
                                 p.style_extra.clone(),
+                                p.transition.clone(),
+                                p.colors.clone(),
                             )
                         };
 
                         let mut inter_comun = true;
                         let mut color_comun = true;
                         let mut click_comun = true;
+                        let mut trans_comun = true;
+                        let mut colors_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref b) = me.ui_button {
@@ -8679,6 +8691,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if b.on_click_action != click_prim {
                                         click_comun = false;
                                     }
+                                    if b.transition != trans_prim {
+                                        trans_comun = false;
+                                    }
+                                    if b.colors != colors_prim {
+                                        colors_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -8687,6 +8705,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut color_local = color_prim;
                         let mut click_local = click_prim.clone();
                         let mut style_local = style_prim.clone();
+                        let mut trans_local = trans_prim.clone();
+                        let mut colors_local: UIColorBlockData = colors_prim.clone();
 
                         seccion_componente(ui, "button", "🔘 Button (Interactable)", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                             ui.checkbox(&mut inter_local, "Interactable (Habilitado)");
@@ -8713,6 +8733,80 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         ui.label(RichText::new("controlado por estilo").small().italics());
                                     }
                                     ui.end_row();
+                                    etiqueta_fija(ui, "Transición:");
+                                    if trans_comun {
+                                        egui::ComboBox::from_id_salt(format!("button_transition_{}", entity.id))
+                                            .selected_text(trans_local.as_str())
+                                            .show_ui(ui, |ui| {
+                                                for t in ["None", "ColorTint", "SpriteSwap", "Animation"] {
+                                                    ui.selectable_value(&mut trans_local, t.to_string(), t);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    if trans_comun && trans_local == "ColorTint" {
+                                        etiqueta_fija(ui, "Normal:");
+                                        if colors_comun {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut colors_local.normal);
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Destacado:");
+                                        if colors_comun {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut colors_local.highlighted);
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Pulsado:");
+                                        if colors_comun {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut colors_local.pressed);
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Seleccionado:");
+                                        if colors_comun {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut colors_local.selected);
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Deshabilitado:");
+                                        if colors_comun {
+                                            ui.color_edit_button_rgba_unmultiplied(&mut colors_local.disabled);
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Multiplicador:");
+                                        if colors_comun {
+                                            ui.add_sized(
+                                                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                egui::DragValue::new(&mut colors_local.color_multiplier)
+                                                    .speed(0.05)
+                                                    .range(0.0..=5.0),
+                                            );
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Fundido (s):");
+                                        if colors_comun {
+                                            ui.add_sized(
+                                                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                egui::DragValue::new(&mut colors_local.fade_duration)
+                                                    .speed(0.01)
+                                                    .range(0.0..=1.0),
+                                            );
+                                        } else {
+                                            ui.label(RichText::new("—").italics());
+                                        }
+                                        ui.end_row();
+                                    }
                                     etiqueta_fija(ui, "On Click Event:");
                                     if click_comun {
                                         ui.add_sized(
@@ -8724,6 +8818,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     ui.end_row();
                                 });
+                            if trans_comun && trans_local != "ColorTint" {
+                                ui.label(
+                                    RichText::new("Con Transición: ColorTint, los colores de estado mandan sobre el Color Botón.")
+                                        .small()
+                                        .italics(),
+                                );
+                            }
                             if dueno_estilo == "Button" {
                                 bloque_estilo_css(ui, &mut style_local, "button_multi");
                             } else if !dueno_estilo.is_empty() {
@@ -8742,6 +8843,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_color = color_comun && color_local != color_prim;
                         let cambio_click = click_comun && click_local != click_prim;
                         let cambio_style = dueno_estilo == "Button" && style_local != style_prim;
+                        let cambio_trans = trans_comun && trans_local != trans_prim;
+                        let cambio_colors = colors_comun && colors_local != colors_prim;
 
                         if let Some(b) = entity.ui_button.as_mut() {
                             if cambio_inter {
@@ -8755,6 +8858,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_style {
                                 b.style_extra = style_local.clone();
+                            }
+                            if cambio_trans {
+                                b.transition = trans_local.clone();
+                            }
+                            if cambio_colors {
+                                b.colors = colors_local.clone();
                             }
                         }
                         if let Some(ref mut mes) = multi_entities {
@@ -8771,6 +8880,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_style {
                                         b.style_extra = style_local.clone();
+                                    }
+                                    if cambio_trans {
+                                        b.transition = trans_local.clone();
+                                    }
+                                    if cambio_colors {
+                                        b.colors = colors_local.clone();
                                     }
                                 }
                             }
@@ -8792,6 +8907,48 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                                 ui.end_row();
+                                etiqueta_fija(ui, "Transición:");
+                                egui::ComboBox::from_id_salt(format!("button_transition_{}", entity.id))
+                                    .selected_text(btn.transition.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for t in ["None", "ColorTint", "SpriteSwap", "Animation"] {
+                                            ui.selectable_value(&mut btn.transition, t.to_string(), t);
+                                        }
+                                    });
+                                ui.end_row();
+                                if btn.transition == "ColorTint" {
+                                    etiqueta_fija(ui, "Normal:");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.colors.normal);
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Destacado:");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.colors.highlighted);
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Pulsado:");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.colors.pressed);
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Seleccionado:");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.colors.selected);
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Deshabilitado:");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut btn.colors.disabled);
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Multiplicador:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        egui::DragValue::new(&mut btn.colors.color_multiplier)
+                                            .speed(0.05)
+                                            .range(0.0..=5.0),
+                                    );
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Fundido (s):");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        egui::DragValue::new(&mut btn.colors.fade_duration)
+                                            .speed(0.01)
+                                            .range(0.0..=1.0),
+                                    );
+                                    ui.end_row();
+                                }
                                 etiqueta_fija(ui, "On Click Event:");
                                 ui.add_sized(
                                     egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -8799,6 +8956,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 );
                                 ui.end_row();
                             });
+                        if btn.transition != "ColorTint" {
+                            ui.label(
+                                RichText::new("Con Transición: ColorTint, los colores de estado mandan sobre el Color Botón.")
+                                    .small()
+                                    .italics(),
+                            );
+                        }
                         if dueno_estilo == "Button" {
                             bloque_estilo_css(ui, &mut btn.style_extra, "button_single");
                         } else if !dueno_estilo.is_empty() {

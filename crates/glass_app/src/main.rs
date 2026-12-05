@@ -1531,6 +1531,126 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_button_color_normal(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.normal = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_button_color_highlighted(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.highlighted = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_button_color_pressed(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.pressed = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_button_color_selected(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.selected = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_button_color_disabled(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.disabled = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_button_color_multiplier(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.color_multiplier = value;
+        true
+    }
+
+    fn ui_set_button_fade_duration(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.colors.fade_duration = value;
+        true
+    }
+
+    fn ui_set_button_transition(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(btn) = ent.ui_button.as_mut() else {
+            return false;
+        };
+        btn.transition = value.to_string();
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -3180,6 +3300,19 @@ struct GlassEngineApp {
     /// desapareció, el gesto se cancela.
     clic_canvas: Option<(u64, String)>,
     ui_drag_session: Option<glass_ui::api::SesionArrastre>,
+    /// Control bajo el puntero este frame (D-V4-1): se calcula por frame
+    /// en render_frame con la misma ruta que los clics. None fuera de Play.
+    ui_hover: Option<u64>,
+    /// Control pulsado (ascendido a su control) del gesto en curso.
+    ui_pulsado_control: Option<u64>,
+    /// Último botón clickeado con éxito (estado `selected`).
+    ui_seleccionado: Option<u64>,
+    /// Estados de pseudo-clase por entidad, del frame en curso.
+    ui_estados: std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    /// Color efectivo con fundido por entidad Botón (ColorTint).
+    ui_colores_actuales: std::collections::HashMap<u64, [f32; 4]>,
+    /// Instante del último frame (para el dt del fundido).
+    ui_ultimo_instante: std::time::Instant,
     /// Canvas del arrastre en curso (V7, P5): (id, modo al pulsar,
     /// estaba en fallback al pulsar). Cada frame el ratón se remapea
     /// con el estado actual de ESE canvas; si el modo o el fallback
@@ -3716,6 +3849,10 @@ struct EstadoUiPase<'a> {
     ui_images_map: &'a mut crate::ui_v2::UiSceneImages,
     ui_font_atlases: &'a mut std::collections::HashMap<String, glass_renderer::SdfAtlas>,
     ui_font_failed: &'a mut std::collections::HashSet<String>,
+    /// Estados de pseudo-clase por entidad (D-V4-1).
+    ui_estados: &'a std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    /// Colores de botón con fundido por entidad (ColorTint).
+    ui_colores_boton: &'a std::collections::HashMap<u64, [f32; 4]>,
 }
 
 /// Preparación común de los pases UI (P2b, V7): atlas de imágenes
@@ -3869,7 +4006,7 @@ fn render_ui_pase(
     let batch = {
         let font = renderer.ui_font_mut();
         match estado.scene_state.lock() {
-            Ok(scene) => crate::ui_v2::build_canvas_batch_v2(
+            Ok(scene) => crate::ui_v2::build_canvas_batch_v2_con_estados(
                 &scene,
                 &mut crate::ui_v2::UiFonts {
                     default: font,
@@ -3879,6 +4016,8 @@ fn render_ui_pase(
                 ancho_pantalla,
                 alto_pantalla,
                 canvas_fallback,
+                estado.ui_estados,
+                estado.ui_colores_boton,
             ),
             Err(_) => Vec::new(),
         }
@@ -4304,7 +4443,7 @@ fn pase_canvas_camera(
         // y grabación en la RT.
         let segments = {
             let font = renderer.ui_font_mut();
-            crate::ui_v2::build_canvas_batch_v2_documento(
+            crate::ui_v2::build_canvas_batch_v2_documento_con_estados(
                 &mut crate::ui_v2::UiFonts {
                     default: font,
                     named: &mut *ui.ui_font_atlases,
@@ -4313,6 +4452,8 @@ fn pase_canvas_camera(
                 doc,
                 rt_w as f32,
                 rt_h as f32,
+                ui.ui_estados,
+                ui.ui_colores_boton,
             )
         };
         let rt = canvas_rts.get(&canvas_id).unwrap();
@@ -4586,7 +4727,7 @@ fn pase_canvas_world(
         // rect) y grabación en la RT.
         let segments = {
             let font = renderer.ui_font_mut();
-            crate::ui_v2::build_canvas_batch_v2_documento_mundo(
+            crate::ui_v2::build_canvas_batch_v2_documento_mundo_con_estados(
                 &mut crate::ui_v2::UiFonts {
                     default: font,
                     named: &mut *ui.ui_font_atlases,
@@ -4595,6 +4736,8 @@ fn pase_canvas_world(
                 doc,
                 rt_w as f32,
                 rt_h as f32,
+                ui.ui_estados,
+                ui.ui_colores_boton,
             )
         };
         let rt = canvas_rts.get(&canvas_id).unwrap();
@@ -4956,6 +5099,12 @@ impl GlassEngineApp {
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
             clic_canvas: None,
             ui_drag_session: None,
+            ui_hover: None,
+            ui_pulsado_control: None,
+            ui_seleccionado: None,
+            ui_estados: std::collections::HashMap::new(),
+            ui_colores_actuales: std::collections::HashMap::new(),
+            ui_ultimo_instante: std::time::Instant::now(),
             ui_drag_canvas: None,
             skin_joint_buffers: std::collections::HashMap::new(),
             sistema_luces: luces_objeto::SistemaAsignacion::nueva(),
@@ -7829,6 +7978,9 @@ fn lanzar_hub_al_salir() {
                 self.clic_canvas = None;
                 self.ui_drag_session = None;
                 self.ui_drag_canvas = None;
+                self.ui_hover = None;
+                self.ui_pulsado_control = None;
+                self.ui_seleccionado = None;
                 DRAG_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
                 DROP_TARGET_CURRENT.store(0, std::sync::atomic::Ordering::Relaxed);
 
@@ -9202,6 +9354,121 @@ let resueltos = if body.has_collider {
     // campos sueltos de `self`, nunca `&mut self` entero.
 
 
+    /// Estados de pseudo-clase por frame (Controles UI 5, D-V4-1):
+    /// calcula el hover con la misma ruta que los clics
+    /// (`hover_control`), construye el mapa de estados para todas las
+    /// entidades Botón (más el control hovered si no es botón) y avanza
+    /// el fundido de colores ColorTint. Se llama una vez por frame en
+    /// `render_frame`, antes de los pases de render. Fuera de Play
+    /// (`clicks_activos` false) no hay hover ni pulsado, pero los
+    /// estados `disabled`/`selected` sí se calculan (un botón
+    /// deshabilitado se ve deshabilitado también en Edit). Devuelve
+    /// (hover, estados, colores, instante) y el llamador los guarda.
+    /// Toma los campos por separado (no `&mut self`) porque
+    /// `render_frame` ya presta `&mut self.renderer` en este punto.
+    #[allow(clippy::too_many_arguments)]
+    fn actualizar_estados_ui(
+        scene_state: &std::sync::Arc<std::sync::Mutex<SceneState>>,
+        canvas_fallback: &std::collections::HashMap<u64, bool>,
+        pulsado: Option<u64>,
+        seleccionado: &mut Option<u64>,
+        colores_previos: &std::collections::HashMap<u64, [f32; 4]>,
+        ultimo_instante: &std::time::Instant,
+        clicks_activos: bool,
+        off_w: f32,
+        off_h: f32,
+        mouse_x: f32,
+        mouse_y: f32,
+        selected_id: Option<u64>,
+    ) -> (
+        Option<u64>,
+        std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+        std::collections::HashMap<u64, [f32; 4]>,
+        std::time::Instant,
+    ) {
+        let dt = ultimo_instante.elapsed().as_secs_f32().clamp(0.0, 0.1);
+        let instante = std::time::Instant::now();
+        // Hover (solo con interacción activa).
+        let hover = if clicks_activos {
+            match scene_state.lock() {
+                Ok(scene) => crate::ui_v2::hover_control(
+                    &scene,
+                    canvas_fallback,
+                    selected_id,
+                    (off_w, off_h),
+                    mouse_x,
+                    mouse_y,
+                ),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        // Botones vivos de la escena.
+        let mut botones: Vec<(u64, glass_core::scene::UIButtonData)> = Vec::new();
+        if let Ok(scene) = scene_state.lock() {
+            for ent in scene.entities.iter().filter(|e| e.active) {
+                if let Some(b) = &ent.ui_button {
+                    botones.push((ent.id, b.clone()));
+                }
+            }
+        }
+        // La selección apunta a un botón vivo; si no, se olvida.
+        if let Some(sel) = *seleccionado {
+            if !botones.iter().any(|(id, _)| *id == sel) {
+                *seleccionado = None;
+            }
+        }
+        let mut estados = std::collections::HashMap::new();
+        for (id, b) in &botones {
+            let hover = hover == Some(*id);
+            estados.insert(
+                *id,
+                glass_ui::api::estado_boton(
+                    hover,
+                    pulsado == Some(*id),
+                    b.interactable,
+                    *seleccionado == Some(*id),
+                ),
+            );
+        }
+        // El control hovered que no es botón (p. ej. una Image con
+        // `:hover` en su style_extra) también lleva su estado.
+        if let Some(h) = hover {
+            estados.entry(h).or_insert(glass_ui::api::EstadoPseudo {
+                hover: true,
+                ..Default::default()
+            });
+        }
+        // Fundido de colores (solo botones con transición ColorTint).
+        let mut colores = std::collections::HashMap::new();
+        for (id, b) in &botones {
+            if glass_core::scene::resolver_transicion_boton(&b.transition)
+                != glass_core::scene::TransicionBoton::TinteColor
+            {
+                continue;
+            }
+            let estado = estados.get(id).copied().unwrap_or_default();
+            let objetivo = glass_ui::api::color_objetivo_boton(b, &estado);
+            let actual = colores_previos.get(id).copied().unwrap_or(objetivo);
+            let f = if b.colors.fade_duration > 0.0 {
+                (dt / b.colors.fade_duration).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            colores.insert(
+                *id,
+                [
+                    actual[0] + (objetivo[0] - actual[0]) * f,
+                    actual[1] + (objetivo[1] - actual[1]) * f,
+                    actual[2] + (objetivo[2] - actual[2]) * f,
+                    actual[3] + (objetivo[3] - actual[3]) * f,
+                ],
+            );
+        }
+        (hover, estados, colores, instante)
+    }
+
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         // Command Queue del MCP (Fase 8): los comandos encolados se
         // ejecutan AQUÍ, al inicio del frame y en orden de envío —
@@ -9599,12 +9866,17 @@ let resueltos = if body.has_collider {
                         )
                         .is_some()
                         {
-                            self.rastreador_clic.pulsar(
+                            let ent_pulsada = self.rastreador_clic.pulsar(
                                 &doc,
                                 &colocado,
                                 entrada.punto_px[0],
                                 entrada.punto_px[1],
                             );
+                            // Button finos: el control pulsado (ascendido)
+                            // alimenta el estado `active` de este frame.
+                            self.ui_pulsado_control = ent_pulsada.map(|e| {
+                                glass_ui::api::ascender_a_control(&doc, e)
+                            });
                             self.clic_canvas = Some((entrada.canvas_id, entrada.modo));
                             break;
                         }
@@ -9666,6 +9938,10 @@ let resueltos = if body.has_collider {
                                                 entity_name: nombre,
                                                 action: accion,
                                             });
+                                        // Button finos (ColorTint): el botón
+                                        // clickeado queda seleccionado hasta
+                                        // que otro botón se clickee.
+                                        self.ui_seleccionado = Some(ent_boton);
                                     }
                                 }
                             }
@@ -9678,6 +9954,8 @@ let resueltos = if body.has_collider {
                         self.rastreador_clic.cancelar();
                     }
                 }
+                // El gesto terminó (con o sin clic): ya no hay control pulsado.
+                self.ui_pulsado_control = None;
             }
             if let Some(click) = completed_click {
                 log::info!(
@@ -9691,6 +9969,28 @@ let resueltos = if body.has_collider {
                 }
             }
         }
+
+        // Estados de pseudo-clase del frame (D-V4-1 + ColorTint): el
+        // hover se resuelve aquí, antes de los pases de render, con la
+        // misma ruta que los clics.
+        let (hover, estados, colores, instante) = Self::actualizar_estados_ui(
+            &self.scene_state,
+            &self.canvas_fallback,
+            self.ui_pulsado_control,
+            &mut self.ui_seleccionado,
+            &self.ui_colores_actuales,
+            &self.ui_ultimo_instante,
+            ui_clicks_active,
+            off_w,
+            off_h,
+            mouse_render_x,
+            mouse_render_y,
+            selected_id,
+        );
+        self.ui_hover = hover;
+        self.ui_estados = estados;
+        self.ui_colores_actuales = colores;
+        self.ui_ultimo_instante = instante;
 
         // Drag & drop del Canvas (UI v2): pulsar sobre un elemento
         // arrastrable inicia la sesión; mientras se mantiene el
@@ -12973,6 +13273,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
                             ui_font_failed: &mut self.ui_font_failed,
+                            ui_estados: &self.ui_estados,
+                            ui_colores_boton: &self.ui_colores_actuales,
                         },
                         canvas_rts: &mut self.canvas_rts,
                         canvas_fallback: &mut self.canvas_fallback,
@@ -12994,6 +13296,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
                             ui_font_failed: &mut self.ui_font_failed,
+                            ui_estados: &self.ui_estados,
+                            ui_colores_boton: &self.ui_colores_actuales,
                         },
                         canvas_rts: &mut self.canvas_rts,
                         canvas_fallback: &mut self.canvas_fallback,
@@ -13049,6 +13353,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
                                 ui_font_failed: &mut self.ui_font_failed,
+                                ui_estados: &self.ui_estados,
+                                ui_colores_boton: &self.ui_colores_actuales,
                             },
                             canvas_rts: &mut self.canvas_rts,
                             canvas_fallback: &mut self.canvas_fallback,
@@ -13070,6 +13376,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
                                 ui_font_failed: &mut self.ui_font_failed,
+                                ui_estados: &self.ui_estados,
+                                ui_colores_boton: &self.ui_colores_actuales,
                             },
                             canvas_rts: &mut self.canvas_rts,
                             canvas_fallback: &mut self.canvas_fallback,
@@ -13281,6 +13589,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
                     ui_font_failed: &mut self.ui_font_failed,
+                    ui_estados: &self.ui_estados,
+                    ui_colores_boton: &self.ui_colores_actuales,
                 },
                 renderer,
                 vk_ctx,
@@ -13311,6 +13621,8 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
                     ui_font_failed: &mut self.ui_font_failed,
+                    ui_estados: &self.ui_estados,
+                    ui_colores_boton: &self.ui_colores_actuales,
                 },
                 renderer,
                 vk_ctx,

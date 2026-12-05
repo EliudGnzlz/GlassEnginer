@@ -1541,6 +1541,16 @@ public struct UiBridgeCallbacks
         public IntPtr SetImageFillAmount;
         public IntPtr SetImageFillMethod;
         public IntPtr SetImageFillOrigin;
+        // Añadidos AL FINAL (Button finos, paquete 5 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetButtonColorNormal;
+        public IntPtr SetButtonColorHighlighted;
+        public IntPtr SetButtonColorPressed;
+        public IntPtr SetButtonColorSelected;
+        public IntPtr SetButtonColorDisabled;
+        public IntPtr SetButtonColorMultiplier;
+        public IntPtr SetButtonFadeDuration;
+        public IntPtr SetButtonTransition;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1575,6 +1585,14 @@ private static UiSetImageBorderDelegate? _uiSetImageBorder;
 private static UiSetImageFillAmountDelegate? _uiSetImageFillAmount;
 private static UiSetImageFillMethodDelegate? _uiSetImageFillMethod;
 private static UiSetImageFillOriginDelegate? _uiSetImageFillOrigin;
+private static UiSetButtonColorNormalDelegate? _uiSetButtonColorNormal;
+private static UiSetButtonColorHighlightedDelegate? _uiSetButtonColorHighlighted;
+private static UiSetButtonColorPressedDelegate? _uiSetButtonColorPressed;
+private static UiSetButtonColorSelectedDelegate? _uiSetButtonColorSelected;
+private static UiSetButtonColorDisabledDelegate? _uiSetButtonColorDisabled;
+private static UiSetButtonColorMultiplierDelegate? _uiSetButtonColorMultiplier;
+private static UiSetButtonFadeDurationDelegate? _uiSetButtonFadeDuration;
+private static UiSetButtonTransitionDelegate? _uiSetButtonTransition;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1649,6 +1667,22 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetImageFillMethod = Marshal.GetDelegateForFunctionPointer<UiSetImageFillMethodDelegate>(callbacks->SetImageFillMethod);
     if (callbacks->SetImageFillOrigin != IntPtr.Zero)
         _uiSetImageFillOrigin = Marshal.GetDelegateForFunctionPointer<UiSetImageFillOriginDelegate>(callbacks->SetImageFillOrigin);
+    if (callbacks->SetButtonColorNormal != IntPtr.Zero)
+        _uiSetButtonColorNormal = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorNormalDelegate>(callbacks->SetButtonColorNormal);
+    if (callbacks->SetButtonColorHighlighted != IntPtr.Zero)
+        _uiSetButtonColorHighlighted = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorHighlightedDelegate>(callbacks->SetButtonColorHighlighted);
+    if (callbacks->SetButtonColorPressed != IntPtr.Zero)
+        _uiSetButtonColorPressed = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorPressedDelegate>(callbacks->SetButtonColorPressed);
+    if (callbacks->SetButtonColorSelected != IntPtr.Zero)
+        _uiSetButtonColorSelected = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorSelectedDelegate>(callbacks->SetButtonColorSelected);
+    if (callbacks->SetButtonColorDisabled != IntPtr.Zero)
+        _uiSetButtonColorDisabled = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorDisabledDelegate>(callbacks->SetButtonColorDisabled);
+    if (callbacks->SetButtonColorMultiplier != IntPtr.Zero)
+        _uiSetButtonColorMultiplier = Marshal.GetDelegateForFunctionPointer<UiSetButtonColorMultiplierDelegate>(callbacks->SetButtonColorMultiplier);
+    if (callbacks->SetButtonFadeDuration != IntPtr.Zero)
+        _uiSetButtonFadeDuration = Marshal.GetDelegateForFunctionPointer<UiSetButtonFadeDurationDelegate>(callbacks->SetButtonFadeDuration);
+    if (callbacks->SetButtonTransition != IntPtr.Zero)
+        _uiSetButtonTransition = Marshal.GetDelegateForFunctionPointer<UiSetButtonTransitionDelegate>(callbacks->SetButtonTransition);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -1823,6 +1857,62 @@ public static int UiSetImageFillOrigin(ulong entityId, int value)
 {
     if (_uiSetImageFillOrigin is null) return -4;
     return _uiSetImageFillOrigin(entityId, value);
+}
+
+public static int UiSetButtonColorNormal(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetButtonColorNormal is null) return -4;
+    return _uiSetButtonColorNormal(entityId, r, g, b, a);
+}
+
+public static int UiSetButtonColorHighlighted(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetButtonColorHighlighted is null) return -4;
+    return _uiSetButtonColorHighlighted(entityId, r, g, b, a);
+}
+
+public static int UiSetButtonColorPressed(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetButtonColorPressed is null) return -4;
+    return _uiSetButtonColorPressed(entityId, r, g, b, a);
+}
+
+public static int UiSetButtonColorSelected(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetButtonColorSelected is null) return -4;
+    return _uiSetButtonColorSelected(entityId, r, g, b, a);
+}
+
+public static int UiSetButtonColorDisabled(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetButtonColorDisabled is null) return -4;
+    return _uiSetButtonColorDisabled(entityId, r, g, b, a);
+}
+
+public static int UiSetButtonColorMultiplier(ulong entityId, float value)
+{
+    if (_uiSetButtonColorMultiplier is null) return -4;
+    return _uiSetButtonColorMultiplier(entityId, value);
+}
+
+public static int UiSetButtonFadeDuration(ulong entityId, float value)
+{
+    if (_uiSetButtonFadeDuration is null) return -4;
+    return _uiSetButtonFadeDuration(entityId, value);
+}
+
+public static int UiSetButtonTransition(ulong entityId, string value)
+{
+    if (_uiSetButtonTransition is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetButtonTransition(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

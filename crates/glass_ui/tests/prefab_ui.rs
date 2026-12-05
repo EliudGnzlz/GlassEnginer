@@ -48,6 +48,8 @@ fn instancia_prefab_con_ui_coloca_rects() {
         target_graphic_color: [0.25, 0.55, 0.85, 1.0],
         on_click_action: "StartGame".into(),
         style_extra: String::new(),
+        colors: Default::default(),
+        transition: "None".into(),
     });
     raiz.ui_image = Some(UIImageData {
         sprite: String::new(),

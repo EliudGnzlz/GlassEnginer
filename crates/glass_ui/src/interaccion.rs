@@ -1,4 +1,5 @@
-use crate::api::{DestinoSoltar, DocumentoColocado, SesionArrastre};
+use crate::api::{DestinoSoltar, DocumentoColocado, EstadoPseudo, SesionArrastre};
+use glass_core::scene::{resolver_transicion_boton, TransicionBoton, UIButtonData};
 use crate::documento::Documento;
 use crate::pintor::{clip_para_nodo, dentro_rect_redondeado};
 
@@ -85,6 +86,59 @@ pub fn hit_test(
         return Some(nodo.entidad);
     }
     None
+}
+
+/// Estado de pseudo-clase de un botón a partir de su situación en el
+/// frame (Controles UI 5, D-V4-1): deshabilitado gana a todo; pulsado
+/// exige estar bajo el puntero; seleccionado solo si no hay hover ni
+/// pulsación. Función pura.
+pub fn estado_boton(
+    hover: bool,
+    pulsado: bool,
+    interactable: bool,
+    seleccionado: bool,
+) -> EstadoPseudo {
+    if !interactable {
+        return EstadoPseudo {
+            disabled: true,
+            ..EstadoPseudo::default()
+        };
+    }
+    EstadoPseudo {
+        hover,
+        active: pulsado && hover,
+        disabled: false,
+        focus: false,
+        selected: seleccionado && !hover && !pulsado,
+    }
+}
+
+/// Color objetivo de un botón con transición ColorTint según su estado
+/// (Controles UI 5): el color del estado × color_multiplier (canales
+/// fijados a 0..=1). Sin ColorTint devuelve target_graphic_color
+/// (legado). Función pura.
+pub fn color_objetivo_boton(boton: &UIButtonData, estado: &EstadoPseudo) -> [f32; 4] {
+    if resolver_transicion_boton(&boton.transition) != TransicionBoton::TinteColor {
+        return boton.target_graphic_color;
+    }
+    let base = if estado.disabled {
+        boton.colors.disabled
+    } else if estado.active {
+        boton.colors.pressed
+    } else if estado.hover {
+        boton.colors.highlighted
+    } else if estado.selected {
+        boton.colors.selected
+    } else {
+        boton.colors.normal
+    };
+    let m = boton.colors.color_multiplier;
+    [
+        (base[0] * m).clamp(0.0, 1.0),
+        (base[1] * m).clamp(0.0, 1.0),
+        (base[2] * m).clamp(0.0, 1.0),
+        (base[3] * m).clamp(0.0, 1.0),
+    ]
 }
 
 /// Inicia un arrastre: busca el nodo draggable más al frente que contenga el punto.
@@ -374,6 +428,8 @@ rect_mask2d: None,
                     target_graphic_color: [1.0, 1.0, 1.0, 1.0],
                     on_click_action: "StartGame".to_string(),
                     style_extra: String::new(),
+                    colors: Default::default(),
+                    transition: "None".into(),
                 }),
                 drag: None,
                 layout_group: None,
@@ -399,14 +455,16 @@ rect_mask2d: None,
                     rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
                     estilos: StyleProps::default(),
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 1,
                     entidad: 2,
                     rect: RectColocado { x: 530.0, y: 332.0, ancho: 220.0, alto: 56.0 },
                     estilos: StyleProps::default(),
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
             ],
         };
         (doc, colocado)
@@ -454,7 +512,7 @@ rect_mask2d: None,
     }
 
     fn nc(nodo: usize, entidad: u64, rect: RectColocado) -> NodoColocado {
-        NodoColocado { nodo, entidad, rect, estilos: StyleProps::default(), mapa_texto: MapaTexto::default() }
+        NodoColocado { nodo, entidad, rect, estilos: StyleProps::default(), mapa_texto: MapaTexto::default(), estado: EstadoPseudo::default(), color_boton: None}
     }
 
     #[test]
@@ -466,6 +524,8 @@ rect_mask2d: None,
             target_graphic_color: [1.0; 4],
             on_click_action: "A".to_string(),
             style_extra: String::new(),
+            colors: Default::default(),
+            transition: "None".into(),
         });
         let mut n2 = nodo_base(3, Some(0), vec![]);
         n2.boton = Some(UIButtonData {
@@ -473,6 +533,8 @@ rect_mask2d: None,
             target_graphic_color: [1.0; 4],
             on_click_action: "B".to_string(),
             style_extra: String::new(),
+            colors: Default::default(),
+            transition: "None".into(),
         });
 
         let doc = Documento {
@@ -531,6 +593,8 @@ rect_mask2d: None,
             target_graphic_color: [1.0; 4],
             on_click_action: "X".to_string(),
             style_extra: String::new(),
+            colors: Default::default(),
+            transition: "None".into(),
         });
 
         let doc = Documento {
@@ -552,7 +616,8 @@ rect_mask2d: None,
                         ..StyleProps::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 nc(2, 2, r),
             ],
         };
@@ -587,7 +652,8 @@ rect_mask2d: None,
                         ..StyleProps::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 NodoColocado {
                     nodo: 2, entidad: 4, rect: r,
                     estilos: StyleProps {
@@ -596,7 +662,8 @@ rect_mask2d: None,
                         ..StyleProps::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 nc(3, 2, r),
             ],
         };
@@ -635,7 +702,8 @@ rect_mask2d: None,
                         ..StyleProps::default()
                     },
                     mapa_texto: MapaTexto::default(),
-                },
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
                 nc(3, 12, RectColocado { x: 100.0, y: 60.0, ancho: 700.0, alto: 200.0 }),
             ],
         };
@@ -881,5 +949,56 @@ rect_mask2d: None,
             sesion.origen_inicial[1] + sesion.agarre[1],
         ];
         assert_eq!(punto_pulsacion, [400.0, 300.0]);
+    }
+
+    #[test]
+    fn estado_boton_deshabilitado_gana_a_todo() {
+        let e = estado_boton(true, true, false, true);
+        assert!(e.disabled);
+        assert!(!e.hover && !e.active && !e.selected);
+    }
+
+    #[test]
+    fn estado_boton_activo_exige_hover() {
+        assert!(estado_boton(true, true, true, false).active);
+        assert!(!estado_boton(false, true, true, false).active);
+        assert!(!estado_boton(false, true, true, false).hover);
+    }
+
+    #[test]
+    fn estado_boton_seleccionado_solo_sin_hover_ni_pulsado() {
+        assert!(estado_boton(false, false, true, true).selected);
+        assert!(!estado_boton(true, false, true, true).selected);
+        assert!(!estado_boton(false, true, true, true).selected);
+    }
+
+    #[test]
+    fn color_objetivo_boton_por_estado_y_multiplicador() {
+        let mut b = UIButtonData::default();
+        b.transition = "ColorTint".into();
+        b.colors.color_multiplier = 2.0;
+        assert_eq!(
+            color_objetivo_boton(&b, &estado_boton(false, false, true, false)),
+            [0.5, 1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            color_objetivo_boton(&b, &estado_boton(true, false, true, false)),
+            [0.7, 1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            color_objetivo_boton(&b, &estado_boton(true, true, true, false)),
+            [0.3, 0.9, 1.0, 1.0]
+        );
+        assert_eq!(
+            color_objetivo_boton(&b, &estado_boton(false, false, false, false)),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn color_objetivo_boton_sin_colortint_es_legado() {
+        let b = UIButtonData::default();
+        let e = estado_boton(true, false, true, false);
+        assert_eq!(color_objetivo_boton(&b, &e), b.target_graphic_color);
     }
 }
