@@ -2,8 +2,9 @@ use crate::api::{DocumentoColocado, NodoColocado, RectColocado};
 use crate::documento::{Documento, NodoDocumento, TipoGraphic};
 use crate::estilos::StyleProps;
 use glass_core::scene::{
-    canvas_scale_factor, resolver_metodo_relleno, resolver_tipo_imagen, MetodoRelleno,
-    TipoImagen, UIImageData,
+    canvas_scale_factor, direccion_slider_es_horizontal, normalizar_slider,
+    resolver_direccion_slider, resolver_metodo_relleno, resolver_tipo_imagen, DireccionSlider,
+    MetodoRelleno, TipoImagen, UIImageData,
 };
 
 /// Tipo de primitiva de pintado.
@@ -838,6 +839,122 @@ pub fn pintar_documento(
             }
         }
 
+        // --- Slider (Controles UI 8): relleno + asa ---
+        // El fondo (Color del Image) ya se pintó arriba como pista; el
+        // relleno va del borde inicial al centro del asa y el asa es un
+        // cuadrado de lado = eje menor, centrado en la posición del valor.
+        if nd.graphic == TipoGraphic::Slider {
+            if let Some(ref sld) = nd.slider {
+                let direccion = resolver_direccion_slider(&sld.direction);
+                let horizontal = direccion_slider_es_horizontal(direccion);
+                let frac = normalizar_slider(sld);
+                let lado = rect.ancho.min(rect.alto);
+                // Centro del asa sobre el eje, con el cuadrado entero
+                // dentro del rect (el clamp usa max para no invertir el
+                // rango cuando el lado es mayor que el eje).
+                let (cx, cy) = if horizontal {
+                    let centro = match direccion {
+                        DireccionSlider::DerechaIzquierda => {
+                            rect.x + (1.0 - frac) * rect.ancho
+                        }
+                        _ => rect.x + frac * rect.ancho,
+                    };
+                    (
+                        centro.clamp(
+                            rect.x + lado / 2.0,
+                            (rect.x + rect.ancho - lado / 2.0).max(rect.x + lado / 2.0),
+                        ),
+                        rect.y + rect.alto / 2.0,
+                    )
+                } else {
+                    let centro = match direccion {
+                        DireccionSlider::ArribaAbajo => rect.y + frac * rect.alto,
+                        _ => rect.y + (1.0 - frac) * rect.alto,
+                    };
+                    (
+                        rect.x + rect.ancho / 2.0,
+                        centro.clamp(
+                            rect.y + lado / 2.0,
+                            (rect.y + rect.alto - lado / 2.0).max(rect.y + lado / 2.0),
+                        ),
+                    )
+                };
+                // Relleno: del borde inicial al centro del asa.
+                let relleno = if horizontal {
+                    match direccion {
+                        DireccionSlider::DerechaIzquierda => RectColocado {
+                            x: cx,
+                            y: rect.y,
+                            ancho: (rect.x + rect.ancho - cx).max(0.0),
+                            alto: rect.alto,
+                        },
+                        _ => RectColocado {
+                            x: rect.x,
+                            y: rect.y,
+                            ancho: (cx - rect.x).max(0.0),
+                            alto: rect.alto,
+                        },
+                    }
+                } else {
+                    match direccion {
+                        DireccionSlider::ArribaAbajo => RectColocado {
+                            x: rect.x,
+                            y: rect.y,
+                            ancho: rect.ancho,
+                            alto: (cy - rect.y).max(0.0),
+                        },
+                        _ => RectColocado {
+                            x: rect.x,
+                            y: cy,
+                            ancho: rect.ancho,
+                            alto: (rect.y + rect.alto - cy).max(0.0),
+                        },
+                    }
+                };
+                if relleno.ancho > 0.0 && relleno.alto > 0.0 {
+                    segs_nodo.push(Segmento {
+                        entidad: nc.entidad,
+                        modo: ModoPintado::Color,
+                        rect: relleno,
+                        color: premultiplicar(sld.fill_color, opacity),
+                        degradado: None,
+                        radios,
+                        clip: clip_val,
+                        clip_radios,
+                        texto: None,
+                        sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        capa_superior: sup,
+                        orden: 0,
+                        desenfoque: 0.0,
+                    });
+                }
+                // Asa.
+                let asa = RectColocado {
+                    x: cx - lado / 2.0,
+                    y: cy - lado / 2.0,
+                    ancho: lado,
+                    alto: lado,
+                };
+                segs_nodo.push(Segmento {
+                    entidad: nc.entidad,
+                    modo: ModoPintado::Color,
+                    rect: asa,
+                    color: premultiplicar(sld.handle_color, opacity),
+                    degradado: None,
+                    radios,
+                    clip: clip_val,
+                    clip_radios,
+                    texto: None,
+                    sprite: None,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    capa_superior: sup,
+                    orden: 0,
+                    desenfoque: 0.0,
+                });
+            }
+        }
+
         // --- Botón sin graphic propio ---
         if !tiene_fondo && !tiene_imagen && !tiene_texto {
             if let Some(boton) = nd.boton.as_ref() {
@@ -1174,7 +1291,7 @@ mod tests {
     };
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
-    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData, UIToggleData};
+    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData, UISliderData, UIToggleData};
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
@@ -1196,7 +1313,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None,
+            boton: None, toggle: None, slider: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1424,6 +1541,84 @@ rect_mask2d: None,
         assert_eq!(segs[0].rect.ancho, 20.0);
         assert_eq!(segs[0].color, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(segs[1].modo, ModoPintado::Texto);
+    }
+
+    fn nodo_slider(valor: f32, direccion: &str) -> NodoDocumento {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Slider;
+        nodo.slider = Some(UISliderData {
+            value: valor,
+            direction: direccion.to_string(),
+            ..UISliderData::default()
+        });
+        nodo
+    }
+
+    fn colocado_slider(rect: RectColocado) -> DocumentoColocado {
+        DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn pintor_slider_medio_emite_relleno_y_asa() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_slider(0.5, "LeftToRight")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 20.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        // Sin fondo (sin imagen ni background_color): relleno + asa.
+        assert_eq!(segs.len(), 2);
+        // Relleno: del borde izquierdo al centro del asa (90).
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 20.0, ancho: 80.0, alto: 20.0 });
+        assert_eq!(segs[0].color, [0.2, 0.7, 0.3, 1.0]);
+        // Asa: cuadrado 20×20 centrado en (90, 30).
+        assert_eq!(segs[1].modo, ModoPintado::Color);
+        assert_eq!(segs[1].rect, RectColocado { x: 80.0, y: 20.0, ancho: 20.0, alto: 20.0 });
+        assert_eq!(segs[1].color, [0.95, 0.95, 0.95, 1.0]);
+    }
+
+    #[test]
+    fn pintor_slider_cero_relleno_hasta_centro_del_asa() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_slider(0.0, "LeftToRight")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 20.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        // El asa queda en el borde inicial (centro 20) y el relleno
+        // llega hasta su centro: 10 px.
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 20.0, ancho: 10.0, alto: 20.0 });
+        assert_eq!(segs[1].rect, RectColocado { x: 10.0, y: 20.0, ancho: 20.0, alto: 20.0 });
+    }
+
+    #[test]
+    fn pintor_slider_vertical_abajo_arriba() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_slider(0.25, "BottomToTop")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 20.0, alto: 160.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        // Valor 0.25 desde abajo: el asa queda en y=140 (centro) y el
+        // relleno va de ahí al borde inferior (40 px).
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 140.0, ancho: 20.0, alto: 40.0 });
+        assert_eq!(segs[1].rect, RectColocado { x: 10.0, y: 130.0, ancho: 20.0, alto: 20.0 });
     }
 
     #[test]

@@ -4525,6 +4525,95 @@ public class ToggleGroup : Component
 }
 
 /// <summary>
+/// Deslizador del Canvas (Controles UI 8): pista + relleno + asa.
+/// El valor vive en [minValue, maxValue]; wholeNumbers lo redondea al
+/// entero; direction es el literal Unity ("LeftToRight",
+/// "RightToLeft", "BottomToTop", "TopToBottom").
+/// </summary>
+public class Slider : Component
+{
+    private float _minValue = 0f;
+    private float _maxValue = 1f;
+    private float _value = 0f;
+    private bool _wholeNumbers = false;
+    private string _direction = "LeftToRight";
+    private Color _fillColor = new Color(0.2f, 0.7f, 0.3f, 1f);
+    private Color _handleColor = new Color(0.95f, 0.95f, 0.95f, 1f);
+
+    public Slider() { }
+
+    public float minValue
+    {
+        get => _minValue;
+        set
+        {
+            _minValue = value;
+            RuntimeBridge.UiSetSliderMinValue(EntityId, value);
+        }
+    }
+
+    public float maxValue
+    {
+        get => _maxValue;
+        set
+        {
+            _maxValue = value;
+            RuntimeBridge.UiSetSliderMaxValue(EntityId, value);
+        }
+    }
+
+    public float value
+    {
+        get => _value;
+        set
+        {
+            _value = value;
+            RuntimeBridge.UiSetSliderValue(EntityId, value);
+        }
+    }
+
+    public bool wholeNumbers
+    {
+        get => _wholeNumbers;
+        set
+        {
+            _wholeNumbers = value;
+            RuntimeBridge.UiSetSliderWholeNumbers(EntityId, value);
+        }
+    }
+
+    public string direction
+    {
+        get => _direction;
+        set
+        {
+            _direction = value;
+            RuntimeBridge.UiSetSliderDirection(EntityId, value);
+        }
+    }
+
+    public Color fillColor
+    {
+        get => _fillColor;
+        set
+        {
+            _fillColor = value;
+            RuntimeBridge.UiSetSliderFillColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+
+    public Color handleColor
+    {
+        get => _handleColor;
+        set
+        {
+            _handleColor = value;
+            RuntimeBridge.UiSetSliderHandleColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

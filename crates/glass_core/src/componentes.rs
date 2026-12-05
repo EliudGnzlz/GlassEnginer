@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::scene::{validar_texto_input, EntityData, PhysicsData};
+use crate::scene::{fijar_valor_slider, validar_texto_input, EntityData, PhysicsData};
 
 /// Nombres canónicos de los componentes soportados.
 const COMPONENTES: &[&str] = &[
@@ -29,6 +29,7 @@ const COMPONENTES: &[&str] = &[
     "InputField",
     "Toggle",
     "ToggleGroup",
+    "Slider",
     "DragDrop",
     "Animator",
     "Fog",
@@ -86,6 +87,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "InputField" => get_opt(&ent.ui_input_field, n),
         "Toggle" => get_opt(&ent.ui_toggle, n),
         "ToggleGroup" => get_opt(&ent.ui_toggle_group, n),
+        "Slider" => get_opt(&ent.ui_slider, n),
         "DragDrop" => get_opt(&ent.ui_drag, n),
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
@@ -148,6 +150,18 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         // (MCP glass_component_set, setter C#, tarjeta del Inspector).
         "Toggle" => set_opt(&mut ent.ui_toggle, &mut ent.components, n, parcial),
         "ToggleGroup" => set_opt(&mut ent.ui_toggle_group, &mut ent.components, n, parcial),
+        "Slider" => {
+            let r = set_opt(&mut ent.ui_slider, &mut ent.components, n, parcial);
+            // El valor se clampa al fijarlo: el set puede traer value y
+            // min/max a la vez, y el hook corre DESPUÉS de aplicar todos.
+            if r.is_ok() {
+                if let Some(s) = ent.ui_slider.as_mut() {
+                    let v = s.value;
+                    fijar_valor_slider(s, v);
+                }
+            }
+            r
+        }
         "DragDrop" => set_opt(&mut ent.ui_drag, &mut ent.components, n, parcial),
         "LayoutGroup" => set_opt(&mut ent.layout_group, &mut ent.components, n, parcial),
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),

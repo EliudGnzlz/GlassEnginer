@@ -228,6 +228,7 @@ fn construir_nodo(
     let boton = ent.ui_button.clone();
     let input = ent.ui_input_field.clone();
     let toggle = ent.ui_toggle.clone();
+    let slider = ent.ui_slider.clone();
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -240,6 +241,8 @@ fn construir_nodo(
 
     let graphic = if toggle.is_some() {
         TipoGraphic::Toggle
+    } else if slider.is_some() {
+        TipoGraphic::Slider
     } else if input.is_some() {
         TipoGraphic::InputField
     } else if imagen.is_some() {
@@ -281,7 +284,7 @@ fn construir_nodo(
     } else if let Some(t) = &texto {
         t.raycast_target
     } else {
-        boton.is_some() || toggle.is_some()
+        boton.is_some() || toggle.is_some() || slider.is_some()
     };
 
     NodoDocumento {
@@ -299,6 +302,7 @@ fn construir_nodo(
         texto,
         boton,
         toggle,
+        slider,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -316,7 +320,7 @@ mod tests {
     use super::*;
     use glass_core::scene::{
         parsear_escena, CanvasData, UIButtonData, UIInputFieldData, UIImageData, UIRawImageData,
-        UITextData, UIToggleData,
+        UISliderData, UITextData, UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -544,6 +548,39 @@ mod tests {
         let docs = derivar_documentos(&escena(ents));
         let n = nodo_de(&docs[0], 2);
         assert_eq!(n.graphic, TipoGraphic::Toggle);
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn slider_gana_como_graphic_y_tiene_raycast() {
+        let mut hijo = entidad(2, "Volumen");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_image = Some(imagen(""));
+        hijo.ui_slider = Some(UISliderData {
+            value: 0.5,
+            ..UISliderData::default()
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Slider);
+        assert!(n.slider.as_ref().is_some_and(|s| s.value == 0.5));
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn slider_sin_imagen_sigue_con_raycast() {
+        let mut hijo = entidad(2, "Solo");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_slider = Some(UISliderData::default());
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Slider);
         assert!(n.raycast_target);
     }
 

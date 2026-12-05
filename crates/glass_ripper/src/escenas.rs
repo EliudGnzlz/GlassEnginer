@@ -355,6 +355,7 @@ fn entidad_vacia(id: u64) -> EntityData {
         ui_input_field: None,
         ui_toggle: None,
         ui_toggle_group: None,
+            ui_slider: None,
         ui_image: None,
         ui_raw_image: None,
         layout_group: None,

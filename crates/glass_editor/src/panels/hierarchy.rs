@@ -28,6 +28,7 @@ pub enum EntityPreset {
     UIInputField,
     UIToggle,
     UIToggleGroup,
+    UISlider,
     UIGroupRow,
     UIGroupColumn,
     UIGrid,
@@ -45,6 +46,7 @@ impl EntityPreset {
                 | EntityPreset::UIInputField
                 | EntityPreset::UIToggle
                 | EntityPreset::UIToggleGroup
+                | EntityPreset::UISlider
                 | EntityPreset::UIGroupRow
                 | EntityPreset::UIGroupColumn
                 | EntityPreset::UIGrid
@@ -463,6 +465,10 @@ impl HierarchyPanel {
             }
             if ui.button("☑ Grupo de interruptores (ToggleGroup)").clicked() {
                 *pending_action = Some(HierarchyAction::Create(EntityPreset::UIToggleGroup));
+                ui.close();
+            }
+            if ui.button("▭ Deslizador (Slider)").clicked() {
+                *pending_action = Some(HierarchyAction::Create(EntityPreset::UISlider));
                 ui.close();
             }
             if ui.button("↔ Panel con fila").clicked() {
@@ -1420,6 +1426,9 @@ impl HierarchyPanel {
             }
             EntityPreset::UIToggleGroup => {
                 scene.create_ui_preset(glass_core::UiPreset::ToggleGroup, None)
+            }
+            EntityPreset::UISlider => {
+                scene.create_ui_preset(glass_core::UiPreset::Slider, None)
             }
         }
     }

@@ -4653,6 +4653,7 @@ mod tests {
             texto: None,
             boton: None,
             toggle: None,
+            slider: None,
             drag: None,
             layout_group: None,
             layout_element: None,

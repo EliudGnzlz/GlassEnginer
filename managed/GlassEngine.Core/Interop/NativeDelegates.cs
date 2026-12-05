@@ -324,6 +324,13 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetToggleGraphicDelegate(ulong entityId, IntPtr valueUtf8);
     public delegate int UiSetToggleGroupDelegate(ulong entityId, ulong value);
     public delegate int UiSetToggleGroupAllowSwitchOffDelegate(ulong entityId, int value);
+    public delegate int UiSetSliderMinValueDelegate(ulong entityId, float value);
+    public delegate int UiSetSliderMaxValueDelegate(ulong entityId, float value);
+    public delegate int UiSetSliderValueDelegate(ulong entityId, float value);
+    public delegate int UiSetSliderWholeNumbersDelegate(ulong entityId, int value);
+    public delegate int UiSetSliderDirectionDelegate(ulong entityId, IntPtr valueUtf8);
+    public delegate int UiSetSliderFillColorDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetSliderHandleColorDelegate(ulong entityId, float r, float g, float b, float a);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

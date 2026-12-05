@@ -1814,6 +1814,15 @@ public struct UiBridgeCallbacks
         public IntPtr SetToggleGraphic;
         public IntPtr SetToggleGroup;
         public IntPtr SetToggleGroupAllowSwitchOff;
+        // Añadidos AL FINAL (Slider, paquete 8 de controles): mismo
+        // orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetSliderMinValue;
+        public IntPtr SetSliderMaxValue;
+        public IntPtr SetSliderValue;
+        public IntPtr SetSliderWholeNumbers;
+        public IntPtr SetSliderDirection;
+        public IntPtr SetSliderFillColor;
+        public IntPtr SetSliderHandleColor;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1866,6 +1875,13 @@ private static UiSetToggleIsOnDelegate? _uiSetToggleIsOn;
 private static UiSetToggleGraphicDelegate? _uiSetToggleGraphic;
 private static UiSetToggleGroupDelegate? _uiSetToggleGroup;
 private static UiSetToggleGroupAllowSwitchOffDelegate? _uiSetToggleGroupAllowSwitchOff;
+private static UiSetSliderMinValueDelegate? _uiSetSliderMinValue;
+private static UiSetSliderMaxValueDelegate? _uiSetSliderMaxValue;
+private static UiSetSliderValueDelegate? _uiSetSliderValue;
+private static UiSetSliderWholeNumbersDelegate? _uiSetSliderWholeNumbers;
+private static UiSetSliderDirectionDelegate? _uiSetSliderDirection;
+private static UiSetSliderFillColorDelegate? _uiSetSliderFillColor;
+private static UiSetSliderHandleColorDelegate? _uiSetSliderHandleColor;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1976,6 +1992,20 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetToggleGroup = Marshal.GetDelegateForFunctionPointer<UiSetToggleGroupDelegate>(callbacks->SetToggleGroup);
     if (callbacks->SetToggleGroupAllowSwitchOff != IntPtr.Zero)
         _uiSetToggleGroupAllowSwitchOff = Marshal.GetDelegateForFunctionPointer<UiSetToggleGroupAllowSwitchOffDelegate>(callbacks->SetToggleGroupAllowSwitchOff);
+    if (callbacks->SetSliderMinValue != IntPtr.Zero)
+        _uiSetSliderMinValue = Marshal.GetDelegateForFunctionPointer<UiSetSliderMinValueDelegate>(callbacks->SetSliderMinValue);
+    if (callbacks->SetSliderMaxValue != IntPtr.Zero)
+        _uiSetSliderMaxValue = Marshal.GetDelegateForFunctionPointer<UiSetSliderMaxValueDelegate>(callbacks->SetSliderMaxValue);
+    if (callbacks->SetSliderValue != IntPtr.Zero)
+        _uiSetSliderValue = Marshal.GetDelegateForFunctionPointer<UiSetSliderValueDelegate>(callbacks->SetSliderValue);
+    if (callbacks->SetSliderWholeNumbers != IntPtr.Zero)
+        _uiSetSliderWholeNumbers = Marshal.GetDelegateForFunctionPointer<UiSetSliderWholeNumbersDelegate>(callbacks->SetSliderWholeNumbers);
+    if (callbacks->SetSliderDirection != IntPtr.Zero)
+        _uiSetSliderDirection = Marshal.GetDelegateForFunctionPointer<UiSetSliderDirectionDelegate>(callbacks->SetSliderDirection);
+    if (callbacks->SetSliderFillColor != IntPtr.Zero)
+        _uiSetSliderFillColor = Marshal.GetDelegateForFunctionPointer<UiSetSliderFillColorDelegate>(callbacks->SetSliderFillColor);
+    if (callbacks->SetSliderHandleColor != IntPtr.Zero)
+        _uiSetSliderHandleColor = Marshal.GetDelegateForFunctionPointer<UiSetSliderHandleColorDelegate>(callbacks->SetSliderHandleColor);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2298,6 +2328,56 @@ public static int UiSetToggleGroupAllowSwitchOff(ulong entityId, bool value)
 {
     if (_uiSetToggleGroupAllowSwitchOff is null) return -4;
     return _uiSetToggleGroupAllowSwitchOff(entityId, value ? 1 : 0);
+}
+
+public static int UiSetSliderMinValue(ulong entityId, float value)
+{
+    if (_uiSetSliderMinValue is null) return -4;
+    return _uiSetSliderMinValue(entityId, value);
+}
+
+public static int UiSetSliderMaxValue(ulong entityId, float value)
+{
+    if (_uiSetSliderMaxValue is null) return -4;
+    return _uiSetSliderMaxValue(entityId, value);
+}
+
+public static int UiSetSliderValue(ulong entityId, float value)
+{
+    if (_uiSetSliderValue is null) return -4;
+    return _uiSetSliderValue(entityId, value);
+}
+
+public static int UiSetSliderWholeNumbers(ulong entityId, bool value)
+{
+    if (_uiSetSliderWholeNumbers is null) return -4;
+    return _uiSetSliderWholeNumbers(entityId, value ? 1 : 0);
+}
+
+public static int UiSetSliderDirection(ulong entityId, string value)
+{
+    if (_uiSetSliderDirection is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetSliderDirection(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetSliderFillColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetSliderFillColor is null) return -4;
+    return _uiSetSliderFillColor(entityId, r, g, b, a);
+}
+
+public static int UiSetSliderHandleColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetSliderHandleColor is null) return -4;
+    return _uiSetSliderHandleColor(entityId, r, g, b, a);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)
