@@ -1,6 +1,6 @@
 use egui::{Color32, DragValue, RichText, Slider, Ui};
 use glass_core::physics_material::{MaterialCombine, PhysicsMaterial};
-use glass_core::scene::{MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
+use glass_core::scene::{validar_texto_input, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
 use glass_core::{
     AudioSourceData, CameraData, CanvasData, CharacterData, ColliderSpec, ContentSizeFitterData,
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
@@ -9662,18 +9662,34 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_input_field.is_some()));
                     if todas_tienen_input {
-                        let (texto_prim, placeholder_prim, tamano_prim, color_prim) = {
+                        let (
+                            texto_prim,
+                            placeholder_prim,
+                            tamano_prim,
+                            color_prim,
+                            tipo_prim,
+                            limite_prim,
+                        ) = {
                             let p = entity
                                 .ui_input_field
                                 .as_ref()
                                 .expect("la sección solo se muestra si la primaria tiene InputField");
-                            (p.text.clone(), p.placeholder.clone(), p.font_size, p.color)
+                            (
+                                p.text.clone(),
+                                p.placeholder.clone(),
+                                p.font_size,
+                                p.color,
+                                p.content_type.clone(),
+                                p.character_limit,
+                            )
                         };
 
                         let mut texto_comun = true;
                         let mut placeholder_comun = true;
                         let mut tamano_comun = true;
                         let mut color_comun = true;
+                        let mut tipo_comun = true;
+                        let mut limite_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref c) = me.ui_input_field {
@@ -9689,6 +9705,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if c.color != color_prim {
                                         color_comun = false;
                                     }
+                                    if c.content_type != tipo_prim {
+                                        tipo_comun = false;
+                                    }
+                                    if c.character_limit != limite_prim {
+                                        limite_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -9697,6 +9719,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut placeholder_local = placeholder_prim.clone();
                         let mut tamano_local = tamano_prim;
                         let mut color_local = color_prim;
+                        let mut tipo_local = tipo_prim.clone();
+                        let mut limite_local = limite_prim;
 
                         seccion_componente(ui, "inputfield", "⌨ InputField (Texto editable)", TipoComponente::InputField, true, self.portapapeles.as_ref(), &mut accion_input, |ui| {
                             egui::Grid::new(format!("input_grid_{}", entity.id))
@@ -9757,8 +9781,42 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         ui.label(RichText::new("controlado por estilo").small().italics());
                                     }
                                     ui.end_row();
+                                    etiqueta_fija(ui, "Tipo de contenido:");
+                                    if tipo_comun {
+                                        egui::ComboBox::from_id_salt(format!("input_content_type_{}", entity.id))
+                                            .selected_text(tipo_local.as_str())
+                                            .show_ui(ui, |ui| {
+                                                for t in [
+                                                    "Standard",
+                                                    "Autocorrected",
+                                                    "IntegerNumber",
+                                                    "DecimalNumber",
+                                                    "Alphanumeric",
+                                                    "Name",
+                                                    "EmailAddress",
+                                                    "Password",
+                                                    "Pin",
+                                                    "Custom",
+                                                ] {
+                                                    ui.selectable_value(&mut tipo_local, t.to_string(), t);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Límite de caracteres:");
+                                    if limite_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::DragValue::new(&mut limite_local).speed(1.0).range(0..=1024),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
                                 });
-                            ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
+                            ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real. El tipo y el límite se aplican al fijar el valor.");
                             if !dueno_estilo.is_empty() {
                                 ui.label(
                                     RichText::new(format!(
@@ -9771,14 +9829,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         });
                         ui.separator();
 
-                        let cambio_texto = texto_comun && texto_local != texto_prim;
+                        // El texto se revalida con el tipo y el límite
+                        // NUEVOS: cambiar el tipo también limpia el valor
+                        // (p. ej. pasar a IntegerNumber quita las letras).
+                        let texto_validado =
+                            validar_texto_input(&texto_local, &tipo_local, limite_local);
+                        let cambio_texto = texto_comun && texto_validado != texto_prim;
                         let cambio_placeholder = placeholder_comun && placeholder_local != placeholder_prim;
                         let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
                         let cambio_color = color_comun && color_local != color_prim;
+                        let cambio_tipo = tipo_comun && tipo_local != tipo_prim;
+                        let cambio_limite = limite_comun && limite_local != limite_prim;
 
                         if let Some(c) = entity.ui_input_field.as_mut() {
                             if cambio_texto {
-                                c.text = texto_local.clone();
+                                c.text = texto_validado.clone();
                             }
                             if cambio_placeholder {
                                 c.placeholder = placeholder_local.clone();
@@ -9789,12 +9854,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             if cambio_color {
                                 c.color = color_local;
                             }
+                            if cambio_tipo {
+                                c.content_type = tipo_local.clone();
+                            }
+                            if cambio_limite {
+                                c.character_limit = limite_local;
+                            }
                         }
                         if let Some(ref mut mes) = multi_entities {
                             for me in mes.iter_mut() {
                                 if let Some(c) = me.ui_input_field.as_mut() {
                                     if cambio_texto {
-                                        c.text = texto_local.clone();
+                                        c.text = texto_validado.clone();
                                     }
                                     if cambio_placeholder {
                                         c.placeholder = placeholder_local.clone();
@@ -9804,6 +9875,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_color {
                                         c.color = color_local;
+                                    }
+                                    if cambio_tipo {
+                                        c.content_type = tipo_local.clone();
+                                    }
+                                    if cambio_limite {
+                                        c.character_limit = limite_local;
                                     }
                                 }
                             }
@@ -9853,8 +9930,41 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     ui.label(RichText::new("controlado por estilo").small().italics());
                                 }
                                 ui.end_row();
+                                etiqueta_fija(ui, "Tipo de contenido:");
+                                egui::ComboBox::from_id_salt(format!("input_content_type_{}", entity.id))
+                                    .selected_text(campo.content_type.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for t in [
+                                            "Standard",
+                                            "Autocorrected",
+                                            "IntegerNumber",
+                                            "DecimalNumber",
+                                            "Alphanumeric",
+                                            "Name",
+                                            "EmailAddress",
+                                            "Password",
+                                            "Pin",
+                                            "Custom",
+                                        ] {
+                                            ui.selectable_value(&mut campo.content_type, t.to_string(), t);
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Límite de caracteres:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::DragValue::new(&mut campo.character_limit).speed(1.0).range(0..=1024),
+                                );
+                                ui.end_row();
                             });
-                        ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real.");
+                        // Sin V6 no hay tecleo en vivo: el valor se valida
+                        // al fijarlo; aquí, cada frame, es idempotente.
+                        campo.text = validar_texto_input(
+                            &campo.text,
+                            &campo.content_type,
+                            campo.character_limit,
+                        );
+                        ui.label("La conducta interactiva (teclear, caret, selección) llega en V6; la presentación (fondo + texto) ya es real. El tipo y el límite se aplican al fijar el valor.");
                         if !dueno_estilo.is_empty() {
                             ui.label(
                                 RichText::new(format!(

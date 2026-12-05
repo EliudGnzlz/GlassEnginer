@@ -13,6 +13,7 @@ use egui_winit::State as EguiWinitState;
 use glass_audio::{register_global_audio_system, AudioSystem};
 use glass_physics::{collider_shape_for_builtin, register_global_physics_world, BodyHandle, BodyType, ColliderConfig, ColliderShape, ContactKind, PhysicsWorld};
 use glass_core::physics_material::{resolve_collider_material, PhysicsMaterial, PhysicsMaterialLibrary};
+use glass_core::scene::validar_texto_input;
 use glass_core::{GlassWindow, SceneManager, SceneState, WindowConfig};
 #[cfg(feature = "editor")]
 use glass_editor::EditorDockingLayout;
@@ -1939,6 +1940,98 @@ impl SceneBridge for EngineSceneBridge {
             return false;
         };
         btn.transition = value.to_string();
+        true
+    }
+
+    fn ui_set_input_text(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        // Sin V6 el valor se valida al fijarlo, con el tipo y el
+        // límite vigentes de la entidad.
+        campo.text = validar_texto_input(value, &campo.content_type, campo.character_limit);
+        true
+    }
+
+    fn ui_set_input_placeholder(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        campo.placeholder = value.to_string();
+        true
+    }
+
+    fn ui_set_input_font_size(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        campo.font_size = value;
+        true
+    }
+
+    fn ui_set_input_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        campo.color = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_input_content_type(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        campo.content_type = value.to_string();
+        true
+    }
+
+    fn ui_set_input_character_limit(&self, entity_id: u64, value: i32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(campo) = ent.ui_input_field.as_mut() else {
+            return false;
+        };
+        campo.character_limit = value.max(0);
         true
     }
 

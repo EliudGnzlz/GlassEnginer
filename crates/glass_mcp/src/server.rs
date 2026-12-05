@@ -8047,6 +8047,23 @@ mod tests_catchup {
         );
         assert!(r.contains("adios"), "get InputField tras parcial: {r}");
         assert!(r.contains("24.0"), "get InputField conserva font_size: {r}");
+
+        // Paquete 6 (InputField finos): el set guarda el texto ya
+        // validado con el tipo y el límite que trae el mismo set.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4246, "component": "InputField", "values": { "content_type": "IntegerNumber", "character_limit": 3, "text": "12a34" } }),
+        );
+        assert!(!r.contains("\"error\""), "set InputField finos: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4246, "component": "InputField" }),
+        );
+        assert!(r.contains("\\\"text\\\": \\\"123\\\""), "get InputField texto validado: {r}");
+        assert!(r.contains("IntegerNumber"), "get InputField content_type: {r}");
+        assert!(r.contains("\\\"character_limit\\\": 3"), "get InputField character_limit: {r}");
     }
 
     #[test]

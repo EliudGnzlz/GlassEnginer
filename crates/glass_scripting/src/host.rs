@@ -363,6 +363,14 @@ struct UiBridgeCallbacks {
     ui_set_button_color_multiplier: *const c_void,
     ui_set_button_fade_duration: *const c_void,
     ui_set_button_transition: *const c_void,
+    // Añadidos AL FINAL (InputField finos, paquete 6 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_input_text: *const c_void,
+    ui_set_input_placeholder: *const c_void,
+    ui_set_input_font_size: *const c_void,
+    ui_set_input_color: *const c_void,
+    ui_set_input_content_type: *const c_void,
+    ui_set_input_character_limit: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1232,6 +1240,16 @@ impl ScriptHost {
                         as *const c_void,
                     ui_set_button_transition: crate::bindings::ui_set_button_transition
                         as *const c_void,
+                    ui_set_input_text: crate::bindings::ui_set_input_text as *const c_void,
+                    ui_set_input_placeholder: crate::bindings::ui_set_input_placeholder
+                        as *const c_void,
+                    ui_set_input_font_size: crate::bindings::ui_set_input_font_size
+                        as *const c_void,
+                    ui_set_input_color: crate::bindings::ui_set_input_color as *const c_void,
+                    ui_set_input_content_type: crate::bindings::ui_set_input_content_type
+                        as *const c_void,
+                    ui_set_input_character_limit:
+                        crate::bindings::ui_set_input_character_limit as *const c_void,
                 });
             }
         } else {

@@ -1800,6 +1800,14 @@ public struct UiBridgeCallbacks
         public IntPtr SetButtonColorMultiplier;
         public IntPtr SetButtonFadeDuration;
         public IntPtr SetButtonTransition;
+        // Añadidos AL FINAL (InputField finos, paquete 6 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetInputText;
+        public IntPtr SetInputPlaceholder;
+        public IntPtr SetInputFontSize;
+        public IntPtr SetInputColor;
+        public IntPtr SetInputContentType;
+        public IntPtr SetInputCharacterLimit;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1842,6 +1850,12 @@ private static UiSetButtonColorDisabledDelegate? _uiSetButtonColorDisabled;
 private static UiSetButtonColorMultiplierDelegate? _uiSetButtonColorMultiplier;
 private static UiSetButtonFadeDurationDelegate? _uiSetButtonFadeDuration;
 private static UiSetButtonTransitionDelegate? _uiSetButtonTransition;
+private static UiSetInputTextDelegate? _uiSetInputText;
+private static UiSetInputPlaceholderDelegate? _uiSetInputPlaceholder;
+private static UiSetInputFontSizeDelegate? _uiSetInputFontSize;
+private static UiSetInputColorDelegate? _uiSetInputColor;
+private static UiSetInputContentTypeDelegate? _uiSetInputContentType;
+private static UiSetInputCharacterLimitDelegate? _uiSetInputCharacterLimit;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1932,6 +1946,18 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetButtonFadeDuration = Marshal.GetDelegateForFunctionPointer<UiSetButtonFadeDurationDelegate>(callbacks->SetButtonFadeDuration);
     if (callbacks->SetButtonTransition != IntPtr.Zero)
         _uiSetButtonTransition = Marshal.GetDelegateForFunctionPointer<UiSetButtonTransitionDelegate>(callbacks->SetButtonTransition);
+    if (callbacks->SetInputText != IntPtr.Zero)
+        _uiSetInputText = Marshal.GetDelegateForFunctionPointer<UiSetInputTextDelegate>(callbacks->SetInputText);
+    if (callbacks->SetInputPlaceholder != IntPtr.Zero)
+        _uiSetInputPlaceholder = Marshal.GetDelegateForFunctionPointer<UiSetInputPlaceholderDelegate>(callbacks->SetInputPlaceholder);
+    if (callbacks->SetInputFontSize != IntPtr.Zero)
+        _uiSetInputFontSize = Marshal.GetDelegateForFunctionPointer<UiSetInputFontSizeDelegate>(callbacks->SetInputFontSize);
+    if (callbacks->SetInputColor != IntPtr.Zero)
+        _uiSetInputColor = Marshal.GetDelegateForFunctionPointer<UiSetInputColorDelegate>(callbacks->SetInputColor);
+    if (callbacks->SetInputContentType != IntPtr.Zero)
+        _uiSetInputContentType = Marshal.GetDelegateForFunctionPointer<UiSetInputContentTypeDelegate>(callbacks->SetInputContentType);
+    if (callbacks->SetInputCharacterLimit != IntPtr.Zero)
+        _uiSetInputCharacterLimit = Marshal.GetDelegateForFunctionPointer<UiSetInputCharacterLimitDelegate>(callbacks->SetInputCharacterLimit);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2162,6 +2188,66 @@ public static int UiSetButtonTransition(ulong entityId, string value)
     {
         Marshal.FreeCoTaskMem(valueUtf8);
     }
+}
+
+public static int UiSetInputText(ulong entityId, string value)
+{
+    if (_uiSetInputText is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetInputText(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetInputPlaceholder(ulong entityId, string value)
+{
+    if (_uiSetInputPlaceholder is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetInputPlaceholder(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetInputFontSize(ulong entityId, float value)
+{
+    if (_uiSetInputFontSize is null) return -4;
+    return _uiSetInputFontSize(entityId, value);
+}
+
+public static int UiSetInputColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetInputColor is null) return -4;
+    return _uiSetInputColor(entityId, r, g, b, a);
+}
+
+public static int UiSetInputContentType(ulong entityId, string value)
+{
+    if (_uiSetInputContentType is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetInputContentType(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetInputCharacterLimit(ulong entityId, int value)
+{
+    if (_uiSetInputCharacterLimit is null) return -4;
+    return _uiSetInputCharacterLimit(entityId, value);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

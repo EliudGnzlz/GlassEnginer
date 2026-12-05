@@ -462,6 +462,49 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_input_field.text` de la entidad indicada
+    /// (InputField finos): el valor se valida con el tipo y el límite
+    /// vigentes antes de guardarlo. Devuelve `false` si el puente no
+    /// está vinculado o la entidad no tiene InputField.
+    fn ui_set_input_text(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_input_field.placeholder` de la entidad indicada
+    /// (InputField finos). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene InputField.
+    fn ui_set_input_placeholder(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_input_field.font_size` de la entidad indicada
+    /// (InputField finos). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene InputField.
+    fn ui_set_input_font_size(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_input_field.color` de la entidad indicada
+    /// (InputField finos). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene InputField.
+    fn ui_set_input_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_input_field.content_type` de la entidad indicada
+    /// (InputField finos). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene InputField.
+    fn ui_set_input_content_type(&self, _entity_id: u64, _value: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_input_field.character_limit` de la entidad indicada
+    /// (InputField finos; se fija a >= 0). Devuelve `false` si el puente
+    /// no está vinculado o la entidad no tiene InputField.
+    fn ui_set_input_character_limit(&self, _entity_id: u64, _value: i32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1414,6 +1457,60 @@ pub(crate) fn ui_set_button_fade_duration(entity_id: u64, value: f32) -> bool {
 pub(crate) fn ui_set_button_transition(entity_id: u64, value: &str) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_button_transition(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.text` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_text(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_text(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.placeholder` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_placeholder(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_placeholder(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.font_size` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_font_size(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_font_size(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.color` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.content_type` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_content_type(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_content_type(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_input_field.character_limit` al puente activo (InputField finos).
+pub(crate) fn ui_set_input_character_limit(entity_id: u64, value: i32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_input_character_limit(entity_id, value)
     } else {
         false
     }

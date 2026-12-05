@@ -17,19 +17,26 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    EntityData, RectTransformData, SceneState, UIImageData, UIInputFieldData, UITextData,
+    EntityData, RectTransformData, SceneState, TipoContenido, UIImageData,
+    UIInputFieldData, UITextData, resolver_tipo_contenido, validar_texto_input,
 };
 
 /// Texto visible de un InputField (V4, Q1): el valor si no está vacío;
 /// si lo está, el placeholder con el alfa a la mitad. El resto sale del
 /// campo (tamaño, color, fuente por defecto, alineación izquierda).
 fn texto_de_input(inp: &UIInputFieldData) -> UITextData {
-    let (texto, color) = if inp.text.is_empty() {
+    // El valor se valida con su tipo y su límite (el archivo de escena
+    // o un MCP anterior pueden traerlo en crudo); la contraseña se
+    // enmascara SOLO en pantalla: el valor guardado sigue siendo el real.
+    let valor = validar_texto_input(&inp.text, &inp.content_type, inp.character_limit);
+    let (texto, color) = if valor.is_empty() {
         let mut c = inp.color;
         c[3] *= 0.5;
         (inp.placeholder.clone(), c)
+    } else if resolver_tipo_contenido(&inp.content_type) == TipoContenido::Contrasena {
+        ("•".repeat(valor.chars().count()), inp.color)
     } else {
-        (inp.text.clone(), inp.color)
+        (valor, inp.color)
     };
     UITextData {
         text: texto,
@@ -410,6 +417,8 @@ mod tests {
             placeholder: "Escribe...".into(),
             font_size: 20.0,
             color: [1.0, 1.0, 1.0, 1.0],
+            content_type: "Standard".into(),
+            character_limit: 0,
         });
         let mut ents = vec![canvas_raiz(1), campo];
         enlazar(&mut ents, 1, 2);
@@ -433,6 +442,8 @@ mod tests {
             placeholder: "Escribe...".into(),
             font_size: 20.0,
             color: [1.0, 1.0, 1.0, 1.0],
+            content_type: "Standard".into(),
+            character_limit: 0,
         });
         let mut ents = vec![canvas_raiz(1), campo];
         enlazar(&mut ents, 1, 2);
@@ -443,6 +454,51 @@ mod tests {
         let txt = n.texto.as_ref().expect("texto sintetizado");
         assert_eq!(txt.text, "hola");
         assert_eq!(txt.color[3], 1.0);
+    }
+
+    #[test]
+    fn input_field_password_enmascara_el_valor() {
+        let mut campo = entidad(2, "Campo");
+        campo.rect_transform = Some(rect());
+        campo.ui_image = Some(imagen(""));
+        campo.ui_input_field = Some(UIInputFieldData {
+            text: "secreto".into(),
+            placeholder: "Escribe...".into(),
+            font_size: 20.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            content_type: "Password".into(),
+            character_limit: 0,
+        });
+        let mut ents = vec![canvas_raiz(1), campo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        let txt = n.texto.as_ref().expect("texto sintetizado");
+        assert_eq!(txt.text, "•••••••");
+        assert_eq!(txt.color[3], 1.0);
+    }
+
+    #[test]
+    fn input_field_entero_filtra_y_trunca_en_pantalla() {
+        let mut campo = entidad(2, "Campo");
+        campo.rect_transform = Some(rect());
+        campo.ui_image = Some(imagen(""));
+        campo.ui_input_field = Some(UIInputFieldData {
+            text: "12a34".into(),
+            placeholder: "Escribe...".into(),
+            font_size: 20.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            content_type: "IntegerNumber".into(),
+            character_limit: 3,
+        });
+        let mut ents = vec![canvas_raiz(1), campo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        let txt = n.texto.as_ref().expect("texto sintetizado");
+        assert_eq!(txt.text, "123");
     }
 
     #[test]
