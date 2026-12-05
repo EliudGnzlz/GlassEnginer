@@ -48,6 +48,16 @@ fn scan_model_names_in(root: &std::path::Path) -> Vec<String> {
     }
     let mut names = Vec::new();
     walk(root, 0, &mut names);
+    // Primitivas integradas (D3): el motor las genera y las registra en
+    // la caché por nombre (main.rs: cube, sphere, capsule, cylinder y
+    // plane), así que son modelos válidos aunque no haya ningún .glb:
+    // sin ellas el Inspector avisaba «no está en assets/» de sphere y
+    // plane aunque se dibujaran bien. Un .glb del proyecto con el mismo
+    // nombre gana en la caché, así que aquí el nombre solo se añade
+    // (el dedup de abajo lo deja una vez).
+    for prim in ["cube", "sphere", "plane", "capsule", "cylinder"] {
+        names.push(prim.to_string());
+    }
     names.sort();
     names.dedup();
     names
@@ -11697,7 +11707,12 @@ mod tests {
             names,
             vec![
                 "base".to_string(),
+                "capsule".to_string(),
+                "cube".to_string(),
+                "cylinder".to_string(),
                 "nave".to_string(),
+                "plane".to_string(),
+                "sphere".to_string(),
                 "torreta".to_string()
             ]
         );
@@ -11706,10 +11721,21 @@ mod tests {
     }
 
     #[test]
-    fn raiz_inexistente_devuelve_lista_vacia() {
+    fn raiz_inexistente_devuelve_solo_primitivas() {
+        // Las primitivas integradas (D3) no dependen del disco: una raíz
+        // inexistente sigue devolviendo sus 5 nombres, y nada más.
         let root = temp_dir("inexistente");
         let missing = root.join("no_existe");
-        assert!(scan_model_names_in(&missing).is_empty());
+        assert_eq!(
+            scan_model_names_in(&missing),
+            vec![
+                "capsule".to_string(),
+                "cube".to_string(),
+                "cylinder".to_string(),
+                "plane".to_string(),
+                "sphere".to_string(),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

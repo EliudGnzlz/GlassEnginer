@@ -15716,7 +15716,7 @@ fn recolectar_luces_puntuales(
         let dx = p[0] - eye[0];
         let dy = p[1] - eye[1];
         let dz = p[2] - eye[2];
-        let (dir_cos, cone) = if l.light_type == "Spot" {
+        let (dir_cos, cone) = if l.light_type == "Spot" || l.light_type == "Area" {
             let m_opt = mundos.get(&ent.id);
             let dir = if let Some(m) = m_opt {
                 let z = [m[8], m[9], m[10]];
@@ -15728,11 +15728,21 @@ fn recolectar_luces_puntuales(
             } else {
                 [0.0, 0.0, -1.0]
             };
-            let (cos_outer, cos_inner) = l.spot_cone_cos();
-            (
-                [dir[0], dir[1], dir[2], cos_outer],
-                [cos_inner, 1.0, 0.0, 0.0],
-            )
+            if l.light_type == "Spot" {
+                let (cos_outer, cos_inner) = l.spot_cone_cos();
+                (
+                    [dir[0], dir[1], dir[2], cos_outer],
+                    [cos_inner, 1.0, 0.0, 0.0],
+                )
+            } else {
+                // Área (D2): dir_cos.xyz = normal del rectángulo (-Z
+                // mundo), dir_cos.w = ancho; cone.x = alto,
+                // cone.z = 1 marca Área en el shader.
+                (
+                    [dir[0], dir[1], dir[2], l.area_width.max(0.0)],
+                    [l.area_height.max(0.0), 0.0, 1.0, 0.0],
+                )
+            }
         } else {
             ([0.0; 4], [0.0; 4])
         };
@@ -15799,7 +15809,8 @@ fn recolectar_luces_escena(
             .map(|m| [m[12], m[13], m[14]])
             .unwrap_or(ent.transform.position);
         let es_spot = l.light_type == "Spot";
-        let (dir, cos_outer, cos_inner) = if es_spot {
+        let es_area = l.light_type == "Area";
+        let (dir, cos_outer, cos_inner) = if es_spot || es_area {
             let dir = if let Some(m) = m_opt {
                 let z = [m[8], m[9], m[10]];
                 let fwd = [-z[0], -z[1], -z[2]];
@@ -15810,7 +15821,11 @@ fn recolectar_luces_escena(
             } else {
                 [0.0, 0.0, -1.0]
             };
-            let (co, ci) = l.spot_cone_cos();
+            let (co, ci) = if es_spot {
+                l.spot_cone_cos()
+            } else {
+                (1.0, 1.0)
+            };
             (dir, co, ci)
         } else {
             ([0.0, 0.0, -1.0], 1.0, 1.0)
@@ -15828,6 +15843,9 @@ fn recolectar_luces_escena(
             cos_outer,
             cos_inner,
             es_spot,
+            es_area,
+            area_width: l.area_width.max(0.0),
+            area_height: l.area_height.max(0.0),
             cast_shadow: l.cast_shadow,
             prioridad: perfil.prioridad,
             grupo: perfil.grupo,

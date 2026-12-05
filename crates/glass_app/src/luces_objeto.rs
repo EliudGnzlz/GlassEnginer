@@ -155,7 +155,8 @@ fn peor_indice(retenidas: &[LuzCandidata]) -> Option<usize> {
 pub struct LuzEscena {
     pub id: u64,
     pub pos: [f32; 3],
-    /// Dirección de mundo normalizada (solo Spot; en Point da igual).
+    /// Dirección de mundo normalizada (Spot y Área; en Point da igual).
+    /// En Área es la normal del rectángulo (-Z mundo de la entidad).
     pub dir: [f32; 3],
     /// rgb = color, w = intensidad (como en el UBO).
     pub color_int: [f32; 4],
@@ -163,6 +164,12 @@ pub struct LuzEscena {
     pub cos_outer: f32,
     pub cos_inner: f32,
     pub es_spot: bool,
+    /// Luz de área (D2): rectángulo de `area_width` × `area_height`
+    /// centrado en `pos`, normal `dir`. Sin ella el Área se evalúa
+    /// como una puntual (defecto D2).
+    pub es_area: bool,
+    pub area_width: f32,
+    pub area_height: f32,
     pub cast_shadow: bool,
     pub prioridad: f32,
     pub grupo: u8,
@@ -234,6 +241,9 @@ impl SistemaAsignacion {
             mezclar(&mut hash, &l.color_int[2].to_bits().to_le_bytes());
             mezclar(&mut hash, &l.color_int[3].to_bits().to_le_bytes());
             mezclar(&mut hash, &[l.es_spot as u8]);
+            mezclar(&mut hash, &[l.es_area as u8]);
+            mezclar(&mut hash, &l.area_width.to_bits().to_le_bytes());
+            mezclar(&mut hash, &l.area_height.to_bits().to_le_bytes());
             mezclar(&mut hash, &[l.cast_shadow as u8]);
             mezclar(&mut hash, &l.prioridad.to_bits().to_le_bytes());
             mezclar(&mut hash, &[l.grupo]);
@@ -400,7 +410,12 @@ pub fn construir_ubo(
         let cubo = cubos.get(id).copied().unwrap_or(-1);
         ubo.shadow[i] = [cubo as f32, l.range.max(0.1), 0.0025, 0.1];
 
-        if l.es_spot {
+        if l.es_area {
+            // Área (D2): dir_cos.xyz = normal, dir_cos.w = ancho;
+            // cone.x = alto, cone.z = 1 marca Área en el shader.
+            ubo.dir_cos[i] = [l.dir[0], l.dir[1], l.dir[2], l.area_width];
+            ubo.cone[i] = [l.area_height, 0.0, 1.0, 0.0];
+        } else if l.es_spot {
             ubo.dir_cos[i] = [l.dir[0], l.dir[1], l.dir[2], l.cos_outer];
             ubo.cone[i] = [l.cos_inner, 1.0, 0.0, 0.0];
         } else {
@@ -538,6 +553,9 @@ mod tests {
             cos_outer: 0.5,
             cos_inner: 0.8,
             es_spot: false,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
             cast_shadow: false,
             prioridad: 1.0,
             grupo: 0,
@@ -566,6 +584,9 @@ mod tests {
             cos_outer: 0.5,
             cos_inner: 0.8,
             es_spot: false,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
             cast_shadow: false,
             prioridad: 1.0,
             grupo: 0,
@@ -623,6 +644,9 @@ mod tests {
                 cos_outer: 0.5,
                 cos_inner: 0.8,
                 es_spot: false,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
                 cast_shadow: false,
                 prioridad: 1.0,
                 grupo: 0,
@@ -637,6 +661,9 @@ mod tests {
                 cos_outer: 0.5,
                 cos_inner: 0.8,
                 es_spot: false,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
                 cast_shadow: false,
                 prioridad: 1.0,
                 grupo: 0,
@@ -666,6 +693,9 @@ mod tests {
             cos_outer: 0.5,
             cos_inner: 0.8,
             es_spot: false,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
             cast_shadow: false,
             prioridad: 1.0,
             grupo: 0,
@@ -695,6 +725,9 @@ mod tests {
             cos_outer: 0.6,
             cos_inner: 0.9,
             es_spot: true,
+            es_area: false,
+            area_width: 0.0,
+            area_height: 0.0,
             cast_shadow: true,
             prioridad: 1.0,
             grupo: 0,

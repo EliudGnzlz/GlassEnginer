@@ -62,8 +62,8 @@ layout(set = 3, binding = 0, std140) uniform PointLights {
     vec4 pos_range[8];        // xyz = posición mundo, w = rango
     vec4 color_intensity[8];  // xyz = color, w = intensidad
     vec4 shadow[8];           // Fase 2: x = cubo o -1, y = lejos, z = bias, w = cerca
-    vec4 dir_cos[8];          // Spot: xyz = dirección mundo, w = cos(ángulo exterior)
-    vec4 cone[8];             // Spot: x = cos(ángulo interior), y = 1 si Spot
+    vec4 dir_cos[8];          // Spot: xyz = dirección, w = cos(exterior); Área: xyz = normal, w = ancho
+    vec4 cone[8];             // Spot: x = cos(interior), y = 1 si Spot; Área: x = alto, z = 1 si Área
     uint count;               // nº de luces válidas [0..8]
     uint _pad0;
     uint _pad1;
@@ -98,7 +98,16 @@ float point_shadow_factor(int i) {
     vec3 dir = v_world_pos - u_point_lights.pos_range[i].xyz;
     float dist = length(dir);
     if (dist > sh.y || dist < 0.0001) return 1.0;
-    float current = sh.y * (dist - sh.w) / ((sh.y - sh.w) * dist);
+    // La profundidad guardada en una cara del cubo es la de la proyección
+    // en perspectiva de ESA cara: depende de la coordenada del fragmento
+    // sobre el eje dominante de la dirección (la distancia «planar» al
+    // plano de la cara), no de la distancia euclídea a la luz. Comparar
+    // contra la euclídea hacía que todo fragmento fuera del centro de su
+    // cara se creyera tapado por su propia superficie (la luz puntual con
+    // sombra no iluminaba nada salvo el punto justo bajo la luz).
+    vec3 adir = abs(dir);
+    float eje = max(adir.x, max(adir.y, adir.z));
+    float current = sh.y * (eje - sh.w) / ((sh.y - sh.w) * eje);
     int cube = int(sh.x + 0.5);
     // Base ortonormal alrededor de la dirección al fragmento: la tangente
     // se apoya en Y salvo que la dirección sea casi vertical (producto
@@ -351,12 +360,60 @@ void main() {
         vec3 to_light = u_point_lights.pos_range[i].xyz - v_world_pos;
         float d = length(to_light);
         float range = max(u_point_lights.pos_range[i].w, 0.0001);
+                // Luz de área (D2): rectángulo centrado en la posición de la
+        // luz, normal = dir_cos.xyz (el -Z mundo de la entidad),
+        // ancho = dir_cos.w, alto = cone.x (cone.z = 1 marca Área).
+        // El emisor es el punto más cercano del rectángulo al fragmento
+        // y el rectángulo solo emite por su cara frontal (forma_area).
+        // El eje ancho se reconstruye horizontal (mundo XZ) a partir de
+        // la normal: la inclinación de la luz sí se respeta (vía la
+        // normal), pero su giro propio alrededor de la normal no se
+        // traslada al rectángulo (limitación v1). La sombra, si la hay,
+        // se muestrea desde el centro como en la puntual.
+        float forma_area = 1.0;
+        if (u_point_lights.cone[i].z > 0.5) {
+            vec3 n_area = u_point_lights.dir_cos[i].xyz;
+            vec3 eje_ancho = (abs(n_area.y) > 0.999)
+                ? vec3(1.0, 0.0, 0.0)
+                : normalize(cross(vec3(0.0, 1.0, 0.0), n_area));
+            vec3 eje_alto = cross(n_area, eje_ancho);
+            vec3 rel = v_world_pos - u_point_lights.pos_range[i].xyz;
+            float ca = clamp(dot(rel, eje_ancho),
+                -0.5 * u_point_lights.dir_cos[i].w,
+                 0.5 * u_point_lights.dir_cos[i].w);
+            float cb = clamp(dot(rel, eje_alto),
+                -0.5 * u_point_lights.cone[i].x,
+                 0.5 * u_point_lights.cone[i].x);
+            vec3 q = u_point_lights.pos_range[i].xyz
+                + eje_ancho * ca + eje_alto * cb;
+            vec3 to_q = q - v_world_pos;
+            float dq = length(to_q);
+            forma_area = max(dot(n_area, -to_q / max(dq, 0.0001)), 0.0);
+            if (forma_area <= 0.0) continue;
+            to_light = to_q;
+            d = dq;
+        }
         if (d >= range) continue;
 
         vec3 Lp = to_light / max(d, 0.0001);
-        float atten = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
-        atten *= atten;
-        atten /= (d * d + 1.0);
+        float atten;
+        if (u_point_lights.cone[i].z > 0.5) {
+            // Luz de área: la irradiancia escala con el ángulo sólido
+            // que subtiende el rectángulo (emisor difuso), no con 1/d²:
+            // un rectángulo grande y cercano ilumina mucho más que un
+            // punto de la misma intensidad, y el charco sale alargado
+            // según ancho × alto. El corte suave a 0 en el rango es el
+            // mismo de la puntual. `forma_area` (coseno de emisión) se
+            // aplica abajo, una sola vez.
+            float area_rect = u_point_lights.dir_cos[i].w * u_point_lights.cone[i].x;
+            float corte = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
+            atten = area_rect / (3.14159265 * (d * d + area_rect / 3.14159265));
+            atten *= corte * corte;
+        } else {
+            atten = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
+            atten *= atten;
+            atten /= (d * d + 1.0);
+        }
 
         vec3 Hp = normalize(V + Lp);
         vec3 Fp = fresnelSchlick(max(dot(Hp, V), 0.0), F0);
@@ -384,6 +441,7 @@ void main() {
                 0.0, 1.0);
             radiance_p *= f_cono;
         }
+        radiance_p *= forma_area;
         radiance_p *= point_shadow_factor(i);
 
         Lo_points += (kDp * albedo + specular_p) * radiance_p * NdotLp;

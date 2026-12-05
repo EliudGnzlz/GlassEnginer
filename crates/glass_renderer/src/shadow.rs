@@ -978,9 +978,20 @@ fn vec3_normalize(v: [f32; 3]) -> [f32; 3] {
 fn point_shadow_perspective(near: f32, far: f32) -> [f32; 16] {
     // fov 90°, aspect 1: f = 1 / tan(45°) = 1.
     let f = 1.0f32;
+    // SIN la inversión de Y habitual del motor: las caras del cubo no se
+    // presentan en pantalla, se muestrean por dirección con el
+    // direccionamiento de cubos de la especificación (tabla sc/tc por
+    // cara), y ese direccionamiento ya espera la orientación que sale de
+    // la proyección sin invertir. Con el -f de las demás proyecciones,
+    // cada cara quedaba guardada espejada en su eje vertical (tc): la
+    // silueta de la caja en la cara -X caía al lado contrario y la parte
+    // larga de la sombra de LPoint no aparecía (medido: con -f la sombra
+    // verdadera DESAPARECE y solo queda el rectángulo; con +f aparece la
+    // banda larga correcta). El rectángulo falso, en cambio, sale con
+    // ambos signos: es otro defecto, no el signo.
     [
         f, 0.0, 0.0, 0.0,
-        0.0, -f, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
         0.0, 0.0, far / (near - far), -1.0,
         0.0, 0.0, near * far / (near - far), 0.0,
     ]
@@ -990,6 +1001,14 @@ fn point_shadow_look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 
     let f = vec3_normalize(vec3_sub(target, eye));
     let r = vec3_normalize(vec3_cross(f, up));
     let u = vec3_cross(r, f);
+    // Matriz columna-mayor del motor (filas r, u, -f), igual que la vista
+    // del sol en glass_core::math: el primer cuarteto es la primera
+    // COLUMNA (r[0], u[0], -f[0]). NO poner r/u/-f como columnas
+    // (r[0], r[1], r[2]...): eso transpone la rotación y gira las caras
+    // ±Y 180° sobre su eje X (error cometido el 2026-12-05 y revertido:
+    // la «causa raíz 3» era un diagnóstico falso — las manchas de los
+    // cuadrantes de SondaCubo2 las causaba el flip de la proyección, no
+    // el look_at, que estaba bien).
     [
         r[0], u[0], -f[0], 0.0,
         r[1], u[1], -f[1], 0.0,
