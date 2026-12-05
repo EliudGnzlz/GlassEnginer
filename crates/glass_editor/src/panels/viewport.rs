@@ -3096,11 +3096,13 @@ impl ViewportPanel {
                     Image::from_texture(sized_tex).paint_at(ui, game_rect);
                 }
 
-                // V4c: una sola derivación del documento por frame en
-                // edición (auditoría C7: la vista previa usa el MISMO
-                // documento colocado que el runtime). En Play no se
-                // deriva nada: el overlay no dibuja y no hay arrastre.
-                let (doc_opt, colocado_opt, rects) = if self.play_state == PlayState::Edit {
+                // Campo 1: los rects colocados del primer Overlay, para
+                // el marco de selección que pinta el overlay (ver
+                // render_in_game_canvas_ui). En Play no se deriva nada:
+                // el overlay no dibuja. La vista Juego es solo de
+                // visualización: no hay arrastre de autorado aquí — eso
+                // vive en la vista Escena y en la ventana «Canvas».
+                let rects = if self.play_state == PlayState::Edit {
                     match scene_state.lock() {
                         Ok(scene) => {
                             let docs = glass_ui::derivacion::derivar_documentos(&scene);
@@ -3113,21 +3115,15 @@ impl ViewportPanel {
                                             alto: game_rect.height(),
                                         },
                                     );
-                                    let rects =
-                                        glass_ui::api::rects_colocados(&doc, &colocado);
-                                    (Some(doc), Some(colocado), rects)
+                                    glass_ui::api::rects_colocados(&doc, &colocado)
                                 }
-                                None => (
-                                    None,
-                                    None,
-                                    std::collections::HashMap::new(),
-                                ),
+                                None => std::collections::HashMap::new(),
                             }
                         }
-                        Err(_) => (None, None, std::collections::HashMap::new()),
+                        Err(_) => std::collections::HashMap::new(),
                     }
                 } else {
-                    (None, None, std::collections::HashMap::new())
+                    std::collections::HashMap::new()
                 };
 
                 // Contenido UI + marco de selección + asa (V4c1): el
@@ -3147,24 +3143,6 @@ impl ViewportPanel {
                     );
                 }
 
-                // V4c2: arrastre de autorado en la GameView. Solo en
-                // edición. El vigía de undo (docking) ya consolida UN
-                // paso al soltar: mientras el puntero está pulsado,
-                // `editando` es true y no consolida a mitad del arrastre.
-                if self.play_state == PlayState::Edit {
-                    self.manejar_arrastre_ui(
-                        ui,
-                        game_rect,
-                        scene_state,
-                        selected_entity_id,
-                        ContextoArrastreUi {
-                            doc: doc_opt.as_ref(),
-                            colocado: colocado_opt.as_ref(),
-                            rects: &rects,
-                        },
-                        true,
-                    );
-                }
             } else {
                 // Fondo oscuro cuando no hay cámara activa (Estilo Unity)
                 ui.painter().rect_filled(game_rect, 0.0, Color32::from_rgb(20, 20, 26));
@@ -3192,25 +3170,10 @@ impl ViewportPanel {
                     Color32::from_rgb(160, 160, 175),
                 );
 
-                // Botón interactivo para añadir una cámara principal de inmediato
-                let btn_rect = egui::Rect::from_center_size(game_rect.center() + vec2(0.0, 52.0), vec2(210.0, 28.0));
-                let resp = ui.put(
-                    btn_rect,
-                    egui::Button::new(RichText::new("➕ Crear Main Camera").strong().color(Color32::from_rgb(80, 220, 140))),
-                );
-                if resp.clicked() {
-                    if let Ok(mut state) = scene_state.lock() {
-                        let id = state.create_entity(
-                            "Main Camera".into(),
-                            vec!["Transform".into(), "Camera".into()],
-                        );
-                        if let Some(cam) = state.get_entity_mut(id) {
-                            cam.transform.position = [3.5, 3.2, 9.5];
-                            cam.transform.set_rotation_euler([10.0, 0.0, 0.0]);
-                        }
-                    }
-                    ui.ctx().request_repaint();
-                }
+                // Campo 1: la vista Juego es solo de visualización — sin
+                // botón de creación aquí (en Unity tampoco lo hay: solo
+                // el aviso). Crear una cámara se hace desde Jerarquía
+                // (+ Create) o el menú GameObject.
             }
 
             // Borde fino del viewport del juego
@@ -3233,7 +3196,9 @@ impl ViewportPanel {
         }
     }
 
-    /// Arrastre de autorado UI en la GameView (V4c2): mover con el cuerpo
+    /// Arrastre de autorado UI en las superficies de autorado (vista
+    /// Escena y ventana «Canvas»; la vista Juego es solo de
+    /// visualización desde el campo 1 y no lo llama): mover con el cuerpo
     /// o redimensionar con el asa de la seleccionada. Escribe el
     /// RectTransform en vivo; el vigía de undo consolida un solo paso al
     /// soltar. Esc cancela y restaura el valor inicial.
