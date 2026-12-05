@@ -7297,13 +7297,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                 }
 
-                                ui.horizontal(|ui| {
+                                let modo_para_avisos = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
+                                egui::Grid::new(format!("canvas_grid_multi_{}", entity.id))
+                                    .num_columns(2)
+                                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                    .show(ui, |ui| {
                                     etiqueta_fija(ui, "Modo de Render:");
                                     let mixed = render_mode_comun.is_none();
                                     let mut modo_editado = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
                                     let mut modo_cambiado = false;
                                     egui::ComboBox::from_id_salt(format!("canvas_render_mode_multi_{}", entity.id))
                                         .selected_text(if mixed { "(mixto)".to_string() } else { modo_editado.clone() })
+                                        .width(ui.available_width())
                                         .show_ui(ui, |ui| {
                                             if ui.selectable_value(&mut modo_editado, MODO_OVERLAY.into(), "Screen Space - Overlay").clicked() {
                                                 modo_cambiado = true;
@@ -7325,13 +7330,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         }
                                         canvas.render_mode = modo_editado.clone();
                                     }
-                                });
-
-                                ui.horizontal(|ui| {
+                                    ui.end_row();
                                     etiqueta_fija(ui, "Orden:");
                                     let mixed = sorting_order_comun.is_none();
                                     let mut orden_editado = sorting_order_comun.unwrap_or(canvas.sorting_order);
-                                    let response = ui.add(DragValue::new(&mut orden_editado)
+                                    let response = ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut orden_editado)
                                         .prefix(if mixed { "— " } else { "" }))
                                         .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
                                     if response.changed() {
@@ -7344,23 +7347,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         }
                                         canvas.sorting_order = orden_editado;
                                     }
-                                });
-
-                                if canvas_sin_set.contains(&entity.id) {
-                                    ui.label(egui::RichText::new(
-                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
-                                    ).color(egui::Color32::YELLOW));
-                                }
-
-                                let modo_para_avisos = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
-
-                                if modo_para_avisos == MODO_CAMERA {
-                                    if canvas_sin_camara {
-                                        ui.label(egui::RichText::new(
-                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
-                                        ).color(egui::Color32::YELLOW));
-                                    }
-                                    ui.horizontal(|ui| {
+                                    ui.end_row();
+                                    if modo_para_avisos == MODO_CAMERA {
                                         etiqueta_fija(ui, "Cámara:");
                                         let mixed = camera_comun.is_none();
                                         let mut camara_editada = camera_comun.unwrap_or(canvas.camera);
@@ -7379,6 +7367,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         let mut camara_cambiada = false;
                                         egui::ComboBox::from_id_salt(format!("canvas_camera_multi_{}", entity.id))
                                             .selected_text(texto_actual)
+                                            .width(ui.available_width())
                                             .show_ui(ui, |ui| {
                                                 if ui.selectable_value(&mut camara_editada, None, "(Cámara de la vista)").clicked() {
                                                     camara_cambiada = true;
@@ -7399,14 +7388,19 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                             }
                                             canvas.camera = camara_editada;
                                         }
-                                    });
-                                    ui.horizontal(|ui| {
+                                        ui.end_row();
+                                        // Distancia fija: casilla en una fila y valor en la siguiente (juntas no caben en 144 px).
                                         let mixed_distancia = plane_distance_comun.is_none();
                                         let mut distancia_fija_editada = plane_distance_comun.map(|opt| opt.is_some()).unwrap_or_else(|| canvas.plane_distance.is_some());
-                                        let checkbox_response = ui.checkbox(&mut distancia_fija_editada, "Distancia fija");
-                                        if mixed_distancia {
-                                            ui.label("(mixto)");
-                                        }
+                                        let valor_comun = plane_distance_comun.and_then(|opt| opt);
+                                        etiqueta_fija(ui, "Distancia fija:");
+                                        let checkbox_response = ui.horizontal(|ui| {
+                                            let r = ui.checkbox(&mut distancia_fija_editada, "");
+                                            if mixed_distancia {
+                                                ui.label("(mixto)");
+                                            }
+                                            r
+                                        }).inner;
                                         if checkbox_response.changed() {
                                             if distancia_fija_editada {
                                                 let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
@@ -7432,62 +7426,57 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                                 }
                                             }
                                         }
-                                        let valor_comun = plane_distance_comun.and_then(|opt| opt);
-                                        if let Some(d) = valor_comun {
-                                            let mut d_editada = d;
-                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("d: ").speed(0.1));
-                                            if resp.changed() {
-                                                if let Some(ref mut multis) = multi_entities {
-                                                    for e in multis.iter_mut() {
-                                                        if let Some(ref mut c) = e.canvas {
-                                                            c.plane_distance = Some(d_editada);
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "");
+                                        ui.horizontal(|ui| {
+                                            if let Some(d) = valor_comun {
+                                                let mut d_editada = d;
+                                                let resp = ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut d_editada).prefix("d: ").speed(0.1));
+                                                if resp.changed() {
+                                                    if let Some(ref mut multis) = multi_entities {
+                                                        for e in multis.iter_mut() {
+                                                            if let Some(ref mut c) = e.canvas {
+                                                                c.plane_distance = Some(d_editada);
+                                                            }
                                                         }
                                                     }
+                                                    canvas.plane_distance = Some(d_editada);
                                                 }
-                                                canvas.plane_distance = Some(d_editada);
-                                            }
-                                        } else if mixed_distancia {
-                                            let mut d_editada = canvas.plane_distance.unwrap_or(0.0);
-                                            let resp = ui.add(DragValue::new(&mut d_editada).prefix("— d: ").speed(0.1));
-                                            if resp.changed() {
-                                                if let Some(ref mut multis) = multi_entities {
-                                                    for e in multis.iter_mut() {
-                                                        if let Some(ref mut c) = e.canvas {
-                                                            c.plane_distance = Some(d_editada);
+                                            } else if mixed_distancia {
+                                                let mut d_editada = canvas.plane_distance.unwrap_or(0.0);
+                                                let resp = ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut d_editada).prefix("— d: ").speed(0.1));
+                                                if resp.changed() {
+                                                    if let Some(ref mut multis) = multi_entities {
+                                                        for e in multis.iter_mut() {
+                                                            if let Some(ref mut c) = e.canvas {
+                                                                c.plane_distance = Some(d_editada);
+                                                            }
                                                         }
                                                     }
+                                                    canvas.plane_distance = Some(d_editada);
                                                 }
-                                                canvas.plane_distance = Some(d_editada);
+                                            } else {
+                                                let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
+                                                let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
+                                                ui.label(format!("derivada ({derivada:.1})"));
                                             }
-                                        } else {
-                                            let fov_elegido = canvas.camera.and_then(|id| camaras_escena.iter().find(|(cid, _, _)| *cid == id).map(|(_, _, fov)| *fov)).unwrap_or(60.0);
-                                            let derivada = (canvas.reference_resolution[1] / 2.0) / (fov_elegido.to_radians() / 2.0).tan();
-                                            ui.label(format!("derivada ({derivada:.1})"));
-                                        }
-                                    });
-                                }
-
-                                if modo_para_avisos == MODO_WORLD {
-                                    ui.label(egui::RichText::new(
-                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
-                                    ).color(egui::Color32::YELLOW));
-                                }
-
-                                ui.horizontal(|ui| {
+                                        });
+                                        ui.end_row();
+                                    }
                                     etiqueta_fija(ui, "Resolución Ref:");
                                     let en_world = modo_para_avisos == MODO_WORLD;
                                     let mixed_x = ref_res_x_comun.is_none();
                                     let mixed_y = ref_res_y_comun.is_none();
                                     let mut w = ref_res_x_comun.unwrap_or(canvas.reference_resolution[0]);
                                     let mut h = ref_res_y_comun.unwrap_or(canvas.reference_resolution[1]);
-                                    let resp_w = ui.add_enabled(
-                                        !en_world,
-                                        DragValue::new(&mut w).prefix(if mixed_x { "— W: " } else { "W: " }),
-                                    );
-                                    let resp_h = ui.add_enabled(
-                                        !en_world,
-                                        DragValue::new(&mut h).prefix(if mixed_y { "— H: " } else { "H: " }),
-                                    );
+                                    let (resp_w, resp_h) = ui.add_enabled_ui(!en_world, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                            let r_w = ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut w).prefix(if mixed_x { "— W: " } else { "W: " }));
+                                            let r_h = ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut h).prefix(if mixed_y { "— H: " } else { "H: " }));
+                                            (r_w, r_h)
+                                        }).inner
+                                    }).inner;
                                     if resp_w.changed() || resp_h.changed() {
                                         if let Some(ref mut multis) = multi_entities {
                                             for e in multis.iter_mut() {
@@ -7500,50 +7489,58 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         canvas.reference_resolution[0] = w;
                                         canvas.reference_resolution[1] = h;
                                     }
-                                });
-                            } else {
-                                // Ruta single: código original intacto
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Modo de Render:");
-                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
-                                        .selected_text(&canvas.render_mode)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
-                                            ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
-                                            ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
-                                        });
-                                });
-                                // P4 (V7): orden de dibujo entre canvases
-                                // (D7): a mayor sorting_order, más encima.
-                                // A igualdad de orden manda la distancia a
-                                // la cámara (Camera/World); a igualdad de
-                                // distancia, el
-                                // orden de la jerarquía. El coplanar se rompe
-                                // por orden, no por geometría.
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Orden:");
-                                    ui.add(DragValue::new(&mut canvas.sorting_order))
-                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
-                                });
+                                    ui.end_row();
+                                    });
                                 if canvas_sin_set.contains(&entity.id) {
                                     ui.label(egui::RichText::new(
                                         "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
                                     ).color(egui::Color32::YELLOW));
                                 }
-                                // P3 (V7): Q11 retiró — World ya pinta como
-                                // quad en la vista de juego. Ningún modo
-                                // muestra ya el aviso de «sin efecto».
-                                // P2: campos de Camera (solo en ese modo).
-                                if canvas.render_mode == MODO_CAMERA {
-                                    // P2b (V7): aviso de fallback si no hay
-                                    // cámara válida (el canvas se pinta como
-                                    // Overlay; el detalle está en el log).
-                                    if canvas_sin_camara {
-                                        ui.label(egui::RichText::new(
-                                            "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
-                                        ).color(egui::Color32::YELLOW));
-                                    }
-                                    ui.horizontal(|ui| {
+                                if modo_para_avisos == MODO_CAMERA && canvas_sin_camara {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                                if modo_para_avisos == MODO_WORLD {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
+                                    ).color(egui::Color32::YELLOW));
+                                }
+                            } else {
+                                // Ruta single: código original intacto
+                                egui::Grid::new(format!("canvas_grid_single_{}", entity.id))
+                                    .num_columns(2)
+                                    .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                    .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Modo de Render:");
+                                    egui::ComboBox::from_id_salt(format!("canvas_render_mode_{}", entity.id))
+                                        .selected_text(&canvas.render_mode)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_OVERLAY.into(), "Screen Space - Overlay");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_CAMERA.into(), "Screen Space - Camera");
+                                            ui.selectable_value(&mut canvas.render_mode, MODO_WORLD.into(), "World Space");
+                                        });
+                                    ui.end_row();
+                                    // P4 (V7): orden de dibujo entre canvases
+                                    // (D7): a mayor sorting_order, más encima.
+                                    // A igualdad de orden manda la distancia a
+                                    // la cámara (Camera/World); a igualdad de
+                                    // distancia, el
+                                    // orden de la jerarquía. El coplanar se rompe
+                                    // por orden, no por geometría.
+                                    etiqueta_fija(ui, "Orden:");
+                                    ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(&mut canvas.sorting_order))
+                                        .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
+                                    ui.end_row();
+                                    // P3 (V7): Q11 retiró — World ya pinta como
+                                    // quad en la vista de juego. Ningún modo
+                                    // muestra ya el aviso de «sin efecto».
+                                    // P2: campos de Camera (solo en ese modo).
+                                    if canvas.render_mode == MODO_CAMERA {
+                                        // P2b (V7): aviso de fallback si no hay
+                                        // cámara válida (el canvas se pinta como
+                                        // Overlay; el detalle está en el log).
                                         etiqueta_fija(ui, "Cámara:");
                                         let texto_actual = canvas
                                             .camera
@@ -7556,6 +7553,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                             .unwrap_or_else(|| "(Cámara de la vista)".to_string());
                                         egui::ComboBox::from_id_salt(format!("canvas_camera_{}", entity.id))
                                             .selected_text(texto_actual)
+                                            .width(ui.available_width())
                                             .show_ui(ui, |ui| {
                                                 ui.selectable_value(
                                                     &mut canvas.camera,
@@ -7570,8 +7568,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                                     );
                                                 }
                                             });
-                                    });
-                                    ui.horizontal(|ui| {
+                                        ui.end_row();
                                         // La distancia derivada con la altura de
                                         // referencia y el fov de la cámara elegida:
                                         // al activar la fija, el canvas conserva
@@ -7587,40 +7584,59 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                             .unwrap_or(60.0);
                                         let derivada = (canvas.reference_resolution[1] / 2.0)
                                             / (fov_elegido.to_radians() / 2.0).tan();
+                                        etiqueta_fija(ui, "Distancia fija:");
                                         let mut distancia_fija = canvas.plane_distance.is_some();
-                                        if ui.checkbox(&mut distancia_fija, "Distancia fija").changed() {
+                                        if ui.checkbox(&mut distancia_fija, "").changed() {
                                             canvas.plane_distance =
                                                 if distancia_fija { Some(derivada) } else { None };
                                         }
-                                        if let Some(d) = canvas.plane_distance.as_mut() {
-                                            ui.add(DragValue::new(d).prefix("d: ").speed(0.1));
-                                        } else {
-                                            ui.label(format!("derivada ({derivada:.1})"));
-                                        }
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "");
+                                        ui.horizontal(|ui| {
+                                            if let Some(d) = canvas.plane_distance.as_mut() {
+                                                ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), DragValue::new(d).prefix("d: ").speed(0.1));
+                                            } else {
+                                                ui.label(format!("derivada ({derivada:.1})"));
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                    // P3 (V7, D8): en World Space el tamaño lo
+                                    // fijan el rect (size_delta) y la escala del
+                                    // Transform; la Resolución de referencia no
+                                    // afecta al tamaño en el mundo — queda
+                                    // deshabilitada, con aviso visible.
+                                    etiqueta_fija(ui, "Resolución Ref:");
+                                    let en_world = canvas.render_mode == MODO_WORLD;
+                                    // Los DragValue escriben directos en canvas.reference_resolution: no hace falta changed().
+                                    ui.add_enabled_ui(!en_world, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let ancho_mitad = (ui.available_width() - 8.0) / 2.0;
+                                            ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "));
+                                            ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "));
+                                        }).inner
                                     });
+                                    ui.end_row();
+                                    });
+                                if canvas_sin_set.contains(&entity.id) {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
+                                    ).color(egui::Color32::YELLOW));
                                 }
-                                // P3 (V7, D8): en World Space el tamaño lo
-                                // fijan el rect (size_delta) y la escala del
-                                // Transform; la Resolución de referencia no
-                                // afecta al tamaño en el mundo — queda
-                                // deshabilitada, con aviso visible.
+                                // P3 (V7): Q11 retiró — World ya pinta como
+                                // quad en la vista de juego. Ningún modo
+                                // muestra ya el aviso de «sin efecto».
+                                // P2: campos de Camera (solo en ese modo).
+                                if canvas.render_mode == MODO_CAMERA && canvas_sin_camara {
+                                    ui.label(egui::RichText::new(
+                                        "⚠ Sin cámara válida: se pinta como Overlay (ver log).",
+                                    ).color(egui::Color32::YELLOW));
+                                }
                                 if canvas.render_mode == MODO_WORLD {
                                     ui.label(egui::RichText::new(
                                         "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
                                     ).color(egui::Color32::YELLOW));
                                 }
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Resolución Ref:");
-                                    let en_world = canvas.render_mode == MODO_WORLD;
-                                    ui.add_enabled(
-                                        !en_world,
-                                        DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
-                                    );
-                                    ui.add_enabled(
-                                        !en_world,
-                                        DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
-                                    );
-                                });
                             }
                         });
                         ui.separator();
