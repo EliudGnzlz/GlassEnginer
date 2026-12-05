@@ -373,13 +373,15 @@ impl CanvasPanel {
         }
     }
 
-    /// Fila de botones de creación para la ventana «Canvas» (P1-4): los 4
-    /// primeros de la estantería (Texto, Botón, Panel, Imagen; sin
-    /// InputField), con la misma maquinaria y el mismo padre que la
-    /// estantería. En la ventana el Canvas activo siempre existe (la
-    /// ventana retorna antes si no hay Overlay), así que los botones van
-    /// siempre habilitados.
-    pub fn render_botones_creacion(
+    /// Columna vertical de botones de creación para la ventana
+    /// «Canvas» (P1.6): los 5 de la estantería (Texto, Botón, Panel,
+    /// Imagen, InputField), como la estantería y dentro de la ventana
+    /// — ya no la fila de 4 en la barra (P1-4). Misma maquinaria y
+    /// mismo padre que la estantería. En la ventana el Canvas activo
+    /// siempre existe (la ventana retorna antes si no hay Overlay),
+    /// así que los botones van siempre habilitados. Se pinta en la
+    /// `ui` que recibe, que la ventana prepara en vertical.
+    pub fn render_columna_creacion(
         &mut self,
         ui: &mut egui::Ui,
         scene_state: &Arc<Mutex<SceneState>>,
@@ -387,11 +389,11 @@ impl CanvasPanel {
         activo: u64,
     ) {
         let mut accion = None;
-        ui.horizontal(|ui| {
+        {
             let Ok(scene) = scene_state.lock() else {
                 return;
             };
-            for boton in botones_estanteria().into_iter().take(4) {
+            for boton in botones_estanteria() {
                 if ui
                     .add_sized([36.0, 36.0], egui::Button::new(boton.glifo).corner_radius(RADIO_BOTON_CREACION))
                     .on_hover_text(boton.tooltip)
@@ -403,11 +405,12 @@ impl CanvasPanel {
                         EntityPreset::UIButton => AccionCanvas::Boton { padre },
                         EntityPreset::UIPanel => AccionCanvas::Panel { padre },
                         EntityPreset::UIImage => AccionCanvas::Imagen { padre },
+                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
                         _ => continue,
                     });
                 }
             }
-        });
+        }
         if let Some(accion) = accion {
             self.ejecutar_accion(accion, scene_state, seleccion);
         }
