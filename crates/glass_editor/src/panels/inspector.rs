@@ -4170,55 +4170,70 @@ impl InspectorPanel {
                         let mut cambio_wireframe = false;
                         let mut cambio_material = false;
                         seccion_componente(ui, "mesh", "◈ Mesh Renderer & Material", TipoComponente::MeshRenderer, true, self.portapapeles.as_ref(), &mut accion_mesh, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Color Albedo:");
-                                if ui.color_edit_button_rgb(&mut color_local).changed() {
-                                    cambio_color = true;
-                                }
-                                if color_mixto {
-                                    ui.label("≠");
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Modelo:");
-                                let selected_label = if modelo_local.is_empty() {
-                                    "(Cubo por defecto)".to_string()
-                                } else {
-                                    modelo_local.clone()
-                                };
-                                let selected_label = if modelo_mixto {
-                                    format!("{} (mixto)", selected_label)
-                                } else {
-                                    selected_label
-                                };
-                                egui::ComboBox::from_id_salt(format!("model_combo_{}", entity.id))
-                                    .selected_text(selected_label)
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_value(&mut modelo_local, String::new(), "(Cubo por defecto)").changed() {
-                                            cambio_modelo = true;
+                            egui::Grid::new(format!("mesh_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Color Albedo:");
+                                    ui.horizontal(|ui| {
+                                        if ui.color_edit_button_rgb(&mut color_local).changed() {
+                                            cambio_color = true;
                                         }
-                                        for name in &self.model_names {
-                                            if ui.selectable_value(&mut modelo_local, name.clone(), name.as_str()).changed() {
-                                                cambio_modelo = true;
-                                            }
-                                        }
-                                        if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
-                                            let missing = modelo_local.clone();
-                                            if ui.selectable_value(&mut modelo_local, missing.clone(), format!("{missing} (no está en assets/)")).changed() {
-                                                cambio_modelo = true;
-                                            }
+                                        if color_mixto {
+                                            ui.label("≠");
                                         }
                                     });
-                                if ui.small_button("↻").on_hover_text("Volver a buscar modelos en assets/").clicked() {
-                                    self.model_names_dirty = true;
-                                }
-                            });
-                            if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
-                                ui.label(
-                                    RichText::new("⚠ Ese modelo no está en assets/: al dibujar se usará el cubo.")
-                                        .size(11.0)
-                                        .color(Color32::from_rgb(200, 120, 0)),
-                                );
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Modelo:");
+                                    let selected_label = if modelo_local.is_empty() {
+                                        "(Cubo por defecto)".to_string()
+                                    } else {
+                                        modelo_local.clone()
+                                    };
+                                    let selected_label = if modelo_mixto {
+                                        format!("{} (mixto)", selected_label)
+                                    } else {
+                                        selected_label
+                                    };
+                                    // El ComboBox va SOLO en la celda (ancho completo): ComboBox::width()
+                                    // es un MÍNIMO (combo_box.rs:344-363) y con wrap Extend el texto
+                                    // "(Cubo por defecto)" crece hasta 150 px, echando el botón ↻ fuera
+                                    // de la hoja. El ↻ baja como acción bajo el Grid (ver abajo).
+                                    egui::ComboBox::from_id_salt(format!("model_combo_{}", entity.id))
+                                        .selected_text(selected_label)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_value(&mut modelo_local, String::new(), "(Cubo por defecto)").changed() {
+                                                cambio_modelo = true;
+                                            }
+                                            for name in &self.model_names {
+                                                if ui.selectable_value(&mut modelo_local, name.clone(), name.as_str()).changed() {
+                                                    cambio_modelo = true;
+                                                }
+                                            }
+                                            if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
+                                                let missing = modelo_local.clone();
+                                                if ui.selectable_value(&mut modelo_local, missing.clone(), format!("{missing} (no está en assets/)")).changed() {
+                                                    cambio_modelo = true;
+                                                }
+                                            }
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Material:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if material_mixto { 36.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), egui::TextEdit::singleline(&mut material_local)).changed() {
+                                            cambio_material = true;
+                                        }
+                                        if material_mixto {
+                                            ui.label("(mixto)");
+                                        }
+                                    });
+                                    ui.end_row();
+                                });
+                            if ui.small_button("↻ Volver a buscar modelos").on_hover_text("Volver a buscar modelos en assets/").clicked() {
+                                self.model_names_dirty = true;
                             }
                             ui.horizontal(|ui| {
                                 if ui.checkbox(&mut wireframe_local, "Modo Wireframe").changed() {
@@ -4228,15 +4243,13 @@ impl InspectorPanel {
                                     ui.label("(mixto)");
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Material:");
-                                if ui.text_edit_singleline(&mut material_local).changed() {
-                                    cambio_material = true;
-                                }
-                                if material_mixto {
-                                    ui.label("(mixto)");
-                                }
-                            });
+                            if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
+                                ui.label(
+                                    RichText::new("⚠ Ese modelo no está en assets/: al dibujar se usará el cubo.")
+                                        .size(11.0)
+                                        .color(Color32::from_rgb(200, 120, 0)),
+                                );
+                            }
                             if !material_local.is_empty() {
                                 let ruta = format!(
                                     "assets/materials/{}.material.json",
@@ -4302,36 +4315,47 @@ impl InspectorPanel {
                 let mut remove_mesh = false;
                 if let Some(ref mut mesh) = entity.mesh {
                     seccion_componente(ui, "mesh", "◈ Mesh Renderer & Material", TipoComponente::MeshRenderer, true, self.portapapeles.as_ref(), &mut accion_mesh, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Color Albedo:");
-                            crate::color::color_edit_linear_rgb(ui, &mut mesh.color);
-                        });
-                        // Selector de modelo: la clave es el nombre del
-                        // .glb en assets/ (vacío = cubo por defecto), la
-                        // misma que usa el bucle de dibujo desde la P1.
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Modelo:");
-                            let selected_label = if mesh.model.is_empty() {
-                                "(Cubo por defecto)".to_string()
-                            } else {
-                                mesh.model.clone()
-                            };
-                            egui::ComboBox::from_id_salt(format!("model_combo_{}", entity.id))
-                                .selected_text(selected_label)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut mesh.model, String::new(), "(Cubo por defecto)");
-                                    for name in &self.model_names {
-                                        ui.selectable_value(&mut mesh.model, name.clone(), name.as_str());
-                                    }
-                                    if !mesh.model.is_empty() && !self.model_names.contains(&mesh.model) {
-                                        let missing = mesh.model.clone();
-                                        ui.selectable_value(&mut mesh.model, missing.clone(), format!("{missing} (no está en assets/)"));
-                                    }
-                                });
-                            if ui.small_button("↻").on_hover_text("Volver a buscar modelos en assets/").clicked() {
-                                self.model_names_dirty = true;
-                            }
-                        });
+                        egui::Grid::new(format!("mesh_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Color Albedo:");
+                                crate::color::color_edit_linear_rgb(ui, &mut mesh.color);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Modelo:");
+                                let selected_label = if mesh.model.is_empty() {
+                                    "(Cubo por defecto)".to_string()
+                                } else {
+                                    mesh.model.clone()
+                                };
+                                // ComboBox SOLO en la celda (ancho completo): ComboBox::width() es un
+                                // MÍNIMO y con wrap Extend el texto crece y echaría el botón ↻ fuera
+                                // de la hoja; el ↻ baja como acción bajo el Grid (ver abajo).
+                                egui::ComboBox::from_id_salt(format!("model_combo_{}", entity.id))
+                                    .selected_text(selected_label)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut mesh.model, String::new(), "(Cubo por defecto)");
+                                        for name in &self.model_names {
+                                            ui.selectable_value(&mut mesh.model, name.clone(), name.as_str());
+                                        }
+                                        if !mesh.model.is_empty() && !self.model_names.contains(&mesh.model) {
+                                            let missing = mesh.model.clone();
+                                            ui.selectable_value(&mut mesh.model, missing.clone(), format!("{missing} (no está en assets/)"));
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Material:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut mesh.material),
+                                );
+                                ui.end_row();
+                            });
+                        if ui.small_button("↻ Volver a buscar modelos").on_hover_text("Volver a buscar modelos en assets/").clicked() {
+                            self.model_names_dirty = true;
+                        }
                         if !mesh.model.is_empty() && !self.model_names.contains(&mesh.model) {
                             ui.label(
                                 RichText::new("⚠ Ese modelo no está en assets/: al dibujar se usará el cubo.")
@@ -4340,14 +4364,6 @@ impl InspectorPanel {
                             );
                         }
                         ui.checkbox(&mut mesh.wireframe, "Modo Wireframe");
-                        // Material (Materiales v1): nombre del activo
-                        // en assets/materials/<nombre>.material.json.
-                        // Con material, sus parámetros mandan sobre el
-                        // color y los valores por defecto.
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Material:");
-                            ui.text_edit_singleline(&mut mesh.material);
-                        });
                         if !mesh.material.is_empty() {
                             let ruta = format!(
                                 "assets/materials/{}.material.json",
@@ -4360,8 +4376,6 @@ impl InspectorPanel {
                                 .clicked()
                             {
                                 let _ = std::fs::create_dir_all("assets/materials");
-                                // JSON del MaterialData por defecto (v2),
-                                // serializado desde el tipo real.
                                 let texto = serde_json::to_string_pretty(
                                     &glass_core::MaterialData::default(),
                                 )
@@ -4370,7 +4384,6 @@ impl InspectorPanel {
                             }
                         }
                         ui.label(format!("Shader: {}", mesh.shader));
-
                     });
                     ui.separator();
                 }
@@ -4437,34 +4450,45 @@ impl InspectorPanel {
                         let mut cambio_far = false;
                         let mut cambio_is_main = false;
                         seccion_componente(ui, "camera", "🎥 Cámara (Camera)", TipoComponente::Camera, true, self.portapapeles.as_ref(), &mut accion_camera, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Field of View:");
-                                if ui.add(Slider::new(&mut fov_local, 10.0..=120.0).suffix("°")).changed() {
-                                    cambio_fov = true;
-                                }
-                                if fov_mixto {
-                                    ui.label("≠");
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Clipping Planes:");
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "  Near:");
-                                if ui.add(DragValue::new(&mut near_local).speed(0.01).range(0.01..=10.0)).changed() {
-                                    cambio_near = true;
-                                }
-                                if near_mixto {
-                                    ui.label("≠");
-                                }
-                                ui.label("  Far:");
-                                if ui.add(DragValue::new(&mut far_local).speed(1.0).range(1.0..=10000.0)).changed() {
-                                    cambio_far = true;
-                                }
-                                if far_mixto {
-                                    ui.label("≠");
-                                }
-                            });
+                            egui::Grid::new(format!("camera_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Field of View:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if fov_mixto { 16.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), Slider::new(&mut fov_local, 10.0..=120.0).suffix("°")).changed() {
+                                            cambio_fov = true;
+                                        }
+                                        if fov_mixto {
+                                            ui.label("≠");
+                                        }
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Near:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if near_mixto { 16.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut near_local).speed(0.01).range(0.01..=10.0)).changed() {
+                                            cambio_near = true;
+                                        }
+                                        if near_mixto {
+                                            ui.label("≠");
+                                        }
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Far:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if far_mixto { 16.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut far_local).speed(1.0).range(1.0..=10000.0)).changed() {
+                                            cambio_far = true;
+                                        }
+                                        if far_mixto {
+                                            ui.label("≠");
+                                        }
+                                    });
+                                    ui.end_row();
+                                });
                             ui.horizontal(|ui| {
                                 if ui.checkbox(&mut is_main_local, "Cámara Principal (Main Camera)").changed() {
                                     cambio_is_main = true;
@@ -4514,19 +4538,30 @@ impl InspectorPanel {
                 let mut remove_camera = false;
                 if let Some(ref mut cam) = entity.camera {
                     seccion_componente(ui, "camera", "🎥 Cámara (Camera)", TipoComponente::Camera, true, self.portapapeles.as_ref(), &mut accion_camera, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Field of View:");
-                            ui.add(Slider::new(&mut cam.fov, 10.0..=120.0).suffix("°"));
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Clipping Planes:");
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "  Near:");
-                            ui.add(DragValue::new(&mut cam.near_clip).speed(0.01).range(0.01..=10.0));
-                            ui.label("  Far:");
-                            ui.add(DragValue::new(&mut cam.far_clip).speed(1.0).range(1.0..=10000.0));
-                        });
+                        egui::Grid::new(format!("camera_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Field of View:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    Slider::new(&mut cam.fov, 10.0..=120.0).suffix("°"),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Near:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut cam.near_clip).speed(0.01).range(0.01..=10.0),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Far:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut cam.far_clip).speed(1.0).range(1.0..=10000.0),
+                                );
+                                ui.end_row();
+                            });
                         ui.checkbox(&mut cam.is_main, "Cámara Principal (Main Camera)");
                     });
                     ui.separator();
@@ -4671,130 +4706,151 @@ impl InspectorPanel {
                         let mut cambio_area_width = false;
                         let mut cambio_area_height = false;
                         seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, self.portapapeles.as_ref(), &mut accion_light, |ui| {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Tipo de Luz:");
-                                let selected_label = if tipo_mixto {
-                                    format!("{} (mixto)", tipo_local)
-                                } else {
-                                    tipo_local.clone()
-                                };
-                                egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
-                                    .selected_text(selected_label)
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_value(&mut tipo_local, "Directional".into(), "☼ Directional (Sol / Luz infinita)").changed() {
-                                            cambio_tipo = true;
+                            egui::Grid::new(format!("light_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Tipo de Luz:");
+                                    let selected_label = if tipo_mixto {
+                                        format!("{} (mixto)", tipo_local)
+                                    } else {
+                                        tipo_local.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
+                                        .selected_text(selected_label)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_value(&mut tipo_local, "Directional".into(), "☼ Directional (Sol / Luz infinita)").changed() {
+                                                cambio_tipo = true;
+                                            }
+                                            if ui.selectable_value(&mut tipo_local, "Point".into(), "✦ Point (Luz omnidireccional)").changed() {
+                                                cambio_tipo = true;
+                                            }
+                                            if ui.selectable_value(&mut tipo_local, "Spot".into(), "⎚ Spot (Foco cónico)").changed() {
+                                                cambio_tipo = true;
+                                            }
+                                            if ui.selectable_value(&mut tipo_local, "Area".into(), "▭ Area (Rectangular)").changed() {
+                                                cambio_tipo = true;
+                                            }
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Color:");
+                                    ui.horizontal(|ui| {
+                                        if ui.color_edit_button_rgb(&mut color_local).changed() {
+                                            cambio_color = true;
                                         }
-                                        if ui.selectable_value(&mut tipo_local, "Point".into(), "✦ Point (Luz omnidireccional)").changed() {
-                                            cambio_tipo = true;
-                                        }
-                                        if ui.selectable_value(&mut tipo_local, "Spot".into(), "⎚ Spot (Foco cónico)").changed() {
-                                            cambio_tipo = true;
-                                        }
-                                        if ui.selectable_value(&mut tipo_local, "Area".into(), "▭ Area (Rectangular)").changed() {
-                                            cambio_tipo = true;
+                                        if color_mixto {
+                                            ui.label("≠");
                                         }
                                     });
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Color:");
-                                if ui.color_edit_button_rgb(&mut color_local).changed() {
-                                    cambio_color = true;
-                                }
-                                if color_mixto {
-                                    ui.label("≠");
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Intensidad:");
-                                if ui.add(DragValue::new(&mut intensidad_local).speed(0.05).range(0.0..=10.0)).changed() {
-                                    cambio_intensidad = true;
-                                }
-                                if intensidad_mixto {
-                                    ui.label("≠");
-                                }
-                            });
-                            if tipo_para_cond != "Directional" {
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Rango:");
-                                    if ui.add(DragValue::new(&mut rango_local).speed(0.2).range(0.1..=100.0).suffix(" m")).changed() {
-                                        cambio_rango = true;
-                                    }
-                                    if rango_mixto {
-                                        ui.label("≠");
-                                    }
-                                });
-                            }
-                            // «Proyecta sombra» también para la
-                            // direccional: su flag manda sobre el pase
-                            // de sombras del sol, como en Unity.
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Proyecta sombra:");
-                                if ui.checkbox(&mut sombra_local, "").changed() {
-                                    cambio_sombra = true;
-                                }
-                                if sombra_mixto {
-                                    ui.label("≠");
-                                }
-                            });
-                            if tipo_para_cond == "Spot" {
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ángulo exterior:");
-                                    let respuesta = ui.add(
-                                        DragValue::new(&mut spot_outer_local)
-                                            .speed(0.5)
-                                            .range(1.0..=179.0)
-                                            .suffix("°"),
-                                    );
-                                    if respuesta.changed() {
-                                        cambio_spot_outer = true;
-                                        if spot_inner_local > spot_outer_local {
-                                            spot_inner_local = spot_outer_local;
-                                            cambio_spot_inner = true;
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Intensidad:");
+                                    ui.horizontal(|ui| {
+                                        let ancho = ui.available_width() - if intensidad_mixto { 16.0 } else { 0.0 };
+                                        if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut intensidad_local).speed(0.05).range(0.0..=10.0)).changed() {
+                                            cambio_intensidad = true;
                                         }
-                                    }
-                                    if spot_outer_mixto {
-                                        ui.label("≠");
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ángulo interior:");
-                                    let respuesta = ui.add(
-                                        DragValue::new(&mut spot_inner_local)
-                                            .speed(0.5)
-                                            .range(0.0..=179.0)
-                                            .suffix("°"),
-                                    );
-                                    if respuesta.changed() {
-                                        cambio_spot_inner = true;
-                                        if spot_inner_local > spot_outer_local {
-                                            spot_inner_local = spot_outer_local;
+                                        if intensidad_mixto {
+                                            ui.label("≠");
                                         }
+                                    });
+                                    ui.end_row();
+                                    if tipo_para_cond != "Directional" {
+                                        etiqueta_fija(ui, "Rango:");
+                                        ui.horizontal(|ui| {
+                                            let ancho = ui.available_width() - if rango_mixto { 16.0 } else { 0.0 };
+                                            if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut rango_local).speed(0.2).range(0.1..=100.0).suffix(" m")).changed() {
+                                                cambio_rango = true;
+                                            }
+                                            if rango_mixto {
+                                                ui.label("≠");
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
-                                    if spot_inner_mixto {
-                                        ui.label("≠");
+                                    // «Proyecta sombra» también para la direccional: su flag manda
+                                    // sobre el pase de sombras del sol, como en Unity.
+                                    etiqueta_fija(ui, "Proyecta sombra:");
+                                    ui.horizontal(|ui| {
+                                        if ui.checkbox(&mut sombra_local, "").changed() {
+                                            cambio_sombra = true;
+                                        }
+                                        if sombra_mixto {
+                                            ui.label("≠");
+                                        }
+                                    });
+                                    ui.end_row();
+                                    if tipo_para_cond == "Spot" {
+                                        etiqueta_fija(ui, "Ángulo exterior:");
+                                        ui.horizontal(|ui| {
+                                            let ancho = ui.available_width() - if spot_outer_mixto { 16.0 } else { 0.0 };
+                                            let respuesta = ui.add_sized(
+                                                egui::vec2(ancho, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut spot_outer_local)
+                                                    .speed(0.5)
+                                                    .range(1.0..=179.0)
+                                                    .suffix("°"),
+                                            );
+                                            if respuesta.changed() {
+                                                cambio_spot_outer = true;
+                                                if spot_inner_local > spot_outer_local {
+                                                    spot_inner_local = spot_outer_local;
+                                                    cambio_spot_inner = true;
+                                                }
+                                            }
+                                            if spot_outer_mixto {
+                                                ui.label("≠");
+                                            }
+                                        });
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Ángulo interior:");
+                                        ui.horizontal(|ui| {
+                                            let ancho = ui.available_width() - if spot_inner_mixto { 16.0 } else { 0.0 };
+                                            let respuesta = ui.add_sized(
+                                                egui::vec2(ancho, ui.spacing().interact_size.y),
+                                                DragValue::new(&mut spot_inner_local)
+                                                    .speed(0.5)
+                                                    .range(0.0..=179.0)
+                                                    .suffix("°"),
+                                            );
+                                            if respuesta.changed() {
+                                                cambio_spot_inner = true;
+                                                if spot_inner_local > spot_outer_local {
+                                                    spot_inner_local = spot_outer_local;
+                                                }
+                                            }
+                                            if spot_inner_mixto {
+                                                ui.label("≠");
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                    if tipo_para_cond == "Area" {
+                                        etiqueta_fija(ui, "Ancho:");
+                                        ui.horizontal(|ui| {
+                                            let ancho = ui.available_width() - if area_width_mixto { 16.0 } else { 0.0 };
+                                            if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut area_width_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
+                                                cambio_area_width = true;
+                                            }
+                                            if area_width_mixto {
+                                                ui.label("≠");
+                                            }
+                                        });
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Alto:");
+                                        ui.horizontal(|ui| {
+                                            let ancho = ui.available_width() - if area_height_mixto { 16.0 } else { 0.0 };
+                                            if ui.add_sized(egui::vec2(ancho, ui.spacing().interact_size.y), DragValue::new(&mut area_height_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
+                                                cambio_area_height = true;
+                                            }
+                                            if area_height_mixto {
+                                                ui.label("≠");
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
-                            }
-                            if tipo_para_cond == "Area" {
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Ancho:");
-                                    if ui.add(DragValue::new(&mut area_width_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
-                                        cambio_area_width = true;
-                                    }
-                                    if area_width_mixto {
-                                        ui.label("≠");
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    etiqueta_fija(ui, "Alto:");
-                                    if ui.add(DragValue::new(&mut area_height_local).speed(0.1).range(0.1..=50.0).suffix(" m")).changed() {
-                                        cambio_area_height = true;
-                                    }
-                                    if area_height_mixto {
-                                        ui.label("≠");
-                                    }
-                                });
-                            }
                         });
                         ui.separator();
                         if cambio_tipo || cambio_color || cambio_intensidad || cambio_rango || cambio_sombra || cambio_spot_outer || cambio_spot_inner || cambio_area_width || cambio_area_height {
@@ -4846,74 +4902,85 @@ impl InspectorPanel {
                 let mut remove_light = false;
                 if let Some(ref mut light) = entity.light {
 seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, self.portapapeles.as_ref(), &mut accion_light, |ui| {
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Tipo de Luz:");
-                            egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
-                                .selected_text(&light.light_type)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut light.light_type, "Directional".into(), "☼ Directional (Sol / Luz infinita)");
-                                    ui.selectable_value(&mut light.light_type, "Point".into(), "✦ Point (Luz omnidireccional)");
-                                    ui.selectable_value(&mut light.light_type, "Spot".into(), "⎚ Spot (Foco cónico)");
-                                    ui.selectable_value(&mut light.light_type, "Area".into(), "▭ Area (Rectangular)");
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Color:");
-                            crate::color::color_edit_linear_rgb(ui, &mut light.color);
-                        });
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Intensidad:");
-                            ui.add(DragValue::new(&mut light.intensity).speed(0.05).range(0.0..=10.0));
-                        });
-                        if light.light_type != "Directional" {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Rango:");
-                                ui.add(DragValue::new(&mut light.range).speed(0.2).range(0.1..=100.0).suffix(" m"));
-                            });
-                        }
-                        // «Proyecta sombra» también para la
-                        // direccional: su flag manda sobre el pase de
-                        // sombras del sol, como en Unity.
-                        ui.horizontal(|ui| {
-                            etiqueta_fija(ui, "Proyecta sombra:");
-                            ui.checkbox(&mut light.cast_shadow, "");
-                        });
-                        if light.light_type == "Spot" {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Ángulo exterior:");
-                                let respuesta = ui.add(
-                                    DragValue::new(&mut light.spot_outer_deg)
-                                        .speed(0.5)
-                                        .range(1.0..=179.0)
-                                        .suffix("°"),
+                        egui::Grid::new(format!("light_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Tipo de Luz:");
+                                egui::ComboBox::from_id_salt(format!("light_type_{}", entity.id))
+                                    .selected_text(&light.light_type)
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut light.light_type, "Directional".into(), "☼ Directional (Sol / Luz infinita)");
+                                        ui.selectable_value(&mut light.light_type, "Point".into(), "✦ Point (Luz omnidireccional)");
+                                        ui.selectable_value(&mut light.light_type, "Spot".into(), "⎚ Spot (Foco cónico)");
+                                        ui.selectable_value(&mut light.light_type, "Area".into(), "▭ Area (Rectangular)");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Color:");
+                                crate::color::color_edit_linear_rgb(ui, &mut light.color);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Intensidad:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut light.intensity).speed(0.05).range(0.0..=10.0),
                                 );
-                                if respuesta.changed() && light.spot_inner_deg > light.spot_outer_deg {
-                                    light.spot_inner_deg = light.spot_outer_deg;
+                                ui.end_row();
+                                if light.light_type != "Directional" {
+                                    etiqueta_fija(ui, "Rango:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut light.range).speed(0.2).range(0.1..=100.0).suffix(" m"),
+                                    );
+                                    ui.end_row();
+                                }
+                                // «Proyecta sombra» también para la direccional: su flag manda
+                                // sobre el pase de sombras del sol, como en Unity.
+                                etiqueta_fija(ui, "Proyecta sombra:");
+                                ui.checkbox(&mut light.cast_shadow, "");
+                                ui.end_row();
+                                if light.light_type == "Spot" {
+                                    etiqueta_fija(ui, "Ángulo exterior:");
+                                    let respuesta = ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut light.spot_outer_deg)
+                                            .speed(0.5)
+                                            .range(1.0..=179.0)
+                                            .suffix("°"),
+                                    );
+                                    if respuesta.changed() && light.spot_inner_deg > light.spot_outer_deg {
+                                        light.spot_inner_deg = light.spot_outer_deg;
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Ángulo interior:");
+                                    let respuesta = ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut light.spot_inner_deg)
+                                            .speed(0.5)
+                                            .range(0.0..=179.0)
+                                            .suffix("°"),
+                                    );
+                                    if respuesta.changed() && light.spot_inner_deg > light.spot_outer_deg {
+                                        light.spot_inner_deg = light.spot_outer_deg;
+                                    }
+                                    ui.end_row();
+                                }
+                                if light.light_type == "Area" {
+                                    etiqueta_fija(ui, "Ancho:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut light.area_width).speed(0.1).range(0.1..=50.0).suffix(" m"),
+                                    );
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Alto:");
+                                    ui.add_sized(
+                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                        DragValue::new(&mut light.area_height).speed(0.1).range(0.1..=50.0).suffix(" m"),
+                                    );
+                                    ui.end_row();
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Ángulo interior:");
-                                let respuesta = ui.add(
-                                    DragValue::new(&mut light.spot_inner_deg)
-                                        .speed(0.5)
-                                        .range(0.0..=179.0)
-                                        .suffix("°"),
-                                );
-                                if respuesta.changed() && light.spot_inner_deg > light.spot_outer_deg {
-                                    light.spot_inner_deg = light.spot_outer_deg;
-                                }
-                            });
-                        }
-                        if light.light_type == "Area" {
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Ancho:");
-                                ui.add(DragValue::new(&mut light.area_width).speed(0.1).range(0.1..=50.0).suffix(" m"));
-                            });
-                            ui.horizontal(|ui| {
-                                etiqueta_fija(ui, "Alto:");
-                                ui.add(DragValue::new(&mut light.area_height).speed(0.1).range(0.1..=50.0).suffix(" m"));
-                            });
-                        }
                     });
                     ui.separator();
                 }
