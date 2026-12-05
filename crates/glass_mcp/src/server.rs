@@ -9041,6 +9041,26 @@ mod tests_catchup {
             json!({ "entity_id": 4245, "component": "LayoutElement" }),
         );
         assert!(r.contains("2.0"), "get flexible: {r}");
+
+        // Text finos (negrita/cursiva + auto-size) también viajan por MCP.
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": 4245, "component": "Text", "values": { "bold": true, "italic": true, "auto_size": true, "min_size": 12.0, "max_size": 24.0 } }),
+        );
+        assert!(!r.contains("\"error\""), "set Text finos: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": 4245, "component": "Text" }),
+        );
+        // La respuesta JSON-RPC escapa las comillas internas: buscar la forma escapada.
+        assert!(r.contains("\\\"bold\\\": true"), "get Text bold: {r}");
+        assert!(r.contains("\\\"italic\\\": true"), "get Text italic: {r}");
+        assert!(r.contains("\\\"auto_size\\\": true"), "get Text auto_size: {r}");
+        assert!(r.contains("12.0"), "get Text min_size: {r}");
+        assert!(r.contains("24.0"), "get Text max_size: {r}");
     }
 
     #[test]

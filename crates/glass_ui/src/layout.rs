@@ -15,6 +15,7 @@ use crate::estilos::{Dimension, Display, Sombra, StyleProps, TamanoColumna, Text
 use crate::parser::resolver_estilos;
 use glass_core::scene::{
     ajustar_aspecto, ajustar_fitter, calcular_minimos_bottom_up, calcular_preferidos_bottom_up,
+    desplazamiento_negrita,
     canvas_scale_factor, layout_grid_rects, layout_group_rects, layout_group_rects_control,
     resolve_ui_rect_in, EntradaPreferido, LayoutElementData,
 };
@@ -56,8 +57,10 @@ impl Default for MedidorTexto {
 /// letter-spacing en px de documento (Q3): se suma a CADA avance,
 /// incluido el del último carácter, como hace CSS — mapa, `medir` y
 /// el pintor usan la misma convención, así que coinciden.
-fn avances_con_kern(texto: &str, tamano: f32, espaciado: f32) -> Vec<(char, f32)> {
+fn avances_con_kern(texto: &str, tamano: f32, espaciado: f32, bold: bool) -> Vec<(char, f32)> {
     use ab_glyph::{Font, ScaleFont};
+    // Negrita sintética: cada glifo avanza además el desplazamiento
+    // de la segunda pasada (misma definición que el pintor).
     let font = fuente_global();
     let scale = ab_glyph::PxScale::from(tamano);
     let scaled = font.as_scaled(scale);
@@ -70,6 +73,9 @@ fn avances_con_kern(texto: &str, tamano: f32, espaciado: f32) -> Vec<(char, f32)
             avance += scaled.kern(p, gid);
         }
         avance += espaciado;
+        if bold {
+            avance += desplazamiento_negrita(tamano);
+        }
         resultado.push((c, avance));
         prev = Some(gid);
     }
@@ -175,7 +181,7 @@ impl MedidaTexto for MedidorTexto {
         let mut ancho = 0.0f32;
         let mut alto = 0.0f32;
         for parrafo in texto.split('\n') {
-            let avances = avances_con_kern(parrafo, tamano, letter_spacing);
+            let avances = avances_con_kern(parrafo, tamano, letter_spacing, false);
             let ancho_total: f32 = avances.iter().map(|a| a.1).sum();
             if !ancho_max.is_finite() || ancho_total <= ancho_max {
                 ancho = ancho.max(ancho_total);
@@ -193,11 +199,89 @@ impl MedidaTexto for MedidorTexto {
 }
 
 
+/// ¿Cabe el texto en el rect a este tamaño? (Text finos, auto-size).
+/// Truncar/PuntosSuspensivos: el texto visible debe ser la primera línea
+/// completa, sin '…'. Envolver: el mapa conserva todo el texto, así que
+/// la prueba es vertical — todas las celdas dentro de `alto_max`.
+/// 8 parámetros: los del mapa de texto más el alto; agruparlos solo
+/// añadiría indirección en el bucle de auto-size.
+#[allow(clippy::too_many_arguments)]
+fn cabe_texto(
+    texto: &str,
+    tamano: f32,
+    ancho_max: f32,
+    alto_max: f32,
+    overflow: TextOverflow,
+    align: &str,
+    letter_spacing: f32,
+    bold: bool,
+) -> bool {
+    let mapa = construir_mapa_texto(
+        texto, tamano, ancho_max, overflow, align, [0.0, 0.0], letter_spacing, bold,
+    );
+    match overflow {
+        TextOverflow::Truncar | TextOverflow::PuntosSuspensivos => {
+            let primera = texto.split('\n').next().unwrap_or("");
+            if mapa.texto_visible != primera {
+                return false;
+            }
+        }
+        TextOverflow::Envolver => {
+            if mapa.texto_visible != texto {
+                return false;
+            }
+        }
+    }
+    let alto_linea = mapa
+        .celdas
+        .iter()
+        .map(|c| c.celda[1] + c.celda[3])
+        .fold(0.0f32, f32::max);
+    alto_linea <= alto_max + 0.01
+}
+
+/// Tamaño efectivo del auto-size (Text finos): el mayor tamaño en
+/// [min_s, inicio] con el que el texto cabe en el rect, bajando de 1 en
+/// 1 px. Sin restricción de ancho no se encoge. Función pura.
+/// 10 parámetros: texto + límites + rect + estilo; agruparlos solo
+/// añadiría indirección en el bucle de auto-size.
+#[allow(clippy::too_many_arguments)]
+pub fn tamano_auto_ajustado(
+    texto: &str,
+    fs_ini: f32,
+    min_s: f32,
+    max_s: f32,
+    ancho_max: f32,
+    alto_max: f32,
+    overflow: TextOverflow,
+    align: &str,
+    letter_spacing: f32,
+    bold: bool,
+) -> f32 {
+    if texto.is_empty() || !ancho_max.is_finite() {
+        return fs_ini;
+    }
+    let suelo = min_s.max(1.0);
+    let mut tamano = if max_s > 0.0 { fs_ini.min(max_s) } else { fs_ini };
+    if tamano <= suelo {
+        return tamano;
+    }
+    while tamano > suelo
+        && !cabe_texto(texto, tamano, ancho_max, alto_max, overflow, align, letter_spacing, bold)
+    {
+        tamano = (tamano - 1.0).max(suelo);
+    }
+    tamano
+}
+
 /// Construye el mapa carácter→posición para un nodo de texto.
 ///
 /// Usa `fuente_global()` directamente; el medidor inyectable de
 /// `colocar_documento_con_medidor` solo gobierna (ancho, alto) del rect,
 /// no el mapa.
+/// 8 parámetros: los del texto más el origen; agruparlos solo añadiría
+/// indirección en el camino caliente del layout.
+#[allow(clippy::too_many_arguments)]
 pub fn construir_mapa_texto(
     texto: &str,
     tamano: f32,
@@ -206,6 +290,7 @@ pub fn construir_mapa_texto(
     align: &str,
     origen: [f32; 2],
     letter_spacing: f32,
+    bold: bool,
 ) -> MapaTexto {
     use ab_glyph::{Font, ScaleFont};
 
@@ -234,7 +319,7 @@ pub fn construir_mapa_texto(
             // Una sola línea: '\n' termina el texto visible (antes, los
             // avances se calculaban sobre todo el texto incluido '\n').
             let primera_linea = texto.split('\n').next().unwrap_or("");
-            let avances = avances_con_kern(primera_linea, tamano, letter_spacing);
+            let avances = avances_con_kern(primera_linea, tamano, letter_spacing, bold);
             let mut celdas = Vec::new();
             let mut texto_visible = String::new();
             let mut x_acum = 0.0f32;
@@ -261,7 +346,7 @@ pub fn construir_mapa_texto(
         TextOverflow::PuntosSuspensivos if !sin_restriccion => {
             // Una sola línea: '\n' termina el texto visible.
             let primera_linea = texto.split('\n').next().unwrap_or("");
-            let avances = avances_con_kern(primera_linea, tamano, letter_spacing);
+            let avances = avances_con_kern(primera_linea, tamano, letter_spacing, bold);
             // Medir el carácter '…' (con su letter-spacing, como un carácter más).
             let ellipsis_gid = scaled.glyph_id('…');
             let ellipsis_w = scaled.h_advance(ellipsis_gid) + letter_spacing;
@@ -342,7 +427,7 @@ pub fn construir_mapa_texto(
                     linea_actual += 1;
                     continue;
                 }
-                let avances = avances_con_kern(parrafo, tamano, letter_spacing);
+                let avances = avances_con_kern(parrafo, tamano, letter_spacing, bold);
                 if sin_restriccion {
                     // Línea única sin restricción.
                     let ancho_linea: f32 = avances.iter().map(|a| a.1).sum();
@@ -707,15 +792,39 @@ pub fn colocar_documento_con_medidor(
             || nodo.graphic == TipoGraphic::InputField
         {
             if let Some(ref txt) = nodo.texto {
-                let fs = estilos_pintado.font_size.unwrap_or(txt.font_size);
+                let fs_base = estilos_pintado.font_size.unwrap_or(txt.font_size);
+                let overflow = estilos.text_overflow.unwrap_or(TextOverflow::Envolver);
+                // Text finos, auto-size: el tamaño efectivo se calcula
+                // aquí (min/max en unidades de referencia, escalados por
+                // s como fs) y se fija en estilos_pintado para que mapa
+                // y pintor usen EL MISMO tamaño.
+                let fs = if txt.auto_size {
+                    let fs_ef = tamano_auto_ajustado(
+                        &txt.text,
+                        fs_base,
+                        txt.min_size * s,
+                        txt.max_size * s,
+                        rect.ancho,
+                        rect.alto,
+                        overflow,
+                        &txt.align,
+                        estilos_pintado.letter_spacing.unwrap_or(0.0),
+                        txt.bold,
+                    );
+                    estilos_pintado.font_size = Some(fs_ef);
+                    fs_ef
+                } else {
+                    fs_base
+                };
                 construir_mapa_texto(
                     &txt.text,
                     fs,
                     rect.ancho,
-                    estilos.text_overflow.unwrap_or(TextOverflow::Envolver),
+                    overflow,
                     &txt.align,
                     [rect.x, rect.y],
                     estilos_pintado.letter_spacing.unwrap_or(0.0),
+                    txt.bold,
                 )
             } else {
                 MapaTexto::default()
@@ -2023,6 +2132,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         let esperados = avances_ab_glyph(texto, tam);
         let alto = alto_linea(tam);
@@ -2065,6 +2175,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         let alto = alto_linea(tam);
 
@@ -2100,6 +2211,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         assert!(texto.starts_with(&truncado.texto_visible), "truncado debe ser prefijo");
         assert!(!truncado.texto_visible.is_empty());
@@ -2115,6 +2227,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         assert!(puntos.texto_visible.ends_with('…'), "debe terminar en puntos suspensivos");
         for c in &puntos.celdas {
@@ -2129,8 +2242,8 @@ rect_mask2d: None,
     #[test]
     fn mapa_texto_letter_spacing_ensancha() {
         let tam = 16.0;
-        let base = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 0.0);
-        let esp = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 10.0);
+        let base = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 0.0, false);
+        let esp = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 10.0, false);
         assert_eq!(esp.celdas.len(), 2);
         for (i, celda) in esp.celdas.iter().enumerate() {
             assert!((celda.celda[2] - (base.celdas[i].celda[2] + 10.0)).abs() < 0.01);
@@ -2138,6 +2251,46 @@ rect_mask2d: None,
         let ancho_base: f32 = base.celdas.iter().map(|c| c.celda[2]).sum();
         let ancho_esp: f32 = esp.celdas.iter().map(|c| c.celda[2]).sum();
         assert!((ancho_esp - (ancho_base + 20.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn mapa_texto_bold_mide_mas_ancho() {
+        let tam = 16.0;
+        let normal = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 0.0, false);
+        let negrita = construir_mapa_texto("AB", tam, f32::INFINITY, TextOverflow::Envolver, "Left", [0.0, 0.0], 0.0, true);
+        let ancho = |m: &MapaTexto| {
+            m.celdas.iter().map(|c| c.celda[0] + c.celda[2]).fold(0.0f32, f32::max)
+        };
+        let esperado = 2.0 * glass_core::scene::desplazamiento_negrita(tam);
+        assert!((ancho(&negrita) - ancho(&normal) - esperado).abs() < 0.01);
+    }
+
+    #[test]
+    fn tamano_auto_ajustado_encoge_texto_largo() {
+        let texto = "INVENTARIO — arrastra el objeto a otra casilla";
+        let ef = tamano_auto_ajustado(texto, 26.0, 10.0, 0.0, 500.0, 50.0, TextOverflow::Envolver, "Center", 0.0, false);
+        assert!(ef < 26.0, "debe encoger: {ef}");
+        assert!(ef >= 10.0);
+        assert!(cabe_texto(texto, ef, 500.0, 50.0, TextOverflow::Envolver, "Center", 0.0, false));
+    }
+
+    #[test]
+    fn tamano_auto_ajustado_no_encoge_si_cabe() {
+        let ef = tamano_auto_ajustado("Hola", 16.0, 10.0, 0.0, 500.0, 50.0, TextOverflow::Envolver, "Left", 0.0, false);
+        assert_eq!(ef, 16.0);
+    }
+
+    #[test]
+    fn tamano_auto_ajustado_respeta_minimo_y_maximo() {
+        // Rect imposible: baja hasta el mínimo y se queda ahí.
+        let ef = tamano_auto_ajustado("INVENTARIO — arrastra el objeto a otra casilla", 26.0, 10.0, 0.0, 20.0, 12.0, TextOverflow::Envolver, "Left", 0.0, false);
+        assert_eq!(ef, 10.0);
+        // Máximo: el inicio es max_size aunque quepa a font_size.
+        let ef = tamano_auto_ajustado("Hola", 26.0, 10.0, 12.0, 500.0, 50.0, TextOverflow::Envolver, "Left", 0.0, false);
+        assert_eq!(ef, 12.0);
+        // Sin restricción de ancho no se encoge.
+        let ef = tamano_auto_ajustado("INVENTARIO — arrastra el objeto a otra casilla", 26.0, 10.0, 0.0, f32::INFINITY, 50.0, TextOverflow::Envolver, "Left", 0.0, false);
+        assert_eq!(ef, 26.0);
     }
 
     #[test]
@@ -2161,6 +2314,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         let alto = alto_linea(tam);
 
@@ -2209,6 +2363,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         assert_eq!(mapa.texto_visible, "abc");
         assert!(mapa.celdas.iter().all(|c| c.indice < 3));
@@ -2221,6 +2376,7 @@ rect_mask2d: None,
             "Left",
             [0.0, 0.0],
             0.0,
+            false,
         );
         assert!(!mapa.texto_visible.contains('\n'), "sin salto: {}", mapa.texto_visible);
         assert!(mapa.texto_visible.ends_with('…'), "con puntos: {}", mapa.texto_visible);
@@ -2260,6 +2416,11 @@ rect_mask2d: None,
                 font: "default".to_string(),
                 align: "Left".to_string(),
                 style_extra: String::new(),
+                bold: false,
+                italic: false,
+                auto_size: false,
+                min_size: 10.0,
+                max_size: 0.0,
                 raycast_target: true,
             }),
             boton: None,

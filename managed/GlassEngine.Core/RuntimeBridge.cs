@@ -1527,6 +1527,13 @@ public struct UiBridgeCallbacks
         // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
         public IntPtr SetAspectRatioFitterMode;
         public IntPtr SetAspectRatioFitterRatio;
+        // Añadidos AL FINAL (Text finos, paquete 3 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetTextBold;
+        public IntPtr SetTextItalic;
+        public IntPtr SetTextAutoSize;
+        public IntPtr SetTextMinSize;
+        public IntPtr SetTextMaxSize;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1551,6 +1558,11 @@ private static UiSetRawImageColorDelegate? _uiSetRawImageColor;
 private static UiSetRawImageUvRectDelegate? _uiSetRawImageUvRect;
 private static UiSetAspectRatioFitterModeDelegate? _uiSetAspectRatioFitterMode;
 private static UiSetAspectRatioFitterRatioDelegate? _uiSetAspectRatioFitterRatio;
+private static UiSetTextBoldDelegate? _uiSetTextBold;
+private static UiSetTextItalicDelegate? _uiSetTextItalic;
+private static UiSetTextAutoSizeDelegate? _uiSetTextAutoSize;
+private static UiSetTextMinSizeDelegate? _uiSetTextMinSize;
+private static UiSetTextMaxSizeDelegate? _uiSetTextMaxSize;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1605,6 +1617,16 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetAspectRatioFitterMode = Marshal.GetDelegateForFunctionPointer<UiSetAspectRatioFitterModeDelegate>(callbacks->SetAspectRatioFitterMode);
     if (callbacks->SetAspectRatioFitterRatio != IntPtr.Zero)
         _uiSetAspectRatioFitterRatio = Marshal.GetDelegateForFunctionPointer<UiSetAspectRatioFitterRatioDelegate>(callbacks->SetAspectRatioFitterRatio);
+    if (callbacks->SetTextBold != IntPtr.Zero)
+        _uiSetTextBold = Marshal.GetDelegateForFunctionPointer<UiSetTextBoldDelegate>(callbacks->SetTextBold);
+    if (callbacks->SetTextItalic != IntPtr.Zero)
+        _uiSetTextItalic = Marshal.GetDelegateForFunctionPointer<UiSetTextItalicDelegate>(callbacks->SetTextItalic);
+    if (callbacks->SetTextAutoSize != IntPtr.Zero)
+        _uiSetTextAutoSize = Marshal.GetDelegateForFunctionPointer<UiSetTextAutoSizeDelegate>(callbacks->SetTextAutoSize);
+    if (callbacks->SetTextMinSize != IntPtr.Zero)
+        _uiSetTextMinSize = Marshal.GetDelegateForFunctionPointer<UiSetTextMinSizeDelegate>(callbacks->SetTextMinSize);
+    if (callbacks->SetTextMaxSize != IntPtr.Zero)
+        _uiSetTextMaxSize = Marshal.GetDelegateForFunctionPointer<UiSetTextMaxSizeDelegate>(callbacks->SetTextMaxSize);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -1703,6 +1725,36 @@ public static int UiSetAspectRatioFitterRatio(ulong entityId, float ratio)
 {
     if (_uiSetAspectRatioFitterRatio is null) return -4;
     return _uiSetAspectRatioFitterRatio(entityId, ratio);
+}
+
+public static int UiSetTextBold(ulong entityId, bool value)
+{
+    if (_uiSetTextBold is null) return -4;
+    return _uiSetTextBold(entityId, value ? 1 : 0);
+}
+
+public static int UiSetTextItalic(ulong entityId, bool value)
+{
+    if (_uiSetTextItalic is null) return -4;
+    return _uiSetTextItalic(entityId, value ? 1 : 0);
+}
+
+public static int UiSetTextAutoSize(ulong entityId, bool value)
+{
+    if (_uiSetTextAutoSize is null) return -4;
+    return _uiSetTextAutoSize(entityId, value ? 1 : 0);
+}
+
+public static int UiSetTextMinSize(ulong entityId, float value)
+{
+    if (_uiSetTextMinSize is null) return -4;
+    return _uiSetTextMinSize(entityId, value);
+}
+
+public static int UiSetTextMaxSize(ulong entityId, float value)
+{
+    if (_uiSetTextMaxSize is null) return -4;
+    return _uiSetTextMaxSize(entityId, value);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

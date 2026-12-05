@@ -308,6 +308,13 @@ struct UiBridgeCallbacks {
     // mismo orden en RuntimeBridge.cs.
     ui_set_aspect_ratio_fitter_mode: *const c_void,
     ui_set_aspect_ratio_fitter_ratio: *const c_void,
+    // Añadidos AL FINAL (Text finos, paquete 3 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_text_bold: *const c_void,
+    ui_set_text_italic: *const c_void,
+    ui_set_text_auto_size: *const c_void,
+    ui_set_text_min_size: *const c_void,
+    ui_set_text_max_size: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1088,6 +1095,11 @@ impl ScriptHost {
                         as *const c_void,
                     ui_set_aspect_ratio_fitter_ratio: crate::bindings::ui_set_aspect_ratio_fitter_ratio
                         as *const c_void,
+                    ui_set_text_bold: crate::bindings::ui_set_text_bold as *const c_void,
+                    ui_set_text_italic: crate::bindings::ui_set_text_italic as *const c_void,
+                    ui_set_text_auto_size: crate::bindings::ui_set_text_auto_size as *const c_void,
+                    ui_set_text_min_size: crate::bindings::ui_set_text_min_size as *const c_void,
+                    ui_set_text_max_size: crate::bindings::ui_set_text_max_size as *const c_void,
                 });
             }
         } else {

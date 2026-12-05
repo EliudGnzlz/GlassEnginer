@@ -38,6 +38,11 @@ fn texto_de_input(inp: &UIInputFieldData) -> UITextData {
         font: "default".into(),
         align: "Left".into(),
         style_extra: String::new(),
+        bold: false,
+        italic: false,
+        auto_size: false,
+        min_size: 10.0,
+        max_size: 0.0,
         raycast_target: true,
     }
 }

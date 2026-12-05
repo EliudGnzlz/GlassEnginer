@@ -1181,6 +1181,69 @@ pub unsafe extern "C" fn ui_set_aspect_ratio_fitter_ratio(entity_id: u64, ratio:
 /// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
+/// `value` es 0/1 (convención LightSetCastShadow, no bool C).
+pub unsafe extern "C" fn ui_set_text_bold(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_text_bold(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+/// `value` es 0/1 (convención LightSetCastShadow, no bool C).
+pub unsafe extern "C" fn ui_set_text_italic(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_text_italic(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+/// `value` es 0/1 (convención LightSetCastShadow, no bool C).
+pub unsafe extern "C" fn ui_set_text_auto_size(entity_id: u64, value: i32) -> i32 {
+    if crate::bridge::ui_set_text_auto_size(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_text_min_size(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_text_min_size(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_text_max_size(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_text_max_size(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
     if crate::bridge::ui_set_button_color(entity_id, r, g, b, a) {
         BRIDGE_OK

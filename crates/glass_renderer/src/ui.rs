@@ -260,6 +260,46 @@ impl UiBatch {
         self.vertices.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
     }
 
+    /// Como `push_quad_extendido`, con cizalla horizontal: los vértices
+    /// superiores (tl/tr) se desplazan `cizalla` px a la derecha — cursiva
+    /// sintética (Text finos). Las UV y el `local` no cambian.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_quad_extendido_cizalla(
+        &mut self,
+        rect: [f32; 4],
+        uv: [f32; 4],
+        color: [f32; 4],
+        modo: f32,
+        radios: [f32; 4],
+        clip: Option<([f32; 4], f32)>,
+        clip_radios: [f32; 4],
+        degradado: Option<Degradado>,
+        desenfoque: f32,
+        cizalla: f32,
+    ) {
+        let [x, y, w, h] = rect;
+        let [u0, v0, u1, v1] = uv;
+        let tamano = [w, h];
+        let (clip_rect, softness) = clip.unwrap_or(([0.0; 4], 0.0));
+        let (angulo, t0, t1, c0, c1) = degradado.unwrap_or((0.0, 0.0, 0.0, [0.0; 4], [0.0; 4]));
+        let base = |pos: [f32; 2], uv: [f32; 2], local: [f32; 2]| {
+            let mut v = UiVertex::nuevo(pos, uv, color, local, tamano, modo);
+            v.radios = radios;
+            v.clip = clip_rect;
+            v.clip_radios = clip_radios;
+            v.pack1 = [softness, modo, angulo, t0];
+            v.pack2 = [t1, desenfoque, 0.0, 0.0];
+            v.grad_c0 = c0;
+            v.grad_c1 = c1;
+            v
+        };
+        let tl = base([x + cizalla, y], [u0, v0], [0.0, 0.0]);
+        let tr = base([x + w + cizalla, y], [u1, v0], [w, 0.0]);
+        let bl = base([x, y + h], [u0, v1], [0.0, h]);
+        let br = base([x + w, y + h], [u1, v1], [w, h]);
+        self.vertices.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
+    }
+
     /// Texto con radios y clip del segmento (mismo maquetado que
     /// `push_text`: origen sup-izq, saltos `\n`, avance por glifo).
     /// Primitiva de texto: los parámetros son los atributos de la
@@ -278,8 +318,17 @@ impl UiBatch {
         clip: Option<([f32; 4], f32)>,
         clip_radios: [f32; 4],
         letter_spacing: f32,
+        bold: bool,
+        italic: bool,
     ) {
         let k = font_size / ATLAS_RASTER_PX;
+        // Negrita sintética (Text finos): segunda pasada desplazada y
+        // avance mayor — misma definición que mapa y medida.
+        let desp = if bold {
+            glass_core::scene::desplazamiento_negrita(font_size)
+        } else {
+            0.0
+        };
         let mut pen_x = origin_top_left[0];
         let mut baseline_y = origin_top_left[1] + atlas.ascent * k;
         for c in text.chars() {
@@ -298,9 +347,25 @@ impl UiBatch {
                     g.size[0] * k,
                     g.size[1] * k,
                 ];
-                self.push_quad_extendido(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0);
+                // Cursiva sintética (Text finos): cizalla ~12° — la parte
+                // superior del glifo se desplaza a la derecha respecto a
+                // su base (baseline_y - quad_top).
+                let cizalla = if italic { 0.21 * (baseline_y - quad[1]) } else { 0.0 };
+                if italic {
+                    self.push_quad_extendido_cizalla(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla);
+                } else {
+                    self.push_quad_extendido(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0);
+                }
+                if bold {
+                    let quad2 = [quad[0] + desp, quad[1], quad[2], quad[3]];
+                    if italic {
+                        self.push_quad_extendido_cizalla(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla);
+                    } else {
+                        self.push_quad_extendido(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0);
+                    }
+                }
             }
-            pen_x += g.advance * k + letter_spacing;
+            pen_x += g.advance * k + letter_spacing + desp;
         }
     }
 

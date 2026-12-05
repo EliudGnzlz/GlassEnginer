@@ -308,6 +308,36 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_text.bold` de la entidad indicada (Text finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_text_bold(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_text.italic` de la entidad indicada (Text finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_text_italic(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_text.auto_size` de la entidad indicada (Text finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_text_auto_size(&self, _entity_id: u64, _value: bool) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_text.min_size` de la entidad indicada (Text finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_text_min_size(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_text.max_size` de la entidad indicada (Text finos).
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_text_max_size(&self, _entity_id: u64, _value: f32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1003,6 +1033,51 @@ pub(crate) fn ui_set_aspect_ratio_fitter_mode(entity_id: u64, mode: &str) -> boo
 pub(crate) fn ui_set_aspect_ratio_fitter_ratio(entity_id: u64, ratio: f32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_aspect_ratio_fitter_ratio(entity_id, ratio)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_text.bold` al puente activo (Text finos).
+pub(crate) fn ui_set_text_bold(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_text_bold(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_text.italic` al puente activo (Text finos).
+pub(crate) fn ui_set_text_italic(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_text_italic(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_text.auto_size` al puente activo (Text finos).
+pub(crate) fn ui_set_text_auto_size(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_text_auto_size(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_text.min_size` al puente activo (Text finos).
+pub(crate) fn ui_set_text_min_size(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_text_min_size(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_text.max_size` al puente activo (Text finos).
+pub(crate) fn ui_set_text_max_size(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_text_max_size(entity_id, value)
     } else {
         false
     }

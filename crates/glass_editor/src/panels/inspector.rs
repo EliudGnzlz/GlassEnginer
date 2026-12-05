@@ -8192,7 +8192,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             .as_ref()
                             .is_none_or(|mes| mes.iter().all(|me| me.ui_text.is_some()));
                     if todas_tienen_text {
-                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, raycast_prim, style_prim) = {
+                        let (texto_prim, tamano_prim, color_prim, fuente_prim, align_prim, raycast_prim, style_prim, bold_prim, italic_prim, auto_prim, min_prim, max_prim) = {
                             let p = entity
                                 .ui_text
                                 .as_ref()
@@ -8205,6 +8205,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                 p.align.clone(),
                                 p.raycast_target,
                                 p.style_extra.clone(),
+                                p.bold,
+                                p.italic,
+                                p.auto_size,
+                                p.min_size,
+                                p.max_size,
                             )
                         };
 
@@ -8214,6 +8219,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut fuente_comun = true;
                         let mut align_comun = true;
                         let mut raycast_comun = true;
+                        let mut bold_comun = true;
+                        let mut italic_comun = true;
+                        let mut auto_comun = true;
+                        let mut min_comun = true;
+                        let mut max_comun = true;
                         if let Some(ref mes) = multi_entities {
                             for me in mes.iter() {
                                 if let Some(ref t) = me.ui_text {
@@ -8235,6 +8245,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     if t.raycast_target != raycast_prim {
                                         raycast_comun = false;
                                     }
+                                    if t.bold != bold_prim {
+                                        bold_comun = false;
+                                    }
+                                    if t.italic != italic_prim {
+                                        italic_comun = false;
+                                    }
+                                    if t.auto_size != auto_prim {
+                                        auto_comun = false;
+                                    }
+                                    if t.min_size != min_prim {
+                                        min_comun = false;
+                                    }
+                                    if t.max_size != max_prim {
+                                        max_comun = false;
+                                    }
                                 }
                             }
                         }
@@ -8245,6 +8270,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let mut fuente_local = fuente_prim.clone();
                         let mut align_local = align_prim.clone();
                         let mut raycast_local = raycast_prim;
+                        let mut bold_local = bold_prim;
+                        let mut italic_local = italic_prim;
+                        let mut auto_local = auto_prim;
+                        let mut min_local = min_prim;
+                        let mut max_local = max_prim;
                         let mut style_local = style_prim.clone();
                         let mut align_editado = false;
 
@@ -8333,8 +8363,53 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                             }
                                         });
                                     ui.end_row();
+                                    etiqueta_fija(ui, "Negrita:");
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut bold_local, "");
+                                        if !bold_comun {
+                                            ui.label(RichText::new("(mixto)").small().italics());
+                                        }
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Cursiva:");
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut italic_local, "");
+                                        if !italic_comun {
+                                            ui.label(RichText::new("(mixto)").small().italics());
+                                        }
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Auto-ajustar:");
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut auto_local, "");
+                                        if !auto_comun {
+                                            ui.label(RichText::new("(mixto)").small().italics());
+                                        }
+                                    });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño mín.:");
+                                    if min_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut min_local).speed(0.5).range(1.0..=200.0).suffix(" px"),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño máx.:");
+                                    if max_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            DragValue::new(&mut max_local).speed(0.5).range(0.0..=200.0).suffix(" px"),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
                                 });
                             ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
+                            ui.label(RichText::new("Tamaño máx. 0 = sin tope (manda el Tamaño).").small().italics());
                             ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
                             if !raycast_comun {
                                 ui.label(RichText::new("— (mixto)").small().italics());
@@ -8359,6 +8434,11 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         let cambio_fuente = fuente_comun && fuente_local != fuente_prim;
                         let cambio_align = align_editado;
                         let cambio_raycast = raycast_local != raycast_prim;
+                        let cambio_bold = bold_local != bold_prim;
+                        let cambio_italic = italic_local != italic_prim;
+                        let cambio_auto = auto_local != auto_prim;
+                        let cambio_min = min_comun && min_local != min_prim;
+                        let cambio_max = max_comun && max_local != max_prim;
                         let cambio_style = dueno_estilo == "Text" && style_local != style_prim;
 
                         if let Some(t) = entity.ui_text.as_mut() {
@@ -8379,6 +8459,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             }
                             if cambio_raycast {
                                 t.raycast_target = raycast_local;
+                            }
+                            if cambio_bold {
+                                t.bold = bold_local;
+                            }
+                            if cambio_italic {
+                                t.italic = italic_local;
+                            }
+                            if cambio_auto {
+                                t.auto_size = auto_local;
+                            }
+                            if cambio_min {
+                                t.min_size = min_local;
+                            }
+                            if cambio_max {
+                                t.max_size = max_local;
                             }
                             if cambio_style {
                                 t.style_extra = style_local.clone();
@@ -8404,6 +8499,21 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                     }
                                     if cambio_raycast {
                                         t.raycast_target = raycast_local;
+                                    }
+                                    if cambio_bold {
+                                        t.bold = bold_local;
+                                    }
+                                    if cambio_italic {
+                                        t.italic = italic_local;
+                                    }
+                                    if cambio_auto {
+                                        t.auto_size = auto_local;
+                                    }
+                                    if cambio_min {
+                                        t.min_size = min_local;
+                                    }
+                                    if cambio_max {
+                                        t.max_size = max_local;
                                     }
                                     if cambio_style {
                                         t.style_extra = style_local.clone();
@@ -8474,8 +8584,30 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                                         }
                                     });
                                 ui.end_row();
+                                etiqueta_fija(ui, "Negrita:");
+                                ui.checkbox(&mut txt.bold, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Cursiva:");
+                                ui.checkbox(&mut txt.italic, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Auto-ajustar:");
+                                ui.checkbox(&mut txt.auto_size, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño mín.:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut txt.min_size).speed(0.5).range(1.0..=200.0).suffix(" px"),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño máx.:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    DragValue::new(&mut txt.max_size).speed(0.5).range(0.0..=200.0).suffix(" px"),
+                                );
+                                ui.end_row();
                             });
                         ui.label("Nombre del .ttf en assets/fonts (sin extensión) o «default».");
+                        ui.label(RichText::new("Tamaño máx. 0 = sin tope (manda el Tamaño).").small().italics());
                         ui.checkbox(&mut txt.raycast_target, "Raycast Target (recibe clics)");
                         if dueno_estilo == "Text" {
                             bloque_estilo_css(ui, &mut txt.style_extra, "text_single");
