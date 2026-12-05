@@ -2990,6 +2990,39 @@ public class RawImage : Component
     }
 }
 
+/// <summary>Ajuste de proporción del RectTransform (AspectRatioFitter,
+/// paquete 2 de controles, estilo Unity): el tamaño se adapta para que
+/// ancho/alto sea aspectRatio, sin tocar la posición. Modos: none,
+/// width_controls_height, height_controls_width, fit_in_parent,
+/// envelope_parent.</summary>
+public class AspectRatioFitter : Component
+{
+    private string _aspectMode = "none";
+    private float _aspectRatio = 1f;
+
+    public AspectRatioFitter() { }
+
+    public string aspectMode
+    {
+        get => _aspectMode;
+        set
+        {
+            _aspectMode = value;
+            RuntimeBridge.UiSetAspectRatioFitterMode(EntityId, value);
+        }
+    }
+
+    public float aspectRatio
+    {
+        get => _aspectRatio;
+        set
+        {
+            _aspectRatio = value;
+            RuntimeBridge.UiSetAspectRatioFitterRatio(EntityId, value);
+        }
+    }
+}
+
 
 public class Button : Component
 {

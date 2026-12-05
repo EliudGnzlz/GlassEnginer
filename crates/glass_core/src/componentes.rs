@@ -35,6 +35,7 @@ const COMPONENTES: &[&str] = &[
     "LayoutGroup",
     "LayoutElement",
     "ContentSizeFitter",
+    "AspectRatioFitter",
     "GridLayoutGroup",
     "RectMask2D",
 ];
@@ -85,6 +86,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
         "ContentSizeFitter" => get_opt(&ent.content_size_fitter, n),
+        "AspectRatioFitter" => get_opt(&ent.aspect_ratio_fitter, n),
         "GridLayoutGroup" => get_opt(&ent.grid_layout_group, n),
         "RectMask2D" => get_opt(&ent.rect_mask2d, n),
         "Animator" => get_opt(&ent.animator, n),
@@ -130,6 +132,9 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),
         "ContentSizeFitter" => {
             set_opt(&mut ent.content_size_fitter, &mut ent.components, n, parcial)
+        }
+        "AspectRatioFitter" => {
+            set_opt(&mut ent.aspect_ratio_fitter, &mut ent.components, n, parcial)
         }
         "GridLayoutGroup" => {
             set_opt(&mut ent.grid_layout_group, &mut ent.components, n, parcial)

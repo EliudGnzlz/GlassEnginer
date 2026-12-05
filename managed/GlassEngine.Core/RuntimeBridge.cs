@@ -1523,6 +1523,10 @@ public struct UiBridgeCallbacks
         public IntPtr SetRawImageTexture;
         public IntPtr SetRawImageColor;
         public IntPtr SetRawImageUvRect;
+        // Añadidos AL FINAL (AspectRatioFitter, paquete 2 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetAspectRatioFitterMode;
+        public IntPtr SetAspectRatioFitterRatio;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1545,6 +1549,8 @@ private static UiSetPivotDelegate? _uiSetPivot;
 private static UiSetRawImageTextureDelegate? _uiSetRawImageTexture;
 private static UiSetRawImageColorDelegate? _uiSetRawImageColor;
 private static UiSetRawImageUvRectDelegate? _uiSetRawImageUvRect;
+private static UiSetAspectRatioFitterModeDelegate? _uiSetAspectRatioFitterMode;
+private static UiSetAspectRatioFitterRatioDelegate? _uiSetAspectRatioFitterRatio;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1595,6 +1601,10 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetRawImageColor = Marshal.GetDelegateForFunctionPointer<UiSetRawImageColorDelegate>(callbacks->SetRawImageColor);
     if (callbacks->SetRawImageUvRect != IntPtr.Zero)
         _uiSetRawImageUvRect = Marshal.GetDelegateForFunctionPointer<UiSetRawImageUvRectDelegate>(callbacks->SetRawImageUvRect);
+    if (callbacks->SetAspectRatioFitterMode != IntPtr.Zero)
+        _uiSetAspectRatioFitterMode = Marshal.GetDelegateForFunctionPointer<UiSetAspectRatioFitterModeDelegate>(callbacks->SetAspectRatioFitterMode);
+    if (callbacks->SetAspectRatioFitterRatio != IntPtr.Zero)
+        _uiSetAspectRatioFitterRatio = Marshal.GetDelegateForFunctionPointer<UiSetAspectRatioFitterRatioDelegate>(callbacks->SetAspectRatioFitterRatio);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -1673,6 +1683,26 @@ public static int UiSetRawImageUvRect(ulong entityId, float x, float y, float w,
 {
     if (_uiSetRawImageUvRect is null) return -4;
     return _uiSetRawImageUvRect(entityId, x, y, w, h);
+}
+
+public static int UiSetAspectRatioFitterMode(ulong entityId, string mode)
+{
+    if (_uiSetAspectRatioFitterMode is null) return -4;
+    IntPtr modeUtf8 = Marshal.StringToCoTaskMemUTF8(mode);
+    try
+    {
+        return _uiSetAspectRatioFitterMode(entityId, modeUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(modeUtf8);
+    }
+}
+
+public static int UiSetAspectRatioFitterRatio(ulong entityId, float ratio)
+{
+    if (_uiSetAspectRatioFitterRatio is null) return -4;
+    return _uiSetAspectRatioFitterRatio(entityId, ratio);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

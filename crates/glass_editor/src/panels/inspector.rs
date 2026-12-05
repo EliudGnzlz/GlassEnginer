@@ -6,7 +6,7 @@ use glass_core::{
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
-    UIImageData, UIInputFieldData, UIRawImageData,
+    UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
     UIDragData,
 };
 use glass_ui::estilos::{StyleProps, TextOverflow};
@@ -441,6 +441,7 @@ pub enum TipoComponente {
     LayoutGroup,
     LayoutElement,
     ContentSizeFitter,
+    AspectRatioFitter,
     GridLayoutGroup,
     RectMask2D,
     RawImage,
@@ -471,6 +472,7 @@ impl TipoComponente {
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
             TipoComponente::ContentSizeFitter => "ContentSizeFitter",
+            TipoComponente::AspectRatioFitter => "AspectRatioFitter",
             TipoComponente::GridLayoutGroup => "GridLayoutGroup",
             TipoComponente::RectMask2D => "RectMask2D",
             TipoComponente::RawImage => "RawImage",
@@ -1371,6 +1373,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
         TipoComponente::ContentSizeFitter => ent.content_size_fitter.as_ref().and_then(a_json),
+        TipoComponente::AspectRatioFitter => ent.aspect_ratio_fitter.as_ref().and_then(a_json),
         TipoComponente::GridLayoutGroup => ent.grid_layout_group.as_ref().and_then(a_json),
         TipoComponente::RectMask2D => ent.rect_mask2d.as_ref().and_then(a_json),
         TipoComponente::Script => {
@@ -1433,6 +1436,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
         TipoComponente::ContentSizeFitter => sustituir(&mut ent.content_size_fitter, json),
+        TipoComponente::AspectRatioFitter => sustituir(&mut ent.aspect_ratio_fitter, json),
         TipoComponente::GridLayoutGroup => sustituir(&mut ent.grid_layout_group, json),
         TipoComponente::RectMask2D => sustituir(&mut ent.rect_mask2d, json),
         TipoComponente::Script => {
@@ -1501,6 +1505,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
         TipoComponente::ContentSizeFitter => crear(&mut ent.content_size_fitter, json, &mut ent.components, nombre),
+        TipoComponente::AspectRatioFitter => crear(&mut ent.aspect_ratio_fitter, json, &mut ent.components, nombre),
         TipoComponente::GridLayoutGroup => crear(&mut ent.grid_layout_group, json, &mut ent.components, nombre),
         TipoComponente::RectMask2D => crear(&mut ent.rect_mask2d, json, &mut ent.components, nombre),
         TipoComponente::Script => {
@@ -10392,6 +10397,153 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
+                // Sección AspectRatioFitter (Controles UI 2): el propio
+                // RectTransform se ajusta a la proporción (none /
+                // width_controls_height / height_controls_width /
+                // fit_in_parent / envelope_parent).
+                                if es_multi {
+                    let todos_tienen = match multi_entities.as_ref() {
+                        Some(multi) => multi.iter().all(|e| e.aspect_ratio_fitter.is_some()),
+                        None => true,
+                    };
+                    if entity.aspect_ratio_fitter.is_some() && todos_tienen {
+                        let mut modo_comun = entity.aspect_ratio_fitter.as_ref().map(|f| f.aspect_mode.clone());
+                        let mut ratio_comun = entity.aspect_ratio_fitter.as_ref().map(|f| f.aspect_ratio);
+                        if let Some(multi) = multi_entities.as_ref() {
+                            for e in multi.iter() {
+                                if let Some(f) = e.aspect_ratio_fitter.as_ref() {
+                                    if modo_comun.as_deref() != Some(f.aspect_mode.as_str()) {
+                                        modo_comun = None;
+                                    }
+                                    if ratio_comun != Some(f.aspect_ratio) {
+                                        ratio_comun = None;
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut accion_aspect = AccionCabecera::Nada;
+                        let mut remove_aspect = false;
+                        let mut cambio_modo: Option<String> = None;
+                        let mut cambio_ratio: Option<f32> = None;
+
+                        seccion_componente(ui, "aspect_ratio_fitter", "📐 AspectRatioFitter", TipoComponente::AspectRatioFitter, true, self.portapapeles.as_ref(), &mut accion_aspect, |ui| {
+                            let opciones = ["none", "width_controls_height", "height_controls_width", "fit_in_parent", "envelope_parent"];
+                            let actual_m = modo_comun.clone().unwrap_or_else(|| "—".to_string());
+                            egui::Grid::new(format!("aspect_fitter_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Modo de ajuste");
+                                    egui::ComboBox::from_id_salt("aspect_fitter_mode_multi")
+                                        .width(ui.available_width())
+                                        .selected_text(actual_m)
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(modo_comun.as_deref() == Some(*v), *v).clicked() {
+                                                    cambio_modo = Some((*v).to_string());
+                                                }
+                                            }
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Proporción");
+                                    if let Some(v) = ratio_comun {
+                                        let mut v_mut = v;
+                                        if ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut v_mut).speed(0.01).range(0.01..=100.0)).changed() {
+                                            cambio_ratio = Some(v_mut);
+                                        }
+                                    } else {
+                                        ui.label("—");
+                                    }
+                                    ui.end_row();
+                                });
+                        });
+                        ui.separator();
+
+                        if accion_aspect == AccionCabecera::Quitar {
+                            remove_aspect = true;
+                        } else {
+                            self.ejecutar_accion_cabecera(entity, TipoComponente::AspectRatioFitter, accion_aspect);
+                        }
+
+                        if let Some(v) = cambio_modo {
+                            if let Some(ref mut f) = entity.aspect_ratio_fitter {
+                                f.aspect_mode = v.clone();
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut f) = e.aspect_ratio_fitter {
+                                        f.aspect_mode = v.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(v) = cambio_ratio {
+                            if let Some(ref mut f) = entity.aspect_ratio_fitter {
+                                f.aspect_ratio = v;
+                            }
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    if let Some(ref mut f) = e.aspect_ratio_fitter {
+                                        f.aspect_ratio = v;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_aspect {
+                            entity.aspect_ratio_fitter = None;
+                            entity.components.retain(|c| c != "AspectRatioFitter");
+                            if let Some(multi) = multi_entities.as_mut() {
+                                for e in multi.iter_mut() {
+                                    e.aspect_ratio_fitter = None;
+                                    e.components.retain(|c| c != "AspectRatioFitter");
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mut accion_aspect = AccionCabecera::Nada;
+                    let mut remove_aspect = false;
+                    if let Some(ref mut f) = entity.aspect_ratio_fitter {
+                        seccion_componente(ui, "aspect_ratio_fitter", "📐 AspectRatioFitter", TipoComponente::AspectRatioFitter, true, self.portapapeles.as_ref(), &mut accion_aspect, |ui| {
+                            let opciones = ["none", "width_controls_height", "height_controls_width", "fit_in_parent", "envelope_parent"];
+                            egui::Grid::new(format!("aspect_fitter_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Modo de ajuste");
+                                    egui::ComboBox::from_id_salt("aspect_fitter_mode_single")
+                                        .width(ui.available_width())
+                                        .selected_text(f.aspect_mode.clone())
+                                        .show_ui(ui, |ui| {
+                                            for v in opciones.iter() {
+                                                if ui.selectable_label(f.aspect_mode == *v, *v).clicked() {
+                                                    f.aspect_mode = (*v).to_string();
+                                                }
+                                            }
+                                        });
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Proporción");
+                                    ui.add_sized(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), egui::DragValue::new(&mut f.aspect_ratio).speed(0.01).range(0.01..=100.0));
+                                    ui.end_row();
+                                });
+                        });
+                        ui.separator();
+                    }
+                    if accion_aspect == AccionCabecera::Quitar {
+                        remove_aspect = true;
+                    } else {
+                        self.ejecutar_accion_cabecera(entity, TipoComponente::AspectRatioFitter, accion_aspect);
+                    }
+                    if remove_aspect {
+                        entity.aspect_ratio_fitter = None;
+                        entity.components.retain(|c| c != "AspectRatioFitter");
+                    }
+                }
+
                 // Sección GridLayoutGroup (V5b-3, G5): rejilla de celdas
                 // de tamaño fijo (cell_size, spacing, padding, esquina y
                 // eje de llenado, alineación del bloque, constraint).
@@ -11033,6 +11185,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
                         hay_resultados |= coincide("ContentSizeFitter");
+                        hay_resultados |= coincide("AspectRatioFitter");
                         hay_resultados |= coincide("GridLayoutGroup");
                         hay_resultados |= coincide("RectMask2D");
 
@@ -11242,6 +11395,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("ContentSizeFitter") && entity.content_size_fitter.is_none() && ui.button("📏 ContentSizeFitter").clicked() {
                             entity.content_size_fitter = Some(ContentSizeFitterData::default());
                             entity.components.push("ContentSizeFitter".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("AspectRatioFitter") && entity.aspect_ratio_fitter.is_none() && ui.button("📐 AspectRatioFitter").clicked() {
+                            entity.aspect_ratio_fitter = Some(UIAspectRatioFitterData::default());
+                            entity.components.push("AspectRatioFitter".into());
                             self.show_add_component_menu = false;
                         }
 

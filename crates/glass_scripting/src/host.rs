@@ -304,6 +304,10 @@ struct UiBridgeCallbacks {
     ui_set_raw_image_texture: *const c_void,
     ui_set_raw_image_color: *const c_void,
     ui_set_raw_image_uv_rect: *const c_void,
+    // Añadidos AL FINAL (AspectRatioFitter, paquete 2 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_aspect_ratio_fitter_mode: *const c_void,
+    ui_set_aspect_ratio_fitter_ratio: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1079,6 +1083,10 @@ impl ScriptHost {
                     ui_set_raw_image_color: crate::bindings::ui_set_raw_image_color
                         as *const c_void,
                     ui_set_raw_image_uv_rect: crate::bindings::ui_set_raw_image_uv_rect
+                        as *const c_void,
+                    ui_set_aspect_ratio_fitter_mode: crate::bindings::ui_set_aspect_ratio_fitter_mode
+                        as *const c_void,
+                    ui_set_aspect_ratio_fitter_ratio: crate::bindings::ui_set_aspect_ratio_fitter_ratio
                         as *const c_void,
                 });
             }

@@ -296,6 +296,18 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `aspect_ratio_fitter.aspect_mode` de la entidad indicada.
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_aspect_ratio_fitter_mode(&self, _entity_id: u64, _mode: &str) -> bool {
+        false
+    }
+
+    /// Muta el campo `aspect_ratio_fitter.aspect_ratio` de la entidad indicada.
+    /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
+    fn ui_set_aspect_ratio_fitter_ratio(&self, _entity_id: u64, _ratio: f32) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -973,6 +985,24 @@ pub(crate) fn ui_set_raw_image_color(entity_id: u64, r: f32, g: f32, b: f32, a: 
 pub(crate) fn ui_set_raw_image_uv_rect(entity_id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_raw_image_uv_rect(entity_id, x, y, w, h)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `aspect_ratio_fitter.aspect_mode` al puente activo.
+pub(crate) fn ui_set_aspect_ratio_fitter_mode(entity_id: u64, mode: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_aspect_ratio_fitter_mode(entity_id, mode)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `aspect_ratio_fitter.aspect_ratio` al puente activo.
+pub(crate) fn ui_set_aspect_ratio_fitter_ratio(entity_id: u64, ratio: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_aspect_ratio_fitter_ratio(entity_id, ratio)
     } else {
         false
     }

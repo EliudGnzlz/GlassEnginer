@@ -14,7 +14,7 @@ use crate::documento::{Documento, TipoGraphic};
 use crate::estilos::{Dimension, Display, Sombra, StyleProps, TamanoColumna, TextOverflow};
 use crate::parser::resolver_estilos;
 use glass_core::scene::{
-    ajustar_fitter, calcular_minimos_bottom_up, calcular_preferidos_bottom_up,
+    ajustar_aspecto, ajustar_fitter, calcular_minimos_bottom_up, calcular_preferidos_bottom_up,
     canvas_scale_factor, layout_grid_rects, layout_group_rects, layout_group_rects_control,
     resolve_ui_rect_in, EntradaPreferido, LayoutElementData,
 };
@@ -526,6 +526,7 @@ pub fn colocar_documento_con_medidor(
     // (unidades de referencia); el paso 2 aplica estilos y escala.
     aplicar_flex_con_preferidos(doc, &mut rects_ref, &preferidos, &minimos);
     aplicar_grid(doc, &mut rects_ref);
+    aplicar_aspect_ratio_fitter(doc, &mut rects_ref);
 
     // Segundo paso: aplicar estilos y convertir a píxeles.
     let estado = EstadoPseudo::default();
@@ -1038,6 +1039,27 @@ pub fn aplicar_flex_con_preferidos(
     }
 }
 
+/// AspectRatioFitter (Controles UI 2): tras el reparto (flex +
+/// grid), cada nodo activo con el componente ajusta su propio tamaño
+/// con `ajustar_aspecto` (scene.rs). Recorrido DFS pre-orden: el rect
+/// del padre ya es final cuando el hijo calcula fit_in_parent /
+/// envelope_parent. Solo cambia el tamaño; la posición no se toca y
+/// los hijos NO se recolocan (el fitter es por elemento, normalmente
+/// una hoja; un grupo con fitter ajusta su tamaño tras repartir).
+pub fn aplicar_aspect_ratio_fitter(doc: &Documento, rects_ref: &mut [[f32; 4]]) {
+    for idx in orden_dfs(doc) {
+        let nodo = &doc.nodos[idx];
+        if !nodo.activo {
+            continue;
+        }
+        let Some(fit) = &nodo.aspect_ratio_fitter else {
+            continue;
+        };
+        let rect_padre = nodo.padre.and_then(|p| rects_ref.get(p)).copied();
+        rects_ref[idx] = ajustar_aspecto(rects_ref[idx], fit, rect_padre);
+    }
+}
+
 /// Aplica layout grid a los padres con `display: grid` (P2c).
 /// Se llama tras `aplicar_flex`, entre el paso 1 (top-down) y el paso 2 (tamaños y escala).
 /// Un padre es flex O grid, nunca los dos, así que el orden entre ambos no altera el resultado.
@@ -1397,6 +1419,7 @@ mod tests {
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -1420,6 +1443,7 @@ rect_mask2d: None,
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -1443,6 +1467,7 @@ rect_mask2d: None,
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -1520,6 +1545,7 @@ rect_mask2d: None,
             layout_group: grupo,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: extra.to_string(),
@@ -1556,6 +1582,7 @@ rect_mask2d: None,
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -1725,6 +1752,7 @@ rect_mask2d: None,
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [400.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
                     imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: "display: grid; grid-template-columns: 100px 1fr; gap: 10px;".to_string(),
@@ -1737,6 +1765,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1748,6 +1777,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [80.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1759,6 +1789,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [60.0, 30.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1793,6 +1824,7 @@ rect_mask2d: None,
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [320.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
                     imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: "display: grid; grid-template-columns: repeat(auto-fill, 100px); gap: 10px;".to_string(),
@@ -1805,6 +1837,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1816,6 +1849,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1827,6 +1861,7 @@ rect_mask2d: None,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                     canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
@@ -1860,6 +1895,7 @@ rect_mask2d: None,
                         canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [1000.0, 1000.0], match_width_or_height: 0.0, ..Default::default() }),
                         imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                         style_extra: String::new(), raycast_target: false,
@@ -1871,6 +1907,7 @@ rect_mask2d: None,
                         rect_transform: RectTransformData { anchored_position: [0.0, y], size_delta: [50.0, 50.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
                         canvas: None, imagen: None, texto: None, boton: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
                         style_extra: style_extra.to_string(), raycast_target: false,
@@ -2230,6 +2267,7 @@ rect_mask2d: None,
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: extra.to_string(),
@@ -2390,6 +2428,7 @@ mod tests_v5b1 {
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -2692,6 +2731,7 @@ mod tests_v5b2 {
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use glass_core::scene::{
         CanvasData, ContentSizeFitterData, LayoutElementData, LayoutGroupData, RectTransformData,
+        UIAspectRatioFitterData,
     };
 
     fn nodo_base(entidad: u64, padre: Option<usize>, activo: bool) -> NodoDocumento {
@@ -2719,6 +2759,7 @@ mod tests_v5b2 {
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
 grid_layout_group: None,
 rect_mask2d: None,
             style_extra: String::new(),
@@ -2921,6 +2962,45 @@ rect_mask2d: None,
         assert_rect(&rects, 5, [10.0, 35.0, 380.0, 15.0]);
     }
 
+    fn aspecto(modo: &str, ratio: f32) -> UIAspectRatioFitterData {
+        UIAspectRatioFitterData {
+            aspect_mode: modo.into(),
+            aspect_ratio: ratio,
+        }
+    }
+
+    // El fitter ajusta la hoja TRAS el reparto. Sin fitter en V, el
+    // grupo mide 400x300 y el reparto expande a sus hijos hasta llenar
+    // (V reparte el sobrante a partes iguales: H 142.5, C 132.5; el
+    // interior de H queda en 132.5 de alto). ImgA recibe 80 + 166/3 de
+    // ancho por flex; con ratio 2 el alto queda en la mitad. ImgB
+    // recibe 132.5 de alto; con ratio 0.5 el ancho queda en 66.25.
+    #[test]
+    fn test_aspect_ratio_fitter_ajusta_hoja_tras_reparto() {
+        let mut nodos = arbol_v5b2();
+        nodos[3].aspect_ratio_fitter = Some(aspecto("width_controls_height", 2.0));
+        nodos[4].aspect_ratio_fitter = Some(aspecto("height_controls_width", 0.5));
+        let rects = rects_colocados(doc_de_nodos(nodos));
+        let ancho_a = 80.0 + 166.0 / 3.0;
+        assert_rect(&rects, 3, [15.0, 15.0, ancho_a, ancho_a / 2.0]);
+        assert_rect(
+            &rects,
+            4,
+            [15.0 + ancho_a + 4.0, 15.0, 66.25, 132.5],
+        );
+    }
+
+    // fit_in_parent contra el grupo V (400x300, aspecto 4/3 < 2):
+    // manda el ancho → 400x200. La posición no se toca (C queda en
+    // y=157.5, donde la dejó el reparto con expansión).
+    #[test]
+    fn test_aspect_ratio_fitter_fit_in_parent() {
+        let mut nodos = arbol_v5b2();
+        nodos[5].aspect_ratio_fitter = Some(aspecto("fit_in_parent", 2.0));
+        let rects = rects_colocados(doc_de_nodos(nodos));
+        assert_rect(&rects, 5, [10.0, 157.5, 400.0, 200.0]);
+    }
+
     // (c) Fitter en el grupo interno gana al reparto del padre:
     // V reparte H a 380 de ancho y 142.5 de alto (expand), pero el
     // fitter de H lo deja en 214x60; C sí queda expandido por V.
@@ -2971,6 +3051,7 @@ mod tests_v5b3 {
             layout_group: None,
             layout_element: None,
             content_size_fitter: None,
+            aspect_ratio_fitter: None,
             grid_layout_group: None,
             rect_mask2d: None,
             style_extra: String::new(),
