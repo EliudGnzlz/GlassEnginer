@@ -41,6 +41,11 @@ fn fondo_canvas_escena() -> egui::Color32 {
 // tras ella.
 const ANCHO_COLUMNA_CREACION: f32 = 44.0;
 
+// Campo 3: altura de la barra superior de la vista Escena y su fondo
+// (el gris del panel_fill de la UI Unity).
+const ALTURA_BARRA_ESCENA: f32 = 28.0;
+const FONDO_BARRA_ESCENA: egui::Color32 = egui::Color32::from_rgb(56, 56, 56);
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -697,11 +702,99 @@ impl ViewportPanel {
             });
         }
 
-        // Sin barra propia: «Centrar» vive en la barra principal;
-        // la rejilla y las placas se controlan desde el botón «Gizmos»
-        // superpuesto en la esquina de esta vista (orden del usuario,
-        // 2026-11-18). La vista gana la franja entera para la escena.
+        // Campo 3: barra superior propia de la vista Escena (franja con
+        // fondo de panel) con el desplegable Gizmos a la derecha — en
+        // Unity el menú vive ahí, no flotando sobre la vista. La vista
+        // 3D ocupa el resto de la hoja. (Revierte la orden del usuario
+        // de 2026-11-18 «sin barra propia», por su foto de campo
+        // ordenada por Rayo en 723dc4f; «Centrar» sigue en la barra
+        // principal.)
+        let available = ui.available_size();
+        let rect_barra = egui::Rect::from_min_size(
+            ui.available_rect_before_wrap().min,
+            egui::vec2(available.x, ALTURA_BARRA_ESCENA),
+        );
+        ui.painter().rect_filled(rect_barra, 0.0, FONDO_BARRA_ESCENA);
+        let gizmos_antes = self.gizmos.clone();
+        {
+            let mut ui_barra = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect_barra)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            let respuesta_gizmos = ui_barra.button("Gizmos ▾");
+            // El menú abre con su borde derecho alineado con el del
+            // botón (BOTTOM_END): así queda dentro de la Escena. Con
+            // el BOTTOM_START de menu_button, sus ~310 px desbordaban
+            // ~210 px sobre el Inspector.
+            egui::Popup::menu(&respuesta_gizmos)
+                .align(egui::RectAlign::BOTTOM_END)
+                .align_alternatives(&[])
+                .show(|ui| {
+                    ui.set_min_width(280.0);
+                    // Campo 4: la casilla de los botones de herramientas es
+                    // LA PRIMERA de la lista, como ordenó D3m3tr10.
+                    ui.checkbox(
+                        &mut self.gizmos.show_tool_buttons,
+                        "Botones de herramientas",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.gizmos.icons_3d, "Iconos 3D");
+                        ui.add(
+                            egui::Slider::new(&mut self.gizmos.icon_scale, 0.25..=3.0)
+                                .text("Tamaño"),
+                        );
+                    });
 
+                    ui.checkbox(
+                        &mut self.gizmos.show_nameplates,
+                        "Nombres de objetos",
+                    );
+                    ui.checkbox(
+                        &mut self.gizmos.selection_outline,
+                        "Contorno de selección",
+                    );
+                    ui.checkbox(
+                        &mut self.gizmos.colliders_always,
+                        "Contornos de collider siempre",
+                    );
+                    ui.separator();
+                    ui.label(egui::RichText::new("Componentes integrados").strong());
+                    egui::Grid::new("gizmos_componentes")
+                        .num_columns(3)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("").small().strong());
+                            ui.label(egui::RichText::new("Icono").small().strong());
+                            ui.label(egui::RichText::new("Gizmo").small().strong());
+                            ui.end_row();
+
+                            ui.label("Cámara");
+                            ui.checkbox(&mut self.gizmos.icon_camera, "");
+                            ui.checkbox(&mut self.gizmos.gizmo_camera, "");
+                            ui.end_row();
+
+                            ui.label("Luz");
+                            ui.checkbox(&mut self.gizmos.icon_light, "");
+                            ui.checkbox(&mut self.gizmos.gizmo_light, "");
+                            ui.end_row();
+
+                            ui.label("Collider");
+                            ui.label(egui::RichText::new("—").weak());
+                            ui.checkbox(&mut self.gizmos.gizmo_collider, "");
+                            ui.end_row();
+
+                            ui.label("Character Controller");
+                            ui.label(egui::RichText::new("—").weak());
+                            ui.checkbox(&mut self.gizmos.gizmo_character, "");
+                            ui.end_row();
+                        });
+                });
+        }
+        if self.gizmos != gizmos_antes {
+            let _ = self.gizmos.save();
+        }
+        // La vista 3D ocupa la hoja menos la barra.
+        ui.allocate_space(egui::vec2(available.x, ALTURA_BARRA_ESCENA));
         let available = ui.available_size();
         self.scene_width = available.x.max(64.0);
         self.scene_height = available.y.max(64.0);
@@ -738,9 +831,6 @@ impl ViewportPanel {
                 Image::from_texture(sized_tex).paint_at(ui, rect);
             }
 
-            // Botón «Gizmos» superpuesto (esquina superior derecha de la
-            // vista): controla la rejilla, las placas de nombre y la
-            // visibilidad de los gizmos de cada componente integrado.
             // Botón «⏱ … ms ▾» superpuesto (a la izquierda de «Gizmos»):
             // el tiempo del frame como desplegable con todas las
             // estadísticas dentro, incluidos los polígonos (P8; sustituye
@@ -773,73 +863,15 @@ impl ViewportPanel {
                     });
                 });
 
-            let gizmos_antes = self.gizmos.clone();
-            egui::Area::new(egui::Id::new("gizmos_escena"))
-                .fixed_pos(rect.right_top() + egui::vec2(-96.0, 6.0))
-                .show(ui.ctx(), |ui| {
-                    ui.menu_button("Gizmos ▾", |ui| {
-                        ui.set_min_width(280.0);
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.gizmos.icons_3d, "Iconos 3D");
-                            ui.add(
-                                egui::Slider::new(&mut self.gizmos.icon_scale, 0.25..=3.0)
-                                    .text("Tamaño"),
-                            );
-                        });
-
-                        ui.checkbox(
-                            &mut self.gizmos.show_nameplates,
-                            "Nombres de objetos",
-                        );
-                        ui.checkbox(
-                            &mut self.gizmos.selection_outline,
-                            "Contorno de selección",
-                        );
-                        ui.checkbox(
-                            &mut self.gizmos.colliders_always,
-                            "Contornos de collider siempre",
-                        );
-                        ui.separator();
-                        ui.label(egui::RichText::new("Componentes integrados").strong());
-                        egui::Grid::new("gizmos_componentes")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("").small().strong());
-                                ui.label(egui::RichText::new("Icono").small().strong());
-                                ui.label(egui::RichText::new("Gizmo").small().strong());
-                                ui.end_row();
-
-                                ui.label("Cámara");
-                                ui.checkbox(&mut self.gizmos.icon_camera, "");
-                                ui.checkbox(&mut self.gizmos.gizmo_camera, "");
-                                ui.end_row();
-
-                                ui.label("Luz");
-                                ui.checkbox(&mut self.gizmos.icon_light, "");
-                                ui.checkbox(&mut self.gizmos.gizmo_light, "");
-                                ui.end_row();
-
-                                ui.label("Collider");
-                                ui.label(egui::RichText::new("—").weak());
-                                ui.checkbox(&mut self.gizmos.gizmo_collider, "");
-                                ui.end_row();
-
-                                ui.label("Character Controller");
-                                ui.label(egui::RichText::new("—").weak());
-                                ui.checkbox(&mut self.gizmos.gizmo_character, "");
-                                ui.end_row();
-                            });
-                    });
-                });
-            if self.gizmos != gizmos_antes {
-                let _ = self.gizmos.save();
-            }
-
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
             if self.overlays_visibles {
                 let (pos_tools, pos_ajustes, pos_rejilla) =
                     posiciones_overlays_scene(rect.width(), rect.height());
 
+                // Campo 4: la columna de botones de herramientas se oculta
+                // desde la primera casilla del menú Gizmos. Pivot/Global y
+                // Rejilla son ajustes, no botones de herramienta: quedan.
+                if self.gizmos.show_tool_buttons {
                 egui::Area::new(egui::Id::new("tools_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
                     .show(ui.ctx(), |ui| {
@@ -867,6 +899,7 @@ impl ViewportPanel {
                         tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
                         ui.add_space(4.0);
                     });
+                }
 
                 egui::Area::new(egui::Id::new("tool_settings_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
@@ -2655,6 +2688,9 @@ impl ViewportPanel {
                 &self.assets_root,
                 &mut self.sprites_overlay,
                 1.0,
+                // Escena: el overlay es el único pintor de la UI
+                // (la textura de Escena no lleva el lote UI).
+                true,
             );
         }
 
@@ -2822,7 +2858,10 @@ impl ViewportPanel {
         ui.horizontal(|ui| {
             let mut z_efectivo = z_para_zoom;
             let respuesta = ui.add(
-                egui::Slider::new(&mut z_efectivo, 0.25..=4.0)
+                // Campo scroll: el mínimo era 0.25 y egui fija ahí el
+                // valor mostrado; con un ajuste real menor (hoja
+                // estrecha, ~14 %) la etiqueta mentía «25 %».
+                egui::Slider::new(&mut z_efectivo, 0.05..=4.0)
                     .logarithmic(true)
                     .text("Zoom"),
             );
@@ -2872,6 +2911,11 @@ impl ViewportPanel {
             ),
             total_restante.max,
         );
+        // Campo scroll: el área entera lleva el fondo del canvas, no
+        // solo el marco ajustado: en una hoja estrecha el marco queda
+        // pequeño y centrado y el resto de la hoja era un hueco muerto
+        // con el fill del panel (la vista Escena llena su rect igual).
+        ui.painter().rect_filled(area, 0.0, FONDO_CANVAS);
         // H3: medir lo que la barra consumió de verdad este frame y el
         // ajuste efectivo, para que el frame siguiente los muestre exactos.
         self.canvas_view.alto_barra_ultimo = total.height() - area.height();
@@ -2945,6 +2989,9 @@ impl ViewportPanel {
                 &self.assets_root,
                 &mut self.sprites_overlay,
                 z,
+                // Ventana «Canvas»: el overlay es el único pintor
+                // (no hay pase UI runtime sobre esta ventana).
+                true,
             );
         }
 
@@ -3126,9 +3173,15 @@ impl ViewportPanel {
                     std::collections::HashMap::new()
                 };
 
-                // Contenido UI + marco de selección + asa (V4c1): el
-                // overlay pinta la UI porque la textura del editor no
-                // lleva el lote (ver render_in_game_canvas_ui).
+                // Contenido UI + marco de selección + asa (V4c1): en Edit
+                // el overlay pinta SOLO el marco de selección (ver
+                // render_in_game_canvas_ui): los elementos los pinta el
+                // pase UI runtime en la textura de la GameView
+                // (render_ui_pase en render_frame, D-V4-4), y pintarlos
+                // también aquí duplicaba cada texto (Campo «Texto UI
+                // doble»: copia grande del overlay + copia pequeña del
+                // runtime, con desplazamiento). En Play no se deriva
+                // nada: el overlay no dibuja y la UI la lleva el runtime.
                 if let Ok(scene) = scene_state.lock() {
                     Self::render_in_game_canvas_ui(
                         ui,
@@ -3140,6 +3193,9 @@ impl ViewportPanel {
                         &self.assets_root,
                         &mut self.sprites_overlay,
                         1.0,
+                        // Juego: los elementos los pinta el runtime;
+                        // el overlay solo deja el marco de selección.
+                        false,
                     );
                 }
 
@@ -3390,6 +3446,18 @@ impl ViewportPanel {
     /// sale SOLO de su propio `ui_text`; sin él, el botón se dibuja sin
     /// texto y el hijo dibuja el suyo una sola vez. Además, en edición,
     /// se dibuja el marco de selección + asa de la seleccionada.
+    /// Overlay de autorado (Escena, Juego, ventana «Canvas»): pinta los
+    /// elementos UI del primer documento Overlay como widgets egui sobre
+    /// la textura 3D, más el marco de selección. Campo «Texto UI doble»:
+    /// en la vista Juego los elementos NO se pintan aquí (`pintar_elementos
+    /// = false`) porque el pase UI runtime ya los pinta en la textura de
+    /// la GameView (render_ui_pase en render_frame); pintarlos dos veces
+    /// duplicaba cada texto (copia grande del overlay + copia pequeña del
+    /// runtime, con desplazamiento). En Escena y en la ventana «Canvas»
+    /// el overlay es el único pintor (`pintar_elementos = true`): la
+    /// textura de Escena no lleva el lote UI y la ventana no tiene pase
+    /// runtime. El marco de selección se pinta siempre (salvo en Play,
+    /// donde `rects` viene vacío y el overlay no dibuja nada).
     fn render_in_game_canvas_ui(
         ui: &mut Ui,
         game_rect: egui::Rect,
@@ -3400,8 +3468,13 @@ impl ViewportPanel {
         assets_root: &std::path::Path,
         sprites: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
         escala_texto: f32,
+        pintar_elementos: bool,
     ) {
-        for ent in entities {
+        // Sin elementos (vista Juego en Edit) el bucle no corre, pero el
+        // marco de selección de abajo sí (usa los mismos `rects`).
+        let entidades: &[glass_core::scene::EntityData] =
+            if pintar_elementos { entities } else { &[] };
+        for ent in entidades {
             if !ent.active {
                 continue;
             }

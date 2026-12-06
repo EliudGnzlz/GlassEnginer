@@ -39,6 +39,10 @@ pub struct GizmoPrefs {
     /// Etiquetas con el nombre de la entidad sobre cada objeto.
     #[serde(default = "default_true")]
     pub show_nameplates: bool,
+    /// Botones de herramientas de la vista de escena (la columna ✋ ✥ ↻
+    /// ⤢ ⊡ ✦). Se ocultan desde la primera casilla del menú Gizmos.
+    #[serde(default = "default_true")]
+    pub show_tool_buttons: bool,
     /// Iconos 3D (cámara, luz, etc.) dibujados en el espacio de la escena.
     #[serde(default = "default_true")]
     pub icons_3d: bool,
@@ -82,6 +86,7 @@ impl Default for GizmoPrefs {
             snap_enabled: false,
             grid_size: 1.0,
             show_nameplates: true,
+            show_tool_buttons: true,
             icons_3d: true,
             icon_scale: 1.0,
             selection_outline: true,
@@ -157,6 +162,7 @@ mod tests {
             snap_enabled: true,
             grid_size: 2.5,
             show_nameplates: false,
+            show_tool_buttons: false,
             icons_3d: false,
             icon_scale: 2.5,
             selection_outline: false,
@@ -185,6 +191,7 @@ mod tests {
         assert!(!prefs.snap_enabled);
         assert_eq!(prefs.grid_size, 1.0);
         assert!(prefs.show_nameplates);
+        assert!(prefs.show_tool_buttons);
         assert!(prefs.icons_3d);
         assert_eq!(prefs.icon_scale, 1.0);
         assert!(prefs.selection_outline);
