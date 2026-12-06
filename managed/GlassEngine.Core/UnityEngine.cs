@@ -3624,6 +3624,30 @@ public class Outline : Component
 }
 
 /// <summary>
+/// Máscara de formas de Unity (Controles UI 12, deuda M4): recorta a
+/// sus hijos con el alfa de su sprite (sin sprite, por rect). Sin
+/// stencil en v1 (ANOTADO): el recorte es por muestreo de alfa en el
+/// shader de UI, con el mismo resultado visible. Como Shadow/Outline,
+/// es un componente que se añade desde el Inspector, no un preset.
+/// </summary>
+public class Mask : Component
+{
+    private bool _showMaskGraphic = true;
+
+    public Mask() { }
+
+    public bool showMaskGraphic
+    {
+        get => _showMaskGraphic;
+        set
+        {
+            _showMaskGraphic = value;
+            RuntimeBridge.UiSetMaskShowMaskGraphic(EntityId, value);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

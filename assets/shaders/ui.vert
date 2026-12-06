@@ -12,6 +12,8 @@ layout(location = 8)  in vec4  a_pack2;
 layout(location = 9)  in vec4  a_grad_c0;
 layout(location = 10) in vec4  a_grad_c1;
 layout(location = 11) in vec4  a_clip_radios; // M3 (V5c): radios del clip
+layout(location = 12) in vec4  a_mask_rect; // Controles UI 12: rect de la máscara, local al rect
+layout(location = 13) in vec4  a_mask_uv;   // Controles UI 12: UV del sprite de la máscara
 
 layout(push_constant) uniform Push { vec2 screen_size; } pc;
 
@@ -26,6 +28,8 @@ layout(location = 7) out vec4 v_pack2;
 layout(location = 8) out vec4 v_grad_c0;
 layout(location = 9) out vec4 v_grad_c1;
 layout(location = 10) out vec4 v_clip_radios;
+layout(location = 11) out vec4 v_mask_rect;
+layout(location = 12) out vec4 v_mask_uv;
 
 void main() {
     // Píxeles (origen arriba-izquierda) -> NDC. En Vulkan el framebuffer
@@ -46,4 +50,6 @@ void main() {
     v_grad_c0 = a_grad_c0;
     v_grad_c1 = a_grad_c1;
     v_clip_radios = a_clip_radios;
+    v_mask_rect = a_mask_rect;
+    v_mask_uv = a_mask_uv;
 }

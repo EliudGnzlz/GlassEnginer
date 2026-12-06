@@ -26,6 +26,20 @@ pub type Degradado = (f32, f32, f32, [f32; 4], [f32; 4]);
 /// `None` = sin recorte.
 type ClipHeredado = Option<([f32; 4], [f32; 4], f32)>;
 
+/// Máscara alfa que recorta a un segmento (Controles UI 12, deuda M4):
+/// el rect colocado del ancestro Mask más cercano + el sprite cuya alfa
+/// es la forma + su rect UV dentro de la textura. El shader muestrea el
+/// alfa del sprite en el rect de la máscara (coords locales al nodo).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MascaraSegmento {
+    /// Rect de la máscara en coords colocadas (pantalla/canvas).
+    pub rect: [f32; 4],
+    /// Nombre del sprite de la máscara en el atlas de imágenes.
+    pub sprite: String,
+    /// Rect UV [x, y, w, h] del sprite dentro de su textura.
+    pub uv_rect: [f32; 4],
+}
+
 /// Primitiva de pintado lista para rasterizar (solo CPU).
 #[derive(Debug, Clone)]
 pub struct Segmento {
@@ -46,6 +60,10 @@ pub struct Segmento {
     /// Viajan aparte del rect porque el clip es LOCAL al nodo y los
     /// radios son invariantes a traslación (px de pantalla).
     pub clip_radios: [f32; 4],
+    /// Máscara alfa (Controles UI 12): el ancestro Mask más cercano
+    /// con sprite resoluble. None = sin máscara alfa (el ancestro
+    /// sin sprite recorta por rect, que ya lleva el clip).
+    pub mascara: Option<MascaraSegmento>,
     /// (texto, font_size, align, font, letter_spacing, bold, italic) —
     /// solo para Texto (bold/italic: Text finos, sintéticos).
     pub texto: Option<(String, f32, String, String, f32, bool, bool)>,
@@ -352,7 +370,7 @@ pub fn pintar_documento(
         } else {
             // Buscar el clip del padre (por la cadena de ancestros en el documento).
             if nd.padre.is_some() {
-                clips[i] = calcular_clip_para_nodo(idx, nodos_doc, nodos_col, escala);
+                clips[i] = calcular_clip_para_nodo(idx, nodos_doc, nodos_col, escala, imagenes);
             }
         }
 
@@ -404,6 +422,14 @@ pub fn pintar_documento(
         // el clip es solo CSS (el comportamiento de siempre).
         let clip_soft = clips[pos_dfs].map_or(1.0, |(_, _, s)| s);
 
+        // Máscara alfa (Controles UI 12): el ancestro Mask más cercano
+        // con sprite. La capa superior rompe la cadena, como el clip.
+        let mascara_nodo = if sup {
+            None
+        } else {
+            mascara_alfa_para_nodo(idx, nodos_doc, nodos_col, imagenes)
+        };
+
         // Si el clip resulta en intersección vacía con el rect del nodo, no emitir.
         let clip_val = clip_rect.map(|cr| (cr, clip_soft));
 
@@ -440,6 +466,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: None,
                         sprite: None,
@@ -458,6 +485,7 @@ pub fn pintar_documento(
                     degradado: None,
                     radios,
                     clip: clip_val,
+                    mascara: mascara_nodo.clone(),
                     clip_radios,
                     texto: None,
                     sprite: None,
@@ -488,6 +516,7 @@ pub fn pintar_documento(
                         degradado: Some((angulo, t0, t1, c0, c1)),
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: None,
                         sprite: None,
@@ -508,6 +537,7 @@ pub fn pintar_documento(
                     degradado: None,
                     radios,
                     clip: clip_val,
+                    mascara: mascara_nodo.clone(),
                     clip_radios,
                     texto: None,
                     sprite: None,
@@ -545,7 +575,19 @@ pub fn pintar_documento(
         // fondo a tamaño completo no se pinta (lo pinta la rama Toggle).
         let fondo_suprimido =
             nd.graphic == TipoGraphic::Toggle && nd.imagen.is_some();
-        if !tiene_fondo && !relleno_parcial && !fondo_suprimido {
+        // Mask de formas (paquete 12): el tinte ya viaja en cada pieza
+        // (premultiplicar en la rama Imagen), así que el rect de fondo
+        // sobra cuando el fondo ES el tinte y la imagen emite piezas.
+        // Con un sprite opaco el rect quedaba oculto; con un sprite con
+        // transparencia (p. ej. el círculo de la Mask) asomaba como un
+        // cuadrado detrás del sprite. Sin background-color CSS ni color
+        // de estado de botón, el fondo es solo el tinte: se suprime.
+        let fondo_es_tinte_con_piezas = nd.imagen.as_ref().is_some_and(|img| {
+            !img.sprite.is_empty()
+                && nc.color_boton.is_none()
+                && estilos.background_color == Some(img.color)
+        });
+        if !tiene_fondo && !relleno_parcial && !fondo_suprimido && !fondo_es_tinte_con_piezas {
             if let Some(bg) = fondo_efectivo {
                 tiene_fondo = true;
                 let c = premultiplicar(bg, opacity);
@@ -557,6 +599,7 @@ pub fn pintar_documento(
                     degradado: None,
                     radios,
                     clip: clip_val,
+                    mascara: mascara_nodo.clone(),
                     clip_radios,
                     texto: None,
                     sprite: None,
@@ -580,6 +623,7 @@ pub fn pintar_documento(
                     degradado: None,
                     radios,
                     clip: clip_val,
+                    mascara: mascara_nodo.clone(),
                     clip_radios,
                     texto: None,
                     sprite: None,
@@ -634,6 +678,7 @@ pub fn pintar_documento(
                             degradado: None,
                             radios,
                             clip: clip_val,
+                            mascara: mascara_nodo.clone(),
                             clip_radios,
                             texto: None,
                             sprite: Some(img.sprite.clone()),
@@ -666,6 +711,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: Some((
                             nc.mapa_texto.texto_visible.clone(),
@@ -713,6 +759,7 @@ pub fn pintar_documento(
                             degradado: None,
                             radios,
                             clip: clip_val,
+                            mascara: mascara_nodo.clone(),
                             clip_radios,
                             texto: None,
                             sprite: Some(img.sprite.clone()),
@@ -738,6 +785,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: None,
                         sprite: None,
@@ -764,6 +812,7 @@ pub fn pintar_documento(
                             degradado: None,
                             radios,
                             clip: clip_val,
+                            mascara: mascara_nodo.clone(),
                             clip_radios,
                             texto: None,
                             sprite: Some(tog.graphic.clone()),
@@ -781,6 +830,7 @@ pub fn pintar_documento(
                             degradado: None,
                             radios,
                             clip: clip_val,
+                            mascara: mascara_nodo.clone(),
                             clip_radios,
                             texto: Some((
                                 "\u{2713}".to_string(),
@@ -819,6 +869,7 @@ pub fn pintar_documento(
                             degradado: None,
                             radios,
                             clip: clip_val,
+                            mascara: mascara_nodo.clone(),
                             clip_radios,
                             texto: Some((
                                 nc.mapa_texto.texto_visible.clone(),
@@ -921,6 +972,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: None,
                         sprite: None,
@@ -945,6 +997,7 @@ pub fn pintar_documento(
                     degradado: None,
                     radios,
                     clip: clip_val,
+                    mascara: mascara_nodo.clone(),
                     clip_radios,
                     texto: None,
                     sprite: None,
@@ -977,6 +1030,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: None,
                         sprite: None,
@@ -1014,6 +1068,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: Some((
                             nc.mapa_texto.texto_visible.clone(),
@@ -1044,6 +1099,7 @@ pub fn pintar_documento(
                         degradado: None,
                         radios,
                         clip: clip_val,
+                        mascara: mascara_nodo.clone(),
                         clip_radios,
                         texto: Some((
                             "\u{25be}".to_string(),
@@ -1079,6 +1135,7 @@ pub fn pintar_documento(
                 degradado: None,
                 radios,
                 clip: clip_val,
+                mascara: mascara_nodo.clone(),
                 clip_radios,
                 texto: None,
                 sprite: None,
@@ -1088,6 +1145,18 @@ pub fn pintar_documento(
                 desenfoque: 0.0,
             });
             }
+        }
+
+        // --- Mask (Controles UI 12): con show_mask_graphic=false el
+        // gráfico propio de la máscara no se pinta (solo recorta). Se
+        // conservan Sombra (box_shadow CSS) y Borde (estilos, no el
+        // gráfico); el resto de segmentos propios del nodo se quitan
+        // ANTES de la inyección de Shadow/Outline, para que el efecto
+        // tampoco copie un gráfico oculto.
+        if nd.mask.is_some_and(|m| !m.show_mask_graphic) {
+            segs_nodo.retain(|s| {
+                matches!(s.modo, ModoPintado::Sombra | ModoPintado::Borde)
+            });
         }
 
         // --- Shadow / Outline (Controles UI 11): copias desplazadas
@@ -1280,14 +1349,19 @@ fn escala_del_canvas(doc: &Documento, colocado: &DocumentoColocado) -> f32 {
 }
 
 /// Clip heredado de un nodo, para compartir entre el pintor y el
-/// hit-test (M2): calcula la escala del canvas y delega.
+/// hit-test (M2): calcula la escala del canvas y delega. `imagenes`
+/// decide si una Mask ancestro recorta por alfa (con sprite) o por
+/// rect (sin sprite); el hit-test pasa `MedidaImagenNula` y la Mask
+/// siempre recorta por rect (paridad Unity: el raycast prueba el rect,
+/// no el alfa).
 pub fn clip_para_nodo(
     doc: &Documento,
     colocado: &DocumentoColocado,
     doc_idx: usize,
+    imagenes: &dyn MedidaImagen,
 ) -> ClipHeredado {
     let escala = escala_del_canvas(doc, colocado);
-    calcular_clip_para_nodo(doc_idx, &doc.nodos, &colocado.nodos, escala)
+    calcular_clip_para_nodo(doc_idx, &doc.nodos, &colocado.nodos, escala, imagenes)
 }
 
 /// ¿Está el punto dentro del rect redondeado? Misma SDF que el shader
@@ -1324,11 +1398,53 @@ pub(crate) fn dentro_rect_redondeado(
     (dx * dx + dy * dy).sqrt() - rad <= 0.0
 }
 
+/// Máscara alfa que recorta a un nodo (Controles UI 12, deuda M4): el
+/// ancestro Mask MÁS CERCANO con sprite resoluble. None = sin máscara
+/// alfa: o no hay Mask ancestro, o la más cercana no tiene sprite (su
+/// recorte por rect ya lo lleva el clip). Las máscaras anidadas no se
+/// intersectan en v1 (ANOTADO): solo manda la más cercana.
+fn mascara_alfa_para_nodo(
+    doc_idx: usize,
+    nodos_doc: &[NodoDocumento],
+    nodos_col: &[NodoColocado],
+    imagenes: &dyn MedidaImagen,
+) -> Option<MascaraSegmento> {
+    let mut cur = nodos_doc[doc_idx].padre;
+    while let Some(anc_idx) = cur {
+        if nodos_doc[anc_idx].mask.is_some() {
+            let con_sprite = nodos_doc[anc_idx].imagen.as_ref().and_then(|img| {
+                if img.sprite.is_empty() {
+                    None
+                } else {
+                    imagenes.tamano(&img.sprite).map(|_| img)
+                }
+            });
+            return match con_sprite {
+                Some(img) => {
+                    let rect = nodos_col
+                        .iter()
+                        .find(|nc| nc.nodo == anc_idx)
+                        .map(|nc| [nc.rect.x, nc.rect.y, nc.rect.ancho, nc.rect.alto])?;
+                    Some(MascaraSegmento {
+                        rect,
+                        sprite: img.sprite.clone(),
+                        uv_rect: img.uv_rect,
+                    })
+                }
+                None => None,
+            };
+        }
+        cur = nodos_doc[anc_idx].padre;
+    }
+    None
+}
+
 fn calcular_clip_para_nodo(
     doc_idx: usize,
     nodos_doc: &[NodoDocumento],
     nodos_col: &[NodoColocado],
     escala: f32,
+    imagenes: &dyn MedidaImagen,
 ) -> ClipHeredado {
     let mut clip_actual: Option<Acum> = None;
 
@@ -1387,6 +1503,29 @@ fn calcular_clip_para_nodo(
                 if let Some(a) = &clip_actual {
                     if a.rect[2] <= 0.0 || a.rect[3] <= 0.0 {
                         return Some(([0.0; 4], [0.0; 4], a.softness));
+                    }
+                }
+            }
+            // Caso Mask (Controles UI 12, deuda M4): el ancestro
+            // recorta a sus descendientes a la forma de su gráfico. CON
+            // sprite resoluble, el recorte es por alfa y lo lleva
+            // `Segmento.mascara` (aquí no aporta nada); SIN sprite, la
+            // Mask recorta por rect, como RectMask2D sin padding. Un
+            // ancestro puede aportar por varios casos a la vez, por eso
+            // tampoco hay `continue` aquí.
+            if nodos_doc[anc_idx].mask.is_some() {
+                let con_sprite = nodos_doc[anc_idx].imagen.as_ref().is_some_and(|img| {
+                    !img.sprite.is_empty() && imagenes.tamano(&img.sprite).is_some()
+                });
+                if !con_sprite {
+                    let r_arr = [nc.rect.x, nc.rect.y, nc.rect.ancho, nc.rect.alto];
+                    let ra = nc.estilos.border_radius.unwrap_or([0.0; 4]);
+                    clip_actual =
+                        aplicar_aporte_a_clip(clip_actual, pos_cadena, r_arr, ra, 1.0);
+                    if let Some(a) = &clip_actual {
+                        if a.rect[2] <= 0.0 || a.rect[3] <= 0.0 {
+                            return Some(([0.0; 4], [0.0; 4], a.softness));
+                        }
                     }
                 }
             }
@@ -1466,8 +1605,8 @@ mod tests {
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
     use glass_core::scene::{
-        CanvasData, RectMask2DData, UIButtonData, UIDropdownData, UIImageData, UIOutlineData,
-        UIScrollbarData, UIShadowData, UISliderData, UIToggleData,
+        CanvasData, RectMask2DData, UIButtonData, UIDropdownData, UIImageData, UIMaskData,
+        UIOutlineData, UIScrollbarData, UIShadowData, UISliderData, UIToggleData,
     };
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
@@ -1490,7 +1629,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -2669,6 +2808,197 @@ rect_mask2d: None,
         assert!(seg_hijo.clip.is_none());
     }
 
+    /// Medidor de prueba: solo el sprite del círculo existe (160×160).
+    struct MedidaCirculo;
+    impl MedidaImagen for MedidaCirculo {
+        fn tamano(&self, sprite: &str) -> Option<(f32, f32)> {
+            if sprite == "textures/circulo.png" {
+                Some((160.0, 160.0))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Nodo Mask 101 con el sprite dado ("" = sin sprite) y el flag
+    /// de mostrar gráfico dado.
+    fn nodo_mascara(sprite: &str, mostrar: bool) -> NodoDocumento {
+        let mut n = nodo_base(101, Some(0), vec![2]);
+        n.mask = Some(UIMaskData {
+            show_mask_graphic: mostrar,
+        });
+        if !sprite.is_empty() {
+            n.imagen = Some(UIImageData {
+                sprite: sprite.into(),
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                ..Default::default()
+            });
+            n.graphic = TipoGraphic::Imagen;
+        }
+        n
+    }
+
+    /// Escena mínima para Mask: raíz 100, máscara 101 [100,100,160,160]
+    /// con hijo 102 [80,80,200,200] (fondo rojo, más grande que la
+    /// máscara a propósito).
+    fn doc_con_mascara(mascara: NodoDocumento) -> (Documento, DocumentoColocado) {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![
+                nodo_base(100, None, vec![1]),
+                mascara,
+                nodo_base(102, Some(1), vec![]),
+            ],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![
+                NodoColocado {
+                    nodo: 0, entidad: 100,
+                    rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
+                    estilos: StyleProps { ..Default::default() },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+                NodoColocado {
+                    nodo: 1, entidad: 101,
+                    rect: RectColocado { x: 100.0, y: 100.0, ancho: 160.0, alto: 160.0 },
+                    estilos: StyleProps {
+                        background_color: Some([1.0, 1.0, 1.0, 1.0]),
+                        ..Default::default()
+                    },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+                NodoColocado {
+                    nodo: 2, entidad: 102,
+                    rect: RectColocado { x: 80.0, y: 80.0, ancho: 200.0, alto: 200.0 },
+                    estilos: StyleProps {
+                        background_color: Some([1.0, 0.0, 0.0, 1.0]),
+                        ..Default::default()
+                    },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+            ],
+        };
+        (doc, colocado)
+    }
+
+    #[test]
+    fn pintor_mask_alfa_en_hijo_con_sprite() {
+        // Paquete 12: Mask con sprite resoluble → el hijo lleva la
+        // máscara alfa (rect de la máscara + sprite + uv); la propia
+        // máscara NO se recorta a sí misma.
+        let (doc, colocado) =
+            doc_con_mascara(nodo_mascara("textures/circulo.png", true));
+        let segs = pintar_documento(&doc, &colocado, &MedidaCirculo);
+        let seg_hijo = segs.iter().find(|s| s.entidad == 102).unwrap();
+        let m = seg_hijo.mascara.as_ref().expect("el hijo lleva máscara");
+        assert_eq!(m.rect, [100.0, 100.0, 160.0, 160.0]);
+        assert_eq!(m.sprite, "textures/circulo.png");
+        assert_eq!(m.uv_rect, [0.0, 0.0, 1.0, 1.0]);
+        // Con alfa no hay clip rectangular añadido.
+        assert!(seg_hijo.clip.is_none());
+        let seg_mascara = segs.iter().find(|s| s.entidad == 101).unwrap();
+        assert!(seg_mascara.mascara.is_none());
+    }
+
+    #[test]
+    fn pintor_mask_sin_sprite_recorta_por_rect() {
+        // Paquete 12: Mask sin sprite → el hijo lleva clip = rect de
+        // la máscara (como RectMask2D sin padding) y ninguna alfa.
+        let (doc, colocado) = doc_con_mascara(nodo_mascara("", true));
+        let segs = pintar_documento(&doc, &colocado, &MedidaCirculo);
+        let seg_hijo = segs.iter().find(|s| s.entidad == 102).unwrap();
+        assert!(seg_hijo.mascara.is_none());
+        assert!(seg_hijo.clip.is_some());
+        let (cr, soft) = seg_hijo.clip.unwrap();
+        assert_eq!(cr, [100.0, 100.0, 160.0, 160.0]);
+        assert_eq!(soft, 1.0);
+    }
+
+    #[test]
+    fn pintor_mask_show_false_oculta_grafico_propio() {
+        // Paquete 12: con show_mask_graphic=false la máscara no emite
+        // sus propios segmentos gráficos (ni fondo ni imagen); el hijo
+        // sigue recortado por la alfa.
+        let (doc, colocado) =
+            doc_con_mascara(nodo_mascara("textures/circulo.png", false));
+        let segs = pintar_documento(&doc, &colocado, &MedidaCirculo);
+        assert!(segs.iter().find(|s| s.entidad == 101).is_none());
+        let seg_hijo = segs.iter().find(|s| s.entidad == 102).unwrap();
+        assert!(seg_hijo.mascara.is_some());
+    }
+
+    #[test]
+    fn pintor_mask_anidada_gana_la_mas_cercana() {
+        // Paquete 12: dos Mask anidadas con el mismo sprite; el hijo
+        // lleva el rect de la más cercana (la interior), no el de la
+        // exterior.
+        let mut exterior = nodo_mascara("textures/circulo.png", true);
+        exterior.hijos = vec![2];
+        let mut interior = nodo_base(102, Some(1), vec![3]);
+        interior.mask = Some(UIMaskData {
+            show_mask_graphic: true,
+        });
+        interior.imagen = Some(UIImageData {
+            sprite: "textures/circulo.png".into(),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        });
+        interior.graphic = TipoGraphic::Imagen;
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![
+                nodo_base(100, None, vec![1]),
+                exterior,
+                interior,
+                nodo_base(103, Some(2), vec![]),
+            ],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![
+                NodoColocado {
+                    nodo: 0, entidad: 100,
+                    rect: RectColocado { x: 0.0, y: 0.0, ancho: 1280.0, alto: 720.0 },
+                    estilos: StyleProps { ..Default::default() },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+                NodoColocado {
+                    nodo: 1, entidad: 101,
+                    rect: RectColocado { x: 0.0, y: 0.0, ancho: 400.0, alto: 400.0 },
+                    estilos: StyleProps { ..Default::default() },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+                NodoColocado {
+                    nodo: 2, entidad: 102,
+                    rect: RectColocado { x: 100.0, y: 100.0, ancho: 160.0, alto: 160.0 },
+                    estilos: StyleProps { ..Default::default() },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+                NodoColocado {
+                    nodo: 3, entidad: 103,
+                    rect: RectColocado { x: 80.0, y: 80.0, ancho: 200.0, alto: 200.0 },
+                    estilos: StyleProps {
+                        background_color: Some([1.0, 0.0, 0.0, 1.0]),
+                        ..Default::default()
+                    },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None},
+            ],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaCirculo);
+        let seg_hijo = segs.iter().find(|s| s.entidad == 103).unwrap();
+        let m = seg_hijo.mascara.as_ref().expect("el hijo lleva máscara");
+        assert_eq!(m.rect, [100.0, 100.0, 160.0, 160.0]);
+    }
+
     #[test]
     fn pintor_interseccion_vacia_descarta_el_nodo() {
         // V5d (pez DeepSeek M1): dos ancestros con overflow:hidden cuyos
@@ -2730,7 +3060,7 @@ rect_mask2d: None,
             ],
         };
         assert_eq!(
-            clip_para_nodo(&doc, &colocado, 3),
+            clip_para_nodo(&doc, &colocado, 3, &MedidaImagenNula),
             Some(([0.0; 4], [0.0; 4], 1.0))
         );
         let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
@@ -3013,7 +3343,10 @@ rect_mask2d: None,
         // El tinte viaja como background_color (parser.rs: capa_componente)
         // y se pinta como rect de color a tamaño completo. Con Filled
         // parcial ese rect tapaba la zona sin rellenar: solo debe quedar
-        // la pieza recortada. Con Simple el rect sí se emite (control).
+        // la pieza recortada. Con Simple el rect de tinte también sobra
+        // (el tinte ya va en la pieza; paquete 12: con un sprite con
+        // transparencia asomaba como un cuadrado detrás del sprite):
+        // solo queda la pieza (control).
         struct MedidaPrueba;
         impl MedidaImagen for MedidaPrueba {
             fn tamano(&self, sprite: &str) -> Option<(f32, f32)> {
@@ -3058,7 +3391,8 @@ rect_mask2d: None,
         assert_eq!(segs.len(), 1);
         assert_eq!(segs[0].modo, ModoPintado::Imagen);
         assert_eq!(segs[0].rect, rect_prueba(0.0, 0.0, 45.0, 90.0));
-        // Control: Simple con el mismo tinte sí emite el rect de fondo.
+        // Control: Simple con el mismo tinte tampoco emite el rect de
+        // fondo (el tinte ya va en la pieza): solo la pieza.
         let mut nd2 = nodo_base(62, None, vec![]);
         nd2.graphic = TipoGraphic::Imagen;
         nd2.imagen = Some(img_finos("textures/checker.png"));
@@ -3083,9 +3417,58 @@ rect_mask2d: None,
                 color_boton: None}],
         };
         let segs2 = pintar_documento(&doc2, &colocado2, &MedidaPrueba);
-        assert_eq!(segs2.len(), 2);
-        assert_eq!(segs2[0].modo, ModoPintado::Color);
-        assert_eq!(segs2[1].modo, ModoPintado::Imagen);
+        assert_eq!(segs2.len(), 1);
+        assert_eq!(segs2[0].modo, ModoPintado::Imagen);
+    }
+
+    #[test]
+    fn pintor_imagen_con_sprite_y_fondo_css_si_emite_rect() {
+        // El rect de fondo se conserva cuando el fondo NO es solo el
+        // tinte: un background-color CSS distinto del tinte es un fondo
+        // real y debe quedar detrás de las piezas (aunque el sprite
+        // tenga transparencia).
+        struct MedidaPrueba;
+        impl MedidaImagen for MedidaPrueba {
+            fn tamano(&self, sprite: &str) -> Option<(f32, f32)> {
+                if sprite == "textures/checker.png" {
+                    Some((128.0, 128.0))
+                } else {
+                    None
+                }
+            }
+        }
+        let mut nd = nodo_base(63, None, vec![]);
+        nd.graphic = TipoGraphic::Imagen;
+        nd.imagen = Some(img_finos("textures/checker.png"));
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nd],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 63,
+                rect: RectColocado {
+                    x: 0.0,
+                    y: 0.0,
+                    ancho: 90.0,
+                    alto: 90.0,
+                },
+                estilos: StyleProps {
+                    background_color: Some([0.2, 0.6, 0.9, 1.0]),
+                    ..Default::default()
+                },
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaPrueba);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].color, [0.2, 0.6, 0.9, 1.0]);
+        assert_eq!(segs[1].modo, ModoPintado::Imagen);
     }
 
     #[test]

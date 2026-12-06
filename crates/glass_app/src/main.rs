@@ -2134,6 +2134,20 @@ impl SceneBridge for EngineSceneBridge {
         o.use_graphic_alpha = value;
         true
     }
+    fn ui_set_mask_show_mask_graphic(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(m) = ent.ui_mask.as_mut() else {
+            return false;
+        };
+        m.show_mask_graphic = value;
+        true
+    }
 
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {

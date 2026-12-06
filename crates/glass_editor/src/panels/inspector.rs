@@ -7,7 +7,7 @@ use glass_core::{
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
-    UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData,
+    UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData, UIMaskData,
     UIColorBlockData,
     UIDragData,
 };
@@ -446,6 +446,7 @@ pub enum TipoComponente {
     Dropdown,
     Shadow,
     Outline,
+    Mask,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -484,6 +485,7 @@ impl TipoComponente {
             TipoComponente::Dropdown => "Dropdown",
             TipoComponente::Shadow => "Shadow",
             TipoComponente::Outline => "Outline",
+            TipoComponente::Mask => "Mask",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1392,6 +1394,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Dropdown => ent.ui_dropdown.as_ref().and_then(a_json),
         TipoComponente::Shadow => ent.ui_shadow.as_ref().and_then(a_json),
         TipoComponente::Outline => ent.ui_outline.as_ref().and_then(a_json),
+        TipoComponente::Mask => ent.ui_mask.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1462,6 +1465,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Dropdown => sustituir(&mut ent.ui_dropdown, json),
         TipoComponente::Shadow => sustituir(&mut ent.ui_shadow, json),
         TipoComponente::Outline => sustituir(&mut ent.ui_outline, json),
+        TipoComponente::Mask => sustituir(&mut ent.ui_mask, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1540,6 +1544,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::Dropdown => crear(&mut ent.ui_dropdown, json, &mut ent.components, nombre),
         TipoComponente::Shadow => crear(&mut ent.ui_shadow, json, &mut ent.components, nombre),
         TipoComponente::Outline => crear(&mut ent.ui_outline, json, &mut ent.components, nombre),
+        TipoComponente::Mask => crear(&mut ent.ui_mask, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -11198,6 +11203,101 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
+                                // ---------- Mask (Controles UI 12) ----------
+                                let mut accion_mask = AccionCabecera::Nada;
+
+                let mut remove_mask = false;
+
+                if es_multi {
+                    let todas_tienen_mask = entity.ui_mask.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_mask.is_some()));
+                    if todas_tienen_mask {
+                        let mostrar_prim = {
+                            let p = entity
+                                .ui_mask
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Mask");
+                            p.show_mask_graphic
+                        };
+                        let mut mostrar_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref m) = me.ui_mask {
+                                    if m.show_mask_graphic != mostrar_prim {
+                                        mostrar_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut mostrar_local = mostrar_prim;
+                        seccion_componente(ui, "mask", "◐ Mask (Máscara)", TipoComponente::Mask, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                            egui::Grid::new(format!("mask_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Mostrar gráfico de la máscara:");
+                                    if mostrar_comun {
+                                        ui.checkbox(&mut mostrar_local, "");
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Recorta a sus hijos con el alfa de su sprite (sin sprite, por rect). Con el gráfico oculto, la máscara solo recorta.");
+                        });
+                        ui.separator();
+                        let aplicar = |m: &mut glass_core::scene::UIMaskData| {
+                            if mostrar_comun {
+                                m.show_mask_graphic = mostrar_local;
+                            }
+                        };
+                        if let Some(m) = entity.ui_mask.as_mut() {
+                            aplicar(m);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(m) = me.ui_mask.as_mut() {
+                                    aplicar(m);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut mk) = entity.ui_mask {
+                    seccion_componente(ui, "mask", "◐ Mask (Máscara)", TipoComponente::Mask, true, self.portapapeles.as_ref(), &mut accion_mask, |ui| {
+                        egui::Grid::new(format!("mask_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Mostrar gráfico de la máscara:");
+                                ui.checkbox(&mut mk.show_mask_graphic, "");
+                                ui.end_row();
+                            });
+                        ui.label("Recorta a sus hijos con el alfa de su sprite (sin sprite, por rect). Con el gráfico oculto, la máscara solo recorta.");
+                    });
+                    ui.separator();
+                }
+                if accion_mask == AccionCabecera::Quitar {
+                    remove_mask = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Mask, accion_mask);
+                }
+                if remove_mask {
+                    entity.ui_mask = None;
+                    entity.components.retain(|c| c != "Mask");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_mask = None;
+                                me.components.retain(|c| c != "Mask");
+                            }
+                        }
+                    }
+                }
+
                                 let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
@@ -13002,6 +13102,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("ToggleGroup");
                         hay_resultados |= coincide("Shadow");
                         hay_resultados |= coincide("Outline");
+                        hay_resultados |= coincide("Mask");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -13216,6 +13317,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("Outline") && entity.ui_outline.is_none() && ui.button("▢ Outline").clicked() {
                             entity.ui_outline = Some(UIOutlineData::default());
                             entity.components.push("Outline".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Mask") && entity.ui_mask.is_none() && ui.button("◐ Mask").clicked() {
+                            entity.ui_mask = Some(UIMaskData::default());
+                            entity.components.push("Mask".into());
                             self.show_add_component_menu = false;
                         }
 

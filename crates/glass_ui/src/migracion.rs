@@ -124,6 +124,11 @@ pub fn migrar_entidades(
         // llevaría la misma sombra duplicada. El padre lo conserva.
         hija.ui_shadow = None;
         hija.ui_outline = None;
+        // Mask (Controles UI 12): la máscara es del padre (recorta a
+        // sus descendientes, incluido el hijo); si el hijo la heredara,
+        // el texto se recortaría a su propio rect además del de la
+        // máscara. El padre la conserva.
+        hija.ui_mask = None;
 
         {
             let padre = &mut entities[indice];
@@ -464,6 +469,25 @@ mod tests {
         assert!(hija.ui_text.is_some());
         assert!(hija.ui_shadow.is_none());
         assert!(hija.ui_outline.is_none());
+    }
+
+    #[test]
+    fn mask_no_se_duplica_en_el_hijo_separado() {
+        // Paquete 12: una entidad Imagen+Texto con Mask se separa (el
+        // padre conserva la máscara, que recorta también al hijo); el
+        // hijo «(Texto)» NO la hereda.
+        let mut panel = panel_con_imagen_y_texto();
+        panel.ui_mask = Some(Default::default());
+        let mut entities = vec![panel];
+        let mut siguiente_id = 100;
+
+        let informe = migrar_entidades(&mut entities, &mut siguiente_id);
+
+        assert!(informe.aplicada);
+        assert_eq!(entities.len(), 2);
+        assert!(entities[0].ui_mask.is_some());
+        assert!(entities[1].ui_text.is_some());
+        assert!(entities[1].ui_mask.is_none());
     }
 
     #[test]

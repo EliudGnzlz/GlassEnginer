@@ -3296,6 +3296,32 @@ pub fn desplazamientos_contorno(distancia: [f32; 2]) -> [[f32; 2]; 4] {
     [[dx, dy], [-dx, dy], [dx, -dy], [-dx, -dy]]
 }
 
+/// Datos de una Mask (Controles UI 12, deuda M4): recorta a sus
+/// descendientes a la forma del gráfico de la máscara (su alfa). El
+/// stencil de Unity no existe en el pase UI de este motor (D32 sin
+/// stencil); el recorte se hace muestreando el alfa del sprite en el
+/// fragment shader, con el mismo resultado visible. Sin sprite, la
+/// Mask recorta por rect (como RectMask2D sin padding).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UIMaskData {
+    /// Si es true, el gráfico de la máscara también se pinta (defecto
+    /// Unity: true). En false solo recorta, no se ve.
+    #[serde(default = "mostrar_grafico_mascara_por_defecto")]
+    pub show_mask_graphic: bool,
+}
+
+fn mostrar_grafico_mascara_por_defecto() -> bool {
+    true
+}
+
+impl Default for UIMaskData {
+    fn default() -> Self {
+        Self {
+            show_mask_graphic: mostrar_grafico_mascara_por_defecto(),
+        }
+    }
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -3796,6 +3822,11 @@ pub struct EntityData {
     /// traen el campo.
     #[serde(default)]
     pub ui_outline: Option<UIOutlineData>,
+    /// Máscara de formas (Controles UI 12, deuda M4): recorta a sus
+    /// descendientes a la forma de su gráfico. `#[serde(default)]`:
+    /// las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_mask: Option<UIMaskData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -4042,6 +4073,11 @@ impl EntityData {
         } else {
             None
         };
+        let ui_mask = if components.iter().any(|c| c == "Mask") {
+            Some(UIMaskData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -4121,6 +4157,7 @@ impl EntityData {
             ui_dropdown,
             ui_shadow,
             ui_outline,
+            ui_mask,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -8662,6 +8699,30 @@ mod tests {
             desplazamientos_contorno([4.0, -4.0]),
             [[4.0, 4.0], [-4.0, 4.0], [4.0, -4.0], [-4.0, -4.0]]
         );
+    }
+
+    #[test]
+    fn ui_mask_data_defectos_unity() {
+        let m = UIMaskData::default();
+        assert!(m.show_mask_graphic);
+    }
+
+    #[test]
+    fn ui_mask_data_serde_parcial_usa_defecto() {
+        let m: UIMaskData =
+            serde_json::from_value(serde_json::json!({ "show_mask_graphic": false })).unwrap();
+        assert!(!m.show_mask_graphic);
+        let m: UIMaskData = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(m.show_mask_graphic);
+    }
+
+    #[test]
+    fn ui_mask_se_materializa_desde_components() {
+        let e = EntityData::new(1, "M".into(), vec!["Mask".into()]);
+        assert!(e.ui_mask.is_some());
+        assert!(e.ui_mask.unwrap().show_mask_graphic);
+        let e = EntityData::new(2, "P".into(), vec!["Image".into()]);
+        assert!(e.ui_mask.is_none());
     }
 
     fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {

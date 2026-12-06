@@ -373,6 +373,9 @@ struct UiBridgeCallbacks {
     ui_set_outline_effect_color: *const c_void,
     ui_set_outline_effect_distance: *const c_void,
     ui_set_outline_use_graphic_alpha: *const c_void,
+    // Añadidos AL FINAL (Mask, paquete 12 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_mask_show_mask_graphic: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1240,6 +1243,8 @@ impl ScriptHost {
                         crate::bindings::ui_set_outline_effect_distance as *const c_void,
                     ui_set_outline_use_graphic_alpha:
                         crate::bindings::ui_set_outline_use_graphic_alpha as *const c_void,
+                    ui_set_mask_show_mask_graphic:
+                        crate::bindings::ui_set_mask_show_mask_graphic as *const c_void,
                 });
             }
         } else {

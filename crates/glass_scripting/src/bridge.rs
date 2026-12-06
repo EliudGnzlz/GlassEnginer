@@ -653,6 +653,16 @@ pub trait SceneBridge: Send + Sync + 'static {
     ) -> bool {
         false
     }
+    /// Muta el campo `ui_mask.show_mask_graphic` de la entidad
+    /// indicada (Mask). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene Mask.
+    fn ui_set_mask_show_mask_graphic(
+        &self,
+        _entity_id: u64,
+        _value: bool,
+    ) -> bool {
+        false
+    }
 
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
@@ -1784,6 +1794,14 @@ pub(crate) fn ui_set_outline_effect_distance(entity_id: u64, x: f32, y: f32) -> 
 pub(crate) fn ui_set_outline_use_graphic_alpha(entity_id: u64, value: bool) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_outline_use_graphic_alpha(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_mask.show_mask_graphic` al puente activo.
+pub(crate) fn ui_set_mask_show_mask_graphic(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_mask_show_mask_graphic(entity_id, value)
     } else {
         false
     }

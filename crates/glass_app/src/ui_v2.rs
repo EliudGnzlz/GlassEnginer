@@ -146,6 +146,53 @@ pub fn push_segmento(
     // Clip en coordenadas locales al quad
     let cl = clip_local(&seg.clip, rect[0], rect[1]);
 
+    // Máscara alfa (Controles UI 12): rect de la máscara en coords
+    // locales al quad + UV compuesta (atlas ∘ uv_rect de la máscara).
+    // Si el sprite de la máscara NO está en el atlas, se cae al rect
+    // de la máscara como clip (intersección con el clip existente).
+    let mut cl = cl;
+    let mut mascara: Option<([f32; 4], [f32; 4])> = None;
+    if let Some(m) = &seg.mascara {
+        match uv_imagen(&m.sprite) {
+            Some(uv_atlas) => {
+                let rx = m.uv_rect[0].clamp(0.0, 1.0);
+                let ry = m.uv_rect[1].clamp(0.0, 1.0);
+                let rw = m.uv_rect[2].clamp(0.0, 1.0);
+                let rh = m.uv_rect[3].clamp(0.0, 1.0);
+                mascara = Some((
+                    [m.rect[0] - rect[0], m.rect[1] - rect[1], m.rect[2], m.rect[3]],
+                    [
+                        uv_atlas[0] + (uv_atlas[2] - uv_atlas[0]) * rx,
+                        uv_atlas[1] + (uv_atlas[3] - uv_atlas[1]) * ry,
+                        uv_atlas[0] + (uv_atlas[2] - uv_atlas[0]) * (rx + rw),
+                        uv_atlas[1] + (uv_atlas[3] - uv_atlas[1]) * (ry + rh),
+                    ],
+                ));
+            }
+            None => {
+                let (nx, ny, nw, nh) = (
+                    m.rect[0].max(rect[0]),
+                    m.rect[1].max(rect[1]),
+                    (m.rect[0] + m.rect[2]).min(rect[0] + rect[2]) - m.rect[0].max(rect[0]),
+                    (m.rect[1] + m.rect[3]).min(rect[1] + rect[3]) - m.rect[1].max(rect[1]),
+                );
+                let mlocal = [nx - rect[0], ny - rect[1], nw.max(0.0), nh.max(0.0)];
+                cl = match cl {
+                    Some((c, soft)) => Some((
+                        [
+                            c[0].max(mlocal[0]),
+                            c[1].max(mlocal[1]),
+                            (c[0] + c[2]).min(mlocal[0] + mlocal[2]) - c[0].max(mlocal[0]),
+                            (c[1] + c[3]).min(mlocal[1] + mlocal[3]) - c[1].max(mlocal[1]),
+                        ],
+                        soft,
+                    )),
+                    None => Some((mlocal, 0.0)),
+                };
+            }
+        }
+    }
+
     match seg.modo {
         ModoPintado::Color => {
             // UV del texel sólido del atlas de fuentes
@@ -162,6 +209,7 @@ pub fn push_segmento(
                 seg.clip_radios,
                 None,       // sin degradado
                 0.0,        // sin desenfoque
+                mascara,
             );
             true
         }
@@ -180,6 +228,7 @@ pub fn push_segmento(
                 seg.clip_radios,
                 seg.degradado, // parámetros de degradado
                 0.0,
+                mascara,
             );
             true
         }
@@ -198,6 +247,7 @@ pub fn push_segmento(
                 seg.clip_radios,
                 None,
                 seg.desenfoque,
+                mascara,
             );
             true
         }
@@ -236,6 +286,7 @@ pub fn push_segmento(
                 seg.clip_radios,
                 None,
                 0.0,
+                mascara,
             );
             true
         }
@@ -274,6 +325,7 @@ pub fn push_segmento(
                 espaciado,
                 bold,
                 italic,
+                mascara,
             );
             true
         }
@@ -292,6 +344,7 @@ pub fn push_segmento(
                 seg.clip_radios,
                 None,
                 seg.desenfoque,
+                mascara,
             );
             true
         }
@@ -670,6 +723,7 @@ fn segmentos_popup_dropdown(
         degradado: None,
         radios: [0.0; 4],
         clip,
+        mascara: None,
         clip_radios: [0.0; 4],
         texto: None,
         sprite: None,
@@ -694,6 +748,7 @@ fn segmentos_popup_dropdown(
                 degradado: None,
                 radios: [0.0; 4],
                 clip,
+                mascara: None,
                 clip_radios: [0.0; 4],
                 texto: None,
                 sprite: None,
@@ -716,6 +771,7 @@ fn segmentos_popup_dropdown(
             degradado: None,
             radios: [0.0; 4],
             clip,
+            mascara: None,
             clip_radios: [0.0; 4],
             texto: Some((
                 opcion.clone(),
@@ -2548,6 +2604,7 @@ mod tests {
             degradado: None,
             radios: [0.0; 4],
             clip: None,
+            mascara: None,
             clip_radios: [0.0; 4],
             texto: None,
             sprite: None,
@@ -2570,6 +2627,7 @@ mod tests {
             degradado: None,
             radios: [0.0; 4],
             clip: None,
+            mascara: None,
             clip_radios: [0.0; 4],
             texto: Some((texto.to_string(), font_size, align.to_string(), "default".to_string(), 0.0, false, false)),
             sprite: None,
@@ -2843,15 +2901,16 @@ mod tests {
         let mut fonts = UiFonts { default: &mut font, named: &mut std::collections::HashMap::new() };
         let segs = build_canvas_batch_v2(&scene, &mut fonts, &imgs, 800.0, 600.0, &std::collections::HashMap::new());
         // La cascada V2 pinta el fondo del componente antes que su
-        // contenido: fondo blanco de la imagen, la imagen, fondo azul
-        // del botón + su texto (mismo atlas Font, un solo segmento).
-        assert_eq!(segs.len(), 3, "fondo imagen + imagen + fondo botón y texto");
-        assert_eq!(segs[0].atlas, UiAtlasKind::Font);
-        assert_eq!(segs[1].atlas, UiAtlasKind::Image);
-        assert_eq!(segs[2].atlas, UiAtlasKind::Font);
+        // contenido. Paquete 12: la imagen con sprite ya NO emite su
+        // rect de fondo del tinte (el tinte ya va en la pieza; con un
+        // sprite transparente el rect asomaba como un cuadrado):
+        // imagen + fondo azul del botón y su texto (mismo atlas Font,
+        // un solo segmento).
+        assert_eq!(segs.len(), 2, "imagen + fondo botón y texto");
+        assert_eq!(segs[0].atlas, UiAtlasKind::Image);
+        assert_eq!(segs[1].atlas, UiAtlasKind::Font);
         assert_eq!(segs[0].batch.vertex_count(), 6);
-        assert_eq!(segs[1].batch.vertex_count(), 6);
-        assert_eq!(segs[2].batch.vertex_count(), 18);
+        assert_eq!(segs[1].batch.vertex_count(), 18);
     }
 
 

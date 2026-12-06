@@ -6879,6 +6879,14 @@ impl GlassRenderer {
             rgba,
             size,
         )?;
+        // Máscara (Controles UI 12): el pase de imágenes ya nace con
+        // su binding 1 apuntando a su propio atlas; el pase de fuente
+        // y los de fuentes con nombre necesitan re-enlazarse a él.
+        let vista_mascara = renderer.atlas_view();
+        self.ui.set_mask_texture(vista_mascara);
+        for pass in self.ui_named_fonts.values_mut() {
+            pass.set_mask_texture(vista_mascara);
+        }
         self.ui_images = Some(renderer);
         Ok(())
     }
@@ -6903,6 +6911,15 @@ impl GlassRenderer {
             font_bytes,
         )?;
         self.ui_named_fonts.insert(name.to_string(), renderer);
+        // Máscara (Controles UI 12): una fuente con nombre creada
+        // DESPUÉS del atlas de imágenes nace con su binding 1 en su
+        // propio atlas; re-enlazarla al atlas de imágenes si existe.
+        if let Some(img) = &self.ui_images {
+            let vista = img.atlas_view();
+            if let Some(pass) = self.ui_named_fonts.get_mut(name) {
+                pass.set_mask_texture(vista);
+            }
+        }
         Ok(())
     }
 
