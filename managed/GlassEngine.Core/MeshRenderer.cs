@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using GlassEngine.Core;
 
-namespace GlassEngine.Core;
+namespace UnityEngine;
 
 /// <summary>
 /// Componente que expone los materiales de la malla de la entidad.

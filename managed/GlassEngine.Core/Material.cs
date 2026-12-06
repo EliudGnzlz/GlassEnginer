@@ -2,8 +2,9 @@ using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using UnityEngine;
+using GlassEngine.Core;
 
-namespace GlassEngine.Core;
+namespace UnityEngine;
 
 public enum MaterialCull
 {

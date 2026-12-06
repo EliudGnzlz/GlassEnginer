@@ -45,6 +45,14 @@ namespace UnityEngine
         public SpaceAttribute(float height) => this.height = height;
     }
 
+    [AttributeUsage(AttributeTargets.Field, Inherited = true, AllowMultiple = false)]
+    public abstract class PropertyAttribute : Attribute
+    {
+        public int order { get; set; }
+    }
+
+    public sealed class DelayedAttribute : PropertyAttribute { }
+
     [AttributeUsage(AttributeTargets.Field)]
     public sealed class HideInInspector : Attribute { }
 
