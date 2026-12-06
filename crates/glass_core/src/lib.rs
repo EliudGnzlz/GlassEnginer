@@ -42,7 +42,7 @@ pub use scene::{
     resolve_ui_rect_in, spec_por_defecto, AnimatorData, AudioSourceData, CameraData, CanvasData, CharacterData,
     ColliderSpec, EntityData,
     LayoutGroupData, LayoutElementData, ContentSizeFitterData, GridLayoutGroupData, RectMask2DData, LightData, LightProfileData, MaterialData, MeshColliderMode, MeshData,
-    PhysicsData,
+    ParticleEmitterData, PhysicsData,
     RectTransformData, SceneState, ScriptComponentData, TransformData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIDragData, UIAspectRatioFitterData, UiPreset,
     UIToggleData, UIToggleGroupData, UISliderData, UIScrollbarData, UIDropdownData,

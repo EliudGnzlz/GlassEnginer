@@ -43,7 +43,7 @@ const COMPONENTES: &[&str] = &[
     "DragDrop",
     "Animator",
     "Fog",
-    "Particles",
+    "ParticleEmitter",
     "Portal",
     "LayoutGroup",
     "LayoutElement",
@@ -113,7 +113,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "RectMask2D" => get_opt(&ent.rect_mask2d, n),
         "Animator" => get_opt(&ent.animator, n),
         "Fog" => get_opt(&ent.fog, n),
-        "Particles" => get_opt(&ent.particles, n),
+        "ParticleEmitter" => get_opt(&ent.particles, n),
         "Portal" => get_opt(&ent.portal, n),
         _ => Err(error_desconocido(nombre)),
     }
@@ -241,7 +241,7 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         }
         "Animator" => set_opt(&mut ent.animator, &mut ent.components, n, parcial),
         "Fog" => set_fog(ent, n, parcial),
-        "Particles" => set_opt(&mut ent.particles, &mut ent.components, n, parcial),
+        "ParticleEmitter" => set_opt(&mut ent.particles, &mut ent.components, n, parcial),
         "Portal" => set_opt(&mut ent.portal, &mut ent.components, n, parcial),
         _ => Err(error_desconocido(nombre)),
     }
