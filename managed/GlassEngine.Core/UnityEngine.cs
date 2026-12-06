@@ -3445,6 +3445,74 @@ public class Slider : Component
 }
 
 /// <summary>
+/// Barra de desplazamiento del Canvas (Controles UI 9, Scrollbar):
+/// posición 0..=1 del asa sobre la pista, tamaño del asa como fracción
+/// del contenido visible y pasos discretos opcionales (0 = continuo).
+/// direction es el literal Unity ("LeftToRight", "RightToLeft",
+/// "BottomToTop", "TopToBottom").
+/// </summary>
+public class Scrollbar : Component
+{
+    private float _value = 0f;
+    private float _size = 0.1f;
+    private int _numberOfSteps = 0;
+    private string _direction = "BottomToTop";
+    private Color _handleColor = new Color(0.9f, 0.9f, 0.9f, 1f);
+
+    public Scrollbar() { }
+
+    public float value
+    {
+        get => _value;
+        set
+        {
+            _value = value;
+            RuntimeBridge.UiSetScrollbarValue(EntityId, value);
+        }
+    }
+
+    public float size
+    {
+        get => _size;
+        set
+        {
+            _size = value;
+            RuntimeBridge.UiSetScrollbarSize(EntityId, value);
+        }
+    }
+
+    public int numberOfSteps
+    {
+        get => _numberOfSteps;
+        set
+        {
+            _numberOfSteps = value;
+            RuntimeBridge.UiSetScrollbarNumberOfSteps(EntityId, value);
+        }
+    }
+
+    public string direction
+    {
+        get => _direction;
+        set
+        {
+            _direction = value;
+            RuntimeBridge.UiSetScrollbarDirection(EntityId, value);
+        }
+    }
+
+    public Color handleColor
+    {
+        get => _handleColor;
+        set
+        {
+            _handleColor = value;
+            RuntimeBridge.UiSetScrollbarHandleColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

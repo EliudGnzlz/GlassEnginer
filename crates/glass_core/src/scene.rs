@@ -2904,6 +2904,224 @@ pub fn fijar_valor_slider(slider: &mut UISliderData, valor: f32) {
     slider.value = v;
 }
 
+/// Barra de desplazamiento del Canvas (Controles UI 9, Scrollbar):
+/// posición 0..=1 del asa sobre la pista, tamaño del asa como
+/// fracción del contenido visible y pasos discretos opcionales. Sin
+/// cableado con contenido (llega con el ScrollRect, paquete 13): el
+/// valor es solo una posición que un script puede leer. La pista la
+/// pone la Image de la entidad (su color); el asa es un color propio
+/// del dato.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UIScrollbarData {
+    /// Posición del asa: 0 = inicio de la dirección, 1 = final.
+    #[serde(default)]
+    pub value: f32,
+    /// Fracción de la pista que ocupa el asa (contenido visible).
+    #[serde(default = "tamano_asa_scrollbar_por_defecto")]
+    pub size: f32,
+    /// Pasos discretos: 0 = continuo; >= 2 redondea a k/(pasos−1).
+    #[serde(default)]
+    pub number_of_steps: i32,
+    /// Dirección del recorrido (literal Unity): "LeftToRight",
+    /// "RightToLeft", "BottomToTop" o "TopToBottom".
+    #[serde(default = "direccion_scrollbar_por_defecto")]
+    pub direction: String,
+    /// Color del asa.
+    #[serde(default = "color_asa_scrollbar_por_defecto")]
+    pub handle_color: [f32; 4],
+}
+
+fn tamano_asa_scrollbar_por_defecto() -> f32 {
+    0.1
+}
+
+fn direccion_scrollbar_por_defecto() -> String {
+    "BottomToTop".to_string()
+}
+
+fn color_asa_scrollbar_por_defecto() -> [f32; 4] {
+    [0.9, 0.9, 0.9, 1.0]
+}
+
+impl Default for UIScrollbarData {
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            size: tamano_asa_scrollbar_por_defecto(),
+            number_of_steps: 0,
+            direction: "BottomToTop".to_string(),
+            handle_color: color_asa_scrollbar_por_defecto(),
+        }
+    }
+}
+
+/// Dirección del recorrido de un Scrollbar (literales Unity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DireccionScrollbar {
+    IzquierdaDerecha,
+    DerechaIzquierda,
+    AbajoArriba,
+    ArribaAbajo,
+}
+
+/// Resuelve la dirección de un Scrollbar desde su literal; cualquier
+/// literal desconocido cae a AbajoArriba (defecto Unity para la barra
+/// vertical). Función pura.
+pub fn resolver_direccion_scrollbar(direccion: &str) -> DireccionScrollbar {
+    match direccion {
+        "LeftToRight" => DireccionScrollbar::IzquierdaDerecha,
+        "RightToLeft" => DireccionScrollbar::DerechaIzquierda,
+        "TopToBottom" => DireccionScrollbar::ArribaAbajo,
+        _ => DireccionScrollbar::AbajoArriba,
+    }
+}
+
+/// Si la dirección es horizontal (el valor avanza en X).
+/// Función pura.
+pub fn direccion_scrollbar_es_horizontal(direccion: DireccionScrollbar) -> bool {
+    matches!(
+        direccion,
+        DireccionScrollbar::IzquierdaDerecha | DireccionScrollbar::DerechaIzquierda
+    )
+}
+
+/// Rect del asa de un Scrollbar sobre su rect [x, y, ancho, alto]
+/// (unidades del canvas). El asa empieza en `value*(1−size)` medido
+/// en el sentido de la dirección y mide `size` del eje. Un size<=0
+/// da un asa de largo 0; size>=1 cubre toda la pista. Función pura.
+pub fn rect_asa_scrollbar(scrollbar: &UIScrollbarData, rect: [f32; 4]) -> [f32; 4] {
+    let direccion = resolver_direccion_scrollbar(&scrollbar.direction);
+    let size = scrollbar.size.clamp(0.0, 1.0);
+    let recorrido = 1.0 - size;
+    let valor = scrollbar.value.clamp(0.0, 1.0);
+    match direccion {
+        DireccionScrollbar::IzquierdaDerecha => {
+            let largo = size * rect[2];
+            [rect[0] + valor * recorrido * rect[2], rect[1], largo, rect[3]]
+        }
+        DireccionScrollbar::DerechaIzquierda => {
+            let largo = size * rect[2];
+            [
+                rect[0] + (1.0 - valor) * recorrido * rect[2],
+                rect[1],
+                largo,
+                rect[3],
+            ]
+        }
+        DireccionScrollbar::AbajoArriba => {
+            let largo = size * rect[3];
+            [
+                rect[0],
+                rect[1] + (1.0 - valor) * recorrido * rect[3],
+                rect[2],
+                largo,
+            ]
+        }
+        DireccionScrollbar::ArribaAbajo => {
+            let largo = size * rect[3];
+            [rect[0], rect[1] + valor * recorrido * rect[3], rect[2], largo]
+        }
+    }
+}
+
+/// Redondea un valor 0..=1 a los pasos discretos de un Scrollbar:
+/// number_of_steps < 2 lo deja continuo. Función pura.
+pub fn redondear_pasos_scrollbar(scrollbar: &UIScrollbarData, valor: f32) -> f32 {
+    if scrollbar.number_of_steps < 2 {
+        return valor.clamp(0.0, 1.0);
+    }
+    let pasos = (scrollbar.number_of_steps - 1) as f32;
+    ((valor * pasos).round() / pasos).clamp(0.0, 1.0)
+}
+
+/// Fracción 0..=1 del puntero sobre el rect de un Scrollbar, medida
+/// en el sentido de su dirección. Ojo: el eje Y del canvas crece
+/// hacia abajo, así que BottomToTop sube la fracción al subir el
+/// puntero. Función pura.
+fn frac_puntero_scrollbar(scrollbar: &UIScrollbarData, rect: [f32; 4], px: f32, py: f32) -> f32 {
+    let direccion = resolver_direccion_scrollbar(&scrollbar.direction);
+    match direccion {
+        DireccionScrollbar::IzquierdaDerecha => {
+            if rect[2] <= 0.0 {
+                0.0
+            } else {
+                (px - rect[0]) / rect[2]
+            }
+        }
+        DireccionScrollbar::DerechaIzquierda => {
+            if rect[2] <= 0.0 {
+                0.0
+            } else {
+                1.0 - (px - rect[0]) / rect[2]
+            }
+        }
+        DireccionScrollbar::AbajoArriba => {
+            if rect[3] <= 0.0 {
+                0.0
+            } else {
+                1.0 - (py - rect[1]) / rect[3]
+            }
+        }
+        DireccionScrollbar::ArribaAbajo => {
+            if rect[3] <= 0.0 {
+                0.0
+            } else {
+                (py - rect[1]) / rect[3]
+            }
+        }
+    }
+}
+
+/// Valor de un Scrollbar desde la posición del puntero sobre su rect
+/// [x, y, ancho, alto] (unidades del canvas): el CENTRO del asa sigue
+/// al puntero. Fuera del rect, la fracción se clampa: arrastrar más
+/// allá del borde fija el valor en el extremo. Función pura.
+pub fn valor_scrollbar_desde_puntero(
+    scrollbar: &UIScrollbarData,
+    rect: [f32; 4],
+    px: f32,
+    py: f32,
+) -> f32 {
+    let frac = frac_puntero_scrollbar(scrollbar, rect, px, py);
+    let size = scrollbar.size.clamp(0.0, 1.0);
+    let recorrido = 1.0 - size;
+    if recorrido <= 0.0 {
+        return 0.0;
+    }
+    redondear_pasos_scrollbar(scrollbar, ((frac - size / 2.0) / recorrido).clamp(0.0, 1.0))
+}
+
+/// UN salto de página de un Scrollbar desde un clic en la pista:
+/// si el puntero está sobre el asa devuelve el valor actual sin
+/// cambio; si está más allá del final del asa (en el sentido de la
+/// dirección) suma `size`; si está antes del inicio resta `size`.
+/// Luego redondea a pasos. Función pura.
+pub fn salto_pagina_scrollbar(
+    scrollbar: &UIScrollbarData,
+    rect: [f32; 4],
+    px: f32,
+    py: f32,
+) -> f32 {
+    let frac = frac_puntero_scrollbar(scrollbar, rect, px, py);
+    let size = scrollbar.size.clamp(0.0, 1.0);
+    let inicio = scrollbar.value.clamp(0.0, 1.0) * (1.0 - size);
+    let fin = inicio + size;
+    if frac < inicio {
+        redondear_pasos_scrollbar(scrollbar, scrollbar.value - size)
+    } else if frac > fin {
+        redondear_pasos_scrollbar(scrollbar, scrollbar.value + size)
+    } else {
+        scrollbar.value.clamp(0.0, 1.0)
+    }
+}
+
+/// Fija el valor de un Scrollbar con su contrato: clamp 0..=1 +
+/// redondeo a pasos. La usan el post-hook de componentes, los
+/// setters C# y la tarjeta del Inspector.
+pub fn fijar_valor_scrollbar(scrollbar: &mut UIScrollbarData, valor: f32) {
+    scrollbar.value = redondear_pasos_scrollbar(scrollbar, valor);
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -3387,6 +3605,10 @@ pub struct EntityData {
     /// las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_slider: Option<UISliderData>,
+    /// Barra de desplazamiento del Canvas (Controles UI 9).
+    /// `#[serde(default)]`: las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_scrollbar: Option<UIScrollbarData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -3613,6 +3835,11 @@ impl EntityData {
         } else {
             None
         };
+        let ui_scrollbar = if components.iter().any(|c| c == "Scrollbar") {
+            Some(UIScrollbarData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -3688,6 +3915,7 @@ impl EntityData {
             ui_toggle,
             ui_toggle_group,
             ui_slider,
+            ui_scrollbar,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -3852,6 +4080,7 @@ pub enum UiPreset {
     Toggle,
     ToggleGroup,
     Slider,
+    Scrollbar,
     GrupoFila,
     GrupoColumna,
     Rejilla,
@@ -3999,6 +4228,15 @@ impl SceneState {
                     "Image".into(),
                 ],
             ),
+            UiPreset::Scrollbar => (
+                "Scrollbar",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Scrollbar".into(),
+                    "Image".into(),
+                ],
+            ),
             UiPreset::GrupoFila => (
                 "Grupo Fila",
                 vec![
@@ -4109,6 +4347,18 @@ impl SceneState {
                 // Pista gris oscuro sobre la que el relleno verde y el
                 // asa casi blanca se distinguen (con la pista blanca del
                 // defecto no se vería el relleno).
+                if let Some(img) = &mut ent.ui_image {
+                    img.color = [0.35, 0.35, 0.35, 1.0];
+                }
+            }
+            UiPreset::Scrollbar => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    // Vertical por defecto, como en Unity (20×160).
+                    rt.size_delta = [20.0, 160.0];
+                }
+                // Pista gris oscuro sobre la que el asa casi blanca se
+                // distingue (con la pista blanca del defecto no se
+                // vería el asa).
                 if let Some(img) = &mut ent.ui_image {
                     img.color = [0.35, 0.35, 0.35, 1.0];
                 }
@@ -7911,6 +8161,139 @@ mod tests {
         );
         assert!(!direccion_slider_es_horizontal(
             DireccionSlider::AbajoArriba
+        ));
+    }
+
+    #[test]
+    fn ui_scrollbar_data_serde_parcial_usa_defecto() {
+        let s: UIScrollbarData =
+            serde_json::from_value(serde_json::json!({"value": 0.5})).unwrap();
+        assert_eq!(s.value, 0.5);
+        assert_eq!(s.size, 0.1);
+        assert_eq!(s.number_of_steps, 0);
+        assert_eq!(s.direction, "BottomToTop");
+        assert_eq!(s.handle_color, [0.9, 0.9, 0.9, 1.0]);
+    }
+
+    #[test]
+    fn ui_scrollbar_data_serde_vacio_usa_defecto() {
+        let s: UIScrollbarData =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(s.value, 0.0);
+        assert_eq!(s.size, 0.1);
+        assert_eq!(s.direction, "BottomToTop");
+    }
+
+    fn scrollbar(valor: f32, tamano: f32, pasos: i32, direccion: &str) -> UIScrollbarData {
+        UIScrollbarData {
+            value: valor,
+            size: tamano,
+            number_of_steps: pasos,
+            direction: direccion.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rect_asa_scrollbar_cuatro_direcciones() {
+        // L→R: value 0, size 0.25 → asa [100,50,40,20].
+        let s = scrollbar(0.0, 0.25, 0, "LeftToRight");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 160.0, 20.0]),
+            [100.0, 50.0, 40.0, 20.0]
+        );
+        // L→R: value 1 → asa al final.
+        let s = scrollbar(1.0, 0.25, 0, "LeftToRight");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 160.0, 20.0]),
+            [220.0, 50.0, 40.0, 20.0]
+        );
+        // R→L: value 0 → asa a la derecha.
+        let s = scrollbar(0.0, 0.25, 0, "RightToLeft");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 160.0, 20.0]),
+            [220.0, 50.0, 40.0, 20.0]
+        );
+        // B→T: value 0, size 0.25 → asa abajo [100,170,20,40].
+        let s = scrollbar(0.0, 0.25, 0, "BottomToTop");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 20.0, 160.0]),
+            [100.0, 170.0, 20.0, 40.0]
+        );
+        // T→B: value 0 → asa arriba.
+        let s = scrollbar(0.0, 0.25, 0, "TopToBottom");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 20.0, 160.0]),
+            [100.0, 50.0, 20.0, 40.0]
+        );
+        // B→T: value 0.5, size 0.2 → asa centrada: inicio 0.5*0.8*160
+        // = 64 → y = 114, largo 32.
+        let s = scrollbar(0.5, 0.2, 0, "BottomToTop");
+        assert_eq!(
+            rect_asa_scrollbar(&s, [100.0, 50.0, 20.0, 160.0]),
+            [100.0, 114.0, 20.0, 32.0]
+        );
+    }
+
+    #[test]
+    fn valor_scrollbar_desde_puntero_centra_el_asa() {
+        let s = scrollbar(0.0, 0.25, 0, "LeftToRight");
+        let rect = [100.0, 50.0, 160.0, 20.0];
+        // Puntero en el centro de la pista → el centro del asa va ahí:
+        // value = (0.5 − 0.125)/0.75 = 0.5.
+        assert_eq!(valor_scrollbar_desde_puntero(&s, rect, 180.0, 60.0), 0.5);
+        // Puntero en el borde izquierdo → value 0.
+        assert_eq!(valor_scrollbar_desde_puntero(&s, rect, 100.0, 60.0), 0.0);
+        // Puntero en el borde derecho → value 1.
+        assert_eq!(valor_scrollbar_desde_puntero(&s, rect, 260.0, 60.0), 1.0);
+    }
+
+    #[test]
+    fn salto_pagina_scrollbar_avanza_una_pagina() {
+        let s = scrollbar(0.0, 0.25, 0, "LeftToRight");
+        let rect = [100.0, 50.0, 160.0, 20.0];
+        // Clic más allá del asa (asa 100–140): +0.25.
+        assert_eq!(salto_pagina_scrollbar(&s, rect, 210.0, 60.0), 0.25);
+        // Clic sobre el asa: sin cambio.
+        assert_eq!(salto_pagina_scrollbar(&s, rect, 120.0, 60.0), 0.0);
+        // Clic antes del asa con value 0.5 (asa 160–200): −0.25.
+        let s = scrollbar(0.5, 0.25, 0, "LeftToRight");
+        assert_eq!(salto_pagina_scrollbar(&s, rect, 110.0, 60.0), 0.25);
+    }
+
+    #[test]
+    fn valor_scrollbar_pasos_redondea() {
+        let s = scrollbar(0.0, 0.2, 5, "LeftToRight");
+        let rect = [100.0, 50.0, 160.0, 20.0];
+        // Puntero al 55 %: value sin redondear 0.5625 → con 5 pasos
+        // cae en 0.5.
+        assert_eq!(valor_scrollbar_desde_puntero(&s, rect, 188.0, 60.0), 0.5);
+        // fijar_valor_scrollbar también redondea y clampa.
+        let mut v = scrollbar(0.0, 0.2, 5, "LeftToRight");
+        fijar_valor_scrollbar(&mut v, 0.6);
+        assert_eq!(v.value, 0.5);
+        fijar_valor_scrollbar(&mut v, 2.0);
+        assert_eq!(v.value, 1.0);
+        fijar_valor_scrollbar(&mut v, -1.0);
+        assert_eq!(v.value, 0.0);
+    }
+
+    #[test]
+    fn resolver_direccion_scrollbar_desconocida_es_abajo_arriba() {
+        assert_eq!(
+            resolver_direccion_scrollbar("BottomToTop"),
+            DireccionScrollbar::AbajoArriba
+        );
+        assert_eq!(
+            resolver_direccion_scrollbar("LeftToRight"),
+            DireccionScrollbar::IzquierdaDerecha
+        );
+        assert_eq!(
+            resolver_direccion_scrollbar("Inventada"),
+            DireccionScrollbar::AbajoArriba
+        );
+        assert!(direccion_scrollbar_es_horizontal(
+            DireccionScrollbar::DerechaIzquierda
         ));
     }
 

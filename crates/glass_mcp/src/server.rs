@@ -4207,6 +4207,7 @@ impl McpServer {
                     "Toggle" => glass_core::UiPreset::Toggle,
                     "ToggleGroup" => glass_core::UiPreset::ToggleGroup,
                     "Slider" => glass_core::UiPreset::Slider,
+                    "Scrollbar" => glass_core::UiPreset::Scrollbar,
                     "Canvas" => glass_core::UiPreset::Canvas,
                     otro => {
                         return McpResponse::invalid_params(
@@ -8207,6 +8208,53 @@ mod tests_catchup {
         assert!(r.contains("\\\"value\\\": 1.0"), "get Slider clampado a 1: {r}");
         assert!(r.contains("\\\"direction\\\": \\\"BottomToTop\\\""), "get Slider dirección: {r}");
         assert!(r.contains("\\\"whole_numbers\\\": false"), "get Slider enteros: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_scrollbar_page() {
+        // Paquete 9 (Scrollbar): el preset crea la barra vertical con
+        // su pista; el set de value=2 guarda 1 (clamp del post-hook) y
+        // el tamaño del asa se guarda tal cual.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Scrollbar", "canvas_id": canvas, "name": "Barra" }),
+        );
+        let barra = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["name"], "Barra");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([20.0, 160.0]));
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": barra, "component": "Scrollbar", "values": { "value": 0.0, "size": 0.25, "number_of_steps": 0 } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Scrollbar: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": barra, "component": "Scrollbar" }),
+        );
+        assert!(r.contains("\\\"value\\\": 0.0"), "get Scrollbar valor: {r}");
+        assert!(r.contains("\\\"size\\\": 0.25"), "get Scrollbar tamaño: {r}");
+        assert!(r.contains("\\\"direction\\\": \\\"BottomToTop\\\""), "get Scrollbar dirección: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": barra, "component": "Scrollbar", "values": { "value": 2.0 } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Scrollbar clamp: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": barra, "component": "Scrollbar" }),
+        );
+        assert!(r.contains("\\\"value\\\": 1.0"), "get Scrollbar clampado a 1: {r}");
     }
 
     #[test]

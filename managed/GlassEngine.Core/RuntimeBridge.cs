@@ -1574,6 +1574,13 @@ public struct UiBridgeCallbacks
         public IntPtr SetSliderDirection;
         public IntPtr SetSliderFillColor;
         public IntPtr SetSliderHandleColor;
+        // Añadidos AL FINAL (Scrollbar, paquete 9 de controles): mismo
+        // orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetScrollbarValue;
+        public IntPtr SetScrollbarSize;
+        public IntPtr SetScrollbarNumberOfSteps;
+        public IntPtr SetScrollbarDirection;
+        public IntPtr SetScrollbarHandleColor;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1633,6 +1640,11 @@ private static UiSetSliderWholeNumbersDelegate? _uiSetSliderWholeNumbers;
 private static UiSetSliderDirectionDelegate? _uiSetSliderDirection;
 private static UiSetSliderFillColorDelegate? _uiSetSliderFillColor;
 private static UiSetSliderHandleColorDelegate? _uiSetSliderHandleColor;
+private static UiSetScrollbarValueDelegate? _uiSetScrollbarValue;
+private static UiSetScrollbarSizeDelegate? _uiSetScrollbarSize;
+private static UiSetScrollbarNumberOfStepsDelegate? _uiSetScrollbarNumberOfSteps;
+private static UiSetScrollbarDirectionDelegate? _uiSetScrollbarDirection;
+private static UiSetScrollbarHandleColorDelegate? _uiSetScrollbarHandleColor;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1757,6 +1769,16 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
         _uiSetSliderFillColor = Marshal.GetDelegateForFunctionPointer<UiSetSliderFillColorDelegate>(callbacks->SetSliderFillColor);
     if (callbacks->SetSliderHandleColor != IntPtr.Zero)
         _uiSetSliderHandleColor = Marshal.GetDelegateForFunctionPointer<UiSetSliderHandleColorDelegate>(callbacks->SetSliderHandleColor);
+    if (callbacks->SetScrollbarValue != IntPtr.Zero)
+        _uiSetScrollbarValue = Marshal.GetDelegateForFunctionPointer<UiSetScrollbarValueDelegate>(callbacks->SetScrollbarValue);
+    if (callbacks->SetScrollbarSize != IntPtr.Zero)
+        _uiSetScrollbarSize = Marshal.GetDelegateForFunctionPointer<UiSetScrollbarSizeDelegate>(callbacks->SetScrollbarSize);
+    if (callbacks->SetScrollbarNumberOfSteps != IntPtr.Zero)
+        _uiSetScrollbarNumberOfSteps = Marshal.GetDelegateForFunctionPointer<UiSetScrollbarNumberOfStepsDelegate>(callbacks->SetScrollbarNumberOfSteps);
+    if (callbacks->SetScrollbarDirection != IntPtr.Zero)
+        _uiSetScrollbarDirection = Marshal.GetDelegateForFunctionPointer<UiSetScrollbarDirectionDelegate>(callbacks->SetScrollbarDirection);
+    if (callbacks->SetScrollbarHandleColor != IntPtr.Zero)
+        _uiSetScrollbarHandleColor = Marshal.GetDelegateForFunctionPointer<UiSetScrollbarHandleColorDelegate>(callbacks->SetScrollbarHandleColor);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2129,6 +2151,44 @@ public static int UiSetSliderHandleColor(ulong entityId, float r, float g, float
 {
     if (_uiSetSliderHandleColor is null) return -4;
     return _uiSetSliderHandleColor(entityId, r, g, b, a);
+}
+
+public static int UiSetScrollbarValue(ulong entityId, float value)
+{
+    if (_uiSetScrollbarValue is null) return -4;
+    return _uiSetScrollbarValue(entityId, value);
+}
+
+public static int UiSetScrollbarSize(ulong entityId, float value)
+{
+    if (_uiSetScrollbarSize is null) return -4;
+    return _uiSetScrollbarSize(entityId, value);
+}
+
+public static int UiSetScrollbarNumberOfSteps(ulong entityId, int value)
+{
+    if (_uiSetScrollbarNumberOfSteps is null) return -4;
+    return _uiSetScrollbarNumberOfSteps(entityId, value);
+}
+
+public static int UiSetScrollbarDirection(ulong entityId, string value)
+{
+    if (_uiSetScrollbarDirection is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetScrollbarDirection(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+
+public static int UiSetScrollbarHandleColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetScrollbarHandleColor is null) return -4;
+    return _uiSetScrollbarHandleColor(entityId, r, g, b, a);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

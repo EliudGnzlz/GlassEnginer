@@ -355,6 +355,13 @@ struct UiBridgeCallbacks {
     ui_set_slider_direction: *const c_void,
     ui_set_slider_fill_color: *const c_void,
     ui_set_slider_handle_color: *const c_void,
+    // Añadidos AL FINAL (Scrollbar, paquete 9 de controles): mismo
+    // orden en RuntimeBridge.cs.
+    ui_set_scrollbar_value: *const c_void,
+    ui_set_scrollbar_size: *const c_void,
+    ui_set_scrollbar_number_of_steps: *const c_void,
+    ui_set_scrollbar_direction: *const c_void,
+    ui_set_scrollbar_handle_color: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1197,6 +1204,17 @@ impl ScriptHost {
                         as *const c_void,
                     ui_set_slider_handle_color:
                         crate::bindings::ui_set_slider_handle_color as *const c_void,
+                    ui_set_scrollbar_value: crate::bindings::ui_set_scrollbar_value
+                        as *const c_void,
+                    ui_set_scrollbar_size: crate::bindings::ui_set_scrollbar_size
+                        as *const c_void,
+                    ui_set_scrollbar_number_of_steps:
+                        crate::bindings::ui_set_scrollbar_number_of_steps
+                            as *const c_void,
+                    ui_set_scrollbar_direction:
+                        crate::bindings::ui_set_scrollbar_direction as *const c_void,
+                    ui_set_scrollbar_handle_color:
+                        crate::bindings::ui_set_scrollbar_handle_color as *const c_void,
                 });
             }
         } else {

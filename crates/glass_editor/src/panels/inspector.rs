@@ -442,6 +442,7 @@ pub enum TipoComponente {
     Toggle,
     ToggleGroup,
     Slider,
+    Scrollbar,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -476,6 +477,7 @@ impl TipoComponente {
             TipoComponente::Toggle => "Toggle",
             TipoComponente::ToggleGroup => "ToggleGroup",
             TipoComponente::Slider => "Slider",
+            TipoComponente::Scrollbar => "Scrollbar",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1380,6 +1382,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Toggle => ent.ui_toggle.as_ref().and_then(a_json),
         TipoComponente::ToggleGroup => ent.ui_toggle_group.as_ref().and_then(a_json),
         TipoComponente::Slider => ent.ui_slider.as_ref().and_then(a_json),
+        TipoComponente::Scrollbar => ent.ui_scrollbar.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1446,6 +1449,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Toggle => sustituir(&mut ent.ui_toggle, json),
         TipoComponente::ToggleGroup => sustituir(&mut ent.ui_toggle_group, json),
         TipoComponente::Slider => sustituir(&mut ent.ui_slider, json),
+        TipoComponente::Scrollbar => sustituir(&mut ent.ui_scrollbar, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1520,6 +1524,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
             crear(&mut ent.ui_toggle_group, json, &mut ent.components, nombre)
         }
         TipoComponente::Slider => crear(&mut ent.ui_slider, json, &mut ent.components, nombre),
+        TipoComponente::Scrollbar => crear(&mut ent.ui_scrollbar, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -10538,6 +10543,213 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             for me in mes.iter_mut() {
                                 me.ui_slider = None;
                                 me.components.retain(|c| c != "Slider");
+                            }
+                        }
+                    }
+                }
+
+                                // ---------- Scrollbar (Controles UI 9) ----------
+                                let mut accion_scrollbar = AccionCabecera::Nada;
+
+                let mut remove_scrollbar = false;
+
+                if es_multi {
+                    let todas_tienen_scrollbar = entity.ui_scrollbar.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_scrollbar.is_some()));
+                    if todas_tienen_scrollbar {
+                        let (valor_prim, tamano_prim, pasos_prim, dir_prim, asa_prim) = {
+                            let p = entity
+                                .ui_scrollbar
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Scrollbar");
+                            (
+                                p.value,
+                                p.size,
+                                p.number_of_steps,
+                                p.direction.clone(),
+                                p.handle_color,
+                            )
+                        };
+                        let mut valor_comun = true;
+                        let mut tamano_comun = true;
+                        let mut pasos_comun = true;
+                        let mut dir_comun = true;
+                        let mut asa_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref s) = me.ui_scrollbar {
+                                    if s.value != valor_prim {
+                                        valor_comun = false;
+                                    }
+                                    if s.size != tamano_prim {
+                                        tamano_comun = false;
+                                    }
+                                    if s.number_of_steps != pasos_prim {
+                                        pasos_comun = false;
+                                    }
+                                    if s.direction != dir_prim {
+                                        dir_comun = false;
+                                    }
+                                    if s.handle_color != asa_prim {
+                                        asa_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut valor_local = valor_prim;
+                        let mut tamano_local = tamano_prim;
+                        let mut pasos_local = pasos_prim;
+                        let mut dir_local = dir_prim.clone();
+                        let mut asa_local = asa_prim;
+                        seccion_componente(ui, "scrollbar", "▭ Scrollbar (Barra de desplazamiento)", TipoComponente::Scrollbar, true, self.portapapeles.as_ref(), &mut accion_scrollbar, |ui| {
+                            egui::Grid::new(format!("scrollbar_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Valor:");
+                                    if valor_comun {
+                                        ui.add(egui::DragValue::new(&mut valor_local).speed(0.01).range(0.0..=1.0));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño del asa:");
+                                    if tamano_comun {
+                                        ui.add(egui::DragValue::new(&mut tamano_local).speed(0.01).range(0.0..=1.0));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "N.º de pasos:");
+                                    if pasos_comun {
+                                        ui.add(egui::DragValue::new(&mut pasos_local).range(0..=100));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Dirección:");
+                                    if dir_comun {
+                                        egui::ComboBox::from_id_salt(format!("scrollbar_direction_{}", entity.id))
+                                            .selected_text(match dir_local.as_str() {
+                                                "LeftToRight" => "Izquierda → Derecha",
+                                                "RightToLeft" => "Derecha → Izquierda",
+                                                "TopToBottom" => "Arriba → Abajo",
+                                                _ => "Abajo → Arriba",
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut dir_local, "LeftToRight".to_string(), "Izquierda → Derecha");
+                                                ui.selectable_value(&mut dir_local, "RightToLeft".to_string(), "Derecha → Izquierda");
+                                                ui.selectable_value(&mut dir_local, "BottomToTop".to_string(), "Abajo → Arriba");
+                                                ui.selectable_value(&mut dir_local, "TopToBottom".to_string(), "Arriba → Abajo");
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Asa:");
+                                    if asa_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut asa_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("El arrastre del asa en Play mueve el valor; un clic en la pista salta una página. La pista es el color de la Image.");
+                        });
+                        ui.separator();
+                        let cambio_valor = valor_comun && valor_local != valor_prim;
+                        let cambio_tamano = tamano_comun && tamano_local != tamano_prim;
+                        let cambio_pasos = pasos_comun && pasos_local != pasos_prim;
+                        let cambio_dir = dir_comun && dir_local != dir_prim;
+                        let cambio_asa = asa_comun && asa_local != asa_prim;
+                        let aplicar = |s: &mut glass_core::scene::UIScrollbarData| {
+                            if cambio_valor {
+                                s.value = valor_local;
+                            }
+                            if cambio_tamano {
+                                s.size = tamano_local;
+                            }
+                            if cambio_pasos {
+                                s.number_of_steps = pasos_local;
+                            }
+                            if cambio_dir {
+                                s.direction = dir_local.clone();
+                            }
+                            if cambio_asa {
+                                s.handle_color = asa_local;
+                            }
+                            let v = s.value;
+                            glass_core::scene::fijar_valor_scrollbar(s, v);
+                        };
+                        if let Some(s) = entity.ui_scrollbar.as_mut() {
+                            aplicar(s);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(s) = me.ui_scrollbar.as_mut() {
+                                    aplicar(s);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut sb) = entity.ui_scrollbar {
+                    seccion_componente(ui, "scrollbar", "▭ Scrollbar (Barra de desplazamiento)", TipoComponente::Scrollbar, true, self.portapapeles.as_ref(), &mut accion_scrollbar, |ui| {
+                        egui::Grid::new(format!("scrollbar_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Valor:");
+                                ui.add(egui::DragValue::new(&mut sb.value).speed(0.01).range(0.0..=1.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño del asa:");
+                                ui.add(egui::DragValue::new(&mut sb.size).speed(0.01).range(0.0..=1.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "N.º de pasos:");
+                                ui.add(egui::DragValue::new(&mut sb.number_of_steps).range(0..=100));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Dirección:");
+                                egui::ComboBox::from_id_salt(format!("scrollbar_direction_{}", entity.id))
+                                    .selected_text(match sb.direction.as_str() {
+                                        "LeftToRight" => "Izquierda → Derecha",
+                                        "RightToLeft" => "Derecha → Izquierda",
+                                        "TopToBottom" => "Arriba → Abajo",
+                                        _ => "Abajo → Arriba",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sb.direction, "LeftToRight".to_string(), "Izquierda → Derecha");
+                                        ui.selectable_value(&mut sb.direction, "RightToLeft".to_string(), "Derecha → Izquierda");
+                                        ui.selectable_value(&mut sb.direction, "BottomToTop".to_string(), "Abajo → Arriba");
+                                        ui.selectable_value(&mut sb.direction, "TopToBottom".to_string(), "Arriba → Abajo");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Asa:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut sb.handle_color);
+                                ui.end_row();
+                            });
+                        ui.label("El arrastre del asa en Play mueve el valor; un clic en la pista salta una página. La pista es el color de la Image.");
+                    });
+                    ui.separator();
+                    // El valor se clampa (y redondea a pasos) al editar.
+                    let v = sb.value;
+                    glass_core::scene::fijar_valor_scrollbar(sb, v);
+                }
+                if accion_scrollbar == AccionCabecera::Quitar {
+                    remove_scrollbar = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Scrollbar, accion_scrollbar);
+                }
+                if remove_scrollbar {
+                    entity.ui_scrollbar = None;
+                    entity.components.retain(|c| c != "Scrollbar");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_scrollbar = None;
+                                me.components.retain(|c| c != "Scrollbar");
                             }
                         }
                     }
