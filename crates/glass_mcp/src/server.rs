@@ -4208,6 +4208,7 @@ impl McpServer {
                     "ToggleGroup" => glass_core::UiPreset::ToggleGroup,
                     "Slider" => glass_core::UiPreset::Slider,
                     "Scrollbar" => glass_core::UiPreset::Scrollbar,
+                    "Dropdown" => glass_core::UiPreset::Dropdown,
                     "Canvas" => glass_core::UiPreset::Canvas,
                     otro => {
                         return McpResponse::invalid_params(
@@ -8255,6 +8256,52 @@ mod tests_catchup {
             json!({ "entity_id": barra, "component": "Scrollbar" }),
         );
         assert!(r.contains("\\\"value\\\": 1.0"), "get Scrollbar clampado a 1: {r}");
+    }
+
+    #[test]
+    fn component_set_get_roundtrip_dropdown() {
+        // Paquete 10 (Dropdown): el preset crea la lista con sus 3
+        // opciones; el set de value=9 guarda 2 (clamp del post-hook
+        // con 3 opciones).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Dropdown", "canvas_id": canvas, "name": "Lista" }),
+        );
+        let lista = d["entity_id"].as_u64().unwrap();
+        assert_eq!(d["name"], "Lista");
+        assert_eq!(d["rect_transform"]["size_delta"], json!([160.0, 30.0]));
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": lista, "component": "Dropdown", "values": { "options": ["A", "B", "C"], "value": 2 } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Dropdown: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": lista, "component": "Dropdown" }),
+        );
+        assert!(r.contains("\\\"value\\\": 2"), "get Dropdown valor: {r}");
+        assert!(r.contains("\\\"A\\\"") && r.contains("\\\"B\\\"") && r.contains("\\\"C\\\""), "get Dropdown opciones: {r}");
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": lista, "component": "Dropdown", "values": { "value": 9 } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Dropdown clamp: {r}");
+        let r = llamar(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": lista, "component": "Dropdown" }),
+        );
+        assert!(r.contains("\\\"value\\\": 2"), "get Dropdown clampado a 2: {r}");
     }
 
     #[test]

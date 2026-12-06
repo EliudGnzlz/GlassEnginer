@@ -3512,6 +3512,37 @@ public class Scrollbar : Component
     }
 }
 
+public class Dropdown : Component
+{
+    private string[] _options = new string[] { "Opción A", "Opción B", "Opción C" };
+    private int _value = 0;
+
+    public Dropdown() { }
+
+    public string[] options
+    {
+        get => _options;
+        set
+        {
+            _options = value;
+            // Una cadena con las opciones separadas por `\n` (el
+            // puente la parte en líneas, como la multilínea del
+            // Inspector).
+            RuntimeBridge.UiSetDropdownOptions(EntityId, string.Join("\n", value));
+        }
+    }
+
+    public int value
+    {
+        get => _value;
+        set
+        {
+            _value = value;
+            RuntimeBridge.UiSetDropdownValue(EntityId, value);
+        }
+    }
+}
+
 /// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en

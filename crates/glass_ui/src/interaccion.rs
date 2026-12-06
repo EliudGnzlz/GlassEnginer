@@ -278,6 +278,7 @@ impl Default for RastreadorClic {
 pub enum ClicCompletado {
     Boton(u64, String),
     Toggle(u64),
+    Dropdown(u64),
 }
 
 impl RastreadorClic {
@@ -325,6 +326,7 @@ impl RastreadorClic {
         match self.soltar_control(doc, colocado, x, y)? {
             ClicCompletado::Boton(ent, accion) => Some((ent, accion)),
             ClicCompletado::Toggle(_) => None,
+            ClicCompletado::Dropdown(_) => None,
         }
     }
 
@@ -343,7 +345,10 @@ impl RastreadorClic {
         if let Some((ent, accion)) = Self::accion_boton(doc, idx) {
             return Some(ClicCompletado::Boton(ent, accion));
         }
-        Self::toggle_en(doc, idx).map(ClicCompletado::Toggle)
+        if let Some(ent) = Self::toggle_en(doc, idx) {
+            return Some(ClicCompletado::Toggle(ent));
+        }
+        Self::dropdown_en(doc, idx).map(ClicCompletado::Dropdown)
     }
 
     /// Núcleo común del gesto: consume la pulsación y devuelve el índice
@@ -388,6 +393,24 @@ impl RastreadorClic {
         loop {
             let nodo = &doc.nodos[idx];
             if nodo.toggle.is_some() {
+                return Some(nodo.entidad);
+            }
+            if let Some(ref btn) = nodo.boton {
+                if !btn.interactable {
+                    return None;
+                }
+            }
+            idx = nodo.padre?;
+        }
+    }
+
+    /// Devuelve la entidad del Dropdown del nodo o de su ancestro más
+    /// cercano con Dropdown (Controles UI 10): el clic sobre el
+    /// control cerrado abre el popup.
+    fn dropdown_en(doc: &Documento, mut idx: usize) -> Option<u64> {
+        loop {
+            let nodo = &doc.nodos[idx];
+            if nodo.dropdown.is_some() {
                 return Some(nodo.entidad);
             }
             if let Some(ref btn) = nodo.boton {
@@ -448,7 +471,7 @@ mod tests {
                 canvas: None,
                 imagen: None,
                 texto: None,
-                boton: None, toggle: None, slider: None, scrollbar: None,
+                boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -486,7 +509,7 @@ rect_mask2d: None,
                     colors: Default::default(),
                     transition: "None".into(),
                 }),
-                toggle: None, slider: None, scrollbar: None,
+                toggle: None, slider: None, scrollbar: None, dropdown: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -546,7 +569,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,

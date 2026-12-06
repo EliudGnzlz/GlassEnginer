@@ -30,6 +30,7 @@ pub enum EntityPreset {
     UIToggleGroup,
     UISlider,
     UIScrollbar,
+    UIDropdown,
     UIGroupRow,
     UIGroupColumn,
     UIGrid,
@@ -49,6 +50,7 @@ impl EntityPreset {
                 | EntityPreset::UIToggleGroup
                 | EntityPreset::UISlider
                 | EntityPreset::UIScrollbar
+                | EntityPreset::UIDropdown
                 | EntityPreset::UIGroupRow
                 | EntityPreset::UIGroupColumn
                 | EntityPreset::UIGrid
@@ -475,6 +477,10 @@ impl HierarchyPanel {
             }
             if ui.button("▭ Barra de desplazamiento (Scrollbar)").clicked() {
                 *pending_action = Some(HierarchyAction::Create(EntityPreset::UIScrollbar));
+                ui.close();
+            }
+            if ui.button("▾ Desplegable (Dropdown)").clicked() {
+                *pending_action = Some(HierarchyAction::Create(EntityPreset::UIDropdown));
                 ui.close();
             }
             if ui.button("↔ Panel con fila").clicked() {
@@ -1433,6 +1439,9 @@ impl HierarchyPanel {
             }
             EntityPreset::UIScrollbar => {
                 scene.create_ui_preset(glass_core::UiPreset::Scrollbar, None)
+            }
+            EntityPreset::UIDropdown => {
+                scene.create_ui_preset(glass_core::UiPreset::Dropdown, None)
             }
         }
     }

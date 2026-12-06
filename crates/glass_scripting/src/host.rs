@@ -362,6 +362,10 @@ struct UiBridgeCallbacks {
     ui_set_scrollbar_number_of_steps: *const c_void,
     ui_set_scrollbar_direction: *const c_void,
     ui_set_scrollbar_handle_color: *const c_void,
+    // Añadidos AL FINAL (Dropdown, paquete 10 de controles): mismo
+    // orden en RuntimeBridge.cs.
+    ui_set_dropdown_options: *const c_void,
+    ui_set_dropdown_value: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1215,6 +1219,10 @@ impl ScriptHost {
                         crate::bindings::ui_set_scrollbar_direction as *const c_void,
                     ui_set_scrollbar_handle_color:
                         crate::bindings::ui_set_scrollbar_handle_color as *const c_void,
+                    ui_set_dropdown_options:
+                        crate::bindings::ui_set_dropdown_options as *const c_void,
+                    ui_set_dropdown_value: crate::bindings::ui_set_dropdown_value
+                        as *const c_void,
                 });
             }
         } else {

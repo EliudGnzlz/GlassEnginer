@@ -15,7 +15,7 @@ use crate::estilos::{Dimension, Display, Sombra, StyleProps, TamanoColumna, Text
 use crate::parser::resolver_estilos;
 use glass_core::scene::{
     ajustar_aspecto, ajustar_fitter, calcular_minimos_bottom_up, calcular_preferidos_bottom_up,
-    desplazamiento_negrita,
+    desplazamiento_negrita, texto_caption_dropdown,
     canvas_scale_factor, layout_grid_rects, layout_group_rects, layout_group_rects_control,
     resolve_ui_rect_in, EntradaPreferido, LayoutElementData,
 };
@@ -818,12 +818,26 @@ pub fn colocar_documento_con_medidor_con_estados(
         // V3c: mapa carácter→posición para nodos de texto (y campos de
         // entrada, que llevan el texto sintetizado en `nodo.texto`).
         // El Toggle también lleva etiqueta (`nodo.texto`): sin mapa el
-        // pintor no emite su segmento de etiqueta (paquete 7).
+        // pintor no emite su segmento de etiqueta (paquete 7). El
+        // Dropdown lleva el caption (la opción seleccionada, paquete
+        // 10): sin mapa el pintor no emite el caption ni la flecha.
         let mapa_texto = if nodo.graphic == TipoGraphic::Texto
             || nodo.graphic == TipoGraphic::InputField
             || nodo.graphic == TipoGraphic::Toggle
+            || nodo.graphic == TipoGraphic::Dropdown
         {
             if let Some(ref txt) = nodo.texto {
+                // Dropdown: el texto visible es el caption (la opción
+                // seleccionada), no el texto de ui_text (que es solo el
+                // respaldo sin opciones).
+                let texto_visible = if nodo.graphic == TipoGraphic::Dropdown {
+                    nodo.dropdown.as_ref().map_or_else(
+                        || txt.text.clone(),
+                        |dd| texto_caption_dropdown(dd, &txt.text),
+                    )
+                } else {
+                    txt.text.clone()
+                };
                 let fs_base = estilos_pintado.font_size.unwrap_or(txt.font_size);
                 let overflow = estilos.text_overflow.unwrap_or(TextOverflow::Envolver);
                 // Text finos, auto-size: el tamaño efectivo se calcula
@@ -832,7 +846,7 @@ pub fn colocar_documento_con_medidor_con_estados(
                 // y pintor usen EL MISMO tamaño.
                 let fs = if txt.auto_size {
                     let fs_ef = tamano_auto_ajustado(
-                        &txt.text,
+                        &texto_visible,
                         fs_base,
                         txt.min_size * s,
                         txt.max_size * s,
@@ -849,7 +863,7 @@ pub fn colocar_documento_con_medidor_con_estados(
                     fs_base
                 };
                 construir_mapa_texto(
-                    &txt.text,
+                    &texto_visible,
                     fs,
                     rect.ancho,
                     overflow,
@@ -1430,7 +1444,7 @@ mod tests {
     use super::*;
     use crate::api::Viewport;
     use crate::documento::{Documento, NodoDocumento};
-    use glass_core::scene::{canvas_scale_factor, CanvasData, RectTransformData};
+    use glass_core::scene::{canvas_scale_factor, CanvasData, RectTransformData, UIDropdownData};
 
     /// Test 1: snapshot contra el fixture generado por el viejo resolver.
     #[test]
@@ -1557,7 +1571,7 @@ mod tests {
             canvas: Some(canvas_data.clone()),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1581,7 +1595,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1605,7 +1619,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1683,7 +1697,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: grupo,
             layout_element: None,
@@ -1720,7 +1734,7 @@ rect_mask2d: None,
              ..Default::default() }),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1893,7 +1907,7 @@ rect_mask2d: None,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [400.0, 80.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [400.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
-                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1906,7 +1920,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1918,7 +1932,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [80.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1930,7 +1944,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [60.0, 30.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1965,7 +1979,7 @@ rect_mask2d: None,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [320.0, 80.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [320.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
-                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1978,7 +1992,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1990,7 +2004,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2002,7 +2016,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2036,7 +2050,7 @@ rect_mask2d: None,
                         activo: true,
                         rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [1000.0, 1000.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                         canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [1000.0, 1000.0], match_width_or_height: 0.0, ..Default::default() }),
-                        imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                        imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2048,7 +2062,7 @@ rect_mask2d: None,
                         graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                         activo: true,
                         rect_transform: RectTransformData { anchored_position: [0.0, y], size_delta: [50.0, 50.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                        canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, drag: None, layout_group: None, layout_element: None,
+                        canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2457,7 +2471,7 @@ rect_mask2d: None,
                 max_size: 0.0,
                 raycast_target: true,
             }),
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -2551,6 +2565,30 @@ rect_mask2d: None,
     }
 
     #[test]
+    fn escena_dropdown_tiene_mapa_texto_caption() {
+        // Paquete 10: el caption del Dropdown es la opción
+        // seleccionada, no el texto de ui_text; sin mapa el pintor no
+        // emite ni el caption ni la flecha.
+        let mut doc = doc_desbordamiento("Elegir", "");
+        doc.nodos[1].graphic = TipoGraphic::Dropdown;
+        doc.nodos[1].dropdown = Some(UIDropdownData {
+            options: vec!["Rojo".into(), "Verde".into()],
+            value: 1,
+        });
+        let colocado = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 100.0 });
+        let n = nodo_texto_colocado(&colocado);
+        assert_eq!(n.mapa_texto.texto_visible, "Verde");
+        celdas_dentro_del_rect(n);
+        // Sin opciones el caption cae al texto de ui_text.
+        let mut doc = doc_desbordamiento("Elegir", "");
+        doc.nodos[1].graphic = TipoGraphic::Dropdown;
+        doc.nodos[1].dropdown = Some(UIDropdownData::default());
+        let colocado = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 100.0 });
+        let n = nodo_texto_colocado(&colocado);
+        assert_eq!(n.mapa_texto.texto_visible, "Elegir");
+    }
+
+    #[test]
     fn escena_escala_canvas_reduce_px_de_estilo() {
         // D-V4-2 (decisión de Rayo): a 1280x720 con canvas 1920x1080
         // (s=2/3) los px de los estilos se escalan como el rect: el
@@ -2632,7 +2670,7 @@ mod tests_v5b1 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -2963,7 +3001,7 @@ mod tests_v5b2 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3255,7 +3293,7 @@ mod tests_v5b3 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3614,7 +3652,7 @@ mod tests_v5b3 {
             canvas: Some(CanvasData::default()),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3641,7 +3679,7 @@ mod tests_v5b3 {
             imagen: None,
             texto: None,
             boton: Some(boton),
-            toggle: None, slider: None, scrollbar: None,
+            toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,

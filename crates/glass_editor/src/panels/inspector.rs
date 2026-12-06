@@ -443,6 +443,7 @@ pub enum TipoComponente {
     ToggleGroup,
     Slider,
     Scrollbar,
+    Dropdown,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -478,6 +479,7 @@ impl TipoComponente {
             TipoComponente::ToggleGroup => "ToggleGroup",
             TipoComponente::Slider => "Slider",
             TipoComponente::Scrollbar => "Scrollbar",
+            TipoComponente::Dropdown => "Dropdown",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1383,6 +1385,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::ToggleGroup => ent.ui_toggle_group.as_ref().and_then(a_json),
         TipoComponente::Slider => ent.ui_slider.as_ref().and_then(a_json),
         TipoComponente::Scrollbar => ent.ui_scrollbar.as_ref().and_then(a_json),
+        TipoComponente::Dropdown => ent.ui_dropdown.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1450,6 +1453,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::ToggleGroup => sustituir(&mut ent.ui_toggle_group, json),
         TipoComponente::Slider => sustituir(&mut ent.ui_slider, json),
         TipoComponente::Scrollbar => sustituir(&mut ent.ui_scrollbar, json),
+        TipoComponente::Dropdown => sustituir(&mut ent.ui_dropdown, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1525,6 +1529,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         }
         TipoComponente::Slider => crear(&mut ent.ui_slider, json, &mut ent.components, nombre),
         TipoComponente::Scrollbar => crear(&mut ent.ui_scrollbar, json, &mut ent.components, nombre),
+        TipoComponente::Dropdown => crear(&mut ent.ui_dropdown, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -10750,6 +10755,170 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             for me in mes.iter_mut() {
                                 me.ui_scrollbar = None;
                                 me.components.retain(|c| c != "Scrollbar");
+                            }
+                        }
+                    }
+                }
+
+                                // ---------- Dropdown (Controles UI 10) ----------
+                                let mut accion_dropdown = AccionCabecera::Nada;
+
+                let mut remove_dropdown = false;
+
+                if es_multi {
+                    let todas_tienen_dropdown = entity.ui_dropdown.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_dropdown.is_some()));
+                    if todas_tienen_dropdown {
+                        let (opciones_prim, valor_prim) = {
+                            let p = entity
+                                .ui_dropdown
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Dropdown");
+                            (p.options.clone(), p.value)
+                        };
+                        let mut opciones_comun = true;
+                        let mut valor_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref d) = me.ui_dropdown {
+                                    if d.options != opciones_prim {
+                                        opciones_comun = false;
+                                    }
+                                    if d.value != valor_prim {
+                                        valor_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let opciones_local = opciones_prim.clone();
+                        let mut valor_local = valor_prim;
+                        let mut opciones_texto = opciones_local.join("\n");
+                        seccion_componente(ui, "dropdown", "▾ Dropdown (Lista desplegable)", TipoComponente::Dropdown, true, self.portapapeles.as_ref(), &mut accion_dropdown, |ui| {
+                            egui::Grid::new(format!("dropdown_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Opciones:");
+                                    if opciones_comun {
+                                        ui.add(egui::TextEdit::multiline(&mut opciones_texto).desired_rows(3));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Valor:");
+                                    if valor_comun {
+                                        if opciones_local.is_empty() {
+                                            ui.label(RichText::new("—").italics());
+                                        } else {
+                                            let texto_seleccion = if valor_local >= 0
+                                                && (valor_local as usize) < opciones_local.len()
+                                            {
+                                                opciones_local[valor_local as usize].clone()
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            egui::ComboBox::from_id_salt(format!("dropdown_value_{}", entity.id))
+                                                .selected_text(texto_seleccion)
+                                                .show_ui(ui, |ui| {
+                                                    for (i, opt) in opciones_local.iter().enumerate() {
+                                                        ui.selectable_value(&mut valor_local, i as i32, opt);
+                                                    }
+                                                });
+                                        }
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Una opción por línea. El caption muestra la opción seleccionada; en Play, el clic abre la lista y elegir una opción cambia el valor.");
+                        });
+                        ui.separator();
+                        let cambio_opciones = opciones_comun
+                            && opciones_texto.lines().map(|l| l.to_string()).collect::<Vec<String>>() != opciones_prim;
+                        let cambio_valor = valor_comun && valor_local != valor_prim;
+                        let aplicar = |d: &mut glass_core::scene::UIDropdownData| {
+                            if cambio_opciones {
+                                d.options = opciones_texto.lines().map(|l| l.to_string()).collect();
+                            }
+                            if cambio_valor {
+                                d.value = valor_local;
+                            }
+                            let v = d.value;
+                            glass_core::scene::fijar_valor_dropdown(d, v);
+                        };
+                        if let Some(d) = entity.ui_dropdown.as_mut() {
+                            aplicar(d);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(d) = me.ui_dropdown.as_mut() {
+                                    aplicar(d);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut dd) = entity.ui_dropdown {
+                    let mut opciones_texto = dd.options.join("\n");
+                    seccion_componente(ui, "dropdown", "▾ Dropdown (Lista desplegable)", TipoComponente::Dropdown, true, self.portapapeles.as_ref(), &mut accion_dropdown, |ui| {
+                        egui::Grid::new(format!("dropdown_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Opciones:");
+                                ui.add(egui::TextEdit::multiline(&mut opciones_texto).desired_rows(3));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Valor:");
+                                if dd.options.is_empty() {
+                                    ui.label(RichText::new("—").italics());
+                                } else {
+                                    let opciones = dd.options.clone();
+                                    let texto_seleccion = if dd.value >= 0
+                                        && (dd.value as usize) < opciones.len()
+                                    {
+                                        opciones[dd.value as usize].clone()
+                                    } else {
+                                        "—".to_string()
+                                    };
+                                    egui::ComboBox::from_id_salt(format!("dropdown_value_{}", entity.id))
+                                        .selected_text(texto_seleccion)
+                                        .show_ui(ui, |ui| {
+                                            for (i, opt) in opciones.iter().enumerate() {
+                                                ui.selectable_value(&mut dd.value, i as i32, opt);
+                                            }
+                                        });
+                                }
+                                ui.end_row();
+                            });
+                        ui.label("Una opción por línea. El caption muestra la opción seleccionada; en Play, el clic abre la lista y elegir una opción cambia el valor.");
+                    });
+                    ui.separator();
+                    // Las opciones se reescriben desde la multilínea y el
+                    // valor se clampa al nuevo largo.
+                    let nuevas: Vec<String> =
+                        opciones_texto.lines().map(|l| l.to_string()).collect();
+                    if nuevas != dd.options {
+                        dd.options = nuevas;
+                    }
+                    let v = dd.value;
+                    glass_core::scene::fijar_valor_dropdown(dd, v);
+                }
+                if accion_dropdown == AccionCabecera::Quitar {
+                    remove_dropdown = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Dropdown, accion_dropdown);
+                }
+                if remove_dropdown {
+                    entity.ui_dropdown = None;
+                    entity.components.retain(|c| c != "Dropdown");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_dropdown = None;
+                                me.components.retain(|c| c != "Dropdown");
                             }
                         }
                     }

@@ -86,11 +86,15 @@ pub fn migrar_entidades(
     // etiqueta y crearía un Toggle fantasma hijo (con el mismo grupo)
     // que participa en la exclusividad y pinta su propia caja en otra
     // posición (su rect clonado se interpreta relativo al padre).
+    // Dropdown (Controles UI 10): lo mismo (fondo + caption + flecha
+    // en un solo nodo); separarlo dejaría al padre sin caption y al
+    // hijo «(Texto)» sin Dropdown.
     let mut indices_a_separar = Vec::new();
     for (indice, entidad) in entities.iter().enumerate() {
         if entidad.ui_image.is_some()
             && entidad.ui_text.is_some()
             && entidad.ui_toggle.is_none()
+            && entidad.ui_dropdown.is_none()
         {
             indices_a_separar.push(indice);
         }

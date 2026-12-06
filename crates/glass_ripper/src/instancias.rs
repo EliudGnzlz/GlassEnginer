@@ -762,6 +762,7 @@ mod tests {
             ui_toggle_group: None,
             ui_slider: None,
             ui_scrollbar: None,
+            ui_dropdown: None,
             ui_image: None,
             ui_raw_image: None,
             layout_group: None,
