@@ -220,6 +220,11 @@ struct PhysicsBridgeCallbacks {
     cast_ray_masked: *const c_void,
     // Añadido AL FINAL (fachada F-Dungeon): solape de caja orientada.
     overlap_box: *const c_void,
+    // Añadidos AL FINAL (fachada RB/CC): forma de la cápsula del
+    // CharacterController (radio/altura/piel, lectura y cambio en
+    // caliente).
+    character_get_shape: *const c_void,
+    character_set_shape: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -835,6 +840,8 @@ impl ScriptHost {
     collider_get_material: glass_physics::glass_collider_get_material as *const c_void,
     cast_ray_masked: glass_physics::glass_physics_cast_ray_masked as *const c_void,
     overlap_box: glass_physics::glass_physics_overlap_box as *const c_void,
+    character_get_shape: glass_physics::glass_character_get_shape as *const c_void,
+    character_set_shape: glass_physics::glass_character_set_shape as *const c_void,
             };
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);

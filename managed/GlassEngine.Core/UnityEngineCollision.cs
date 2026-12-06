@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GlassEngine.Core;
 
 namespace UnityEngine;
 
@@ -186,6 +187,27 @@ namespace UnityEngine;
 
         /// <summary>Collider propio: null en v1.</summary>
         public Collider? otherCollider => null;
+
+        /// <summary>El CharacterController que se movía (lo rellena el
+        /// huésped al entregar el impacto; null si no se conoce).</summary>
+        public CharacterController? controller { get; internal set; }
+
+        private Rigidbody? _rigidbody;
+
+        /// <summary>El Rigidbody del objeto golpeado si tiene cuerpo
+        /// nativo y no es un personaje; null en caso contrario (en
+        /// Unity, golpear un CharacterController da rigidbody null).</summary>
+        public Rigidbody? rigidbody
+        {
+            get
+            {
+                if (_rigidbody == null && gameObject != null
+                    && RuntimeBridge.GetBodyHandle(gameObject.EntityId) != 0
+                    && !RuntimeBridge.CharacterInfo(gameObject.EntityId, out _, out _, out _))
+                    _rigidbody = new Rigidbody { gameObject = gameObject };
+                return _rigidbody;
+            }
+        }
     }
 
 /// <summary>Punto de contacto tal como lo ve un script de Unity.</summary>

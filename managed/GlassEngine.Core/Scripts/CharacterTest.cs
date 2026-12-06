@@ -2,6 +2,7 @@ using System;
 using GlassEngine.Core;
 using GlassEngine.Core.Interop;
 using GlassEngine.Core.Physics;
+using CharacterController = GlassEngine.Core.Physics.CharacterController;
 using UnityEngine;
 using Vector3 = GlassEngine.Core.Interop.Vector3;
 

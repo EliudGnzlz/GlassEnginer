@@ -397,6 +397,15 @@ public delegate int CharacterGetExcludeLayersDelegate(ulong entityId, out uint m
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int CharacterBoundsDelegate(ulong entityId, [In, Out] float[] min, [In, Out] float[] max);
 
+// Fachada RB/CC: forma de la cápsula del CharacterController
+// (radio/altura/piel). Espejo de glass_character_get_shape /
+// glass_character_set_shape.
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int CharacterGetShapeDelegate(ulong entityId, out float radius, out float height, out float skin);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int CharacterSetShapeDelegate(ulong entityId, float radius, float height, float skin);
+
 // Paquete D de paridad RB/CC: espejo C# de los FFI de los paquetes A y B.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int GetAngularVelocityDelegate(ulong bodyHandle, [In, Out] float[] outVelocity);

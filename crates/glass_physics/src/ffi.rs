@@ -1563,6 +1563,60 @@ pub unsafe extern "C" fn glass_character_bounds(
     0
 }
 
+/// Forma de la cápsula del personaje (fachada
+/// UnityEngine.CharacterController): radio, altura total y piel.
+///
+/// # Safety
+/// `out_radius`, `out_height` y `out_skin` deben ser null o apuntar a
+/// memoria válida y escribible para un `f32` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_character_get_shape(
+    entity_id: u64,
+    out_radius: *mut f32,
+    out_height: *mut f32,
+    out_skin: *mut f32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            if let Some((radius, height, skin)) = world.get_character_shape(entity_id) {
+                unsafe {
+                    if !out_radius.is_null() {
+                        *out_radius = radius;
+                    }
+                    if !out_height.is_null() {
+                        *out_height = height;
+                    }
+                    if !out_skin.is_null() {
+                        *out_skin = skin;
+                    }
+                }
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+/// Cambia la forma de la cápsula del personaje en caliente (radio,
+/// altura total y piel de Unity). 1 si se aplicó.
+///
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_character_set_shape(
+    entity_id: u64,
+    radius: f32,
+    height: f32,
+    skin: f32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return world.set_character_shape(entity_id, radius, height, skin) as i32;
+        }
+    }
+    0
+}
+
 /// # Safety
 /// No recibe punteros; es segura de llamar con cualquier valor.
 #[no_mangle]

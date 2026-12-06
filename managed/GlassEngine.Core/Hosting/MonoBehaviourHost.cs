@@ -139,7 +139,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         if (State != HostState.Awake)
             return;
         object?[]? args = m.Param == ContactParam.None ? null : new object?[] { new UnityEngine.ControllerColliderHit(
-                hit.point, hit.normal, hit.gameObject, hit.moveDirection, hit.moveLength) };
+                hit.point, hit.normal, hit.gameObject, hit.moveDirection, hit.moveLength)
+            { controller = Wrapped.gameObject.GetComponent<UnityEngine.CharacterController>() } };
         Call(m.Method, args, "OnControllerColliderHit");
     }
 

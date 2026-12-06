@@ -819,6 +819,56 @@ impl PhysicsWorld {
         self.characters.get(&entity_id).map(|s| s.enabled)
     }
 
+    /// Forma de la cápsula (fachada UnityEngine.CharacterController):
+    /// (radio, altura total, piel). La altura total es el espejo exacto
+    /// de la fórmula de creación de `crear_personaje`:
+    /// altura = 2 * (half_height + radius).
+    pub fn get_character_shape(&self, entity_id: u64) -> Option<(f32, f32, f32)> {
+        self.characters
+            .get(&entity_id)
+            .map(|s| (s.radius, 2.0 * (s.half_height + s.radius), s.skin))
+    }
+
+    /// Cambia la forma de la cápsula en caliente (radio/altura/piel de
+    /// Unity): actualiza el estado, la piel pasa al offset del
+    /// controlador y el collider de Rapier recibe la forma nueva.
+    /// False si el personaje no existe o los valores no son válidos.
+    pub fn set_character_shape(
+        &mut self,
+        entity_id: u64,
+        radius: f32,
+        height: f32,
+        skin: f32,
+    ) -> bool {
+        if !radius.is_finite()
+            || !height.is_finite()
+            || !skin.is_finite()
+            || radius <= 0.0
+            || height <= 0.0
+            || skin < 0.0
+        {
+            return false;
+        }
+        let half_height = (height * 0.5 - radius).max(0.01);
+        let collider = match self.characters.get_mut(&entity_id) {
+            Some(state) => {
+                state.radius = radius;
+                state.half_height = half_height;
+                state.skin = skin;
+                state.controller.offset = CharacterLength::Absolute(skin.max(0.001));
+                state.rapier_collider
+            }
+            None => return false,
+        };
+        match self.collider_set.get_mut(collider) {
+            Some(col) => {
+                col.set_shape(SharedShape::capsule_y(half_height, radius));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn set_character_include_layers(&mut self, entity_id: u64, mask: u32) -> bool {
         if let Some(state) = self.characters.get_mut(&entity_id) {
             state.include_mask = mask;

@@ -116,6 +116,8 @@ public static class RuntimeBridge
     private static CharacterSetExcludeLayersDelegate? _characterSetExcludeLayers;
     private static CharacterGetExcludeLayersDelegate? _characterGetExcludeLayers;
     private static CharacterBoundsDelegate? _characterBounds;
+    private static CharacterGetShapeDelegate? _characterGetShape;
+    private static CharacterSetShapeDelegate? _characterSetShape;
     private static AttachCapsuleColliderDelegate? _attachCapsuleCollider;
     private static AttachCylinderColliderDelegate? _attachCylinderCollider;
     private static SetMassDelegate? _setMass;
@@ -597,6 +599,10 @@ public static class RuntimeBridge
         public IntPtr CastRayMasked;
         // Añadido AL FINAL (fachada F-Dungeon): solape de caja orientada.
         public IntPtr OverlapBox;
+        // Añadidos AL FINAL (fachada RB/CC): forma de la cápsula del
+        // CharacterController (radio/altura/piel).
+        public IntPtr CharacterGetShape;
+        public IntPtr CharacterSetShape;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -687,6 +693,10 @@ public static class RuntimeBridge
             _characterGetExcludeLayers = Marshal.GetDelegateForFunctionPointer<CharacterGetExcludeLayersDelegate>(callbacks->CharacterGetExcludeLayers);
         if (callbacks->CharacterBounds != IntPtr.Zero)
             _characterBounds = Marshal.GetDelegateForFunctionPointer<CharacterBoundsDelegate>(callbacks->CharacterBounds);
+        if (callbacks->CharacterGetShape != IntPtr.Zero)
+            _characterGetShape = Marshal.GetDelegateForFunctionPointer<CharacterGetShapeDelegate>(callbacks->CharacterGetShape);
+        if (callbacks->CharacterSetShape != IntPtr.Zero)
+            _characterSetShape = Marshal.GetDelegateForFunctionPointer<CharacterSetShapeDelegate>(callbacks->CharacterSetShape);
         if (callbacks->CharacterSetMinMoveDistance != IntPtr.Zero)
             _characterSetMinMoveDistance = Marshal.GetDelegateForFunctionPointer<CharacterSetMinMoveDistanceDelegate>(callbacks->CharacterSetMinMoveDistance);
         if (callbacks->CharacterGetMinMoveDistance != IntPtr.Zero)
@@ -2912,6 +2922,27 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_characterBounds is null) return false;
         return _characterBounds(entityId, min, max) != 0;
+    }
+
+    /// <summary>Forma de la cápsula del personaje: radio, altura total
+    /// y piel (fachada RB/CC). False si el personaje no existe o el
+    /// host no trae el callback.</summary>
+    public static bool CharacterGetShape(ulong entityId, out float radius, out float height, out float skin)
+    {
+        radius = 0f;
+        height = 0f;
+        skin = 0f;
+        if (_characterGetShape is null) return false;
+        return _characterGetShape(entityId, out radius, out height, out skin) != 0;
+    }
+
+    /// <summary>Cambia la forma de la cápsula del personaje en
+    /// caliente (fachada RB/CC). False si el personaje no existe, los
+    /// valores no son válidos o el host no trae el callback.</summary>
+    public static bool CharacterSetShape(ulong entityId, float radius, float height, float skin)
+    {
+        if (_characterSetShape is null) return false;
+        return _characterSetShape(entityId, radius, height, skin) != 0;
     }
 
     public static bool GetAngularVelocity(ulong bodyHandle, out Vector3 velocity)

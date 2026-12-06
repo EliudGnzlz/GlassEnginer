@@ -2076,6 +2076,25 @@ namespace UnityEngine
             {
                 if (host.Wrapped is T scriptMatch) return scriptMatch;
             }
+            // Componentes nativos de física (fachada RB/CC): si la
+            // entidad tiene cuerpo o personaje en el mundo físico, el
+            // componente existe como en Unity aunque ningún script lo
+            // haya añadido con AddComponent. Se materializa una vez y
+            // queda en la lista: las lecturas siguientes devuelven la
+            // misma instancia.
+            if (typeof(T) == typeof(Rigidbody) && RuntimeBridge.GetBodyHandle(EntityId) != 0)
+            {
+                var rb = new Rigidbody { gameObject = this, name = typeof(T).Name };
+                AddComponentInternal(rb);
+                return (T)(object)rb;
+            }
+            if ((typeof(T) == typeof(CharacterController) || typeof(T) == typeof(Collider))
+                && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))
+            {
+                var cc = new CharacterController { gameObject = this, name = typeof(CharacterController).Name };
+                AddComponentInternal(cc);
+                return (T)(object)cc;
+            }
             return null;
         }
 
@@ -2269,32 +2288,10 @@ namespace UnityEngine
     // COMPONENTES DE FÍSICA Y AUDIO COMPATIBLES
     // ==========================================
 
-    public class Rigidbody : Component
-    {
-        public void AddForce(Vector3 force)
-        {
-            RuntimeBridge.ApplyForce(EntityId, force);
-        }
-
-        public void AddImpulse(Vector3 impulse)
-        {
-            RuntimeBridge.ApplyImpulse(EntityId, impulse);
-        }
-
-        public Vector3 velocity
-        {
-            get
-            {
-                if (RuntimeBridge.GetLinearVelocity(EntityId, out var vel))
-                    return vel;
-                return Vector3.zero;
-            }
-            set
-            {
-                RuntimeBridge.SetLinearVelocity(EntityId, value);
-            }
-        }
-    }
+    // Rigidbody vive en UnityEngineRigidbody.cs (fachada RB/CC: la
+    // superficie completa de Unity 6 sobre el cuerpo nativo de la
+    // entidad, resolviendo su handle con GetBodyHandle; la versión
+    // anterior pasaba el EntityId donde el puente espera el handle).
 
     /// <summary>Collider de caja. Defectos de Unity: centro cero, tamaño uno.</summary>
     public class BoxCollider : Collider

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using GlassEngine.Core.Physics;
+using CollisionDetectionMode = GlassEngine.Core.Physics.CollisionDetectionMode;
 using Vector3 = GlassEngine.Core.Interop.Vector3;
 using UnityEngine;
 
