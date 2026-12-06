@@ -8379,6 +8379,63 @@ mod tests_catchup {
     }
 
     #[test]
+    fn component_set_get_roundtrip_scroll_rect() {
+        // Paquete 13 (ScrollRect): no hay preset (un ScrollRect no es
+        // una entidad: se añade por componente). El set/get va sobre un
+        // Panel creado con el preset; el contenido apunta al Canvas
+        // (una entidad real, aunque no sea hijo: el setter no valida).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas, "name": "PanelScroll" }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": panel, "component": "ScrollRect", "values": {
+                "horizontal": false,
+                "movement_type": "Clamped",
+                "elasticity": 0.25,
+                "content": canvas,
+                "normalized_position": [0.25, 0.5]
+            } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set ScrollRect: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": panel, "component": "ScrollRect" }),
+        );
+        assert_eq!(g["values"]["horizontal"], json!(false));
+        assert_eq!(g["values"]["movement_type"], json!("Clamped"));
+        assert_eq!(g["values"]["elasticity"], json!(0.25));
+        assert_eq!(g["values"]["content"], json!(canvas));
+        assert_eq!(g["values"]["normalized_position"], json!([0.25, 0.5]));
+
+        // El post-hook fija la posición normalizada: con movimiento
+        // Limitado, fuera de rango se fija a [0,1].
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": panel, "component": "ScrollRect", "values": {
+                "normalized_position": [2.0, -1.0]
+            } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set ScrollRect clamped: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": panel, "component": "ScrollRect" }),
+        );
+        assert_eq!(g["values"]["normalized_position"], json!([1.0, 0.0]));
+    }
+
+    #[test]
     fn component_set_get_roundtrip_layout_group_completo() {
         // M1: round-trip completo de LayoutGroup y GridLayoutGroup por MCP
         // (la ampliación #2 de la DECISIÓN MCP UI es solo test: los brazos

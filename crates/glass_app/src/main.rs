@@ -2439,6 +2439,160 @@ impl SceneBridge for EngineSceneBridge {
         m.show_mask_graphic = value;
         true
     }
+    fn ui_set_scroll_rect_horizontal(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.horizontal = value;
+        true
+    }
+    fn ui_set_scroll_rect_vertical(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.vertical = value;
+        true
+    }
+    fn ui_set_scroll_rect_movement_type(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.movement_type = value.to_string();
+        true
+    }
+    fn ui_set_scroll_rect_elasticity(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.elasticity = value;
+        true
+    }
+    fn ui_set_scroll_rect_inertia(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.inertia = value;
+        true
+    }
+    fn ui_set_scroll_rect_deceleration_rate(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.deceleration_rate = value;
+        true
+    }
+    fn ui_set_scroll_rect_scroll_sensitivity(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.scroll_sensitivity = value;
+        true
+    }
+    fn ui_set_scroll_rect_content(&self, entity_id: u64, value: u64) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.content = if value == 0 { None } else { Some(value) };
+        true
+    }
+    fn ui_set_scroll_rect_horizontal_scrollbar(&self, entity_id: u64, value: u64) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.horizontal_scrollbar = if value == 0 { None } else { Some(value) };
+        true
+    }
+    fn ui_set_scroll_rect_vertical_scrollbar(&self, entity_id: u64, value: u64) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        s.vertical_scrollbar = if value == 0 { None } else { Some(value) };
+        true
+    }
+    fn ui_set_scroll_rect_normalized_position(&self, entity_id: u64, x: f32, y: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_scroll_rect.as_mut() else {
+            return false;
+        };
+        glass_core::scene::fijar_posicion_normalizada_scrollrect(s, [x, y]);
+        true
+    }
 
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
@@ -4107,6 +4261,20 @@ struct GlassEngineApp {
     /// Arrastre de Scrollbar en curso (entidad, modo): se fija en el
     /// primer frame con el botón pulsado y se limpia al soltar.
     ui_arrastre_scrollbar: Option<(u64, ModoArrastreScrollbar)>,
+    /// Rueda acumulada desde el último frame, en líneas (winit
+    /// MouseWheel; PixelDelta se convierte a líneas / 16). La
+    /// consume el ScrollRect en Play y se pone a cero cada frame.
+    rueda_acumulada: [f32; 2],
+    /// Punto de la pulsación en px de canvas (del canvas pulsado):
+    /// origen del umbral de 10 px del arrastre de ScrollRect.
+    ui_pulsado_punto: Option<[f32; 2]>,
+    /// Arrastre de ScrollRect en curso (viewport, último punto en px
+    /// de canvas): se fija al superar los 10 px desde la pulsación
+    /// y se limpia al soltar.
+    ui_arrastre_scrollrect: Option<(u64, [f32; 2])>,
+    /// Velocidad de inercia por viewport (unidades normalizadas por
+    /// frame): la deja el arrastre al soltar y la consume el muelle.
+    ui_scrollrect_velocidad: std::collections::HashMap<u64, [f32; 2]>,
     /// Dropdown con el popup abierto (entidad): se fija al completar
     /// un clic sobre un Dropdown cerrado y se limpia al elegir una
     /// opción, al clicar fuera o con Escape. Solo vive en Play.
@@ -5913,6 +6081,10 @@ impl GlassEngineApp {
             ui_hover: None,
             ui_pulsado_control: None,
             ui_arrastre_scrollbar: None,
+            rueda_acumulada: [0.0, 0.0],
+            ui_pulsado_punto: None,
+            ui_arrastre_scrollrect: None,
+            ui_scrollrect_velocidad: std::collections::HashMap::new(),
             ui_dropdown_abierto: None,
             ui_seleccionado: None,
             ui_estados: std::collections::HashMap::new(),
@@ -10167,6 +10339,470 @@ let resueltos = if body.has_collider {
     // campos sueltos de `self`, nunca `&mut self` entero.
 
 
+    /// ScrollRect (Controles UI 13): rueda + arrastre del contenido +
+    /// inercia + muelle + cableado a Scrollbars. Solo en Play (en Edit
+    /// no hay despacho de UI por diseño). Se llama una vez por frame en
+    /// `render_frame`, tras el bloque de arrastre del Scrollbar.
+    /// La rueda se consume aquí (se pone a cero aunque no haya ningún
+    /// ScrollRect bajo el puntero).
+    #[allow(clippy::too_many_arguments)]
+    /// ScrollRect (Controles UI 13): rueda + arrastre del contenido +
+    /// inercia + muelle + cableado a Scrollbars. Solo en Play (en Edit
+    /// no hay despacho de UI por diseño). Se llama una vez por frame en
+    /// `render_frame`, tras el bloque de arrastre del Scrollbar. La
+    /// rueda llega ya tomada (el llamador la pone a cero con
+    /// `mem::take`, se consuma o no). Toma los campos por separado (no
+    /// `&mut self`) porque `render_frame` ya presta `&mut self.renderer`
+    /// en este punto (igual que `actualizar_estados_ui`).
+    #[allow(clippy::too_many_arguments)]
+    fn actualizar_scrollrects(
+        scene_state: &std::sync::Arc<std::sync::Mutex<SceneState>>,
+        canvas_fallback: &std::collections::HashMap<u64, bool>,
+        rueda: [f32; 2],
+        mouse_left_held: bool,
+        pulsado_control: Option<u64>,
+        clic_canvas: Option<(u64, String)>,
+        pulsado_punto: Option<[f32; 2]>,
+        arrastre_scrollrect: &mut Option<(u64, [f32; 2])>,
+        velocidad_scrollrect: &mut std::collections::HashMap<u64, [f32; 2]>,
+        arrastre_scrollbar: Option<(u64, ModoArrastreScrollbar)>,
+        ui_clicks_active: bool,
+        off_w: f32,
+        off_h: f32,
+        mouse_render_x: f32,
+        mouse_render_y: f32,
+        selected_id: Option<u64>,
+    ) {
+        if !ui_clicks_active {
+            return;
+        }
+        // 1. Inventario de ScrollRects del frame (lectura): por
+        // canvas, (viewport, contenido, rects colocados, dato).
+        struct Vista {
+            viewport: u64,
+            contenido: Option<u64>,
+            vp_rect: [f32; 4],
+            ct_rect: Option<[f32; 4]>,
+            dato: glass_core::scene::UIScrollRectData,
+        }
+        let vistas: Vec<Vista> = (|| {
+            let scene = scene_state.lock().ok()?;
+            let mut out = Vec::new();
+            for ent in scene.entities.iter().filter(|e| e.canvas.is_some()) {
+                let Some((doc, colocado)) = crate::ui_v2::colocar_documento_canvas(
+                    &scene,
+                    ent.id,
+                    canvas_fallback,
+                    (off_w, off_h),
+                ) else {
+                    continue;
+                };
+                for (i, nodo) in doc.nodos.iter().enumerate() {
+                    let Some(sr) = &nodo.scroll_rect else {
+                        continue;
+                    };
+                    let vp = colocado.nodos[i].rect;
+                    let ct = sr.content.and_then(|cid| {
+                        doc.nodos.iter().position(|n| n.entidad == cid).map(|j| {
+                            let r = colocado.nodos[j].rect;
+                            [r.x, r.y, r.ancho, r.alto]
+                        })
+                    });
+                    out.push(Vista {
+                        viewport: nodo.entidad,
+                        contenido: sr.content,
+                        vp_rect: [vp.x, vp.y, vp.ancho, vp.alto],
+                        ct_rect: ct,
+                        dato: sr.clone(),
+                    });
+                }
+            }
+            Some(out)
+        })()
+        .unwrap_or_default();
+        if vistas.is_empty() {
+            velocidad_scrollrect.clear();
+            return;
+        }
+        // Podar velocidades de viewports que ya no existen.
+        velocidad_scrollrect.retain(|id, _| vistas.iter().any(|v| v.viewport == *id));
+
+        // 2. Rueda: el ScrollRect bajo el puntero (el de más arriba)
+        // mueve su contenido. Una muesca (LineDelta 1) mueve
+        // 40 px de canvas por sensibilidad 1.0; la rueda cancela la
+        // inercia del viewport.
+        if rueda != [0.0, 0.0] {
+            let objetivo: Option<(
+                u64,
+                glass_core::scene::UIScrollRectData,
+                [f32; 4],
+                [f32; 4],
+            )> = (|| {
+                let scene = scene_state.lock().ok()?;
+                for entrada in crate::ui_v2::picking_ordenado(
+                    &scene,
+                    canvas_fallback,
+                    selected_id,
+                    (off_w, off_h),
+                    mouse_render_x,
+                    mouse_render_y,
+                ) {
+                    let Some((doc, colocado)) = crate::ui_v2::colocar_documento_canvas(
+                        &scene,
+                        entrada.canvas_id,
+                        canvas_fallback,
+                        (off_w, off_h),
+                    ) else {
+                        continue;
+                    };
+                    // De atrás hacia adelante en DFS: el ScrollRect
+                    // más interno (el último pintado) es el objetivo.
+                    for idx in (0..doc.nodos.len()).rev() {
+                        let Some(sr) = &doc.nodos[idx].scroll_rect else {
+                            continue;
+                        };
+                        let r = colocado.nodos[idx].rect;
+                        if !r.contiene(entrada.punto_px[0], entrada.punto_px[1]) {
+                            continue;
+                        }
+                        let Some(cid) = sr.content else {
+                            continue;
+                        };
+                        let Some(j) =
+                            doc.nodos.iter().position(|n| n.entidad == cid)
+                        else {
+                            continue;
+                        };
+                        let cr = colocado.nodos[j].rect;
+                        return Some((
+                            doc.nodos[idx].entidad,
+                            sr.clone(),
+                            [r.x, r.y, r.ancho, r.alto],
+                            [cr.x, cr.y, cr.ancho, cr.alto],
+                        ));
+                    }
+                }
+                None
+            })();
+            if let Some((viewport, sr, vp_rect, ct_rect)) = objetivo {
+                let ox = (ct_rect[2] - vp_rect[2]).max(0.0);
+                let oy = (ct_rect[3] - vp_rect[3]).max(0.0);
+                let mut nueva = sr.normalized_position;
+                // Rueda arriba (delta +) → el contenido baja → la
+                // normalizada sube hacia 1 (arriba). Rueda abajo → baja.
+                if sr.vertical && oy > 0.0 {
+                    nueva[1] += rueda[1] * sr.scroll_sensitivity * 40.0 / oy;
+                }
+                if sr.horizontal && ox > 0.0 {
+                    nueva[0] += rueda[0] * sr.scroll_sensitivity * 40.0 / ox;
+                }
+                if nueva != sr.normalized_position {
+                    if let Ok(mut scene) = scene_state.lock() {
+                        if let Some(ent) =
+                            scene.entities.iter_mut().find(|e| e.id == viewport)
+                        {
+                            if let Some(s) = ent.ui_scroll_rect.as_mut() {
+                                glass_core::scene::fijar_posicion_normalizada_scrollrect(
+                                    s, nueva,
+                                );
+                            }
+                        }
+                    }
+                    velocidad_scrollrect.insert(viewport, [0.0, 0.0]);
+                }
+            }
+        }
+
+        // 3. Arrastre del contenido: el control pulsado (o su ancestro
+        // más cercano con ScrollRect) se desplaza con el puntero a
+        // partir de los 10 px desde la pulsación (el mismo umbral que
+        // cancela el clic del hijo). Al soltar, la velocidad queda
+        // para la inercia.
+        if mouse_left_held {
+            if let (Some(control), Some((canvas_id, _modo)), Some(origen)) = (
+                pulsado_control,
+                clic_canvas.as_ref(),
+                pulsado_punto,
+            ) {
+                let canvas_id = *canvas_id;
+                let estado: Option<(u64, [f32; 2], [f32; 4], [f32; 4])> = (|| {
+                    let scene = scene_state.lock().ok()?;
+                    let punto = crate::ui_v2::mapear_puntero_en_canvas(
+                        &scene,
+                        canvas_id,
+                        canvas_fallback,
+                        selected_id,
+                        (off_w, off_h),
+                        mouse_render_x,
+                        mouse_render_y,
+                    )?;
+                    let (doc, colocado) = crate::ui_v2::colocar_documento_canvas(
+                        &scene,
+                        canvas_id,
+                        canvas_fallback,
+                        (off_w, off_h),
+                    )?;
+                    let idx = doc.nodos.iter().position(|n| n.entidad == control)?;
+                    // Subir por los ancestros hasta el ScrollRect.
+                    let mut cur = idx;
+                    let vp_idx = loop {
+                        if doc.nodos[cur].scroll_rect.is_some() {
+                            break cur;
+                        }
+                        cur = doc.nodos[cur].padre?;
+                    };
+                    let sr = doc.nodos[vp_idx].scroll_rect.as_ref()?;
+                    let vp = colocado.nodos[vp_idx].rect;
+                    let ct = sr.content.and_then(|cid| {
+                        doc.nodos.iter().position(|n| n.entidad == cid).map(|j| {
+                            let r = colocado.nodos[j].rect;
+                            [r.x, r.y, r.ancho, r.alto]
+                        })
+                    })?;
+                    Some((
+                        doc.nodos[vp_idx].entidad,
+                        punto,
+                        [vp.x, vp.y, vp.ancho, vp.alto],
+                        ct,
+                    ))
+                })();
+                if let Some((viewport, punto, vp_rect, ct_rect)) = estado {
+                    let activo = *arrastre_scrollrect;
+                    if activo.is_none() {
+                        let dx = punto[0] - origen[0];
+                        let dy = punto[1] - origen[1];
+                        if dx * dx + dy * dy >= 10.0 * 10.0 {
+                            *arrastre_scrollrect = Some((viewport, punto));
+                            velocidad_scrollrect.insert(viewport, [0.0, 0.0]);
+                        }
+                    } else if activo.is_some_and(|(id, _)| id == viewport) {
+                        let (_, ultimo) = activo.unwrap();
+                        if let Some(sr) = vistas
+                            .iter()
+                            .find(|v| v.viewport == viewport)
+                            .map(|v| &v.dato)
+                        {
+                            let ox = (ct_rect[2] - vp_rect[2]).max(0.0);
+                            let oy = (ct_rect[3] - vp_rect[3]).max(0.0);
+                            let mut delta = [0.0, 0.0];
+                            // Arrastrar el contenido hacia arriba (dy < 0)
+                            // revela lo de abajo: la normalizada baja.
+                            if sr.horizontal && ox > 0.0 {
+                                delta[0] = -(punto[0] - ultimo[0]) / ox;
+                            }
+                            if sr.vertical && oy > 0.0 {
+                                delta[1] = (punto[1] - ultimo[1]) / oy;
+                            }
+                            let mut nueva = [
+                                sr.normalized_position[0] + delta[0],
+                                sr.normalized_position[1] + delta[1],
+                            ];
+                            // Goma elástica durante el arrastre: fuera de
+                            // rango, solo se aplica la mitad del sobrepaso.
+                            if glass_core::scene::resolver_tipo_movimiento_scrollrect(
+                                &sr.movement_type,
+                            ) == "Elastic"
+                            {
+                                for a in 0..2 {
+                                    let c = nueva[a].clamp(0.0, 1.0);
+                                    nueva[a] = c + (nueva[a] - c) * 0.5;
+                                }
+                            }
+                            if nueva != sr.normalized_position {
+                                if let Ok(mut scene) = scene_state.lock() {
+                                    if let Some(ent) = scene
+                                        .entities
+                                        .iter_mut()
+                                        .find(|e| e.id == viewport)
+                                    {
+                                        if let Some(s) = ent.ui_scroll_rect.as_mut() {
+                                            glass_core::scene::fijar_posicion_normalizada_scrollrect(
+                                                s, nueva,
+                                            );
+                                        }
+                                    }
+                                }
+                                velocidad_scrollrect.insert(viewport, delta);
+                            }
+                            *arrastre_scrollrect = Some((viewport, punto));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Inercia + muelle (cada frame, para cada ScrollRect con
+        // velocidad o fuera de rango; el arrastre en curso manda).
+        // dt fijo 1/60 por frame (como la física): el freno por
+        // frame es deceleration_rate ^ (1/60).
+        for vista in &vistas {
+            if arrastre_scrollrect.is_some_and(|(id, _)| id == vista.viewport) {
+                continue;
+            }
+            let Some(_) = vista.contenido else {
+                continue;
+            };
+            let vel = velocidad_scrollrect
+                .get(&vista.viewport)
+                .copied()
+                .unwrap_or([0.0, 0.0]);
+            let mut nueva = vista.dato.normalized_position;
+            let mut vel_nueva: [f32; 2];
+            let elastico = glass_core::scene::resolver_tipo_movimiento_scrollrect(
+                &vista.dato.movement_type,
+            ) == "Elastic";
+            if vel != [0.0, 0.0] && vista.dato.inertia {
+                nueva[0] += vel[0];
+                nueva[1] += vel[1];
+                let freno = vista
+                    .dato
+                    .deceleration_rate
+                    .clamp(0.0, 1.0)
+                    .powf(1.0 / 60.0);
+                vel_nueva = [vel[0] * freno, vel[1] * freno];
+                if vel_nueva[0].abs() < 0.0005 {
+                    vel_nueva[0] = 0.0;
+                }
+                if vel_nueva[1].abs() < 0.0005 {
+                    vel_nueva[1] = 0.0;
+                }
+            } else {
+                vel_nueva = [0.0, 0.0];
+            }
+            // Muelle: fuera de rango y sin puntero, la posición vuelve
+            // al rango con la elasticidad por frame.
+            for a in 0..2 {
+                let c = nueva[a].clamp(0.0, 1.0);
+                if (nueva[a] - c).abs() > 0.0 {
+                    if elastico {
+                        nueva[a] += (c - nueva[a]) * vista.dato.elasticity;
+                        if (nueva[a] - c).abs() < 0.001 {
+                            nueva[a] = c;
+                            vel_nueva[a] = 0.0;
+                        }
+                    } else {
+                        nueva[a] = c;
+                        vel_nueva[a] = 0.0;
+                    }
+                }
+            }
+            if nueva != vista.dato.normalized_position {
+                if let Ok(mut scene) = scene_state.lock() {
+                    if let Some(ent) = scene
+                        .entities
+                        .iter_mut()
+                        .find(|e| e.id == vista.viewport)
+                    {
+                        if let Some(s) = ent.ui_scroll_rect.as_mut() {
+                            glass_core::scene::fijar_posicion_normalizada_scrollrect(
+                                s, nueva,
+                            );
+                        }
+                    }
+                }
+            }
+            if vel_nueva != [0.0, 0.0] {
+                velocidad_scrollrect.insert(vista.viewport, vel_nueva);
+            } else {
+                velocidad_scrollrect.remove(&vista.viewport);
+            }
+        }
+
+        // 5. Cableado Scrollbar ↔ ScrollRect: si el usuario arrastra
+        // AHORA una Scrollbar enlazada, ella manda (su valor fija la
+        // normalizada); si no, el ScrollRect manda (su normalizada y
+        // su fracción visible fijan valor y tamaño del asa). Las
+        // escrituras son idempotentes, así que no hay oscilación.
+        for vista in &vistas {
+            let Some(ct_rect) = vista.ct_rect else {
+                continue;
+            };
+            let frac = glass_core::scene::fraccion_visible_scrollrect(
+                [vista.vp_rect[2], vista.vp_rect[3]],
+                [ct_rect[2], ct_rect[3]],
+            );
+            for (eje, scrollbar_id) in [
+                (0, vista.dato.horizontal_scrollbar),
+                (1, vista.dato.vertical_scrollbar),
+            ] {
+                let Some(scrollbar_id) = scrollbar_id else {
+                    continue;
+                };
+                let arrastrando_ahora =
+                    arrastre_scrollbar.is_some_and(|(id, _)| id == scrollbar_id);
+                if arrastrando_ahora {
+                    // La Scrollbar manda: leer su valor y dirección.
+                    let lectura: Option<(f32, String)> = (|| {
+                        let scene = scene_state.lock().ok()?;
+                        let sb = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == scrollbar_id)?
+                            .ui_scrollbar
+                            .as_ref()?;
+                        Some((sb.value, sb.direction.clone()))
+                    })();
+                    if let Some((valor, direccion)) = lectura {
+                        let norm = glass_core::scene::normalizada_desde_valor_scrollbar(
+                            valor, &direccion,
+                        );
+                        let mut nueva = vista.dato.normalized_position;
+                        nueva[eje] = norm;
+                        if nueva != vista.dato.normalized_position {
+                            if let Ok(mut scene) = scene_state.lock() {
+                                if let Some(ent) = scene
+                                    .entities
+                                    .iter_mut()
+                                    .find(|e| e.id == vista.viewport)
+                                {
+                                    if let Some(s) = ent.ui_scroll_rect.as_mut() {
+                                        glass_core::scene::fijar_posicion_normalizada_scrollrect(
+                                            s, nueva,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // El ScrollRect manda: valor y tamaño del asa.
+                    let escritura: Option<(f32, String, f32)> = (|| {
+                        let scene = scene_state.lock().ok()?;
+                        let sb = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == scrollbar_id)?
+                            .ui_scrollbar
+                            .as_ref()?;
+                        Some((sb.value, sb.direction.clone(), sb.size))
+                    })();
+                    if let Some((valor_actual, direccion, tam_actual)) = escritura {
+                        let valor = glass_core::scene::valor_scrollbar_desde_normalizada(
+                            vista.dato.normalized_position[eje],
+                            &direccion,
+                        );
+                        if (valor - valor_actual).abs() > 1e-6
+                            || (frac[eje] - tam_actual).abs() > 1e-6
+                        {
+                            if let Ok(mut scene) = scene_state.lock() {
+                                if let Some(ent) = scene
+                                    .entities
+                                    .iter_mut()
+                                    .find(|e| e.id == scrollbar_id)
+                                {
+                                    if let Some(sb) = ent.ui_scrollbar.as_mut() {
+                                        glass_core::scene::fijar_valor_scrollbar(sb, valor);
+                                        sb.size = frac[eje].clamp(0.0, 1.0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Estados de pseudo-clase por frame (Controles UI 5, D-V4-1):
     /// calcula el hover con la misma ruta que los clics
     /// (`hover_control`), construye el mapa de estados para todas las
@@ -10707,6 +11343,7 @@ let resueltos = if body.has_collider {
                             self.ui_pulsado_control = ent_pulsada.map(|e| {
                                 glass_ui::api::ascender_a_control(&doc, e)
                             });
+                            self.ui_pulsado_punto = Some(entrada.punto_px);
                             self.clic_canvas = Some((entrada.canvas_id, entrada.modo));
                             break;
                         }
@@ -10904,7 +11541,9 @@ let resueltos = if body.has_collider {
                 }
                 // El gesto terminó (con o sin clic): ya no hay control pulsado.
                 self.ui_pulsado_control = None;
+                self.ui_pulsado_punto = None;
                 self.ui_arrastre_scrollbar = None;
+                self.ui_arrastre_scrollrect = None;
             }
             if let Some(click) = completed_click {
                 log::info!(
@@ -11113,6 +11752,28 @@ let resueltos = if body.has_collider {
                 }
             }
         }
+
+        // ScrollRect (Controles UI 13): rueda + arrastre + inercia +
+        // muelle + cableado a Scrollbars. Solo en Play. La rueda se
+        // toma (y se pone a cero) aunque no haya ScrollRect.
+        Self::actualizar_scrollrects(
+            &self.scene_state,
+            &self.canvas_fallback,
+            std::mem::take(&mut self.rueda_acumulada),
+            self.mouse.left_held,
+            self.ui_pulsado_control,
+            self.clic_canvas.clone(),
+            self.ui_pulsado_punto,
+            &mut self.ui_arrastre_scrollrect,
+            &mut self.ui_scrollrect_velocidad,
+            self.ui_arrastre_scrollbar,
+            ui_clicks_active,
+            off_w,
+            off_h,
+            mouse_render_x,
+            mouse_render_y,
+            selected_id,
+        );
 
         // Estados de pseudo-clase del frame (D-V4-1 + ColorTint): el
         // hover se resuelve aquí, antes de los pases de render, con la
@@ -16816,6 +17477,21 @@ impl ApplicationHandler for GlassEngineApp {
                     MouseButton::Right => self.mouse.on_right_button(pressed),
                     MouseButton::Middle => self.mouse.on_middle_button(pressed),
                     _ => {}
+                }
+            }
+            // Rueda (Controles UI 13, ScrollRect): se acumula en líneas
+            // y la consume el bloque de ScrollRect en render_frame. No
+            // consume el evento: egui-winit ya recibió su copia.
+            WindowEvent::MouseWheel { delta, .. } => {
+                match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
+                        self.rueda_acumulada[0] += x;
+                        self.rueda_acumulada[1] += y;
+                    }
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        self.rueda_acumulada[0] += pos.x as f32 / 16.0;
+                        self.rueda_acumulada[1] += pos.y as f32 / 16.0;
+                    }
                 }
             }
             WindowEvent::Resized(physical_size) => {

@@ -15,7 +15,7 @@ use crate::estilos::{Dimension, Display, Sombra, StyleProps, TamanoColumna, Text
 use crate::parser::resolver_estilos;
 use glass_core::scene::{
     ajustar_aspecto, ajustar_fitter, calcular_minimos_bottom_up, calcular_preferidos_bottom_up,
-    desplazamiento_negrita, texto_caption_dropdown,
+    desplazamiento_negrita, desplazamiento_scrollrect, texto_caption_dropdown,
     canvas_scale_factor, layout_grid_rects, layout_group_rects, layout_group_rects_control,
     resolve_ui_rect_in, EntradaPreferido, LayoutElementData,
 };
@@ -890,8 +890,78 @@ pub fn colocar_documento_con_medidor_con_estados(
         });
     }
 
-    DocumentoColocado {
+    let mut colocado = DocumentoColocado {
         nodos: nodos_colocados,
+    };
+    aplicar_desplazamiento_scrollrect(doc, &mut colocado);
+    colocado
+}
+
+/// ¿Es `idx` descendiente de `ancestro` (o el mismo)? Camina la
+/// cadena de `padre` del documento.
+fn es_descendiente_de(doc: &Documento, mut idx: usize, ancestro: usize) -> bool {
+    loop {
+        if idx == ancestro {
+            return true;
+        }
+        match doc.nodos[idx].padre {
+            Some(p) => idx = p,
+            None => return false,
+        }
+    }
+}
+
+/// Post-paso del layout (Controles UI 13, ScrollRect): desplaza el
+/// contenido de cada viewport con ScrollRect (y todos sus
+/// descendientes) según su posición normalizada. Los tamaños no
+/// cambian al trasladar, así que el orden entre ScrollRects
+/// anidados no importa. El clip del viewport no se toca (su rect
+/// no se mueve), así que `clip_para_nodo` y el hit-test siguen
+/// correctos: el contenido desplazado se recorta y se clica donde
+/// se pinta. El desplazamiento va aquí (layout) y no en el pintor
+/// por eso mismo.
+pub fn aplicar_desplazamiento_scrollrect(doc: &Documento, colocado: &mut DocumentoColocado) {
+    if doc.nodos.len() != colocado.nodos.len() {
+        return;
+    }
+    for idx in 0..doc.nodos.len() {
+        let Some(sr) = &doc.nodos[idx].scroll_rect else {
+            continue;
+        };
+        let Some(content_id) = sr.content else {
+            continue;
+        };
+        let Some(content_idx) = doc.nodos.iter().position(|n| n.entidad == content_id) else {
+            continue;
+        };
+        // El contenido debe ser descendiente del viewport.
+        if !es_descendiente_de(doc, content_idx, idx) {
+            continue;
+        }
+        let vp = colocado.nodos[idx].rect;
+        let ct = colocado.nodos[content_idx].rect;
+        let offset = desplazamiento_scrollrect(
+            [vp.ancho, vp.alto],
+            [ct.ancho, ct.alto],
+            sr.normalized_position,
+        );
+        let offset = [
+            if sr.horizontal { offset[0] } else { 0.0 },
+            if sr.vertical { offset[1] } else { 0.0 },
+        ];
+        if offset == [0.0, 0.0] {
+            continue;
+        }
+        for (j, nodo) in colocado.nodos.iter_mut().enumerate() {
+            if j == content_idx || es_descendiente_de(doc, j, content_idx) {
+                nodo.rect.x += offset[0];
+                nodo.rect.y += offset[1];
+                for celda in nodo.mapa_texto.celdas.iter_mut() {
+                    celda.celda[0] += offset[0];
+                    celda.celda[1] += offset[1];
+                }
+            }
+        }
     }
 }
 
@@ -1571,7 +1641,7 @@ mod tests {
             canvas: Some(canvas_data.clone()),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1595,7 +1665,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1619,7 +1689,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1697,7 +1767,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: grupo,
             layout_element: None,
@@ -1734,7 +1804,7 @@ rect_mask2d: None,
              ..Default::default() }),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1907,7 +1977,7 @@ rect_mask2d: None,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [400.0, 80.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [400.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
-                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1920,7 +1990,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1932,7 +2002,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [80.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1944,7 +2014,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [60.0, 30.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1979,7 +2049,7 @@ rect_mask2d: None,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [320.0, 80.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                     canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [320.0, 80.0], match_width_or_height: 0.0, ..Default::default() }),
-                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -1992,7 +2062,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2004,7 +2074,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2016,7 +2086,7 @@ rect_mask2d: None,
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
                     rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [100.0, 40.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                    canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2050,7 +2120,7 @@ rect_mask2d: None,
                         activo: true,
                         rect_transform: RectTransformData { anchored_position: [0.0, 0.0], size_delta: [1000.0, 1000.0], anchor_min: [0.0, 0.0], anchor_max: [0.0, 0.0], pivot: [0.0, 0.0] },
                         canvas: Some(CanvasData { render_mode: "ScreenSpaceOverlay".into(), reference_resolution: [1000.0, 1000.0], match_width_or_height: 0.0, ..Default::default() }),
-                        imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                        imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2062,7 +2132,7 @@ rect_mask2d: None,
                         graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                         activo: true,
                         rect_transform: RectTransformData { anchored_position: [0.0, y], size_delta: [50.0, 50.0], anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], pivot: [0.5, 0.5] },
-                        canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, drag: None, layout_group: None, layout_element: None,
+                        canvas: None, imagen: None, texto: None, boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None, drag: None, layout_group: None, layout_element: None,
             content_size_fitter: None,
             aspect_ratio_fitter: None,
 grid_layout_group: None,
@@ -2471,7 +2541,7 @@ rect_mask2d: None,
                 max_size: 0.0,
                 raycast_target: true,
             }),
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -2670,7 +2740,7 @@ mod tests_v5b1 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3001,7 +3071,7 @@ mod tests_v5b2 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3293,7 +3363,7 @@ mod tests_v5b3 {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3652,7 +3722,7 @@ mod tests_v5b3 {
             canvas: Some(CanvasData::default()),
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3679,7 +3749,7 @@ mod tests_v5b3 {
             imagen: None,
             texto: None,
             boton: Some(boton),
-            toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -3745,5 +3815,137 @@ mod tests_v5b3 {
             &colores,
         );
         assert_eq!(colocado.nodos[1].color_boton, Some([0.9, 0.1, 0.1, 1.0]));
+    }
+}
+
+// ── Controles UI 13: ScrollRect ─────────────────────────────────────
+#[cfg(test)]
+mod tests_scrollrect {
+    use super::*;
+    use crate::documento::{Documento, NodoDocumento, TipoGraphic};
+    use glass_core::scene::{CanvasData, RectTransformData, UIScrollRectData};
+
+    fn nodo_base(entidad: u64, padre: Option<usize>) -> NodoDocumento {
+        NodoDocumento {
+            entidad,
+            nombre: format!("nodo_{}", entidad),
+            padre,
+            hijos: Vec::new(),
+            graphic: TipoGraphic::Ninguno,
+            es_canvas: false,
+            es_canvas_raiz: false,
+            activo: true,
+            rect_transform: RectTransformData {
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                anchored_position: [0.0, 0.0],
+                size_delta: [0.0, 0.0],
+                pivot: [0.5, 0.5],
+            },
+            canvas: None,
+            imagen: None,
+            texto: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
+            drag: None,
+            layout_group: None,
+            layout_element: None,
+            content_size_fitter: None,
+            aspect_ratio_fitter: None,
+            grid_layout_group: None,
+            rect_mask2d: None,
+            style_extra: String::new(),
+            raycast_target: false,
+        }
+    }
+
+    fn rect_fijo(x: f32, y: f32, w: f32, h: f32) -> RectTransformData {
+        RectTransformData {
+            anchor_min: [0.0, 1.0],
+            anchor_max: [0.0, 1.0],
+            anchored_position: [x + w * 0.5, -(y + h * 0.5)],
+            size_delta: [w, h],
+            pivot: [0.5, 0.5],
+        }
+    }
+
+    fn canvas_400x300() -> NodoDocumento {
+        let mut n0 = nodo_base(0, None);
+        n0.es_canvas = true;
+        n0.es_canvas_raiz = true;
+        n0.canvas = Some(CanvasData {
+            render_mode: "ScreenSpaceOverlay".into(),
+            reference_resolution: [400.0, 300.0],
+            match_width_or_height: 0.5,
+            ..Default::default()
+        });
+        n0
+    }
+
+    fn doc_scrollrect(normalizada: [f32; 2]) -> Documento {
+        let mut canvas = canvas_400x300();
+        let mut viewport = nodo_base(1, Some(0));
+        viewport.rect_transform = rect_fijo(50.0, 50.0, 300.0, 200.0);
+        viewport.scroll_rect = Some(UIScrollRectData {
+            content: Some(2),
+            normalized_position: normalizada,
+            ..Default::default()
+        });
+        let mut contenido = nodo_base(2, Some(1));
+        contenido.rect_transform = rect_fijo(0.0, 0.0, 300.0, 600.0);
+        let mut hijo = nodo_base(3, Some(2));
+        hijo.rect_transform = rect_fijo(10.0, 10.0, 100.0, 100.0);
+        canvas.hijos = vec![1];
+        viewport.hijos = vec![2];
+        contenido.hijos = vec![3];
+        Documento {
+            canvas_raiz: 0,
+            nodos: vec![canvas, viewport, contenido, hijo],
+            avisos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scrollrect_desplaza_el_contenido_y_sus_hijos() {
+        // Arriba (y=1): sin desplazamiento.
+        let doc = doc_scrollrect([0.0, 1.0]);
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        assert_eq!(c.nodos[2].rect.y, 50.0);
+        assert_eq!(c.nodos[3].rect.y, 60.0);
+        // Abajo (y=0): el contenido sube 400 (overflow 600−200).
+        let doc = doc_scrollrect([0.0, 0.0]);
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        assert_eq!(c.nodos[2].rect.y, -350.0);
+        assert_eq!(c.nodos[3].rect.y, -340.0);
+        // El viewport no se mueve.
+        assert_eq!(c.nodos[1].rect.y, 50.0);
+        assert_eq!(c.nodos[1].rect.x, 50.0);
+        // Mitad: sube 200.
+        let doc = doc_scrollrect([0.0, 0.5]);
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        assert_eq!(c.nodos[2].rect.y, -150.0);
+    }
+
+    #[test]
+    fn scrollrect_eje_desactivado_no_desplaza() {
+        let mut doc = doc_scrollrect([1.0, 0.0]);
+        doc.nodos[1].scroll_rect.as_mut().unwrap().vertical = false;
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        // Sin overflow horizontal (300 == 300) y vertical desactivado.
+        assert_eq!(c.nodos[2].rect.x, 50.0);
+        assert_eq!(c.nodos[2].rect.y, 50.0);
+    }
+
+    #[test]
+    fn scrollrect_sin_contenido_o_fuera_del_viewport_no_hace_nada() {
+        // Sin contenido: no hay nada que desplazar.
+        let mut doc = doc_scrollrect([0.0, 0.0]);
+        doc.nodos[1].scroll_rect.as_mut().unwrap().content = None;
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        assert_eq!(c.nodos[2].rect.y, 50.0);
+        // Contenido que no es descendiente del viewport: se ignora.
+        let mut doc = doc_scrollrect([0.0, 0.0]);
+        doc.nodos[1].scroll_rect.as_mut().unwrap().content = Some(0);
+        let c = colocar_documento(&doc, Viewport { ancho: 400.0, alto: 300.0 });
+        assert_eq!(c.nodos[2].rect.y, 50.0);
     }
 }

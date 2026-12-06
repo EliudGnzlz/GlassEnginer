@@ -8,6 +8,7 @@ use glass_core::{
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
     UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData, UIMaskData,
+    UIScrollRectData,
     UIColorBlockData,
     UIDragData,
 };
@@ -457,6 +458,7 @@ pub enum TipoComponente {
     Shadow,
     Outline,
     Mask,
+    ScrollRect,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -496,6 +498,7 @@ impl TipoComponente {
             TipoComponente::Shadow => "Shadow",
             TipoComponente::Outline => "Outline",
             TipoComponente::Mask => "Mask",
+            TipoComponente::ScrollRect => "ScrollRect",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1405,6 +1408,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Shadow => ent.ui_shadow.as_ref().and_then(a_json),
         TipoComponente::Outline => ent.ui_outline.as_ref().and_then(a_json),
         TipoComponente::Mask => ent.ui_mask.as_ref().and_then(a_json),
+        TipoComponente::ScrollRect => ent.ui_scroll_rect.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1476,6 +1480,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Shadow => sustituir(&mut ent.ui_shadow, json),
         TipoComponente::Outline => sustituir(&mut ent.ui_outline, json),
         TipoComponente::Mask => sustituir(&mut ent.ui_mask, json),
+        TipoComponente::ScrollRect => sustituir(&mut ent.ui_scroll_rect, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1555,6 +1560,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::Shadow => crear(&mut ent.ui_shadow, json, &mut ent.components, nombre),
         TipoComponente::Outline => crear(&mut ent.ui_outline, json, &mut ent.components, nombre),
         TipoComponente::Mask => crear(&mut ent.ui_mask, json, &mut ent.components, nombre),
+        TipoComponente::ScrollRect => crear(&mut ent.ui_scroll_rect, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -3288,6 +3294,24 @@ impl InspectorPanel {
             .entities
             .iter()
             .filter(|e| e.ui_toggle_group.is_some())
+            .map(|e| (e.id, e.name.clone()))
+            .collect();
+
+        // Lista de Scrollbars de la escena (paquete 13): snapshot
+        // (id, nombre) para los pickers de barra del ScrollRect.
+        let scrollbars_escena: Vec<(u64, String)> = scene
+            .entities
+            .iter()
+            .filter(|e| e.ui_scrollbar.is_some())
+            .map(|e| (e.id, e.name.clone()))
+            .collect();
+
+        // Todas las entidades (id, nombre) para el picker de
+        // contenido del ScrollRect (en la tarjeta se filtra a los
+        // hijos del viewport).
+        let entidades_escena: Vec<(u64, String)> = scene
+            .entities
+            .iter()
             .map(|e| (e.id, e.name.clone()))
             .collect();
 
@@ -11308,6 +11332,457 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
+                                // ---------- ScrollRect (Controles UI 13) ----------
+                                let mut accion_scroll_rect = AccionCabecera::Nada;
+
+                let mut remove_scroll_rect = false;
+
+                if es_multi {
+                    let todas_tienen_scroll_rect = entity.ui_scroll_rect.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_scroll_rect.is_some()));
+                    if todas_tienen_scroll_rect {
+                        let (
+                            h_prim,
+                            v_prim,
+                            mov_prim,
+                            el_prim,
+                            in_prim,
+                            dec_prim,
+                            sen_prim,
+                            cont_prim,
+                            hb_prim,
+                            vb_prim,
+                            norm_prim,
+                        ) = {
+                            let p = entity
+                                .ui_scroll_rect
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene ScrollRect");
+                            (
+                                p.horizontal,
+                                p.vertical,
+                                p.movement_type.clone(),
+                                p.elasticity,
+                                p.inertia,
+                                p.deceleration_rate,
+                                p.scroll_sensitivity,
+                                p.content,
+                                p.horizontal_scrollbar,
+                                p.vertical_scrollbar,
+                                p.normalized_position,
+                            )
+                        };
+                        let mut h_comun = true;
+                        let mut v_comun = true;
+                        let mut mov_comun = true;
+                        let mut el_comun = true;
+                        let mut in_comun = true;
+                        let mut dec_comun = true;
+                        let mut sen_comun = true;
+                        let mut cont_comun = true;
+                        let mut hb_comun = true;
+                        let mut vb_comun = true;
+                        let mut norm_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref s) = me.ui_scroll_rect {
+                                    if s.horizontal != h_prim {
+                                        h_comun = false;
+                                    }
+                                    if s.vertical != v_prim {
+                                        v_comun = false;
+                                    }
+                                    if s.movement_type != mov_prim {
+                                        mov_comun = false;
+                                    }
+                                    if s.elasticity != el_prim {
+                                        el_comun = false;
+                                    }
+                                    if s.inertia != in_prim {
+                                        in_comun = false;
+                                    }
+                                    if s.deceleration_rate != dec_prim {
+                                        dec_comun = false;
+                                    }
+                                    if s.scroll_sensitivity != sen_prim {
+                                        sen_comun = false;
+                                    }
+                                    if s.content != cont_prim {
+                                        cont_comun = false;
+                                    }
+                                    if s.horizontal_scrollbar != hb_prim {
+                                        hb_comun = false;
+                                    }
+                                    if s.vertical_scrollbar != vb_prim {
+                                        vb_comun = false;
+                                    }
+                                    if s.normalized_position != norm_prim {
+                                        norm_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut h_local = h_prim;
+                        let mut v_local = v_prim;
+                        let mut mov_local = mov_prim.clone();
+                        let mut el_local = el_prim;
+                        let mut in_local = in_prim;
+                        let mut dec_local = dec_prim;
+                        let mut sen_local = sen_prim;
+                        let mut cont_local = cont_prim;
+                        let mut hb_local = hb_prim;
+                        let mut vb_local = vb_prim;
+                        let mut norm_local = norm_prim;
+                        let hijos_viewport: Vec<(u64, String)> = entity
+                            .children
+                            .iter()
+                            .filter_map(|cid| {
+                                entidades_escena
+                                    .iter()
+                                    .find(|(id, _)| id == cid)
+                                    .map(|(id, n)| (*id, n.clone()))
+                            })
+                            .collect();
+                        let nombre_contenido = if cont_comun {
+                            cont_local
+                                .and_then(|id| {
+                                    entidades_escena
+                                        .iter()
+                                        .find(|(eid, _)| *eid == id)
+                                        .map(|(_, n)| n.clone())
+                                })
+                                .unwrap_or_else(|| "Ninguno".to_string())
+                        } else {
+                            "— (mixto)".to_string()
+                        };
+                        let nombre_hb = if hb_comun {
+                            hb_local
+                                .and_then(|id| {
+                                    scrollbars_escena
+                                        .iter()
+                                        .find(|(eid, _)| *eid == id)
+                                        .map(|(_, n)| n.clone())
+                                })
+                                .unwrap_or_else(|| "Ninguna".to_string())
+                        } else {
+                            "— (mixto)".to_string()
+                        };
+                        let nombre_vb = if vb_comun {
+                            vb_local
+                                .and_then(|id| {
+                                    scrollbars_escena
+                                        .iter()
+                                        .find(|(eid, _)| *eid == id)
+                                        .map(|(_, n)| n.clone())
+                                })
+                                .unwrap_or_else(|| "Ninguna".to_string())
+                        } else {
+                            "— (mixto)".to_string()
+                        };
+                        seccion_componente(ui, "scrollrect", "◐ ScrollRect (Vista con desplazamiento)", TipoComponente::ScrollRect, true, self.portapapeles.as_ref(), &mut accion_scroll_rect, |ui| {
+                            if entity.rect_mask2d.is_none() {
+                                ui.label(RichText::new("⚠ Sin RectMask2D el contenido no se recorta.").color(egui::Color32::YELLOW));
+                            }
+                            egui::Grid::new(format!("scrollrect_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Horizontal:");
+                                    ui.checkbox(&mut h_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Vertical:");
+                                    ui.checkbox(&mut v_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tipo de movimiento:");
+                                    if mov_comun {
+                                        egui::ComboBox::from_id_salt(format!("scrollrect_mov_{}", entity.id))
+                                            .selected_text(if mov_local == "Clamped" { "Limitado" } else { "Elástico" })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut mov_local, "Elastic".to_string(), "Elástico");
+                                                ui.selectable_value(&mut mov_local, "Clamped".to_string(), "Limitado");
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Elasticidad:");
+                                    if el_comun {
+                                        ui.add(egui::DragValue::new(&mut el_local).speed(0.01).range(0.0..=1.0));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Inercia:");
+                                    ui.checkbox(&mut in_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Deceleración:");
+                                    if dec_comun {
+                                        ui.add(egui::DragValue::new(&mut dec_local).speed(0.01).range(0.0..=1.0));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Sensibilidad:");
+                                    if sen_comun {
+                                        ui.add(egui::DragValue::new(&mut sen_local).speed(0.05));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Contenido:");
+                                    if cont_comun {
+                                        egui::ComboBox::from_id_salt(format!("scrollrect_contenido_{}", entity.id))
+                                            .selected_text(nombre_contenido)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut cont_local, None, "Ninguno");
+                                                for (cid, cnombre) in &hijos_viewport {
+                                                    ui.selectable_value(&mut cont_local, Some(*cid), cnombre);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Barra horizontal:");
+                                    if hb_comun {
+                                        egui::ComboBox::from_id_salt(format!("scrollrect_hb_{}", entity.id))
+                                            .selected_text(nombre_hb)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut hb_local, None, "Ninguna");
+                                                for (sid, snombre) in &scrollbars_escena {
+                                                    ui.selectable_value(&mut hb_local, Some(*sid), snombre);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Barra vertical:");
+                                    if vb_comun {
+                                        egui::ComboBox::from_id_salt(format!("scrollrect_vb_{}", entity.id))
+                                            .selected_text(nombre_vb)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut vb_local, None, "Ninguna");
+                                                for (sid, snombre) in &scrollbars_escena {
+                                                    ui.selectable_value(&mut vb_local, Some(*sid), snombre);
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Posición normalizada:");
+                                    if norm_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut norm_local[0]).speed(0.01).prefix("X ").range(0.0..=1.0));
+                                            ui.add(egui::DragValue::new(&mut norm_local[1]).speed(0.01).prefix("Y ").range(0.0..=1.0));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("El contenido se desplaza con rueda o arrastre en Play; el viewport no recorta solo, necesita RectMask2D. La barra enlazada sigue la posición.");
+                        });
+                        ui.separator();
+                        let cambio_h = h_comun && h_local != h_prim;
+                        let cambio_v = v_comun && v_local != v_prim;
+                        let cambio_mov = mov_comun && mov_local != mov_prim;
+                        let cambio_el = el_comun && el_local != el_prim;
+                        let cambio_in = in_comun && in_local != in_prim;
+                        let cambio_dec = dec_comun && dec_local != dec_prim;
+                        let cambio_sen = sen_comun && sen_local != sen_prim;
+                        let cambio_cont = cont_comun && cont_local != cont_prim;
+                        let cambio_hb = hb_comun && hb_local != hb_prim;
+                        let cambio_vb = vb_comun && vb_local != vb_prim;
+                        let cambio_norm = norm_comun && norm_local != norm_prim;
+                        let aplicar = |s: &mut glass_core::scene::UIScrollRectData| {
+                            if cambio_h {
+                                s.horizontal = h_local;
+                            }
+                            if cambio_v {
+                                s.vertical = v_local;
+                            }
+                            if cambio_mov {
+                                s.movement_type = mov_local.clone();
+                            }
+                            if cambio_el {
+                                s.elasticity = el_local;
+                            }
+                            if cambio_in {
+                                s.inertia = in_local;
+                            }
+                            if cambio_dec {
+                                s.deceleration_rate = dec_local;
+                            }
+                            if cambio_sen {
+                                s.scroll_sensitivity = sen_local;
+                            }
+                            if cambio_cont {
+                                s.content = cont_local;
+                            }
+                            if cambio_hb {
+                                s.horizontal_scrollbar = hb_local;
+                            }
+                            if cambio_vb {
+                                s.vertical_scrollbar = vb_local;
+                            }
+                            if cambio_norm {
+                                glass_core::scene::fijar_posicion_normalizada_scrollrect(s, norm_local);
+                            }
+                        };
+                        if let Some(s) = entity.ui_scroll_rect.as_mut() {
+                            aplicar(s);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(s) = me.ui_scroll_rect.as_mut() {
+                                    aplicar(s);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut sr) = entity.ui_scroll_rect {
+                    let hijos_viewport: Vec<(u64, String)> = entity
+                        .children
+                        .iter()
+                        .filter_map(|cid| {
+                            entidades_escena
+                                .iter()
+                                .find(|(id, _)| id == cid)
+                                .map(|(id, n)| (*id, n.clone()))
+                        })
+                        .collect();
+                    let nombre_contenido = sr
+                        .content
+                        .and_then(|id| {
+                            entidades_escena
+                                .iter()
+                                .find(|(eid, _)| *eid == id)
+                                .map(|(_, n)| n.clone())
+                        })
+                        .unwrap_or_else(|| "Ninguno".to_string());
+                    let nombre_hb = sr
+                        .horizontal_scrollbar
+                        .and_then(|id| {
+                            scrollbars_escena
+                                .iter()
+                                .find(|(eid, _)| *eid == id)
+                                .map(|(_, n)| n.clone())
+                        })
+                        .unwrap_or_else(|| "Ninguna".to_string());
+                    let nombre_vb = sr
+                        .vertical_scrollbar
+                        .and_then(|id| {
+                            scrollbars_escena
+                                .iter()
+                                .find(|(eid, _)| *eid == id)
+                                .map(|(_, n)| n.clone())
+                        })
+                        .unwrap_or_else(|| "Ninguna".to_string());
+                    seccion_componente(ui, "scrollrect", "◐ ScrollRect (Vista con desplazamiento)", TipoComponente::ScrollRect, true, self.portapapeles.as_ref(), &mut accion_scroll_rect, |ui| {
+                        if entity.rect_mask2d.is_none() {
+                            ui.label(RichText::new("⚠ Sin RectMask2D el contenido no se recorta.").color(egui::Color32::YELLOW));
+                        }
+                        egui::Grid::new(format!("scrollrect_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Horizontal:");
+                                ui.checkbox(&mut sr.horizontal, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Vertical:");
+                                ui.checkbox(&mut sr.vertical, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tipo de movimiento:");
+                                egui::ComboBox::from_id_salt(format!("scrollrect_mov_{}", entity.id))
+                                    .selected_text(if sr.movement_type == "Clamped" { "Limitado" } else { "Elástico" })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sr.movement_type, "Elastic".to_string(), "Elástico");
+                                        ui.selectable_value(&mut sr.movement_type, "Clamped".to_string(), "Limitado");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Elasticidad:");
+                                ui.add(egui::DragValue::new(&mut sr.elasticity).speed(0.01).range(0.0..=1.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Inercia:");
+                                ui.checkbox(&mut sr.inertia, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Deceleración:");
+                                ui.add(egui::DragValue::new(&mut sr.deceleration_rate).speed(0.01).range(0.0..=1.0));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Sensibilidad:");
+                                ui.add(egui::DragValue::new(&mut sr.scroll_sensitivity).speed(0.05));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Contenido:");
+                                egui::ComboBox::from_id_salt(format!("scrollrect_contenido_{}", entity.id))
+                                    .selected_text(nombre_contenido)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sr.content, None, "Ninguno");
+                                        for (cid, cnombre) in &hijos_viewport {
+                                            ui.selectable_value(&mut sr.content, Some(*cid), cnombre);
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Barra horizontal:");
+                                egui::ComboBox::from_id_salt(format!("scrollrect_hb_{}", entity.id))
+                                    .selected_text(nombre_hb)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sr.horizontal_scrollbar, None, "Ninguna");
+                                        for (sid, snombre) in &scrollbars_escena {
+                                            ui.selectable_value(&mut sr.horizontal_scrollbar, Some(*sid), snombre);
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Barra vertical:");
+                                egui::ComboBox::from_id_salt(format!("scrollrect_vb_{}", entity.id))
+                                    .selected_text(nombre_vb)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut sr.vertical_scrollbar, None, "Ninguna");
+                                        for (sid, snombre) in &scrollbars_escena {
+                                            ui.selectable_value(&mut sr.vertical_scrollbar, Some(*sid), snombre);
+                                        }
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Posición normalizada:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut sr.normalized_position[0]).speed(0.01).prefix("X ").range(0.0..=1.0));
+                                    ui.add(egui::DragValue::new(&mut sr.normalized_position[1]).speed(0.01).prefix("Y ").range(0.0..=1.0));
+                                });
+                                ui.end_row();
+                            });
+                        ui.label("El contenido se desplaza con rueda o arrastre en Play; el viewport no recorta solo, necesita RectMask2D. La barra enlazada sigue la posición.");
+                    });
+                    ui.separator();
+                    // La posición normalizada respeta el tipo de
+                    // movimiento elegido (Limitado la fija a [0,1]).
+                    glass_core::scene::fijar_posicion_normalizada_scrollrect(
+                        sr,
+                        sr.normalized_position,
+                    );
+                }
+                if accion_scroll_rect == AccionCabecera::Quitar {
+                    remove_scroll_rect = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::ScrollRect, accion_scroll_rect);
+                }
+                if remove_scroll_rect {
+                    entity.ui_scroll_rect = None;
+                    entity.components.retain(|c| c != "ScrollRect");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_scroll_rect = None;
+                                me.components.retain(|c| c != "ScrollRect");
+                            }
+                        }
+                    }
+                }
+
                                 let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
@@ -13113,6 +13588,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("Shadow");
                         hay_resultados |= coincide("Outline");
                         hay_resultados |= coincide("Mask");
+                        hay_resultados |= coincide("ScrollRect");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -13333,6 +13809,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("Mask") && entity.ui_mask.is_none() && ui.button("◐ Mask").clicked() {
                             entity.ui_mask = Some(UIMaskData::default());
                             entity.components.push("Mask".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("ScrollRect") && entity.ui_scroll_rect.is_none() && ui.button("◐ ScrollRect").clicked() {
+                            entity.ui_scroll_rect = Some(UIScrollRectData::default());
+                            entity.components.push("ScrollRect".into());
                             self.show_add_component_menu = false;
                         }
 

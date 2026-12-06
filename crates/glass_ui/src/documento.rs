@@ -5,8 +5,8 @@
 use glass_core::scene::{
     CanvasData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
     RectMask2DData, RectTransformData, UIAspectRatioFitterData, UIButtonData, UIDragData,
-    UIDropdownData, UIImageData, UIMaskData, UIOutlineData, UIScrollbarData, UIShadowData,
-    UISliderData, UITextData, UIToggleData,
+    UIDropdownData, UIImageData, UIMaskData, UIOutlineData, UIScrollRectData, UIScrollbarData,
+    UIShadowData, UISliderData, UITextData, UIToggleData,
 };
 
 /// El único Graphic de un nodo (regla de Unity: un Graphic por
@@ -70,6 +70,8 @@ pub struct NodoDocumento {
     /// Máscara de formas (Controles UI 12, deuda M4): recorta a sus
     /// descendientes a la forma de su gráfico.
     pub mask: Option<UIMaskData>,
+    /// Vista con desplazamiento (Controles UI 13, deuda M6).
+    pub scroll_rect: Option<UIScrollRectData>,
     pub drag: Option<UIDragData>,
     pub layout_group: Option<LayoutGroupData>,
     /// Tamaños de layout del hijo (V5b-1, G7-mínimo).

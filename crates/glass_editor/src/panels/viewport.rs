@@ -4657,7 +4657,7 @@ mod tests {
             scrollbar: None,
             dropdown: None,
             shadow: None,
-            outline: None, mask: None,
+            outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,

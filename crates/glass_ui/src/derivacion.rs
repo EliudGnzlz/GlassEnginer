@@ -234,6 +234,7 @@ fn construir_nodo(
     let shadow = ent.ui_shadow;
     let outline = ent.ui_outline;
     let mask = ent.ui_mask;
+    let scroll_rect = ent.ui_scroll_rect.clone();
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -321,6 +322,7 @@ fn construir_nodo(
         shadow,
         outline,
         mask,
+        scroll_rect,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -338,8 +340,8 @@ mod tests {
     use super::*;
     use glass_core::scene::{
         parsear_escena, CanvasData, UIButtonData, UIDropdownData, UIInputFieldData, UIImageData,
-        UIMaskData, UIOutlineData, UIRawImageData, UIShadowData, UIScrollbarData, UISliderData,
-        UITextData, UIToggleData,
+        UIMaskData, UIOutlineData, UIRawImageData, UIScrollRectData, UIShadowData, UIScrollbarData,
+        UISliderData, UITextData, UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -716,6 +718,22 @@ mod tests {
         let docs = derivar_documentos(&escena(ents));
         let n = nodo_de(&docs[0], 2);
         assert!(n.mask.is_some_and(|m| !m.show_mask_graphic));
+    }
+
+    #[test]
+    fn scroll_rect_viaja_al_nodo() {
+        let mut hijo = entidad(2, "Vista");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_scroll_rect = Some(UIScrollRectData {
+            vertical: false,
+            ..Default::default()
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert!(n.scroll_rect.as_ref().is_some_and(|s| !s.vertical));
     }
 
     #[test]

@@ -344,6 +344,17 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetOutlineEffectDistanceDelegate(ulong entityId, float x, float y);
     public delegate int UiSetOutlineUseGraphicAlphaDelegate(ulong entityId, int value);
     public delegate int UiSetMaskShowMaskGraphicDelegate(ulong entityId, int value);
+    public delegate int UiSetScrollRectHorizontalDelegate(ulong entityId, int value);
+    public delegate int UiSetScrollRectVerticalDelegate(ulong entityId, int value);
+    public delegate int UiSetScrollRectMovementTypeDelegate(ulong entityId, IntPtr valueUtf8);
+    public delegate int UiSetScrollRectElasticityDelegate(ulong entityId, float value);
+    public delegate int UiSetScrollRectInertiaDelegate(ulong entityId, int value);
+    public delegate int UiSetScrollRectDecelerationRateDelegate(ulong entityId, float value);
+    public delegate int UiSetScrollRectScrollSensitivityDelegate(ulong entityId, float value);
+    public delegate int UiSetScrollRectContentDelegate(ulong entityId, ulong value);
+    public delegate int UiSetScrollRectHorizontalScrollbarDelegate(ulong entityId, ulong value);
+    public delegate int UiSetScrollRectVerticalScrollbarDelegate(ulong entityId, ulong value);
+    public delegate int UiSetScrollRectNormalizedPositionDelegate(ulong entityId, float x, float y);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

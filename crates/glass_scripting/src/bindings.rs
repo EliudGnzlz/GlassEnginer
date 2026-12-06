@@ -2070,6 +2070,147 @@ pub unsafe extern "C" fn ui_set_mask_show_mask_graphic(
         BRIDGE_ERR_NOT_FOUND
     }
 }
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_horizontal(
+    entity_id: u64,
+    value: i32,
+) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_horizontal(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_vertical(
+    entity_id: u64,
+    value: i32,
+) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_vertical(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// Recibe una cadena UTF-8 terminada en NUL desde C#; la valida
+/// antes de usarla y no la retiene.
+pub unsafe extern "C" fn ui_set_scroll_rect_movement_type(entity_id: u64, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let value = match CStr::from_ptr(value).to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::ui_set_scroll_rect_movement_type(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_elasticity(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_elasticity(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_inertia(
+    entity_id: u64,
+    value: i32,
+) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_inertia(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_deceleration_rate(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_deceleration_rate(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_scroll_sensitivity(entity_id: u64, value: f32) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_scroll_sensitivity(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_content(entity_id: u64, value: u64) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_content(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_horizontal_scrollbar(entity_id: u64, value: u64) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_horizontal_scrollbar(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_vertical_scrollbar(entity_id: u64, value: u64) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_vertical_scrollbar(entity_id, value) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_scroll_rect_normalized_position(
+    entity_id: u64,
+    x: f32,
+    y: f32,
+) -> i32 {
+    if crate::bridge::ui_set_scroll_rect_normalized_position(entity_id, x, y) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
 
 #[no_mangle]
 /// # Safety
