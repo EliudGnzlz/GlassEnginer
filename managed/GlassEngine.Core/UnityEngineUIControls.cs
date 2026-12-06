@@ -1,0 +1,477 @@
+
+// ====
+// F10 (pieza 2b): controles de UnityEngine.UI — Text, Image y Button.
+//
+// Son los tipos reales de Unity (UnityEngine.UI.Text, etc.), distintos
+// de los planos UnityEngine.Text/Image/Button, que viven en otro archivo.
+// La desambiguación en los scripts convertidos la hace el conversor.
+//
+// Es una pieza de estado/datos: guarda valores y expone la API de Unity.
+// El dibujado y el layout reales dependen del puente nativo de UI, que
+// todavía no existe para estos tipos; donde aplica, se indica en el código.
+// ====
+
+using UnityEngine.Events;
+using UnityEngine.EventSystems;
+
+namespace UnityEngine.UI
+{
+    public class Text : MaskableGraphic
+    {
+        private string m_Text = string.Empty;
+        private Font m_Font;
+        private int m_FontSize = 14;
+        private FontStyle m_FontStyle = FontStyle.Normal;
+        private TextAnchor m_Alignment = TextAnchor.UpperLeft;
+        private bool m_RichText = true;
+        private float m_LineSpacing = 1f;
+        private HorizontalWrapMode m_HorizontalOverflow = HorizontalWrapMode.Wrap;
+        private VerticalWrapMode m_VerticalOverflow = VerticalWrapMode.Truncate;
+        private bool m_AlignByGeometry;
+        private bool m_BestFit;
+        private int m_MinSize = 10;
+        private int m_MaxSize = 40;
+
+        private TextGenerator m_TextCache;
+        private TextGenerator m_TextCacheForLayout;
+
+        public virtual string text
+        {
+            get => m_Text;
+            set
+            {
+                if (string.IsNullOrEmpty(value))
+                {
+                    if (string.IsNullOrEmpty(m_Text))
+                        return;
+                    m_Text = string.Empty;
+                }
+                else
+                {
+                    if (m_Text == value)
+                        return;
+                    m_Text = value;
+                }
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public Font font
+        {
+            get => m_Font;
+            set
+            {
+                if (object.ReferenceEquals(m_Font, value))
+                    return;
+                m_Font = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+                SetMaterialDirty();
+            }
+        }
+
+        public int fontSize
+        {
+            get => m_FontSize;
+            set
+            {
+                if (m_FontSize == value)
+                    return;
+                m_FontSize = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public FontStyle fontStyle
+        {
+            get => m_FontStyle;
+            set
+            {
+                if (m_FontStyle == value)
+                    return;
+                m_FontStyle = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public TextAnchor alignment
+        {
+            get => m_Alignment;
+            set
+            {
+                if (m_Alignment == value)
+                    return;
+                m_Alignment = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public bool supportRichText
+        {
+            get => m_RichText;
+            set
+            {
+                if (m_RichText == value)
+                    return;
+                m_RichText = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public float lineSpacing
+        {
+            get => m_LineSpacing;
+            set
+            {
+                if (m_LineSpacing == value)
+                    return;
+                m_LineSpacing = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public HorizontalWrapMode horizontalOverflow
+        {
+            get => m_HorizontalOverflow;
+            set
+            {
+                if (m_HorizontalOverflow == value)
+                    return;
+                m_HorizontalOverflow = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public VerticalWrapMode verticalOverflow
+        {
+            get => m_VerticalOverflow;
+            set
+            {
+                if (m_VerticalOverflow == value)
+                    return;
+                m_VerticalOverflow = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public bool alignByGeometry
+        {
+            get => m_AlignByGeometry;
+            set
+            {
+                if (m_AlignByGeometry == value)
+                    return;
+                m_AlignByGeometry = value;
+                SetVerticesDirty();
+            }
+        }
+
+        public bool resizeTextForBestFit
+        {
+            get => m_BestFit;
+            set
+            {
+                if (m_BestFit == value)
+                    return;
+                m_BestFit = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public int resizeTextMinSize
+        {
+            get => m_MinSize;
+            set
+            {
+                if (m_MinSize == value)
+                    return;
+                m_MinSize = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public int resizeTextMaxSize
+        {
+            get => m_MaxSize;
+            set
+            {
+                if (m_MaxSize == value)
+                    return;
+                m_MaxSize = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+            }
+        }
+
+        public TextGenerator cachedTextGenerator =>
+            m_TextCache ?? (m_TextCache = new TextGenerator());
+
+        public TextGenerator cachedTextGeneratorForLayout =>
+            m_TextCacheForLayout ?? (m_TextCacheForLayout = new TextGenerator());
+
+        // La Font de la fachada no expone material ni textura de atlas,
+        // así que no hay textura que devolver hasta que exista el puente
+        // nativo de fuentes.
+        public override Texture mainTexture => null;
+
+        public TextGenerationSettings GetGenerationSettings(Vector2 extents)
+        {
+            // TextGenerationSettings de la fachada no tiene los campos de
+            // best fit; se usa fontSize tal cual y resizeTextForBestFit
+            // no altera el tamaño generado.
+            return new TextGenerationSettings
+            {
+                font = m_Font,
+                color = color,
+                fontSize = m_FontSize,
+                lineSpacing = m_LineSpacing,
+                richText = m_RichText,
+                scaleFactor = 1f,
+                fontStyle = m_FontStyle,
+                textAnchor = m_Alignment,
+                alignByGeometry = m_AlignByGeometry,
+                horizontalOverflow = m_HorizontalOverflow,
+                verticalOverflow = m_VerticalOverflow,
+                generateOutOfBounds = true,
+                generationExtents = extents,
+                updateBounds = false
+            };
+        }
+
+        // Aproximación: el TextGenerator de la fachada no mide glifos reales
+        // (usa un ancho fijo de fontSize * 0.5 por carácter). El ancho
+        // preferido es el de la línea más ancha según ese modelo.
+        public virtual float preferredWidth
+        {
+            get
+            {
+                TextGenerator generador = cachedTextGeneratorForLayout;
+                generador.Populate(m_Text, GetGenerationSettings(new Vector2(0f, 0f)));
+
+                UILineInfo[] lineas = generador.lines;
+                UICharInfo[] caracteres = generador.characters;
+                float maximo = 0f;
+                for (int i = 0; i < lineas.Length; i++)
+                {
+                    float ancho = 0f;
+                    int fin = lineas[i].endCharIdx < caracteres.Length ? lineas[i].endCharIdx : caracteres.Length;
+                    for (int c = lineas[i].startCharIdx; c < fin; c++)
+                        ancho += caracteres[c].charWidth;
+                    if (ancho > maximo)
+                        maximo = ancho;
+                }
+                return maximo;
+            }
+        }
+
+        // Aproximación: suma la altura de las líneas que devuelve el
+        // generador, aplicando lineSpacing a partir de la segunda línea.
+        // No hay métricas reales de fuente (ascent/descent) en la fachada.
+        public virtual float preferredHeight
+        {
+            get
+            {
+                TextGenerator generador = cachedTextGeneratorForLayout;
+                generador.Populate(m_Text, GetGenerationSettings(new Vector2(0f, 0f)));
+
+                UILineInfo[] lineas = generador.lines;
+                float alto = 0f;
+                for (int i = 0; i < lineas.Length; i++)
+                    alto += lineas[i].height * (i == 0 ? 1f : m_LineSpacing);
+                return alto;
+            }
+        }
+    }
+
+    public class Image : MaskableGraphic
+    {
+        public enum Type
+        {
+            Simple,
+            Sliced,
+            Tiled,
+            Filled
+        }
+
+        public enum FillMethod
+        {
+            Horizontal,
+            Vertical,
+            Radial90,
+            Radial180,
+            Radial360
+        }
+
+        private Sprite m_Sprite;
+        private Sprite m_OverrideSprite;
+        private Type m_Type = Type.Simple;
+        private FillMethod m_FillMethod = FillMethod.Radial360;
+        private int m_FillOrigin;
+        private float m_FillAmount = 1f;
+        private bool m_FillClockwise = true;
+        private bool m_PreserveAspect;
+
+        public Sprite sprite
+        {
+            get => m_Sprite;
+            set
+            {
+                if (object.ReferenceEquals(m_Sprite, value))
+                    return;
+                m_Sprite = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+                SetMaterialDirty();
+            }
+        }
+
+        public Sprite overrideSprite
+        {
+            get => activeSprite;
+            set
+            {
+                if (object.ReferenceEquals(m_OverrideSprite, value))
+                    return;
+                m_OverrideSprite = value;
+                SetVerticesDirty();
+                SetLayoutDirty();
+                SetMaterialDirty();
+            }
+        }
+
+        public Sprite activeSprite => m_OverrideSprite != null ? m_OverrideSprite : m_Sprite;
+
+        public Type type
+        {
+            get => m_Type;
+            set
+            {
+                if (m_Type == value)
+                    return;
+                m_Type = value;
+                SetVerticesDirty();
+            }
+        }
+
+        public FillMethod fillMethod
+        {
+            get => m_FillMethod;
+            set
+            {
+                if (m_FillMethod == value)
+                    return;
+                m_FillMethod = value;
+                // Como en Unity: al cambiar el método, el origen vuelve a 0.
+                m_FillOrigin = 0;
+                SetVerticesDirty();
+            }
+        }
+
+        public int fillOrigin
+        {
+            get => m_FillOrigin;
+            set
+            {
+                if (m_FillOrigin == value)
+                    return;
+                m_FillOrigin = value;
+                SetVerticesDirty();
+            }
+        }
+
+        public float fillAmount
+        {
+            get => m_FillAmount;
+            set
+            {
+                float limitado = value < 0f ? 0f : (value > 1f ? 1f : value);
+                if (m_FillAmount == limitado)
+                    return;
+                m_FillAmount = limitado;
+                SetVerticesDirty();
+            }
+        }
+
+        public bool fillClockwise
+        {
+            get => m_FillClockwise;
+            set
+            {
+                if (m_FillClockwise == value)
+                    return;
+                m_FillClockwise = value;
+                SetVerticesDirty();
+            }
+        }
+
+        public bool preserveAspect
+        {
+            get => m_PreserveAspect;
+            set
+            {
+                if (m_PreserveAspect == value)
+                    return;
+                m_PreserveAspect = value;
+                SetVerticesDirty();
+            }
+        }
+
+        // Unity divide los píxeles por unidad del sprite entre el
+        // referencePixelsPerUnit del Canvas. Graphic.canvas aún no se
+        // resuelve en la fachada, así que se devuelve el valor del sprite.
+        public float pixelsPerUnit
+        {
+            get
+            {
+                Sprite activo = activeSprite;
+                return activo != null ? activo.pixelsPerUnit : 1f;
+            }
+        }
+
+        public override Texture mainTexture => activeSprite?.texture;
+
+        // Ajustar el RectTransform al tamaño del sprite requiere el layout
+        // nativo de UI, que todavía no existe; de momento no hace nada.
+        public override void SetNativeSize()
+        {
+        }
+    }
+
+    public class Button : Selectable
+    {
+        public UnityEvent onClick { get; } = new UnityEvent();
+
+        private void Press()
+        {
+            if (!IsInteractable())
+                return;
+            onClick.Invoke();
+        }
+
+        public override void OnPointerClick(PointerEventData eventData)
+        {
+            base.OnPointerClick(eventData);
+            if (eventData.button != PointerEventData.InputButton.Left)
+                return;
+            Press();
+        }
+
+        // En Unity, OnSubmit también lanza la transición visual de pulsado;
+        // las transiciones de Selectable aún no se dibujan en la fachada.
+        public override void OnSubmit(BaseEventData eventData)
+        {
+            base.OnSubmit(eventData);
+            Press();
+        }
+    }
+}
