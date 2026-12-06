@@ -37,6 +37,7 @@ const COMPONENTES: &[&str] = &[
     "Dropdown",
     "Shadow",
     "Outline",
+    "Mask",
     "DragDrop",
     "Animator",
     "Fog",
@@ -99,6 +100,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "Dropdown" => get_opt(&ent.ui_dropdown, n),
         "Shadow" => get_opt(&ent.ui_shadow, n),
         "Outline" => get_opt(&ent.ui_outline, n),
+        "Mask" => get_opt(&ent.ui_mask, n),
         "DragDrop" => get_opt(&ent.ui_drag, n),
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
@@ -199,11 +201,12 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
             }
             r
         }
-        // Shadow/Outline: sin post-hook (el color y la distancia se
-        // guardan tal cual; los valores no finitos los rechaza el
-        // set_opt al deserializar).
+        // Shadow/Outline/Mask: sin post-hook (los valores se guardan
+        // tal cual; los valores no finitos los rechaza el set_opt al
+        // deserializar).
         "Shadow" => set_opt(&mut ent.ui_shadow, &mut ent.components, n, parcial),
         "Outline" => set_opt(&mut ent.ui_outline, &mut ent.components, n, parcial),
+        "Mask" => set_opt(&mut ent.ui_mask, &mut ent.components, n, parcial),
         "DragDrop" => set_opt(&mut ent.ui_drag, &mut ent.components, n, parcial),
         "LayoutGroup" => set_opt(&mut ent.layout_group, &mut ent.components, n, parcial),
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),

@@ -1841,6 +1841,9 @@ public struct UiBridgeCallbacks
         public IntPtr SetOutlineEffectColor;
         public IntPtr SetOutlineEffectDistance;
         public IntPtr SetOutlineUseGraphicAlpha;
+        // Añadidos AL FINAL (Mask, paquete 12 de controles): mismo
+        // orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetMaskShowMaskGraphic;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1912,6 +1915,7 @@ private static UiSetShadowEffectDistanceDelegate? _uiSetShadowEffectDistance;
 private static UiSetOutlineEffectColorDelegate? _uiSetOutlineEffectColor;
 private static UiSetOutlineEffectDistanceDelegate? _uiSetOutlineEffectDistance;
 private static UiSetOutlineUseGraphicAlphaDelegate? _uiSetOutlineUseGraphicAlpha;
+private static UiSetMaskShowMaskGraphicDelegate? _uiSetMaskShowMaskGraphic;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -2060,6 +2064,8 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
             _uiSetOutlineEffectDistance = Marshal.GetDelegateForFunctionPointer<UiSetOutlineEffectDistanceDelegate>(callbacks->SetOutlineEffectDistance);
         if (callbacks->SetOutlineUseGraphicAlpha != IntPtr.Zero)
             _uiSetOutlineUseGraphicAlpha = Marshal.GetDelegateForFunctionPointer<UiSetOutlineUseGraphicAlphaDelegate>(callbacks->SetOutlineUseGraphicAlpha);
+        if (callbacks->SetMaskShowMaskGraphic != IntPtr.Zero)
+            _uiSetMaskShowMaskGraphic = Marshal.GetDelegateForFunctionPointer<UiSetMaskShowMaskGraphicDelegate>(callbacks->SetMaskShowMaskGraphic);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2520,6 +2526,11 @@ public static int UiSetOutlineUseGraphicAlpha(ulong entityId, bool value)
 {
     if (_uiSetOutlineUseGraphicAlpha is null) return -4;
     return _uiSetOutlineUseGraphicAlpha(entityId, value ? 1 : 0);
+}
+public static int UiSetMaskShowMaskGraphic(ulong entityId, bool value)
+{
+    if (_uiSetMaskShowMaskGraphic is null) return -4;
+    return _uiSetMaskShowMaskGraphic(entityId, value ? 1 : 0);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

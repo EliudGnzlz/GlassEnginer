@@ -12,8 +12,11 @@ layout(location = 7) in vec4 v_pack2;
 layout(location = 8) in vec4 v_grad_c0;
 layout(location = 9) in vec4 v_grad_c1;
 layout(location = 10) in vec4 v_clip_radios; // M3 (V5c): radios del clip
+layout(location = 11) in vec4 v_mask_rect; // Controles UI 12: rect de la máscara, local al rect
+layout(location = 12) in vec4 v_mask_uv;   // Controles UI 12: UV del sprite de la máscara
 
 layout(set = 0, binding = 0) uniform sampler2D atlas_tex;
+layout(set = 0, binding = 1) uniform sampler2D mask_tex; // Controles UI 12: atlas de imágenes
 
 layout(location = 0) out vec4 out_color;
 
@@ -82,6 +85,17 @@ void main() {
             : length(max(max(v_clip.xy - v_local, v_local - (v_clip.xy + v_clip.zw)), vec2(0.0)));
         float s = max(v_pack1.x, 0.0);
         base *= 1.0 - smoothstep(0.0, max(s, 0.001), max(dclip, 0.0));
+    }
+
+    // 6b. Máscara alfa (Controles UI 12, deuda M4): igual que en
+    // ui.frag — fuera del rect de la máscara nada pinta; dentro, el
+    // alfa del sprite es la cobertura.
+    if (v_mask_rect.z > 0.0) {
+        vec2 f = (v_local - v_mask_rect.xy) / v_mask_rect.zw;
+        float dentro = step(0.0, f.x) * step(f.x, 1.0)
+            * step(0.0, f.y) * step(f.y, 1.0);
+        vec2 muv = mix(v_mask_uv.xy, v_mask_uv.zw, f);
+        base *= dentro * texture(mask_tex, muv).a;
     }
 
     // 7. Ya premultiplicado: la mezcla ONE/ONE_MINUS_SRC_ALPHA hace el resto.

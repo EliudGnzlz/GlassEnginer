@@ -1,7 +1,7 @@
 use crate::api::{DestinoSoltar, DocumentoColocado, EstadoPseudo, SesionArrastre};
 use glass_core::scene::{resolver_transicion_boton, TransicionBoton, UIButtonData};
 use crate::documento::Documento;
-use crate::pintor::{clip_para_nodo, dentro_rect_redondeado};
+use crate::pintor::{clip_para_nodo, dentro_rect_redondeado, MedidaImagenNula};
 
 /// Devuelve los índices de `doc.nodos` en orden de pintado:
 /// primero los nodos normales en orden DFS (0, 1, 2, …),
@@ -72,7 +72,7 @@ pub fn hit_test(
         // M2 (V5c): el punto debe estar dentro del clip heredado del
         // pintor (mismo rect + radios). La máscara en sí no se recorta
         // (el clip solo mira ancestros), así que sigue clicable entera.
-        if let Some((clip_rect, clip_radios, _soft)) = clip_para_nodo(doc, colocado, idx) {
+        if let Some((clip_rect, clip_radios, _soft)) = clip_para_nodo(doc, colocado, idx, &MedidaImagenNula) {
             if !dentro_rect_redondeado(x, y, clip_rect, clip_radios) {
                 continue;
             }
@@ -181,7 +181,7 @@ pub fn arrastre_pulsar(
         }
         // M2 (V5c): igual que hit_test, el arrastre no empieza fuera
         // del clip heredado.
-        if let Some((clip_rect, clip_radios, _soft)) = clip_para_nodo(doc, colocado, idx) {
+        if let Some((clip_rect, clip_radios, _soft)) = clip_para_nodo(doc, colocado, idx, &MedidaImagenNula) {
             if !dentro_rect_redondeado(x, y, clip_rect, clip_radios) {
                 continue;
             }
@@ -471,7 +471,7 @@ mod tests {
                 canvas: None,
                 imagen: None,
                 texto: None,
-                boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None,
+                boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -509,7 +509,7 @@ rect_mask2d: None,
                     colors: Default::default(),
                     transition: "None".into(),
                 }),
-                toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None,
+                toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
                 drag: None,
                 layout_group: None,
                 layout_element: None,
@@ -569,7 +569,7 @@ rect_mask2d: None,
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
             drag: None,
             layout_group: None,
             layout_element: None,

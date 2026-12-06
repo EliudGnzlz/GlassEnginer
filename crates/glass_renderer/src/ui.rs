@@ -53,9 +53,10 @@ const MAX_UI_VERTICES: usize = 16_384;
 /// Degradado de un quad: (ángulo, t0, t1, c0, c1).
 pub type Degradado = (f32, f32, f32, [f32; 4], [f32; 4]);
 
-/// Vértice de UI del lote V2 (160 bytes, V5c). Todos los canales viajan por
-/// atributo (sin buffers uniformes por dibujo) para permitir batchear
-/// rects con distinto radio/clip/degradado en una sola llamada.
+/// Vértice de UI del lote V2 (192 bytes, Controles UI 12). Todos los
+/// canales viajan por atributo (sin buffers uniformes por dibujo) para
+/// permitir batchear rects con distinto radio/clip/degradado en una
+/// sola llamada.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct UiVertex {
@@ -74,8 +75,14 @@ pub struct UiVertex {
     /// inf-der, inf-izq], 0 = clip rectangular. Va AL FINAL (offset 144)
     /// para no mover las locations 0-10 existentes.
     pub clip_radios: [f32; 4], // 144
+    /// Rect de la máscara alfa (Controles UI 12, deuda M4): [x, y, w, h]
+    /// LOCAL al rect; w<=0 = sin máscara (el shader no muestrea).
+    pub mask_rect: [f32; 4], // 160
+    /// UV [u0, v0, u1, v1] del sprite de la máscara en el atlas de
+    /// imágenes (binding 1); [0;4] sin máscara.
+    pub mask_uv: [f32; 4], // 176
 }
-// Total: 160 bytes. Modos: 0 color, 1 imagen, 2 texto/SDF, 3 sombra.
+// Total: 192 bytes. Modos: 0 color, 1 imagen, 2 texto/SDF, 3 sombra.
 
 impl UiVertex {
     /// Vértice V2 con radios, clip y degradado neutros (sin radio, sin
@@ -102,6 +109,8 @@ impl UiVertex {
             grad_c0: [0.0; 4],
             grad_c1: [0.0; 4],
             clip_radios: [0.0; 4],
+            mask_rect: [0.0; 4],
+            mask_uv: [0.0; 4],
         }
     }
 }
@@ -236,12 +245,14 @@ impl UiBatch {
         clip_radios: [f32; 4],
         degradado: Option<Degradado>,
         desenfoque: f32,
+        mascara: Option<([f32; 4], [f32; 4])>,
     ) {
         let [x, y, w, h] = rect;
         let [u0, v0, u1, v1] = uv;
         let tamano = [w, h];
         let (clip_rect, softness) = clip.unwrap_or(([0.0; 4], 0.0));
         let (angulo, t0, t1, c0, c1) = degradado.unwrap_or((0.0, 0.0, 0.0, [0.0; 4], [0.0; 4]));
+        let (mask_rect, mask_uv) = mascara.unwrap_or(([0.0; 4], [0.0; 4]));
         let base = |pos: [f32; 2], uv: [f32; 2], local: [f32; 2]| {
             let mut v = UiVertex::nuevo(pos, uv, color, local, tamano, modo);
             v.radios = radios;
@@ -251,6 +262,8 @@ impl UiBatch {
             v.pack2 = [t1, desenfoque, 0.0, 0.0];
             v.grad_c0 = c0;
             v.grad_c1 = c1;
+            v.mask_rect = mask_rect;
+            v.mask_uv = mask_uv;
             v
         };
         let tl = base([x, y], [u0, v0], [0.0, 0.0]);
@@ -276,12 +289,14 @@ impl UiBatch {
         degradado: Option<Degradado>,
         desenfoque: f32,
         cizalla: f32,
+        mascara: Option<([f32; 4], [f32; 4])>,
     ) {
         let [x, y, w, h] = rect;
         let [u0, v0, u1, v1] = uv;
         let tamano = [w, h];
         let (clip_rect, softness) = clip.unwrap_or(([0.0; 4], 0.0));
         let (angulo, t0, t1, c0, c1) = degradado.unwrap_or((0.0, 0.0, 0.0, [0.0; 4], [0.0; 4]));
+        let (mask_rect, mask_uv) = mascara.unwrap_or(([0.0; 4], [0.0; 4]));
         let base = |pos: [f32; 2], uv: [f32; 2], local: [f32; 2]| {
             let mut v = UiVertex::nuevo(pos, uv, color, local, tamano, modo);
             v.radios = radios;
@@ -291,6 +306,8 @@ impl UiBatch {
             v.pack2 = [t1, desenfoque, 0.0, 0.0];
             v.grad_c0 = c0;
             v.grad_c1 = c1;
+            v.mask_rect = mask_rect;
+            v.mask_uv = mask_uv;
             v
         };
         let tl = base([x + cizalla, y], [u0, v0], [0.0, 0.0]);
@@ -320,6 +337,7 @@ impl UiBatch {
         letter_spacing: f32,
         bold: bool,
         italic: bool,
+        mascara: Option<([f32; 4], [f32; 4])>,
     ) {
         let k = font_size / ATLAS_RASTER_PX;
         // Negrita sintética (Text finos): segunda pasada desplazada y
@@ -352,16 +370,16 @@ impl UiBatch {
                 // su base (baseline_y - quad_top).
                 let cizalla = if italic { 0.21 * (baseline_y - quad[1]) } else { 0.0 };
                 if italic {
-                    self.push_quad_extendido_cizalla(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla);
+                    self.push_quad_extendido_cizalla(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla, mascara);
                 } else {
-                    self.push_quad_extendido(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0);
+                    self.push_quad_extendido(quad, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, mascara);
                 }
                 if bold {
                     let quad2 = [quad[0] + desp, quad[1], quad[2], quad[3]];
                     if italic {
-                        self.push_quad_extendido_cizalla(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla);
+                        self.push_quad_extendido_cizalla(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, cizalla, mascara);
                     } else {
-                        self.push_quad_extendido(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0);
+                        self.push_quad_extendido(quad2, g.uv, color, MODO_TEXTO, radios, clip, clip_radios, None, 0.0, mascara);
                     }
                 }
             }
@@ -606,11 +624,22 @@ impl UiRenderer {
             )?;
 
             // --- 2. Descriptor set del atlas ---
-            let binding = [vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+            // Binding 0 = atlas propio (fuente o imágenes); binding 1 =
+            // textura de MÁSCARA (Controles UI 12): nace apuntando al
+            // atlas propio (siempre válido) y `set_mask_texture` la
+            // re-enlaza al atlas de imágenes cuando existe.
+            let binding = [
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(1)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            ];
             let descriptor_set_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
                 None,
@@ -618,7 +647,7 @@ impl UiRenderer {
 
             let pool_size = [vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(1)];
+                .descriptor_count(2)];
             let descriptor_pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(1)
@@ -636,11 +665,18 @@ impl UiRenderer {
                 .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                 .image_view(atlas_view)
                 .sampler(sampler)];
-            let write = [vk::WriteDescriptorSet::default()
-                .dst_set(descriptor_set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .image_info(&image_info_desc)];
+            let write = [
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&image_info_desc),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(1)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&image_info_desc),
+            ];
             device.update_descriptor_sets(&write, &[]);
 
             // --- 3. Render pass con LOAD sobre el framebuffer offscreen.
@@ -723,7 +759,7 @@ impl UiRenderer {
                 .binding(0)
                 .stride(std::mem::size_of::<UiVertex>() as u32)
                 .input_rate(vk::VertexInputRate::VERTEX)];
-            // Vértice V2 (160 bytes): geometría, radios, clip, degradado y sombra.
+            // Vértice V2 (192 bytes): geometría, radios, clip, degradado, sombra y máscara.
             let attr_desc = [
                 vk::VertexInputAttributeDescription::default()
                     .location(0)
@@ -785,6 +821,16 @@ impl UiRenderer {
                     .binding(0)
                     .format(vk::Format::R32G32B32A32_SFLOAT)
                     .offset(144),
+                vk::VertexInputAttributeDescription::default()
+                    .location(12)
+                    .binding(0)
+                    .format(vk::Format::R32G32B32A32_SFLOAT)
+                    .offset(160),
+                vk::VertexInputAttributeDescription::default()
+                    .location(13)
+                    .binding(0)
+                    .format(vk::Format::R32G32B32A32_SFLOAT)
+                    .offset(176),
             ];
             let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
                 .vertex_binding_descriptions(&binding_desc)
@@ -1041,6 +1087,30 @@ impl UiRenderer {
         }
     }
 
+    /// Vista del atlas propio (fuente o imágenes), para enlazarlo
+    /// como textura de máscara en los demás pases (Controles UI 12).
+    pub fn atlas_view(&self) -> vk::ImageView {
+        self.atlas_view
+    }
+
+    /// Re-enlaza el binding 1 (textura de máscara) a la vista dada
+    /// (Controles UI 12): el atlas de imágenes cuando existe; sin él,
+    /// el binding sigue apuntando al atlas propio (válido siempre).
+    pub fn set_mask_texture(&mut self, view: vk::ImageView) {
+        let image_info = [vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image_view(view)
+            .sampler(self.sampler)];
+        let write = [vk::WriteDescriptorSet::default()
+            .dst_set(self.descriptor_set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&image_info)];
+        unsafe {
+            self.device.update_descriptor_sets(&write, &[]);
+        }
+    }
+
     /// Graba el lote de UI sobre el framebuffer del target dentro del
     /// command buffer dado (ya comenzado). El llamador gestiona el
     /// fence/envío, siguiendo el patrón serializado del renderer.
@@ -1238,6 +1308,16 @@ unsafe fn record_one_time_submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertice_ui_mide_192_bytes_con_mascara() {
+        // Controles UI 12: el stride del buffer de vértices y las
+        // locations 12/13 dependen de este tamaño; si cambia, el
+        // shader y el layout de vértices dejan de casar.
+        assert_eq!(std::mem::size_of::<UiVertex>(), 192);
+        assert_eq!(std::mem::offset_of!(UiVertex, mask_rect), 160);
+        assert_eq!(std::mem::offset_of!(UiVertex, mask_uv), 176);
+    }
 
     #[test]
     fn atlas_contiene_ascii_y_acentos() {

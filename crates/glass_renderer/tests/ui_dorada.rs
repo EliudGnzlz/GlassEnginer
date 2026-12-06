@@ -154,6 +154,7 @@ fn lote_fijo(atlas: &mut SdfAtlas) -> UiBatch {
         [0.0; 4],
         None,
         0.0,
+        None,
     );
     // Degradado vertical azul → verde.
     lote.push_quad_extendido(
@@ -166,6 +167,7 @@ fn lote_fijo(atlas: &mut SdfAtlas) -> UiBatch {
         [0.0; 4],
         Some((90.0, 0.0, 1.0, [0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0])),
         0.0,
+        None,
     );
     // Sombra difuminada + panel blanco encima.
     lote.push_quad_extendido(
@@ -178,6 +180,7 @@ fn lote_fijo(atlas: &mut SdfAtlas) -> UiBatch {
         [0.0; 4],
         None,
         12.0,
+        None,
     );
     lote.push_quad_extendido(
         [80.0, 380.0, 400.0, 160.0],
@@ -189,6 +192,7 @@ fn lote_fijo(atlas: &mut SdfAtlas) -> UiBatch {
         [0.0; 4],
         None,
         0.0,
+        None,
     );
     // Texto centrado en el panel blanco.
     lote.push_text_centered(&mut *atlas, [80.0, 380.0, 400.0, 160.0], "JUGAR", 48.0, [0.05, 0.05, 0.05, 1.0]);
@@ -453,7 +457,7 @@ fn texto_extendido_pinta_glifos() {
         let alto_linea = atlas.line_height_at(48.0);
         let ox = 80.0 + (400.0 - w_txt) * 0.5;
         let oy = 380.0 + (160.0 - alto_linea) * 0.5;
-        lote.push_text_extendido(atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false);
+        lote.push_text_extendido(atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false, None);
         (w_txt, ox, oy, alto_linea)
     };
     ctx.una_vez(|cmd| {
@@ -567,7 +571,7 @@ fn texto_clasico_vs_extendido_vertices() {
     let w = atlas.measure("JUGAR", 48.0);
     let ox = 80.0 + (400.0 - w) * 0.5;
     let oy = 380.0 + (160.0 - atlas.line_height_at(48.0)) * 0.5;
-    b.push_text_extendido(&mut atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false);
+    b.push_text_extendido(&mut atlas, [ox, oy], "JUGAR", 48.0, [1.0, 1.0, 1.0, 1.0], [0.0; 4], None, [0.0; 4], 0.0, false, false, None);
     let va = a.vertices();
     let vb = b.vertices();
     eprintln!("vértices clásico: {}, extendido: {}", va.len(), vb.len());
@@ -620,6 +624,7 @@ fn clip_redondeado_recorta_en_gpu() {
         [0.0; 4],
         None,
         0.0,
+        None,
     );
     // Hijo rojo con el clip del panel en coords locales + radios 60.
     lote.push_quad_extendido(
@@ -632,6 +637,7 @@ fn clip_redondeado_recorta_en_gpu() {
         [60.0; 4],
         None,
         0.0,
+        None,
     );
     ctx.una_vez(|cmd| {
         ui.record(cmd, &target, &lote);
@@ -814,6 +820,7 @@ fn ancho_borde_sdf_12_y_96() {
             0.0,
             false,
             false,
+            None,
         );
         ctx.una_vez(|cmd| {
             ui.record(cmd, &target, &lote);
@@ -872,6 +879,7 @@ fn borde_solo_la_banda() {
         [0.0; 4],
         None,
         4.0,
+        None,
     );
     ctx.una_vez(|cmd| {
         ui.record(cmd, &target, &lote);

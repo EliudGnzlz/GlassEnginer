@@ -2056,6 +2056,20 @@ pub unsafe extern "C" fn ui_set_outline_use_graphic_alpha(
         BRIDGE_ERR_NOT_FOUND
     }
 }
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_mask_show_mask_graphic(
+    entity_id: u64,
+    value: i32,
+) -> i32 {
+    if crate::bridge::ui_set_mask_show_mask_graphic(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
 
 #[no_mangle]
 /// # Safety
