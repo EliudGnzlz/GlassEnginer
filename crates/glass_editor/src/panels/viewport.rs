@@ -998,7 +998,16 @@ impl ViewportPanel {
                     }
                 });
 
-            let painter = ui.painter();
+            // Recorte al rect de la vista Escena: todos los gizmos 3D
+            // (collider, cámara, luz, personaje, contorno de selección,
+            // overlay de malla, gizmo de transformación) se dibujan con
+            // este painter. Sin el recorte, `world_to_screen` proyecta
+            // esquinas fuera del frustum fuera de `rect` y las líneas se
+            // salían de la vista (el marco del collider pintaba sobre la
+            // barra de pestañas y la Jerarquía). `with_clip_rect`
+            // intersecta con el clip del padre: el recorte es `rect`.
+            let painter_recortado = ui.painter().with_clip_rect(rect);
+            let painter = &painter_recortado;
 
             // La rejilla ya no se pinta aquí: la dibuja el renderer en
             // el pase 3D de la escena (con profundidad), subida por la
