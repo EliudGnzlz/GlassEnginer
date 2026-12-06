@@ -46,6 +46,7 @@ pub use scene::{
     RectTransformData, SceneState, ScriptComponentData, TransformData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIDragData, UIAspectRatioFitterData, UiPreset,
     UIToggleData, UIToggleGroupData, UISliderData, UIScrollbarData, UIDropdownData,
+    UIShadowData, UIOutlineData,
     UIColorBlockData,
 };
 pub use scenes::{SceneError, SceneManager, SceneLoaded};

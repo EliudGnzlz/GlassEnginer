@@ -3544,6 +3544,86 @@ public class Dropdown : Component
 }
 
 /// <summary>
+/// Sombra de Unity (Controles UI 11): una copia desplazada del gráfico
+/// detrás de él. La distancia va en convención Unity (Y hacia arriba:
+/// (1,-1) = derecha 1, abajo 1).
+/// </summary>
+public class Shadow : Component
+{
+    private Color _effectColor = new Color(0f, 0f, 0f, 0.5f);
+    private Vector2 _effectDistance = new Vector2(1f, -1f);
+
+    public Shadow() { }
+
+    public Color effectColor
+    {
+        get => _effectColor;
+        set
+        {
+            _effectColor = value;
+            RuntimeBridge.UiSetShadowEffectColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+
+    public Vector2 effectDistance
+    {
+        get => _effectDistance;
+        set
+        {
+            _effectDistance = value;
+            RuntimeBridge.UiSetShadowEffectDistance(EntityId, value.x, value.y);
+        }
+    }
+}
+
+/// <summary>
+/// Contorno de Unity (Controles UI 11): como el Shadow, pero con cuatro
+/// copias en las diagonales. En Unity hereda de Shadow; aquí es una
+/// clase propia porque el puente guarda ui_shadow y ui_outline por
+/// separado (heredar los setters de Shadow escribiría en el componente
+/// equivocado). El Outline SDF de verdad (contorno suave por glifo)
+/// necesita el SDF de texto (deudas D-V3) y no es esto.
+/// </summary>
+public class Outline : Component
+{
+    private Color _effectColor = new Color(0f, 0f, 0f, 0.5f);
+    private Vector2 _effectDistance = new Vector2(1f, -1f);
+    private bool _useGraphicAlpha = true;
+
+    public Outline() { }
+
+    public Color effectColor
+    {
+        get => _effectColor;
+        set
+        {
+            _effectColor = value;
+            RuntimeBridge.UiSetOutlineEffectColor(EntityId, value.r, value.g, value.b, value.a);
+        }
+    }
+
+    public Vector2 effectDistance
+    {
+        get => _effectDistance;
+        set
+        {
+            _effectDistance = value;
+            RuntimeBridge.UiSetOutlineEffectDistance(EntityId, value.x, value.y);
+        }
+    }
+
+    public bool useGraphicAlpha
+    {
+        get => _useGraphicAlpha;
+        set
+        {
+            _useGraphicAlpha = value;
+            RuntimeBridge.UiSetOutlineUseGraphicAlpha(EntityId, value);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

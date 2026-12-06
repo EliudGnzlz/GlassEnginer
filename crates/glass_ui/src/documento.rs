@@ -5,7 +5,8 @@
 use glass_core::scene::{
     CanvasData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
     RectMask2DData, RectTransformData, UIAspectRatioFitterData, UIButtonData, UIDragData,
-    UIDropdownData, UIImageData, UIScrollbarData, UISliderData, UITextData, UIToggleData,
+    UIDropdownData, UIImageData, UIOutlineData, UIScrollbarData, UIShadowData, UISliderData,
+    UITextData, UIToggleData,
 };
 
 /// El único Graphic de un nodo (regla de Unity: un Graphic por
@@ -61,6 +62,11 @@ pub struct NodoDocumento {
     /// Lista desplegable (Controles UI 10): opciones + índice
     /// seleccionado.
     pub dropdown: Option<UIDropdownData>,
+    /// Sombra del gráfico (Controles UI 11): copia desplazada detrás.
+    pub shadow: Option<UIShadowData>,
+    /// Contorno del gráfico (Controles UI 11): 4 copias en las
+    /// diagonales.
+    pub outline: Option<UIOutlineData>,
     pub drag: Option<UIDragData>,
     pub layout_group: Option<LayoutGroupData>,
     /// Tamaños de layout del hijo (V5b-1, G7-mínimo).

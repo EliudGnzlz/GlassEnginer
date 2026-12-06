@@ -3217,6 +3217,85 @@ pub fn fila_dropdown_en_punto(
     Some(((py - rect_popup[1]) / altura_fila) as usize)
 }
 
+/// Datos de un Shadow (Controles UI 11): copia desplazada del gráfico
+/// detrás de él (modelo Unity). El color del efecto se pinta tal cual;
+/// la distancia se guarda en convención Unity (Y hacia arriba: (1,−1)
+/// = derecha 1, abajo 1) y el pintor niega la Y al pasar a pantalla.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UIShadowData {
+    /// Color de la copia (defecto Unity: negro con alfa 0.5).
+    #[serde(default = "color_efecto_por_defecto")]
+    pub effect_color: [f32; 4],
+    /// Desplazamiento en px de canvas, convención Unity (Y arriba).
+    #[serde(default = "distancia_efecto_por_defecto")]
+    pub effect_distance: [f32; 2],
+}
+
+fn color_efecto_por_defecto() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 0.5]
+}
+
+fn distancia_efecto_por_defecto() -> [f32; 2] {
+    [1.0, -1.0]
+}
+
+impl Default for UIShadowData {
+    fn default() -> Self {
+        Self {
+            effect_color: color_efecto_por_defecto(),
+            effect_distance: distancia_efecto_por_defecto(),
+        }
+    }
+}
+
+/// Datos de un Outline (Controles UI 11): como el Shadow, pero con
+/// CUATRO copias en las diagonales (±dx, ±dy) en vez de una (modelo
+/// Unity: `Outline : Shadow`). El Outline SDF de verdad (contorno suave
+/// por glifo) necesita el SDF de texto (deudas D-V3) y queda fuera de
+/// este paquete; lo que se entrega es el Outline de Unity (4 copias).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UIOutlineData {
+    /// Color de las copias (defecto Unity: negro con alfa 0.5, como el
+    /// Shadow del que hereda).
+    #[serde(default = "color_efecto_por_defecto")]
+    pub effect_color: [f32; 4],
+    /// Desplazamiento en px de canvas, convención Unity (Y arriba).
+    #[serde(default = "distancia_efecto_por_defecto")]
+    pub effect_distance: [f32; 2],
+    /// Si es true, el alfa de cada copia se multiplica por el alfa del
+    /// gráfico original (defecto Unity: true).
+    #[serde(default = "usar_alfa_grafico_por_defecto")]
+    pub use_graphic_alpha: bool,
+}
+
+fn usar_alfa_grafico_por_defecto() -> bool {
+    true
+}
+
+impl Default for UIOutlineData {
+    fn default() -> Self {
+        Self {
+            effect_color: color_efecto_por_defecto(),
+            effect_distance: distancia_efecto_por_defecto(),
+            use_graphic_alpha: usar_alfa_grafico_por_defecto(),
+        }
+    }
+}
+
+/// Desplazamiento en px de pantalla de la copia de un Shadow: la
+/// distancia vive en convención Unity (Y arriba); en pantalla (Y
+/// abajo) la Y se niega. Función pura.
+pub fn desplazamiento_sombra(distancia: [f32; 2]) -> [f32; 2] {
+    [distancia[0], -distancia[1]]
+}
+
+/// Desplazamientos en px de pantalla de las 4 copias de un Outline:
+/// las diagonales (±dx, ±dy) ya en espacio de pantalla. Función pura.
+pub fn desplazamientos_contorno(distancia: [f32; 2]) -> [[f32; 2]; 4] {
+    let (dx, dy) = (distancia[0], -distancia[1]);
+    [[dx, dy], [-dx, dy], [dx, -dy], [-dx, -dy]]
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -3708,6 +3787,15 @@ pub struct EntityData {
     /// `#[serde(default)]`: las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_dropdown: Option<UIDropdownData>,
+    /// Sombra del gráfico (Controles UI 11): copia desplazada detrás.
+    /// `#[serde(default)]`: las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_shadow: Option<UIShadowData>,
+    /// Contorno del gráfico (Controles UI 11): 4 copias en las
+    /// diagonales. `#[serde(default)]`: las escenas anteriores no
+    /// traen el campo.
+    #[serde(default)]
+    pub ui_outline: Option<UIOutlineData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -3944,6 +4032,16 @@ impl EntityData {
         } else {
             None
         };
+        let ui_shadow = if components.iter().any(|c| c == "Shadow") {
+            Some(UIShadowData::default())
+        } else {
+            None
+        };
+        let ui_outline = if components.iter().any(|c| c == "Outline") {
+            Some(UIOutlineData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -4021,6 +4119,8 @@ impl EntityData {
             ui_slider,
             ui_scrollbar,
             ui_dropdown,
+            ui_shadow,
+            ui_outline,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -8525,6 +8625,43 @@ mod tests {
         assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 158.0), None);
         assert_eq!(fila_dropdown_en_punto(popup, 26.0, 99.0, 100.0), None);
         assert_eq!(fila_dropdown_en_punto(popup, 26.0, 260.0, 100.0), None);
+    }
+
+    #[test]
+    fn ui_shadow_data_defectos_unity() {
+        let s = UIShadowData::default();
+        assert_eq!(s.effect_color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(s.effect_distance, [1.0, -1.0]);
+        let o = UIOutlineData::default();
+        assert_eq!(o.effect_color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(o.effect_distance, [1.0, -1.0]);
+        assert!(o.use_graphic_alpha);
+    }
+
+    #[test]
+    fn ui_shadow_data_serde_parcial_usa_defecto() {
+        let s: UIShadowData =
+            serde_json::from_value(serde_json::json!({"effect_color": [1.0, 0.0, 0.0, 1.0]}))
+                .unwrap();
+        assert_eq!(s.effect_color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(s.effect_distance, [1.0, -1.0]);
+        let o: UIOutlineData =
+            serde_json::from_value(serde_json::json!({"use_graphic_alpha": false})).unwrap();
+        assert_eq!(o.effect_color, [0.0, 0.0, 0.0, 0.5]);
+        assert!(!o.use_graphic_alpha);
+    }
+
+    #[test]
+    fn desplazamientos_efecto_convencion_unity() {
+        // Shadow: (1,−1) en Unity = derecha 1, abajo 1 en pantalla.
+        assert_eq!(desplazamiento_sombra([1.0, -1.0]), [1.0, 1.0]);
+        assert_eq!(desplazamiento_sombra([12.0, -12.0]), [12.0, 12.0]);
+        assert_eq!(desplazamiento_sombra([0.0, 5.0]), [0.0, -5.0]);
+        // Outline: las 4 diagonales en pantalla.
+        assert_eq!(
+            desplazamientos_contorno([4.0, -4.0]),
+            [[4.0, 4.0], [-4.0, 4.0], [4.0, -4.0], [-4.0, -4.0]]
+        );
     }
 
     fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {

@@ -2046,6 +2046,95 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_shadow_effect_color(
+        &self,
+        entity_id: u64,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_shadow.as_mut() else {
+            return false;
+        };
+        s.effect_color = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_shadow_effect_distance(&self, entity_id: u64, x: f32, y: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(s) = ent.ui_shadow.as_mut() else {
+            return false;
+        };
+        s.effect_distance = [x, y];
+        true
+    }
+
+    fn ui_set_outline_effect_color(
+        &self,
+        entity_id: u64,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(o) = ent.ui_outline.as_mut() else {
+            return false;
+        };
+        o.effect_color = [r, g, b, a];
+        true
+    }
+
+    fn ui_set_outline_effect_distance(&self, entity_id: u64, x: f32, y: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(o) = ent.ui_outline.as_mut() else {
+            return false;
+        };
+        o.effect_distance = [x, y];
+        true
+    }
+
+    fn ui_set_outline_use_graphic_alpha(&self, entity_id: u64, value: bool) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(o) = ent.ui_outline.as_mut() else {
+            return false;
+        };
+        o.use_graphic_alpha = value;
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

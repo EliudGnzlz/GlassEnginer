@@ -7,7 +7,7 @@ use glass_core::{
     MeshData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
-    UIToggleData, UIToggleGroupData,
+    UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData,
     UIColorBlockData,
     UIDragData,
 };
@@ -444,6 +444,8 @@ pub enum TipoComponente {
     Slider,
     Scrollbar,
     Dropdown,
+    Shadow,
+    Outline,
     DragDrop,
     LayoutGroup,
     LayoutElement,
@@ -480,6 +482,8 @@ impl TipoComponente {
             TipoComponente::Slider => "Slider",
             TipoComponente::Scrollbar => "Scrollbar",
             TipoComponente::Dropdown => "Dropdown",
+            TipoComponente::Shadow => "Shadow",
+            TipoComponente::Outline => "Outline",
             TipoComponente::DragDrop => "DragDrop",
             TipoComponente::LayoutGroup => "LayoutGroup",
             TipoComponente::LayoutElement => "LayoutElement",
@@ -1386,6 +1390,8 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Slider => ent.ui_slider.as_ref().and_then(a_json),
         TipoComponente::Scrollbar => ent.ui_scrollbar.as_ref().and_then(a_json),
         TipoComponente::Dropdown => ent.ui_dropdown.as_ref().and_then(a_json),
+        TipoComponente::Shadow => ent.ui_shadow.as_ref().and_then(a_json),
+        TipoComponente::Outline => ent.ui_outline.as_ref().and_then(a_json),
         TipoComponente::DragDrop => ent.ui_drag.as_ref().and_then(a_json),
         TipoComponente::LayoutGroup => ent.layout_group.as_ref().and_then(a_json),
         TipoComponente::LayoutElement => ent.layout_element.as_ref().and_then(a_json),
@@ -1454,6 +1460,8 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         TipoComponente::Slider => sustituir(&mut ent.ui_slider, json),
         TipoComponente::Scrollbar => sustituir(&mut ent.ui_scrollbar, json),
         TipoComponente::Dropdown => sustituir(&mut ent.ui_dropdown, json),
+        TipoComponente::Shadow => sustituir(&mut ent.ui_shadow, json),
+        TipoComponente::Outline => sustituir(&mut ent.ui_outline, json),
         TipoComponente::DragDrop => sustituir(&mut ent.ui_drag, json),
         TipoComponente::LayoutGroup => sustituir(&mut ent.layout_group, json),
         TipoComponente::LayoutElement => sustituir(&mut ent.layout_element, json),
@@ -1530,6 +1538,8 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::Slider => crear(&mut ent.ui_slider, json, &mut ent.components, nombre),
         TipoComponente::Scrollbar => crear(&mut ent.ui_scrollbar, json, &mut ent.components, nombre),
         TipoComponente::Dropdown => crear(&mut ent.ui_dropdown, json, &mut ent.components, nombre),
+        TipoComponente::Shadow => crear(&mut ent.ui_shadow, json, &mut ent.components, nombre),
+        TipoComponente::Outline => crear(&mut ent.ui_outline, json, &mut ent.components, nombre),
         TipoComponente::DragDrop => crear(&mut ent.ui_drag, json, &mut ent.components, nombre),
         TipoComponente::LayoutGroup => crear(&mut ent.layout_group, json, &mut ent.components, nombre),
         TipoComponente::LayoutElement => crear(&mut ent.layout_element, json, &mut ent.components, nombre),
@@ -10924,6 +10934,270 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                 }
 
+                                // ---------- Shadow (Controles UI 11) ----------
+                                let mut accion_shadow = AccionCabecera::Nada;
+
+                let mut remove_shadow = false;
+
+                if es_multi {
+                    let todas_tienen_shadow = entity.ui_shadow.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_shadow.is_some()));
+                    if todas_tienen_shadow {
+                        let (color_prim, dist_prim) = {
+                            let p = entity
+                                .ui_shadow
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Shadow");
+                            (p.effect_color, p.effect_distance)
+                        };
+                        let mut color_comun = true;
+                        let mut dist_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref s) = me.ui_shadow {
+                                    if s.effect_color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if s.effect_distance != dist_prim {
+                                        dist_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut color_local = color_prim;
+                        let mut dist_local = dist_prim;
+                        seccion_componente(ui, "shadow", "◐ Shadow (Sombra)", TipoComponente::Shadow, true, self.portapapeles.as_ref(), &mut accion_shadow, |ui| {
+                            egui::Grid::new(format!("shadow_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Color del efecto:");
+                                    if color_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Distancia X:");
+                                    if dist_comun {
+                                        ui.add(egui::DragValue::new(&mut dist_local[0]).speed(0.5));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Distancia Y:");
+                                    if dist_comun {
+                                        ui.add(egui::DragValue::new(&mut dist_local[1]).speed(0.5));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Una copia del gráfico desplazada detrás de él. Distancia en convención Unity: (1,−1) = derecha 1, abajo 1.");
+                        });
+                        ui.separator();
+                        let aplicar = |s: &mut glass_core::scene::UIShadowData| {
+                            if color_comun {
+                                s.effect_color = color_local;
+                            }
+                            if dist_comun {
+                                s.effect_distance = dist_local;
+                            }
+                        };
+                        if let Some(s) = entity.ui_shadow.as_mut() {
+                            aplicar(s);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(s) = me.ui_shadow.as_mut() {
+                                    aplicar(s);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut shd) = entity.ui_shadow {
+                    seccion_componente(ui, "shadow", "◐ Shadow (Sombra)", TipoComponente::Shadow, true, self.portapapeles.as_ref(), &mut accion_shadow, |ui| {
+                        egui::Grid::new(format!("shadow_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Color del efecto:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut shd.effect_color);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Distancia X:");
+                                ui.add(egui::DragValue::new(&mut shd.effect_distance[0]).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Distancia Y:");
+                                ui.add(egui::DragValue::new(&mut shd.effect_distance[1]).speed(0.5));
+                                ui.end_row();
+                            });
+                        ui.label("Una copia del gráfico desplazada detrás de él. Distancia en convención Unity: (1,−1) = derecha 1, abajo 1.");
+                    });
+                    ui.separator();
+                }
+                if accion_shadow == AccionCabecera::Quitar {
+                    remove_shadow = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Shadow, accion_shadow);
+                }
+                if remove_shadow {
+                    entity.ui_shadow = None;
+                    entity.components.retain(|c| c != "Shadow");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_shadow = None;
+                                me.components.retain(|c| c != "Shadow");
+                            }
+                        }
+                    }
+                }
+
+                                // ---------- Outline (Controles UI 11) ----------
+                                let mut accion_outline = AccionCabecera::Nada;
+
+                let mut remove_outline = false;
+
+                if es_multi {
+                    let todas_tienen_outline = entity.ui_outline.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.ui_outline.is_some()));
+                    if todas_tienen_outline {
+                        let (color_prim, dist_prim, alfa_prim) = {
+                            let p = entity
+                                .ui_outline
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Outline");
+                            (p.effect_color, p.effect_distance, p.use_graphic_alpha)
+                        };
+                        let mut color_comun = true;
+                        let mut dist_comun = true;
+                        let mut alfa_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref o) = me.ui_outline {
+                                    if o.effect_color != color_prim {
+                                        color_comun = false;
+                                    }
+                                    if o.effect_distance != dist_prim {
+                                        dist_comun = false;
+                                    }
+                                    if o.use_graphic_alpha != alfa_prim {
+                                        alfa_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut color_local = color_prim;
+                        let mut dist_local = dist_prim;
+                        let mut alfa_local = alfa_prim;
+                        seccion_componente(ui, "outline", "▢ Outline (Contorno)", TipoComponente::Outline, true, self.portapapeles.as_ref(), &mut accion_outline, |ui| {
+                            egui::Grid::new(format!("outline_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Color del efecto:");
+                                    if color_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Distancia X:");
+                                    if dist_comun {
+                                        ui.add(egui::DragValue::new(&mut dist_local[0]).speed(0.5));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Distancia Y:");
+                                    if dist_comun {
+                                        ui.add(egui::DragValue::new(&mut dist_local[1]).speed(0.5));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Usar alfa del gráfico:");
+                                    if alfa_comun {
+                                        ui.checkbox(&mut alfa_local, "");
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.label("Cuatro copias del gráfico en las diagonales. El contorno suave por glifo (SDF) no es esto: llega con las deudas D-V3.");
+                        });
+                        ui.separator();
+                        let aplicar = |o: &mut glass_core::scene::UIOutlineData| {
+                            if color_comun {
+                                o.effect_color = color_local;
+                            }
+                            if dist_comun {
+                                o.effect_distance = dist_local;
+                            }
+                            if alfa_comun {
+                                o.use_graphic_alpha = alfa_local;
+                            }
+                        };
+                        if let Some(o) = entity.ui_outline.as_mut() {
+                            aplicar(o);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(o) = me.ui_outline.as_mut() {
+                                    aplicar(o);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut out) = entity.ui_outline {
+                    seccion_componente(ui, "outline", "▢ Outline (Contorno)", TipoComponente::Outline, true, self.portapapeles.as_ref(), &mut accion_outline, |ui| {
+                        egui::Grid::new(format!("outline_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Color del efecto:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut out.effect_color);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Distancia X:");
+                                ui.add(egui::DragValue::new(&mut out.effect_distance[0]).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Distancia Y:");
+                                ui.add(egui::DragValue::new(&mut out.effect_distance[1]).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Usar alfa del gráfico:");
+                                ui.checkbox(&mut out.use_graphic_alpha, "");
+                                ui.end_row();
+                            });
+                        ui.label("Cuatro copias del gráfico en las diagonales. El contorno suave por glifo (SDF) no es esto: llega con las deudas D-V3.");
+                    });
+                    ui.separator();
+                }
+                if accion_outline == AccionCabecera::Quitar {
+                    remove_outline = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Outline, accion_outline);
+                }
+                if remove_outline {
+                    entity.ui_outline = None;
+                    entity.components.retain(|c| c != "Outline");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.ui_outline = None;
+                                me.components.retain(|c| c != "Outline");
+                            }
+                        }
+                    }
+                }
+
                                 let mut accion_drag = AccionCabecera::Nada;
 
                 let mut remove_drag = false;
@@ -12726,6 +13000,8 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("InputField");
                         hay_resultados |= coincide("Toggle");
                         hay_resultados |= coincide("ToggleGroup");
+                        hay_resultados |= coincide("Shadow");
+                        hay_resultados |= coincide("Outline");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -12928,6 +13204,18 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("ToggleGroup") && entity.ui_toggle_group.is_none() && ui.button("☑ ToggleGroup").clicked() {
                             entity.ui_toggle_group = Some(UIToggleGroupData::default());
                             entity.components.push("ToggleGroup".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Shadow") && entity.ui_shadow.is_none() && ui.button("◐ Shadow").clicked() {
+                            entity.ui_shadow = Some(UIShadowData::default());
+                            entity.components.push("Shadow".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Outline") && entity.ui_outline.is_none() && ui.button("▢ Outline").clicked() {
+                            entity.ui_outline = Some(UIOutlineData::default());
+                            entity.components.push("Outline".into());
                             self.show_add_component_menu = false;
                         }
 

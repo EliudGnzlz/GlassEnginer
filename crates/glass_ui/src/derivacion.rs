@@ -231,6 +231,8 @@ fn construir_nodo(
     let slider = ent.ui_slider.clone();
     let scrollbar = ent.ui_scrollbar.clone();
     let dropdown = ent.ui_dropdown.clone();
+    let shadow = ent.ui_shadow;
+    let outline = ent.ui_outline;
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -315,6 +317,8 @@ fn construir_nodo(
         slider,
         scrollbar,
         dropdown,
+        shadow,
+        outline,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -332,7 +336,8 @@ mod tests {
     use super::*;
     use glass_core::scene::{
         parsear_escena, CanvasData, UIButtonData, UIDropdownData, UIInputFieldData, UIImageData,
-        UIRawImageData, UISliderData, UIScrollbarData, UITextData, UIToggleData,
+        UIOutlineData, UIRawImageData, UIShadowData, UIScrollbarData, UISliderData, UITextData,
+        UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -667,6 +672,33 @@ mod tests {
         let n = nodo_de(&docs[0], 2);
         assert_eq!(n.graphic, TipoGraphic::Dropdown);
         assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn shadow_y_outline_viajan_al_nodo() {
+        let mut hijo = entidad(2, "Texto");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_text = Some(texto("Hola"));
+        hijo.ui_shadow = Some(UIShadowData {
+            effect_color: [1.0, 0.0, 0.0, 1.0],
+            effect_distance: [12.0, -12.0],
+        });
+        hijo.ui_outline = Some(UIOutlineData {
+            effect_color: [0.0, 0.0, 1.0, 1.0],
+            effect_distance: [4.0, -4.0],
+            use_graphic_alpha: false,
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Texto);
+        assert!(n.shadow.is_some_and(|s| s.effect_color == [1.0, 0.0, 0.0, 1.0]
+            && s.effect_distance == [12.0, -12.0]));
+        assert!(n.outline.is_some_and(|o| o.effect_color == [0.0, 0.0, 1.0, 1.0]
+            && o.effect_distance == [4.0, -4.0]
+            && !o.use_graphic_alpha));
     }
 
     #[test]

@@ -590,6 +590,70 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Muta el campo `ui_shadow.effect_color` de la entidad indicada
+    /// (Shadow). Devuelve `false` si el puente no está vinculado o
+    /// la entidad no tiene Shadow.
+    fn ui_set_shadow_effect_color(
+        &self,
+        _entity_id: u64,
+        _r: f32,
+        _g: f32,
+        _b: f32,
+        _a: f32,
+    ) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_shadow.effect_distance` de la entidad indicada
+    /// (Shadow), en convención Unity (Y arriba). Devuelve `false` si
+    /// el puente no está vinculado o la entidad no tiene Shadow.
+    fn ui_set_shadow_effect_distance(
+        &self,
+        _entity_id: u64,
+        _x: f32,
+        _y: f32,
+    ) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_outline.effect_color` de la entidad indicada
+    /// (Outline). Devuelve `false` si el puente no está vinculado o
+    /// la entidad no tiene Outline.
+    fn ui_set_outline_effect_color(
+        &self,
+        _entity_id: u64,
+        _r: f32,
+        _g: f32,
+        _b: f32,
+        _a: f32,
+    ) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_outline.effect_distance` de la entidad
+    /// indicada (Outline), en convención Unity (Y arriba). Devuelve
+    /// `false` si el puente no está vinculado o la entidad no tiene
+    /// Outline.
+    fn ui_set_outline_effect_distance(
+        &self,
+        _entity_id: u64,
+        _x: f32,
+        _y: f32,
+    ) -> bool {
+        false
+    }
+
+    /// Muta el campo `ui_outline.use_graphic_alpha` de la entidad
+    /// indicada (Outline). Devuelve `false` si el puente no está
+    /// vinculado o la entidad no tiene Outline.
+    fn ui_set_outline_use_graphic_alpha(
+        &self,
+        _entity_id: u64,
+        _value: bool,
+    ) -> bool {
+        false
+    }
+
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -1663,6 +1727,63 @@ pub(crate) fn ui_set_dropdown_options(entity_id: u64, value: &str) -> bool {
 pub(crate) fn ui_set_dropdown_value(entity_id: u64, value: i32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_dropdown_value(entity_id, value)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_shadow.effect_color` al puente activo.
+pub(crate) fn ui_set_shadow_effect_color(
+    entity_id: u64,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_shadow_effect_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_shadow.effect_distance` al puente activo.
+pub(crate) fn ui_set_shadow_effect_distance(entity_id: u64, x: f32, y: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_shadow_effect_distance(entity_id, x, y)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_outline.effect_color` al puente activo.
+pub(crate) fn ui_set_outline_effect_color(
+    entity_id: u64,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_outline_effect_color(entity_id, r, g, b, a)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_outline.effect_distance` al puente activo.
+pub(crate) fn ui_set_outline_effect_distance(entity_id: u64, x: f32, y: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_outline_effect_distance(entity_id, x, y)
+    } else {
+        false
+    }
+}
+
+/// Despacha la mutación de `ui_outline.use_graphic_alpha` al puente activo.
+pub(crate) fn ui_set_outline_use_graphic_alpha(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_outline_use_graphic_alpha(entity_id, value)
     } else {
         false
     }

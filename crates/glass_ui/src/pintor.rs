@@ -2,8 +2,9 @@ use crate::api::{DocumentoColocado, NodoColocado, RectColocado};
 use crate::documento::{Documento, NodoDocumento, TipoGraphic};
 use crate::estilos::StyleProps;
 use glass_core::scene::{
-    canvas_scale_factor, direccion_slider_es_horizontal, normalizar_slider,
-    rect_asa_scrollbar, resolver_direccion_slider, resolver_metodo_relleno, resolver_tipo_imagen,
+    canvas_scale_factor, desplazamiento_sombra, desplazamientos_contorno,
+    direccion_slider_es_horizontal, normalizar_slider, rect_asa_scrollbar,
+    resolver_direccion_slider, resolver_metodo_relleno, resolver_tipo_imagen,
     DireccionSlider, MetodoRelleno, TipoImagen, UIImageData,
 };
 
@@ -1089,6 +1090,71 @@ pub fn pintar_documento(
             }
         }
 
+        // --- Shadow / Outline (Controles UI 11): copias desplazadas
+        // del gráfico detrás de él (modelo Unity). Se copian los
+        // segmentos Texto e Imagen del nodo, y los Color solo cuando
+        // el graphic es Ninguno (el fondo de un panel pelado); ni la
+        // Sombra (box_shadow), ni el Borde, ni el Degradado se copian.
+        // Las copias se insertan justo antes del primer segmento
+        // gráfico, así que pintan detrás del gráfico pero después del
+        // fondo y el borde. Con los dos efectos: primero las 4 del
+        // Outline, luego la del Shadow. El efecto NO cambia el
+        // hit-test (usa el rect del nodo).
+        if nd.shadow.is_some() || nd.outline.is_some() {
+            let escala = escala_del_canvas(doc, colocado);
+            // (desplazamiento en pantalla, color del efecto, usa alfa
+            // del gráfico original).
+            let mut copias: Vec<([f32; 2], [f32; 4], bool)> = Vec::new();
+            if let Some(o) = nd.outline.as_ref() {
+                for d in desplazamientos_contorno(o.effect_distance) {
+                    copias.push((
+                        [d[0] * escala, d[1] * escala],
+                        o.effect_color,
+                        o.use_graphic_alpha,
+                    ));
+                }
+            }
+            if let Some(s) = nd.shadow.as_ref() {
+                let d = desplazamiento_sombra(s.effect_distance);
+                copias.push(([d[0] * escala, d[1] * escala], s.effect_color, false));
+            }
+            let copiable = |seg: &Segmento| {
+                matches!(seg.modo, ModoPintado::Texto | ModoPintado::Imagen)
+                    || (nd.graphic == TipoGraphic::Ninguno
+                        && matches!(seg.modo, ModoPintado::Color))
+            };
+            if let Some(idx) = segs_nodo.iter().position(&copiable) {
+                let mut efectos: Vec<Segmento> = Vec::new();
+                for seg in segs_nodo.iter() {
+                    if !copiable(seg) {
+                        continue;
+                    }
+                    for (desp, color_efecto, usa_alfa) in &copias {
+                        let c = if *usa_alfa {
+                            // El alfa de la copia se multiplica por el
+                            // alfa del segmento original (que ya trae la
+                            // opacidad del nodo).
+                            premultiplicar(*color_efecto, seg.color[3])
+                        } else {
+                            premultiplicar(*color_efecto, opacity)
+                        };
+                        let mut copia = seg.clone();
+                        copia.rect = RectColocado {
+                            x: seg.rect.x + desp[0],
+                            y: seg.rect.y + desp[1],
+                            ancho: seg.rect.ancho,
+                            alto: seg.rect.alto,
+                        };
+                        copia.color = c;
+                        efectos.push(copia);
+                    }
+                }
+                let mut resto = segs_nodo.split_off(idx);
+                segs_nodo.extend(efectos);
+                segs_nodo.append(&mut resto);
+            }
+        }
+
         if sup {
             let so = estilos.sort_order.unwrap_or(0);
             superiores.push((so, pos_dfs, segs_nodo));
@@ -1400,8 +1466,8 @@ mod tests {
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
     use glass_core::scene::{
-        CanvasData, RectMask2DData, UIButtonData, UIDropdownData, UIImageData,
-        UIScrollbarData, UISliderData, UIToggleData,
+        CanvasData, RectMask2DData, UIButtonData, UIDropdownData, UIImageData, UIOutlineData,
+        UIScrollbarData, UIShadowData, UISliderData, UIToggleData,
     };
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
@@ -1424,7 +1490,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1848,6 +1914,198 @@ rect_mask2d: None,
         };
         let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
         let segs = pintar_documento(&doc, &colocado_dropdown(rect, ""), &MedidaImagenNula);
+        assert!(segs.is_empty());
+    }
+
+    /// Helper: nodo Texto con el texto visible dado.
+    fn nodo_texto_shadow(texto: &str) -> NodoDocumento {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Texto;
+        nodo.texto = Some(glass_core::scene::UITextData {
+            text: texto.into(),
+            ..Default::default()
+        });
+        nodo
+    }
+
+    fn colocado_texto(rect: RectColocado, visible: &str) -> DocumentoColocado {
+        DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto { celdas: vec![], texto_visible: visible.into() },
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn pintor_shadow_texto_una_copia_desplazada() {
+        let mut nodo = nodo_texto_shadow("SOMBRA");
+        nodo.shadow = Some(UIShadowData {
+            effect_color: [1.0, 0.0, 0.0, 1.0],
+            effect_distance: [12.0, -12.0],
+        });
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
+        let segs = pintar_documento(&doc, &colocado_texto(rect, "SOMBRA"), &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        // La copia va ANTES del texto real, desplazada (12, 12) en
+        // pantalla (la distancia (12,−12) es convención Unity, Y arriba).
+        assert_eq!(segs[0].modo, ModoPintado::Texto);
+        assert_eq!(segs[0].rect, RectColocado { x: 22.0, y: 32.0, ancho: 160.0, alto: 30.0 });
+        assert_eq!(segs[0].color, [1.0, 0.0, 0.0, 1.0]);
+        let (texto, _, _, _, _, _, _) = segs[0].texto.as_ref().unwrap();
+        assert_eq!(texto, "SOMBRA");
+        // El texto real, intacto y detrás de nada (es el último).
+        assert_eq!(segs[1].modo, ModoPintado::Texto);
+        assert_eq!(segs[1].rect, rect);
+        assert_eq!(segs[1].color, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn pintor_outline_texto_cuatro_copias_diagonales() {
+        let mut nodo = nodo_texto_shadow("CONTORNO");
+        nodo.outline = Some(UIOutlineData {
+            effect_color: [1.0, 0.0, 0.0, 1.0],
+            effect_distance: [4.0, -4.0],
+            use_graphic_alpha: true,
+        });
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
+        let segs = pintar_documento(&doc, &colocado_texto(rect, "CONTORNO"), &MedidaImagenNula);
+        assert_eq!(segs.len(), 5);
+        // Las 4 diagonales en pantalla, antes del texto real.
+        let esperados = [
+            (14.0, 24.0),
+            (6.0, 24.0),
+            (14.0, 16.0),
+            (6.0, 16.0),
+        ];
+        for (i, (x, y)) in esperados.iter().enumerate() {
+            assert_eq!(segs[i].modo, ModoPintado::Texto);
+            assert_eq!(segs[i].rect.x, *x);
+            assert_eq!(segs[i].rect.y, *y);
+            assert_eq!(segs[i].color, [1.0, 0.0, 0.0, 1.0]);
+        }
+        assert_eq!(segs[4].modo, ModoPintado::Texto);
+        assert_eq!(segs[4].rect, rect);
+    }
+
+    #[test]
+    fn pintor_outline_usa_alfa_del_grafico() {
+        // Texto semitransparente (alfa 0.5): con use_graphic_alpha la
+        // copia hereda ese alfa (0.5 × 1.0 del efecto); sin él, el
+        // efecto va con su alfa tal cual.
+        let mut nodo = nodo_texto_shadow("A");
+        nodo.texto = Some(glass_core::scene::UITextData {
+            text: "A".into(),
+            color: [1.0, 1.0, 1.0, 0.5],
+            ..Default::default()
+        });
+        nodo.outline = Some(UIOutlineData {
+            effect_color: [1.0, 0.0, 0.0, 1.0],
+            effect_distance: [4.0, -4.0],
+            use_graphic_alpha: true,
+        });
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
+        let segs = pintar_documento(&doc, &colocado_texto(rect, "A"), &MedidaImagenNula);
+        assert_eq!(segs.len(), 5);
+        assert_eq!(segs[0].color, [0.5, 0.0, 0.0, 0.5]);
+        // El texto real conserva su alfa 0.5.
+        assert_eq!(segs[4].color, [0.5, 0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn pintor_shadow_imagen_copia_sprite() {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Imagen;
+        nodo.imagen = Some(UIImageData {
+            sprite: "test.png".into(),
+            color: [1.0, 1.0, 1.0, 1.0],
+            ..Default::default()
+        });
+        nodo.shadow = Some(UIShadowData {
+            effect_color: [0.0, 0.0, 0.0, 0.8],
+            effect_distance: [10.0, -10.0],
+        });
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 90.0, alto: 90.0 };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].modo, ModoPintado::Imagen);
+        assert_eq!(segs[0].rect, RectColocado { x: 20.0, y: 30.0, ancho: 90.0, alto: 90.0 });
+        assert_eq!(segs[0].color, [0.0, 0.0, 0.0, 0.8]);
+        assert_eq!(segs[0].sprite.as_deref(), Some("test.png"));
+        assert_eq!(segs[1].modo, ModoPintado::Imagen);
+        assert_eq!(segs[1].rect, rect);
+    }
+
+    #[test]
+    fn pintor_shadow_panel_sin_graphic_copia_fondo() {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.shadow = Some(UIShadowData {
+            effect_color: [0.0, 0.0, 0.0, 0.5],
+            effect_distance: [5.0, -5.0],
+        });
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 100.0, alto: 50.0 };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps {
+                    background_color: Some([0.2, 0.6, 0.9, 1.0]),
+                    ..Default::default()
+                },
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].rect, RectColocado { x: 15.0, y: 25.0, ancho: 100.0, alto: 50.0 });
+        assert_eq!(segs[0].color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(segs[1].modo, ModoPintado::Color);
+        assert_eq!(segs[1].rect, rect);
+    }
+
+    #[test]
+    fn pintor_shadow_sin_segmentos_graficos_no_emite() {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.shadow = Some(UIShadowData::default());
+        let doc = Documento { canvas_raiz: 0, nodos: vec![nodo], avisos: vec![] };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 100.0, alto: 50.0 };
+        let colocado = DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto::default(),
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
         assert!(segs.is_empty());
     }
 
