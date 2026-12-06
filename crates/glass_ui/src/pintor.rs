@@ -3,8 +3,8 @@ use crate::documento::{Documento, NodoDocumento, TipoGraphic};
 use crate::estilos::StyleProps;
 use glass_core::scene::{
     canvas_scale_factor, direccion_slider_es_horizontal, normalizar_slider,
-    resolver_direccion_slider, resolver_metodo_relleno, resolver_tipo_imagen, DireccionSlider,
-    MetodoRelleno, TipoImagen, UIImageData,
+    rect_asa_scrollbar, resolver_direccion_slider, resolver_metodo_relleno, resolver_tipo_imagen,
+    DireccionSlider, MetodoRelleno, TipoImagen, UIImageData,
 };
 
 /// Tipo de primitiva de pintado.
@@ -955,6 +955,39 @@ pub fn pintar_documento(
             }
         }
 
+        // --- Scrollbar (Controles UI 9): asa ---
+        // El fondo (Color del Image) ya se pintó arriba como pista; el
+        // asa es un rect Color con su color propio, de largo size * eje
+        // y posición value*(1−size) en el sentido de la dirección.
+        if nd.graphic == TipoGraphic::Scrollbar {
+            if let Some(ref sb) = nd.scrollbar {
+                let asa_rect = rect_asa_scrollbar(sb, [rect.x, rect.y, rect.ancho, rect.alto]);
+                if asa_rect[2] > 0.0 && asa_rect[3] > 0.0 {
+                    segs_nodo.push(Segmento {
+                        entidad: nc.entidad,
+                        modo: ModoPintado::Color,
+                        rect: RectColocado {
+                            x: asa_rect[0],
+                            y: asa_rect[1],
+                            ancho: asa_rect[2],
+                            alto: asa_rect[3],
+                        },
+                        color: premultiplicar(sb.handle_color, opacity),
+                        degradado: None,
+                        radios,
+                        clip: clip_val,
+                        clip_radios,
+                        texto: None,
+                        sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        capa_superior: sup,
+                        orden: 0,
+                        desenfoque: 0.0,
+                    });
+                }
+            }
+        }
+
         // --- Botón sin graphic propio ---
         if !tiene_fondo && !tiene_imagen && !tiene_texto {
             if let Some(boton) = nd.boton.as_ref() {
@@ -1291,7 +1324,10 @@ mod tests {
     };
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
-    use glass_core::scene::{CanvasData, RectMask2DData, UIButtonData, UIImageData, UISliderData, UIToggleData};
+    use glass_core::scene::{
+        CanvasData, RectMask2DData, UIButtonData, UIImageData, UIScrollbarData, UISliderData,
+        UIToggleData,
+    };
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
@@ -1313,7 +1349,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None,
+            boton: None, toggle: None, slider: None, scrollbar: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1619,6 +1655,62 @@ rect_mask2d: None,
         // relleno va de ahí al borde inferior (40 px).
         assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 140.0, ancho: 20.0, alto: 40.0 });
         assert_eq!(segs[1].rect, RectColocado { x: 10.0, y: 130.0, ancho: 20.0, alto: 20.0 });
+    }
+
+    fn nodo_scrollbar(valor: f32, tamano: f32, direccion: &str) -> NodoDocumento {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Scrollbar;
+        nodo.scrollbar = Some(UIScrollbarData {
+            value: valor,
+            size: tamano,
+            direction: direccion.to_string(),
+            ..UIScrollbarData::default()
+        });
+        nodo
+    }
+
+    #[test]
+    fn pintor_scrollbar_horizontal_asa_a_la_izquierda() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_scrollbar(0.0, 0.25, "LeftToRight")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 20.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        // Sin fondo (sin imagen): solo el asa, 40 px a la izquierda.
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].modo, ModoPintado::Color);
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 20.0, ancho: 40.0, alto: 20.0 });
+        assert_eq!(segs[0].color, [0.9, 0.9, 0.9, 1.0]);
+    }
+
+    #[test]
+    fn pintor_scrollbar_vertical_abajo_arriba_asa_abajo() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_scrollbar(0.0, 0.25, "BottomToTop")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 20.0, alto: 160.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        assert_eq!(segs.len(), 1);
+        // Valor 0 desde abajo: el asa (40 px) queda en el borde inferior.
+        assert_eq!(segs[0].rect, RectColocado { x: 10.0, y: 140.0, ancho: 20.0, alto: 40.0 });
+    }
+
+    #[test]
+    fn pintor_scrollbar_valor_medio_asa_centrada() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_scrollbar(0.5, 0.2, "LeftToRight")],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 20.0 };
+        let segs = pintar_documento(&doc, &colocado_slider(rect), &MedidaImagenNula);
+        assert_eq!(segs.len(), 1);
+        // Inicio del asa = 0.5*0.8*160 = 64 → x = 74, largo 32.
+        assert_eq!(segs[0].rect, RectColocado { x: 74.0, y: 20.0, ancho: 32.0, alto: 20.0 });
     }
 
     #[test]

@@ -229,6 +229,7 @@ fn construir_nodo(
     let input = ent.ui_input_field.clone();
     let toggle = ent.ui_toggle.clone();
     let slider = ent.ui_slider.clone();
+    let scrollbar = ent.ui_scrollbar.clone();
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -243,6 +244,8 @@ fn construir_nodo(
         TipoGraphic::Toggle
     } else if slider.is_some() {
         TipoGraphic::Slider
+    } else if scrollbar.is_some() {
+        TipoGraphic::Scrollbar
     } else if input.is_some() {
         TipoGraphic::InputField
     } else if imagen.is_some() {
@@ -284,7 +287,7 @@ fn construir_nodo(
     } else if let Some(t) = &texto {
         t.raycast_target
     } else {
-        boton.is_some() || toggle.is_some() || slider.is_some()
+        boton.is_some() || toggle.is_some() || slider.is_some() || scrollbar.is_some()
     };
 
     NodoDocumento {
@@ -303,6 +306,7 @@ fn construir_nodo(
         boton,
         toggle,
         slider,
+        scrollbar,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -320,7 +324,7 @@ mod tests {
     use super::*;
     use glass_core::scene::{
         parsear_escena, CanvasData, UIButtonData, UIInputFieldData, UIImageData, UIRawImageData,
-        UISliderData, UITextData, UIToggleData,
+        UISliderData, UIScrollbarData, UITextData, UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -581,6 +585,40 @@ mod tests {
         let docs = derivar_documentos(&escena(ents));
         let n = nodo_de(&docs[0], 2);
         assert_eq!(n.graphic, TipoGraphic::Slider);
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn scrollbar_gana_como_graphic_y_tiene_raycast() {
+        let mut hijo = entidad(2, "Barra");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_image = Some(imagen(""));
+        hijo.ui_scrollbar = Some(UIScrollbarData {
+            value: 0.25,
+            size: 0.25,
+            ..UIScrollbarData::default()
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Scrollbar);
+        assert!(n.scrollbar.as_ref().is_some_and(|s| s.value == 0.25));
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn scrollbar_sin_imagen_sigue_con_raycast() {
+        let mut hijo = entidad(2, "Solo");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_scrollbar = Some(UIScrollbarData::default());
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Scrollbar);
         assert!(n.raycast_target);
     }
 

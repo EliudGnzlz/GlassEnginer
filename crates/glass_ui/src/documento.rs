@@ -5,7 +5,7 @@
 use glass_core::scene::{
     CanvasData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
     RectMask2DData, RectTransformData, UIAspectRatioFitterData, UIButtonData, UIDragData,
-    UIImageData, UISliderData, UITextData, UIToggleData,
+    UIImageData, UIScrollbarData, UISliderData, UITextData, UIToggleData,
 };
 
 /// El único Graphic de un nodo (regla de Unity: un Graphic por
@@ -22,6 +22,7 @@ pub enum TipoGraphic {
     InputField,
     Toggle,
     Slider,
+    Scrollbar,
 }
 
 /// Un nodo del documento. Los índices (`padre`, `hijos`) son
@@ -53,6 +54,9 @@ pub struct NodoDocumento {
     pub toggle: Option<UIToggleData>,
     /// Deslizador (Controles UI 8): valor + dirección + colores.
     pub slider: Option<UISliderData>,
+    /// Barra de desplazamiento (Controles UI 9): valor + tamaño del
+    /// asa + pasos + dirección.
+    pub scrollbar: Option<UIScrollbarData>,
     pub drag: Option<UIDragData>,
     pub layout_group: Option<LayoutGroupData>,
     /// Tamaños de layout del hijo (V5b-1, G7-mínimo).

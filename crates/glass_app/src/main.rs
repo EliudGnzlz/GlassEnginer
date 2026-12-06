@@ -2224,6 +2224,85 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_scrollbar_value(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sb) = ent.ui_scrollbar.as_mut() else {
+            return false;
+        };
+        glass_core::scene::fijar_valor_scrollbar(sb, value);
+        true
+    }
+
+    fn ui_set_scrollbar_size(&self, entity_id: u64, value: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sb) = ent.ui_scrollbar.as_mut() else {
+            return false;
+        };
+        sb.size = value;
+        let v = sb.value;
+        glass_core::scene::fijar_valor_scrollbar(sb, v);
+        true
+    }
+
+    fn ui_set_scrollbar_number_of_steps(&self, entity_id: u64, value: i32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sb) = ent.ui_scrollbar.as_mut() else {
+            return false;
+        };
+        sb.number_of_steps = value;
+        let v = sb.value;
+        glass_core::scene::fijar_valor_scrollbar(sb, v);
+        true
+    }
+
+    fn ui_set_scrollbar_direction(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sb) = ent.ui_scrollbar.as_mut() else {
+            return false;
+        };
+        sb.direction = value.to_string();
+        true
+    }
+
+    fn ui_set_scrollbar_handle_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(sb) = ent.ui_scrollbar.as_mut() else {
+            return false;
+        };
+        sb.handle_color = [r, g, b, a];
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -3564,6 +3643,16 @@ fn load_input_axis_defs(base: &std::path::Path) -> Vec<glass_scripting::input_ax
 /// ids reales son secuenciales y pequeños: nunca llegan a u64::MAX.
 pub const GRAPH_PREVIEW_ENTITY_ID: u64 = u64::MAX;
 
+/// Cómo se está arrastrando un Scrollbar en el gesto en curso
+/// (Controles UI 9): sobre el asa el valor sigue al puntero; sobre la
+/// pista el primer frame salta una página y el resto del gesto no
+/// repite el salto (sin auto-repetición).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModoArrastreScrollbar {
+    EnAsa,
+    SaltoPagina,
+}
+
 struct GlassEngineApp {
     window_config: WindowConfig,
     vulkan_config: VulkanConfig,
@@ -3878,6 +3967,9 @@ struct GlassEngineApp {
     ui_hover: Option<u64>,
     /// Control pulsado (ascendido a su control) del gesto en curso.
     ui_pulsado_control: Option<u64>,
+    /// Arrastre de Scrollbar en curso (entidad, modo): se fija en el
+    /// primer frame con el botón pulsado y se limpia al soltar.
+    ui_arrastre_scrollbar: Option<(u64, ModoArrastreScrollbar)>,
     /// Último botón clickeado con éxito (estado `selected`).
     ui_seleccionado: Option<u64>,
     /// Estados de pseudo-clase por entidad, del frame en curso.
@@ -5674,6 +5766,7 @@ impl GlassEngineApp {
             ui_drag_session: None,
             ui_hover: None,
             ui_pulsado_control: None,
+            ui_arrastre_scrollbar: None,
             ui_seleccionado: None,
             ui_estados: std::collections::HashMap::new(),
             ui_colores_actuales: std::collections::HashMap::new(),
@@ -10570,6 +10663,7 @@ let resueltos = if body.has_collider {
                 }
                 // El gesto terminó (con o sin clic): ya no hay control pulsado.
                 self.ui_pulsado_control = None;
+                self.ui_arrastre_scrollbar = None;
             }
             if let Some(click) = completed_click {
                 log::info!(
@@ -10656,6 +10750,110 @@ let resueltos = if body.has_collider {
                             {
                                 if let Some(s) = ent.ui_slider.as_mut() {
                                     glass_core::scene::fijar_valor_slider(s, nuevo);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scrollbar (Controles UI 9): mientras el botón está pulsado
+        // sobre un Scrollbar, el valor sigue al puntero si se agarró
+        // el asa, o salta una página si se pulsó la pista (una sola
+        // vez por gesto, sin auto-repetición). El modo se fija en el
+        // primer frame y se conserva aunque el valor no cambie, para
+        // que un arrastre rápido no re-decida el modo fuera del asa.
+        // Como el Slider: solo en Play, solo se escribe si el valor
+        // cambió.
+        if ui_clicks_active && self.mouse.left_held {
+            if let Some(control) = self.ui_pulsado_control {
+                if let Some((canvas_id, _modo)) = self.clic_canvas.as_ref() {
+                    let canvas_id = *canvas_id;
+                    let modo_previo = self.ui_arrastre_scrollbar;
+                    let resultado: Option<(Option<(u64, f32)>, ModoArrastreScrollbar)> = (|| {
+                        let scene = self.scene_state.lock().ok()?;
+                        let punto = crate::ui_v2::mapear_puntero_en_canvas(
+                            &scene,
+                            canvas_id,
+                            &self.canvas_fallback,
+                            selected_id,
+                            (off_w, off_h),
+                            mouse_render_x,
+                            mouse_render_y,
+                        )?;
+                        let (doc, colocado) =
+                            crate::ui_v2::colocar_documento_canvas(
+                                &scene,
+                                canvas_id,
+                                &self.canvas_fallback,
+                                (off_w, off_h),
+                            )?;
+                        let idx =
+                            doc.nodos.iter().position(|n| n.entidad == control)?;
+                        let scrollbar = doc.nodos[idx].scrollbar.as_ref()?;
+                        let rect = colocado.nodos[idx].rect;
+                        let rect_canvas = [rect.x, rect.y, rect.ancho, rect.alto];
+                        let asa = glass_core::scene::rect_asa_scrollbar(
+                            scrollbar, rect_canvas,
+                        );
+                        let sobre_asa = punto[0] >= asa[0]
+                            && punto[0] < asa[0] + asa[2]
+                            && punto[1] >= asa[1]
+                            && punto[1] < asa[1] + asa[3];
+                        let modo_actual = match modo_previo {
+                            Some((id, m)) if id == control => m,
+                            _ => {
+                                if sobre_asa {
+                                    ModoArrastreScrollbar::EnAsa
+                                } else {
+                                    ModoArrastreScrollbar::SaltoPagina
+                                }
+                            }
+                        };
+                        let nuevo = match modo_actual {
+                            ModoArrastreScrollbar::EnAsa => {
+                                glass_core::scene::valor_scrollbar_desde_puntero(
+                                    scrollbar, rect_canvas, punto[0], punto[1],
+                                )
+                            }
+                            ModoArrastreScrollbar::SaltoPagina => {
+                                // El salto es solo el primer frame del
+                                // gesto: si el modo ya era SaltoPagina,
+                                // no hay escritura nueva.
+                                if matches!(
+                                    modo_previo,
+                                    Some((id, ModoArrastreScrollbar::SaltoPagina))
+                                    if id == control
+                                ) {
+                                    return Some((None, modo_actual));
+                                }
+                                glass_core::scene::salto_pagina_scrollbar(
+                                    scrollbar, rect_canvas, punto[0], punto[1],
+                                )
+                            }
+                        };
+                        let actual = scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == control)
+                            .and_then(|e| e.ui_scrollbar.as_ref())
+                            .map(|s| s.value)?;
+                        if (nuevo - actual).abs() < 1e-6 {
+                            return Some((None, modo_actual));
+                        }
+                        Some((Some((control, nuevo)), modo_actual))
+                    })();
+                    if let Some((escritura, modo_nuevo)) = resultado {
+                        self.ui_arrastre_scrollbar = Some((control, modo_nuevo));
+                        if let Some((id, nuevo)) = escritura {
+                            if let Ok(mut scene) = self.scene_state.lock() {
+                                if let Some(ent) =
+                                    scene.entities.iter_mut().find(|e| e.id == id)
+                                {
+                                    if let Some(s) = ent.ui_scrollbar.as_mut() {
+                                        glass_core::scene::fijar_valor_scrollbar(s, nuevo);
+                                    }
                                 }
                             }
                         }

@@ -7,7 +7,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::scene::{fijar_valor_slider, validar_texto_input, EntityData, PhysicsData};
+use crate::scene::{
+    fijar_valor_scrollbar, fijar_valor_slider, validar_texto_input, EntityData, PhysicsData,
+};
 
 /// Nombres canónicos de los componentes soportados.
 const COMPONENTES: &[&str] = &[
@@ -30,6 +32,7 @@ const COMPONENTES: &[&str] = &[
     "Toggle",
     "ToggleGroup",
     "Slider",
+    "Scrollbar",
     "DragDrop",
     "Animator",
     "Fog",
@@ -88,6 +91,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "Toggle" => get_opt(&ent.ui_toggle, n),
         "ToggleGroup" => get_opt(&ent.ui_toggle_group, n),
         "Slider" => get_opt(&ent.ui_slider, n),
+        "Scrollbar" => get_opt(&ent.ui_scrollbar, n),
         "DragDrop" => get_opt(&ent.ui_drag, n),
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
@@ -158,6 +162,19 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
                 if let Some(s) = ent.ui_slider.as_mut() {
                     let v = s.value;
                     fijar_valor_slider(s, v);
+                }
+            }
+            r
+        }
+        "Scrollbar" => {
+            let r = set_opt(&mut ent.ui_scrollbar, &mut ent.components, n, parcial);
+            // El valor se clampa (y redondea a pasos) al fijarlo: el set
+            // puede traer value y size/steps a la vez, y el hook corre
+            // DESPUÉS de aplicar todos.
+            if r.is_ok() {
+                if let Some(s) = ent.ui_scrollbar.as_mut() {
+                    let v = s.value;
+                    fijar_valor_scrollbar(s, v);
                 }
             }
             r
