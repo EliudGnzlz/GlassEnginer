@@ -1595,6 +1595,20 @@ public struct UiBridgeCallbacks
         // Añadidos AL FINAL (Mask, paquete 12 de controles): mismo
         // orden que el struct UiBridgeCallbacks de Rust (host.rs).
         public IntPtr SetMaskShowMaskGraphic;
+
+        // Añadidos AL FINAL (ScrollRect, paquete 13 de controles): mismo
+        // orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetScrollRectHorizontal;
+        public IntPtr SetScrollRectVertical;
+        public IntPtr SetScrollRectMovementType;
+        public IntPtr SetScrollRectElasticity;
+        public IntPtr SetScrollRectInertia;
+        public IntPtr SetScrollRectDecelerationRate;
+        public IntPtr SetScrollRectScrollSensitivity;
+        public IntPtr SetScrollRectContent;
+        public IntPtr SetScrollRectHorizontalScrollbar;
+        public IntPtr SetScrollRectVerticalScrollbar;
+        public IntPtr SetScrollRectNormalizedPosition;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1667,6 +1681,17 @@ private static UiSetOutlineEffectColorDelegate? _uiSetOutlineEffectColor;
 private static UiSetOutlineEffectDistanceDelegate? _uiSetOutlineEffectDistance;
 private static UiSetOutlineUseGraphicAlphaDelegate? _uiSetOutlineUseGraphicAlpha;
 private static UiSetMaskShowMaskGraphicDelegate? _uiSetMaskShowMaskGraphic;
+private static UiSetScrollRectHorizontalDelegate? _uiSetScrollRectHorizontal;
+private static UiSetScrollRectVerticalDelegate? _uiSetScrollRectVertical;
+private static UiSetScrollRectMovementTypeDelegate? _uiSetScrollRectMovementType;
+private static UiSetScrollRectElasticityDelegate? _uiSetScrollRectElasticity;
+private static UiSetScrollRectInertiaDelegate? _uiSetScrollRectInertia;
+private static UiSetScrollRectDecelerationRateDelegate? _uiSetScrollRectDecelerationRate;
+private static UiSetScrollRectScrollSensitivityDelegate? _uiSetScrollRectScrollSensitivity;
+private static UiSetScrollRectContentDelegate? _uiSetScrollRectContent;
+private static UiSetScrollRectHorizontalScrollbarDelegate? _uiSetScrollRectHorizontalScrollbar;
+private static UiSetScrollRectVerticalScrollbarDelegate? _uiSetScrollRectVerticalScrollbar;
+private static UiSetScrollRectNormalizedPositionDelegate? _uiSetScrollRectNormalizedPosition;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -1817,6 +1842,28 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
             _uiSetOutlineUseGraphicAlpha = Marshal.GetDelegateForFunctionPointer<UiSetOutlineUseGraphicAlphaDelegate>(callbacks->SetOutlineUseGraphicAlpha);
         if (callbacks->SetMaskShowMaskGraphic != IntPtr.Zero)
             _uiSetMaskShowMaskGraphic = Marshal.GetDelegateForFunctionPointer<UiSetMaskShowMaskGraphicDelegate>(callbacks->SetMaskShowMaskGraphic);
+        if (callbacks->SetScrollRectHorizontal != IntPtr.Zero)
+            _uiSetScrollRectHorizontal = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectHorizontalDelegate>(callbacks->SetScrollRectHorizontal);
+        if (callbacks->SetScrollRectVertical != IntPtr.Zero)
+            _uiSetScrollRectVertical = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectVerticalDelegate>(callbacks->SetScrollRectVertical);
+        if (callbacks->SetScrollRectMovementType != IntPtr.Zero)
+            _uiSetScrollRectMovementType = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectMovementTypeDelegate>(callbacks->SetScrollRectMovementType);
+        if (callbacks->SetScrollRectElasticity != IntPtr.Zero)
+            _uiSetScrollRectElasticity = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectElasticityDelegate>(callbacks->SetScrollRectElasticity);
+        if (callbacks->SetScrollRectInertia != IntPtr.Zero)
+            _uiSetScrollRectInertia = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectInertiaDelegate>(callbacks->SetScrollRectInertia);
+        if (callbacks->SetScrollRectDecelerationRate != IntPtr.Zero)
+            _uiSetScrollRectDecelerationRate = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectDecelerationRateDelegate>(callbacks->SetScrollRectDecelerationRate);
+        if (callbacks->SetScrollRectScrollSensitivity != IntPtr.Zero)
+            _uiSetScrollRectScrollSensitivity = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectScrollSensitivityDelegate>(callbacks->SetScrollRectScrollSensitivity);
+        if (callbacks->SetScrollRectContent != IntPtr.Zero)
+            _uiSetScrollRectContent = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectContentDelegate>(callbacks->SetScrollRectContent);
+        if (callbacks->SetScrollRectHorizontalScrollbar != IntPtr.Zero)
+            _uiSetScrollRectHorizontalScrollbar = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectHorizontalScrollbarDelegate>(callbacks->SetScrollRectHorizontalScrollbar);
+        if (callbacks->SetScrollRectVerticalScrollbar != IntPtr.Zero)
+            _uiSetScrollRectVerticalScrollbar = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectVerticalScrollbarDelegate>(callbacks->SetScrollRectVerticalScrollbar);
+        if (callbacks->SetScrollRectNormalizedPosition != IntPtr.Zero)
+            _uiSetScrollRectNormalizedPosition = Marshal.GetDelegateForFunctionPointer<UiSetScrollRectNormalizedPositionDelegate>(callbacks->SetScrollRectNormalizedPosition);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2282,6 +2329,69 @@ public static int UiSetMaskShowMaskGraphic(ulong entityId, bool value)
 {
     if (_uiSetMaskShowMaskGraphic is null) return -4;
     return _uiSetMaskShowMaskGraphic(entityId, value ? 1 : 0);
+}
+public static int UiSetScrollRectHorizontal(ulong entityId, bool value)
+{
+    if (_uiSetScrollRectHorizontal is null) return -4;
+    return _uiSetScrollRectHorizontal(entityId, value ? 1 : 0);
+}
+public static int UiSetScrollRectVertical(ulong entityId, bool value)
+{
+    if (_uiSetScrollRectVertical is null) return -4;
+    return _uiSetScrollRectVertical(entityId, value ? 1 : 0);
+}
+public static int UiSetScrollRectMovementType(ulong entityId, string value)
+{
+    if (_uiSetScrollRectMovementType is null) return -4;
+    IntPtr valueUtf8 = Marshal.StringToCoTaskMemUTF8(value);
+    try
+    {
+        return _uiSetScrollRectMovementType(entityId, valueUtf8);
+    }
+    finally
+    {
+        Marshal.FreeCoTaskMem(valueUtf8);
+    }
+}
+public static int UiSetScrollRectElasticity(ulong entityId, float value)
+{
+    if (_uiSetScrollRectElasticity is null) return -4;
+    return _uiSetScrollRectElasticity(entityId, value);
+}
+public static int UiSetScrollRectInertia(ulong entityId, bool value)
+{
+    if (_uiSetScrollRectInertia is null) return -4;
+    return _uiSetScrollRectInertia(entityId, value ? 1 : 0);
+}
+public static int UiSetScrollRectDecelerationRate(ulong entityId, float value)
+{
+    if (_uiSetScrollRectDecelerationRate is null) return -4;
+    return _uiSetScrollRectDecelerationRate(entityId, value);
+}
+public static int UiSetScrollRectScrollSensitivity(ulong entityId, float value)
+{
+    if (_uiSetScrollRectScrollSensitivity is null) return -4;
+    return _uiSetScrollRectScrollSensitivity(entityId, value);
+}
+public static int UiSetScrollRectContent(ulong entityId, ulong value)
+{
+    if (_uiSetScrollRectContent is null) return -4;
+    return _uiSetScrollRectContent(entityId, value);
+}
+public static int UiSetScrollRectHorizontalScrollbar(ulong entityId, ulong value)
+{
+    if (_uiSetScrollRectHorizontalScrollbar is null) return -4;
+    return _uiSetScrollRectHorizontalScrollbar(entityId, value);
+}
+public static int UiSetScrollRectVerticalScrollbar(ulong entityId, ulong value)
+{
+    if (_uiSetScrollRectVerticalScrollbar is null) return -4;
+    return _uiSetScrollRectVerticalScrollbar(entityId, value);
+}
+public static int UiSetScrollRectNormalizedPosition(ulong entityId, float x, float y)
+{
+    if (_uiSetScrollRectNormalizedPosition is null) return -4;
+    return _uiSetScrollRectNormalizedPosition(entityId, x, y);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

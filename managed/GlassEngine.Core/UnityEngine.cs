@@ -3648,6 +3648,141 @@ public class Mask : Component
 }
 
 /// <summary>
+/// Vista con desplazamiento de Unity (Controles UI 13, deuda M6):
+/// desplaza un contenido mayor que su viewport (rueda, arrastre,
+/// inercia y muelle), con Scrollbars enlazadas opcionales. Como
+/// Shadow/Outline/Mask, es un componente que se añade desde el
+/// Inspector, no un preset. El viewport no recorta solo: necesita
+/// un RectMask2D.
+/// </summary>
+public class ScrollRect : Component
+{
+    private bool _horizontal = true;
+    private bool _vertical = true;
+    private string _movementType = "Elastic";
+    private float _elasticity = 0.1f;
+    private bool _inertia = true;
+    private float _decelerationRate = 0.135f;
+    private float _scrollSensitivity = 1.0f;
+    private ulong _content = 0;
+    private ulong _horizontalScrollbar = 0;
+    private ulong _verticalScrollbar = 0;
+    private Vector2 _normalizedPosition = new(0f, 1f);
+
+    public ScrollRect() { }
+
+    public bool horizontal
+    {
+        get => _horizontal;
+        set
+        {
+            _horizontal = value;
+            RuntimeBridge.UiSetScrollRectHorizontal(EntityId, value);
+        }
+    }
+
+    public bool vertical
+    {
+        get => _vertical;
+        set
+        {
+            _vertical = value;
+            RuntimeBridge.UiSetScrollRectVertical(EntityId, value);
+        }
+    }
+
+    public string movement_type
+    {
+        get => _movementType;
+        set
+        {
+            _movementType = value;
+            RuntimeBridge.UiSetScrollRectMovementType(EntityId, value);
+        }
+    }
+
+    public float elasticity
+    {
+        get => _elasticity;
+        set
+        {
+            _elasticity = value;
+            RuntimeBridge.UiSetScrollRectElasticity(EntityId, value);
+        }
+    }
+
+    public bool inertia
+    {
+        get => _inertia;
+        set
+        {
+            _inertia = value;
+            RuntimeBridge.UiSetScrollRectInertia(EntityId, value);
+        }
+    }
+
+    public float deceleration_rate
+    {
+        get => _decelerationRate;
+        set
+        {
+            _decelerationRate = value;
+            RuntimeBridge.UiSetScrollRectDecelerationRate(EntityId, value);
+        }
+    }
+
+    public float scroll_sensitivity
+    {
+        get => _scrollSensitivity;
+        set
+        {
+            _scrollSensitivity = value;
+            RuntimeBridge.UiSetScrollRectScrollSensitivity(EntityId, value);
+        }
+    }
+
+    public ulong content
+    {
+        get => _content;
+        set
+        {
+            _content = value;
+            RuntimeBridge.UiSetScrollRectContent(EntityId, value);
+        }
+    }
+
+    public ulong horizontal_scrollbar
+    {
+        get => _horizontalScrollbar;
+        set
+        {
+            _horizontalScrollbar = value;
+            RuntimeBridge.UiSetScrollRectHorizontalScrollbar(EntityId, value);
+        }
+    }
+
+    public ulong vertical_scrollbar
+    {
+        get => _verticalScrollbar;
+        set
+        {
+            _verticalScrollbar = value;
+            RuntimeBridge.UiSetScrollRectVerticalScrollbar(EntityId, value);
+        }
+    }
+
+    public Vector2 normalized_position
+    {
+        get => _normalizedPosition;
+        set
+        {
+            _normalizedPosition = value;
+            RuntimeBridge.UiSetScrollRectNormalizedPosition(EntityId, value.x, value.y);
+        }
+    }
+}
+
+/// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué
 /// entidad se arrastró y sobre qué casilla se soltó (0 = en
 /// vacío). Los métodos on_drop/on_drag_end de los scripts lo

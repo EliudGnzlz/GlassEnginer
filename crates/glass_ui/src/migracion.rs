@@ -129,6 +129,7 @@ pub fn migrar_entidades(
         // el texto se recortaría a su propio rect además del de la
         // máscara. El padre la conserva.
         hija.ui_mask = None;
+        hija.ui_scroll_rect = None;
 
         {
             let padre = &mut entities[indice];
@@ -488,6 +489,24 @@ mod tests {
         assert!(entities[0].ui_mask.is_some());
         assert!(entities[1].ui_text.is_some());
         assert!(entities[1].ui_mask.is_none());
+    }
+
+    #[test]
+    fn scroll_rect_no_se_duplica_en_el_hijo_separado() {
+        // Paquete 13: igual que la Mask, el ScrollRect no viaja al
+        // hijo «(Texto)» separado (el viewport lo conserva).
+        let mut panel = panel_con_imagen_y_texto();
+        panel.ui_scroll_rect = Some(Default::default());
+        let mut entities = vec![panel];
+        let mut siguiente_id = 100;
+
+        let informe = migrar_entidades(&mut entities, &mut siguiente_id);
+
+        assert!(informe.aplicada);
+        assert_eq!(entities.len(), 2);
+        assert!(entities[0].ui_scroll_rect.is_some());
+        assert!(entities[1].ui_text.is_some());
+        assert!(entities[1].ui_scroll_rect.is_none());
     }
 
     #[test]

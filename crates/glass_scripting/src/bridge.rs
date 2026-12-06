@@ -663,6 +663,95 @@ pub trait SceneBridge: Send + Sync + 'static {
     ) -> bool {
         false
     }
+    /// Si el contenido se desplaza en horizontal. (ScrollRect).
+    fn ui_set_scroll_rect_horizontal(
+        &self,
+        _entity_id: u64,
+        _value: bool,
+    ) -> bool {
+        false
+    }
+    /// Si el contenido se desplaza en vertical. (ScrollRect).
+    fn ui_set_scroll_rect_vertical(
+        &self,
+        _entity_id: u64,
+        _value: bool,
+    ) -> bool {
+        false
+    }
+    /// Tipo de movimiento: "Elastic" o "Clamped". (ScrollRect).
+    fn ui_set_scroll_rect_movement_type(
+        &self,
+        _entity_id: u64,
+        _value: &str,
+    ) -> bool {
+        false
+    }
+    /// Elasticidad del muelle (0..=1). (ScrollRect).
+    fn ui_set_scroll_rect_elasticity(
+        &self,
+        _entity_id: u64,
+        _value: f32,
+    ) -> bool {
+        false
+    }
+    /// Si el contenido conserva inercia al soltar. (ScrollRect).
+    fn ui_set_scroll_rect_inertia(
+        &self,
+        _entity_id: u64,
+        _value: bool,
+    ) -> bool {
+        false
+    }
+    /// Freno de la inercia (0..=1; se aplica como rate ^ (1/60)). (ScrollRect).
+    fn ui_set_scroll_rect_deceleration_rate(
+        &self,
+        _entity_id: u64,
+        _value: f32,
+    ) -> bool {
+        false
+    }
+    /// Sensibilidad de la rueda (px por muesca a 1.0: 40). (ScrollRect).
+    fn ui_set_scroll_rect_scroll_sensitivity(
+        &self,
+        _entity_id: u64,
+        _value: f32,
+    ) -> bool {
+        false
+    }
+    /// Entidad del contenido (0 = ninguna). (ScrollRect).
+    fn ui_set_scroll_rect_content(
+        &self,
+        _entity_id: u64,
+        _value: u64,
+    ) -> bool {
+        false
+    }
+    /// Scrollbar horizontal enlazada (0 = ninguna). (ScrollRect).
+    fn ui_set_scroll_rect_horizontal_scrollbar(
+        &self,
+        _entity_id: u64,
+        _value: u64,
+    ) -> bool {
+        false
+    }
+    /// Scrollbar vertical enlazada (0 = ninguna). (ScrollRect).
+    fn ui_set_scroll_rect_vertical_scrollbar(
+        &self,
+        _entity_id: u64,
+        _value: u64,
+    ) -> bool {
+        false
+    }
+    /// Posición normalizada (0..=1 por eje; respeta el movimiento). (ScrollRect).
+    fn ui_set_scroll_rect_normalized_position(
+        &self,
+        _entity_id: u64,
+        _x: f32,
+        _y: f32,
+    ) -> bool {
+        false
+    }
 
     /// Muta el campo `ui_button.target_graphic_color` de la entidad indicada.
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
@@ -1802,6 +1891,94 @@ pub(crate) fn ui_set_outline_use_graphic_alpha(entity_id: u64, value: bool) -> b
 pub(crate) fn ui_set_mask_show_mask_graphic(entity_id: u64, value: bool) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.ui_set_mask_show_mask_graphic(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_horizontal(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_horizontal(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_vertical(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_vertical(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_movement_type(entity_id: u64, value: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_movement_type(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_elasticity(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_elasticity(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_inertia(entity_id: u64, value: bool) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_inertia(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_deceleration_rate(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_deceleration_rate(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_scroll_sensitivity(entity_id: u64, value: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_scroll_sensitivity(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_content(entity_id: u64, value: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_content(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_horizontal_scrollbar(entity_id: u64, value: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_horizontal_scrollbar(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_vertical_scrollbar(entity_id: u64, value: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_vertical_scrollbar(entity_id, value)
+    } else {
+        false
+    }
+}
+/// Despacha la mutación de `ui_scroll_rect` al puente activo.
+pub(crate) fn ui_set_scroll_rect_normalized_position(entity_id: u64, x: f32, y: f32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_scroll_rect_normalized_position(entity_id, x, y)
     } else {
         false
     }

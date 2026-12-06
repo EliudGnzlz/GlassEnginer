@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::scene::{
-    fijar_valor_dropdown, fijar_valor_scrollbar, fijar_valor_slider, validar_texto_input,
+    fijar_posicion_normalizada_scrollrect, fijar_valor_dropdown, fijar_valor_scrollbar,
+    fijar_valor_slider, validar_texto_input,
     EntityData, PhysicsData,
 };
 
@@ -38,6 +39,7 @@ const COMPONENTES: &[&str] = &[
     "Shadow",
     "Outline",
     "Mask",
+    "ScrollRect",
     "DragDrop",
     "Animator",
     "Fog",
@@ -101,6 +103,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "Shadow" => get_opt(&ent.ui_shadow, n),
         "Outline" => get_opt(&ent.ui_outline, n),
         "Mask" => get_opt(&ent.ui_mask, n),
+        "ScrollRect" => get_opt(&ent.ui_scroll_rect, n),
         "DragDrop" => get_opt(&ent.ui_drag, n),
         "LayoutGroup" => get_opt(&ent.layout_group, n),
         "LayoutElement" => get_opt(&ent.layout_element, n),
@@ -207,6 +210,20 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         "Shadow" => set_opt(&mut ent.ui_shadow, &mut ent.components, n, parcial),
         "Outline" => set_opt(&mut ent.ui_outline, &mut ent.components, n, parcial),
         "Mask" => set_opt(&mut ent.ui_mask, &mut ent.components, n, parcial),
+        "ScrollRect" => {
+            let r = set_opt(&mut ent.ui_scroll_rect, &mut ent.components, n, parcial);
+            // La posición se clampa al fijarla cuando el movimiento es
+            // "Clamped" (con "Elastic" se admite el sobrepaso); el set
+            // puede traer movement_type y normalized_position a la vez,
+            // y el hook corre DESPUÉS de aplicar ambos.
+            if r.is_ok() {
+                if let Some(s) = ent.ui_scroll_rect.as_mut() {
+                    let p = s.normalized_position;
+                    fijar_posicion_normalizada_scrollrect(s, p);
+                }
+            }
+            r
+        }
         "DragDrop" => set_opt(&mut ent.ui_drag, &mut ent.components, n, parcial),
         "LayoutGroup" => set_opt(&mut ent.layout_group, &mut ent.components, n, parcial),
         "LayoutElement" => set_opt(&mut ent.layout_element, &mut ent.components, n, parcial),

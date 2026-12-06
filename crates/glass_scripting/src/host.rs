@@ -376,6 +376,20 @@ struct UiBridgeCallbacks {
     // Añadidos AL FINAL (Mask, paquete 12 de controles):
     // mismo orden en RuntimeBridge.cs.
     ui_set_mask_show_mask_graphic: *const c_void,
+
+    // Añadidos AL FINAL (ScrollRect, paquete 13 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_scroll_rect_horizontal: *const c_void,
+    ui_set_scroll_rect_vertical: *const c_void,
+    ui_set_scroll_rect_movement_type: *const c_void,
+    ui_set_scroll_rect_elasticity: *const c_void,
+    ui_set_scroll_rect_inertia: *const c_void,
+    ui_set_scroll_rect_deceleration_rate: *const c_void,
+    ui_set_scroll_rect_scroll_sensitivity: *const c_void,
+    ui_set_scroll_rect_content: *const c_void,
+    ui_set_scroll_rect_horizontal_scrollbar: *const c_void,
+    ui_set_scroll_rect_vertical_scrollbar: *const c_void,
+    ui_set_scroll_rect_normalized_position: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1245,6 +1259,28 @@ impl ScriptHost {
                         crate::bindings::ui_set_outline_use_graphic_alpha as *const c_void,
                     ui_set_mask_show_mask_graphic:
                         crate::bindings::ui_set_mask_show_mask_graphic as *const c_void,
+                    ui_set_scroll_rect_horizontal:
+                        crate::bindings::ui_set_scroll_rect_horizontal as *const c_void,
+                    ui_set_scroll_rect_vertical:
+                        crate::bindings::ui_set_scroll_rect_vertical as *const c_void,
+                    ui_set_scroll_rect_movement_type:
+                        crate::bindings::ui_set_scroll_rect_movement_type as *const c_void,
+                    ui_set_scroll_rect_elasticity:
+                        crate::bindings::ui_set_scroll_rect_elasticity as *const c_void,
+                    ui_set_scroll_rect_inertia:
+                        crate::bindings::ui_set_scroll_rect_inertia as *const c_void,
+                    ui_set_scroll_rect_deceleration_rate:
+                        crate::bindings::ui_set_scroll_rect_deceleration_rate as *const c_void,
+                    ui_set_scroll_rect_scroll_sensitivity:
+                        crate::bindings::ui_set_scroll_rect_scroll_sensitivity as *const c_void,
+                    ui_set_scroll_rect_content:
+                        crate::bindings::ui_set_scroll_rect_content as *const c_void,
+                    ui_set_scroll_rect_horizontal_scrollbar:
+                        crate::bindings::ui_set_scroll_rect_horizontal_scrollbar as *const c_void,
+                    ui_set_scroll_rect_vertical_scrollbar:
+                        crate::bindings::ui_set_scroll_rect_vertical_scrollbar as *const c_void,
+                    ui_set_scroll_rect_normalized_position:
+                        crate::bindings::ui_set_scroll_rect_normalized_position as *const c_void,
                 });
             }
         } else {

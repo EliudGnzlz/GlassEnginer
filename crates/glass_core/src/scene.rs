@@ -3122,6 +3122,199 @@ pub fn fijar_valor_scrollbar(scrollbar: &mut UIScrollbarData, valor: f32) {
     scrollbar.value = redondear_pasos_scrollbar(scrollbar, valor);
 }
 
+/// Vista con desplazamiento del Canvas (Controles UI 13, deuda M6):
+/// un viewport que muestra una ventana de un contenido mayor y lo
+/// desplaza (rueda, arrastre o Scrollbars enlazadas). El recorte lo
+/// pone RectMask2D en el viewport (el ScrollRect NO recorta por sí
+/// mismo, paridad Unity). La posición normalizada vive en el dato;
+/// la velocidad de la inercia vive en el runtime (App), no aquí.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UIScrollRectData {
+    /// Desplazamiento horizontal permitido.
+    #[serde(default = "scroll_rect_horizontal_por_defecto")]
+    pub horizontal: bool,
+    /// Desplazamiento vertical permitido.
+    #[serde(default = "scroll_rect_vertical_por_defecto")]
+    pub vertical: bool,
+    /// Tipo de movimiento: "Elastic" (muelle al soltar fuera de
+    /// rango) o "Clamped" (la posición se fija al rango [0,1]).
+    #[serde(default = "scroll_rect_tipo_movimiento_por_defecto")]
+    pub movement_type: String,
+    /// Fuerza del muelle elástico al volver al rango (0..=1).
+    #[serde(default = "scroll_rect_elasticidad_por_defecto")]
+    pub elasticity: f32,
+    /// La velocidad del arrastre continúa al soltar (inercia).
+    #[serde(default = "scroll_rect_inercia_por_defecto")]
+    pub inertia: bool,
+    /// Ritmo de frenado de la inercia por frame (0..=1, Unity 0.135).
+    #[serde(default = "scroll_rect_deceleracion_por_defecto")]
+    pub deceleration_rate: f32,
+    /// Cuánto mueve la rueda por muesca, en fracciones de viewport.
+    #[serde(default = "scroll_rect_sensibilidad_por_defecto")]
+    pub scroll_sensitivity: f32,
+    /// Contenido que se desplaza (hijo del viewport).
+    #[serde(default)]
+    pub content: Option<u64>,
+    /// Scrollbar horizontal enlazada (su valor sigue a la posición).
+    #[serde(default)]
+    pub horizontal_scrollbar: Option<u64>,
+    /// Scrollbar vertical enlazada (su valor sigue a la posición).
+    #[serde(default)]
+    pub vertical_scrollbar: Option<u64>,
+    /// Posición normalizada [x, y]: x=0 izquierda, x=1 derecha;
+    /// y=1 arriba, y=0 abajo (convención Unity).
+    #[serde(default = "scroll_rect_posicion_por_defecto")]
+    pub normalized_position: [f32; 2],
+}
+
+fn scroll_rect_horizontal_por_defecto() -> bool {
+    true
+}
+
+fn scroll_rect_vertical_por_defecto() -> bool {
+    true
+}
+
+fn scroll_rect_tipo_movimiento_por_defecto() -> String {
+    "Elastic".to_string()
+}
+
+fn scroll_rect_elasticidad_por_defecto() -> f32 {
+    0.1
+}
+
+fn scroll_rect_inercia_por_defecto() -> bool {
+    true
+}
+
+fn scroll_rect_deceleracion_por_defecto() -> f32 {
+    0.135
+}
+
+fn scroll_rect_sensibilidad_por_defecto() -> f32 {
+    1.0
+}
+
+fn scroll_rect_posicion_por_defecto() -> [f32; 2] {
+    [0.0, 1.0]
+}
+
+impl Default for UIScrollRectData {
+    fn default() -> Self {
+        Self {
+            horizontal: true,
+            vertical: true,
+            movement_type: "Elastic".to_string(),
+            elasticity: 0.1,
+            inertia: true,
+            deceleration_rate: 0.135,
+            scroll_sensitivity: 1.0,
+            content: None,
+            horizontal_scrollbar: None,
+            vertical_scrollbar: None,
+            normalized_position: [0.0, 1.0],
+        }
+    }
+}
+
+/// Resuelve el tipo de movimiento a su literal canónico: "Elastic"
+/// o "Clamped"; cualquier otro valor cae a "Elastic" (el de Unity).
+/// Función pura.
+pub fn resolver_tipo_movimiento_scrollrect(tipo: &str) -> &'static str {
+    match tipo {
+        "Clamped" => "Clamped",
+        _ => "Elastic",
+    }
+}
+
+/// Desplazamiento del contenido en px colocados (ya escalados) a
+/// partir de la posición normalizada: x=0 izquierda (offset 0),
+/// x=1 derecha (offset −overflow); y=1 arriba (offset 0), y=0
+/// abajo (offset −overflow). Si el contenido cabe en el viewport
+/// en un eje, ese eje no se desplaza. Función pura.
+pub fn desplazamiento_scrollrect(
+    viewport: [f32; 2],
+    contenido: [f32; 2],
+    normalizada: [f32; 2],
+) -> [f32; 2] {
+    let ox = (contenido[0] - viewport[0]).max(0.0);
+    let oy = (contenido[1] - viewport[1]).max(0.0);
+    [-normalizada[0] * ox, -(1.0 - normalizada[1]) * oy]
+}
+
+/// Posición normalizada que corresponde a un desplazamiento dado
+/// (inversa de `desplazamiento_scrollrect`, con clamp a [0,1]).
+/// Sin overflow en un eje, ese eje queda en su defecto (x=0, y=1).
+/// Función pura.
+pub fn normalizada_desde_desplazamiento(
+    viewport: [f32; 2],
+    contenido: [f32; 2],
+    offset: [f32; 2],
+) -> [f32; 2] {
+    let ox = (contenido[0] - viewport[0]).max(0.0);
+    let oy = (contenido[1] - viewport[1]).max(0.0);
+    let nx = if ox > 0.0 {
+        (-offset[0] / ox).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let ny = if oy > 0.0 {
+        (1.0 + offset[1] / oy).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    [nx, ny]
+}
+
+/// Fracción visible por eje (viewport / contenido, clamp 0..=1):
+/// es el tamaño que el ScrollRect escribe en el asa de sus
+/// Scrollbars enlazadas. Sin contenido, 1.0. Función pura.
+pub fn fraccion_visible_scrollrect(viewport: [f32; 2], contenido: [f32; 2]) -> [f32; 2] {
+    [
+        if contenido[0] > 0.0 {
+            (viewport[0] / contenido[0]).clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+        if contenido[1] > 0.0 {
+            (viewport[1] / contenido[1]).clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+    ]
+}
+
+/// Valor de un Scrollbar (0..=1) que corresponde a una componente
+/// de la posición normalizada, según la dirección del Scrollbar:
+/// BottomToTop y LeftToRight van directos; TopToBottom y
+/// RightToLeft se invierten. Función pura.
+pub fn valor_scrollbar_desde_normalizada(normalizada: f32, direccion: &str) -> f32 {
+    match direccion {
+        "TopToBottom" | "RightToLeft" => 1.0 - normalizada,
+        _ => normalizada,
+    }
+}
+
+/// Posición normalizada que corresponde al valor de un Scrollbar
+/// (inversa de `valor_scrollbar_desde_normalizada`; la función es
+/// su propia inversa). Función pura.
+pub fn normalizada_desde_valor_scrollbar(valor: f32, direccion: &str) -> f32 {
+    valor_scrollbar_desde_normalizada(valor, direccion)
+}
+
+/// Fija la posición normalizada con su contrato: con movement_type
+/// "Clamped" se fija a [0,1] en ambos ejes; con "Elastic" se
+/// admite el sobrepaso transitorio (el muelle lo devuelve). La
+/// usan el post-hook de componentes, los setters C# y la tarjeta
+/// del Inspector. Función pura.
+pub fn fijar_posicion_normalizada_scrollrect(scroll: &mut UIScrollRectData, pos: [f32; 2]) {
+    if resolver_tipo_movimiento_scrollrect(&scroll.movement_type) == "Clamped" {
+        scroll.normalized_position = [pos[0].clamp(0.0, 1.0), pos[1].clamp(0.0, 1.0)];
+    } else {
+        scroll.normalized_position = pos;
+    }
+}
+
 /// Datos de un Dropdown (Controles UI 10): lista de opciones y el
 /// índice seleccionado. El caption que se pinta es `options[value]`;
 /// sin opciones (o índice fuera de rango) cae al texto de ui_text.
@@ -3827,6 +4020,11 @@ pub struct EntityData {
     /// las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_mask: Option<UIMaskData>,
+    /// Vista con desplazamiento (Controles UI 13, deuda M6): muestra
+    /// una ventana de un contenido mayor. `#[serde(default)]`: las
+    /// escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_scroll_rect: Option<UIScrollRectData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -4078,6 +4276,11 @@ impl EntityData {
         } else {
             None
         };
+        let ui_scroll_rect = if components.iter().any(|c| c == "ScrollRect") {
+            Some(UIScrollRectData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -4158,6 +4361,7 @@ impl EntityData {
             ui_shadow,
             ui_outline,
             ui_mask,
+            ui_scroll_rect,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -8723,6 +8927,127 @@ mod tests {
         assert!(e.ui_mask.unwrap().show_mask_graphic);
         let e = EntityData::new(2, "P".into(), vec!["Image".into()]);
         assert!(e.ui_mask.is_none());
+    }
+
+    #[test]
+    fn ui_scroll_rect_data_defectos_unity() {
+        let s = UIScrollRectData::default();
+        assert!(s.horizontal);
+        assert!(s.vertical);
+        assert_eq!(s.movement_type, "Elastic");
+        assert_eq!(s.elasticity, 0.1);
+        assert!(s.inertia);
+        assert_eq!(s.deceleration_rate, 0.135);
+        assert_eq!(s.scroll_sensitivity, 1.0);
+        assert_eq!(s.content, None);
+        assert_eq!(s.horizontal_scrollbar, None);
+        assert_eq!(s.vertical_scrollbar, None);
+        assert_eq!(s.normalized_position, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn ui_scroll_rect_data_serde_parcial_usa_defecto() {
+        let s: UIScrollRectData =
+            serde_json::from_value(serde_json::json!({ "vertical": false })).unwrap();
+        assert!(s.horizontal);
+        assert!(!s.vertical);
+        assert_eq!(s.movement_type, "Elastic");
+        let s: UIScrollRectData = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(s.normalized_position, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn ui_scroll_rect_se_materializa_desde_components() {
+        let e = EntityData::new(1, "V".into(), vec!["ScrollRect".into()]);
+        assert!(e.ui_scroll_rect.is_some());
+        assert_eq!(e.ui_scroll_rect.unwrap().movement_type, "Elastic");
+        let e = EntityData::new(2, "P".into(), vec!["Image".into()]);
+        assert!(e.ui_scroll_rect.is_none());
+    }
+
+    #[test]
+    fn desplazamiento_scrollrect_sigue_la_convencion_unity() {
+        // Viewport 300×200, contenido 300×600 (overflow vertical 400).
+        // Arriba (y=1): sin desplazamiento.
+        assert_eq!(
+            desplazamiento_scrollrect([300.0, 200.0], [300.0, 600.0], [0.0, 1.0]),
+            [0.0, 0.0]
+        );
+        // Abajo (y=0): el contenido sube 400.
+        assert_eq!(
+            desplazamiento_scrollrect([300.0, 200.0], [300.0, 600.0], [0.0, 0.0]),
+            [0.0, -400.0]
+        );
+        // Mitad: sube 200.
+        assert_eq!(
+            desplazamiento_scrollrect([300.0, 200.0], [300.0, 600.0], [0.0, 0.5]),
+            [0.0, -200.0]
+        );
+        // Horizontal: x=1 mueve a la izquierda todo el overflow.
+        assert_eq!(
+            desplazamiento_scrollrect([200.0, 200.0], [500.0, 200.0], [1.0, 1.0]),
+            [-300.0, 0.0]
+        );
+        // Sin overflow no hay desplazamiento en ese eje.
+        assert_eq!(
+            desplazamiento_scrollrect([300.0, 200.0], [200.0, 100.0], [1.0, 0.0]),
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn normalizada_desde_desplazamiento_es_la_inversa() {
+        let vp = [300.0, 200.0];
+        let ct = [300.0, 600.0];
+        for ny in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let off = desplazamiento_scrollrect(vp, ct, [0.0, ny]);
+            assert_eq!(normalizada_desde_desplazamiento(vp, ct, off), [0.0, ny]);
+        }
+        // Sin overflow vertical: y queda en 1.0 (arriba).
+        assert_eq!(
+            normalizada_desde_desplazamiento([300.0, 200.0], [300.0, 100.0], [0.0, -50.0]),
+            [0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn fraccion_visible_scrollrect_es_viewport_entre_contenido() {
+        assert_eq!(
+            fraccion_visible_scrollrect([300.0, 200.0], [300.0, 600.0]),
+            [1.0, 200.0 / 600.0]
+        );
+        assert_eq!(
+            fraccion_visible_scrollrect([300.0, 200.0], [100.0, 100.0]),
+            [1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn valor_scrollbar_desde_normalizada_respeta_la_direccion() {
+        assert_eq!(valor_scrollbar_desde_normalizada(0.25, "BottomToTop"), 0.25);
+        assert_eq!(valor_scrollbar_desde_normalizada(0.25, "TopToBottom"), 0.75);
+        assert_eq!(valor_scrollbar_desde_normalizada(0.25, "LeftToRight"), 0.25);
+        assert_eq!(valor_scrollbar_desde_normalizada(0.25, "RightToLeft"), 0.75);
+        // La inversa es la misma función.
+        assert_eq!(normalizada_desde_valor_scrollbar(0.75, "TopToBottom"), 0.25);
+    }
+
+    #[test]
+    fn fijar_posicion_normalizada_scrollrect_clampa_solo_en_clamped() {
+        let mut s = UIScrollRectData {
+            movement_type: "Clamped".to_string(),
+            ..Default::default()
+        };
+        fijar_posicion_normalizada_scrollrect(&mut s, [-0.5, 1.5]);
+        assert_eq!(s.normalized_position, [0.0, 1.0]);
+        let mut s = UIScrollRectData {
+            movement_type: "Elastic".to_string(),
+            ..Default::default()
+        };
+        fijar_posicion_normalizada_scrollrect(&mut s, [-0.5, 1.5]);
+        assert_eq!(s.normalized_position, [-0.5, 1.5]);
+        assert_eq!(resolver_tipo_movimiento_scrollrect("Raro"), "Elastic");
+        assert_eq!(resolver_tipo_movimiento_scrollrect("Clamped"), "Clamped");
     }
 
     fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {

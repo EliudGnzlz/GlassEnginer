@@ -1629,7 +1629,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None, shadow: None, outline: None, mask: None, scroll_rect: None,
             drag: None,
             layout_group: None,
             layout_element: None,

@@ -360,7 +360,7 @@ fn entidad_vacia(id: u64) -> EntityData {
             ui_dropdown: None,
             ui_shadow: None,
             ui_outline: None,
-            ui_mask: None,
+            ui_mask: None, ui_scroll_rect: None,
         ui_image: None,
         ui_raw_image: None,
         layout_group: None,
