@@ -8436,6 +8436,44 @@ mod tests_catchup {
     }
 
     #[test]
+    fn component_set_get_roundtrip_animator() {
+        // Paquete A (tarjeta Animator): no hay preset (un Animator no es
+        // una entidad: se añade por componente). El set/get va sobre un
+        // Panel creado con el preset; el setter no valida el tipo de
+        // entidad.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas, "name": "PanelAnim" }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": panel, "component": "Animator", "values": {
+                "clip": "Walk",
+                "speed": 1.5,
+                "playing": false,
+                "controller": "xbot"
+            } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Animator: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": panel, "component": "Animator" }),
+        );
+        assert_eq!(g["values"]["clip"], json!("Walk"));
+        assert_eq!(g["values"]["speed"], json!(1.5));
+        assert_eq!(g["values"]["playing"], json!(false));
+        assert_eq!(g["values"]["controller"], json!("xbot"));
+    }
+
+    #[test]
     fn component_set_get_roundtrip_layout_group_completo() {
         // M1: round-trip completo de LayoutGroup y GridLayoutGroup por MCP
         // (la ampliación #2 de la DECISIÓN MCP UI es solo test: los brazos

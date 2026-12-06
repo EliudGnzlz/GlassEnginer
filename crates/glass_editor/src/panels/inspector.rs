@@ -2,6 +2,7 @@ use egui::{Color32, DragValue, RichText, Slider, Ui};
 use glass_core::physics_material::{MaterialCombine, PhysicsMaterial};
 use glass_core::scene::{validar_texto_input, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
 use glass_core::{
+    AnimatorData,
     AudioSourceData, CameraData, CanvasData, CharacterData, ColliderSpec, ContentSizeFitterData,
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
     MeshData, PhysicsData,
@@ -61,6 +62,36 @@ fn scan_model_names_in(root: &std::path::Path) -> Vec<String> {
     for prim in ["cube", "sphere", "plane", "capsule", "cylinder"] {
         names.push(prim.to_string());
     }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Busca los controladores que una entidad puede usar: los nombres (sin
+/// extensión) de los `.animator.json` bajo `assets/animators/`.
+/// Espejo de `scan_model_names_in` para la tarjeta Animator.
+fn scan_animator_names_in(root: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<String>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, depth + 1, out);
+            } else if let Some(nombre) = path.file_name().and_then(|n| n.to_str()) {
+                const SUFIJO: &str = ".animator.json";
+                if nombre.len() > SUFIJO.len() && nombre.to_ascii_lowercase().ends_with(SUFIJO) {
+                    out.push(nombre[..nombre.len() - SUFIJO.len()].to_string());
+                }
+            }
+        }
+    }
+    let mut names = Vec::new();
+    walk(root, 0, &mut names);
     names.sort();
     names.dedup();
     names
@@ -435,6 +466,7 @@ pub fn aplicar_acciones_colliders(
 pub enum TipoComponente {
     Transform,
     MeshRenderer,
+    Animator,
     Rigidbody,
     Collider,
     CharacterController,
@@ -475,6 +507,7 @@ impl TipoComponente {
         match self {
             TipoComponente::Transform => "Transform",
             TipoComponente::MeshRenderer => "MeshRenderer",
+            TipoComponente::Animator => "Animator",
             TipoComponente::Rigidbody => "Rigidbody",
             TipoComponente::Collider => "Collider",
             TipoComponente::CharacterController => "CharacterController",
@@ -1387,6 +1420,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
     match tipo {
         TipoComponente::Transform => a_json(&ent.transform),
         TipoComponente::MeshRenderer => ent.mesh.as_ref().and_then(a_json),
+        TipoComponente::Animator => ent.animator.as_ref().and_then(a_json),
         TipoComponente::CharacterController => ent.character.as_ref().and_then(a_json),
         TipoComponente::Camera => ent.camera.as_ref().and_then(a_json),
         TipoComponente::Light => ent.light.as_ref().and_then(a_json),
@@ -1459,6 +1493,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
             Err(_) => false,
         },
         TipoComponente::MeshRenderer => sustituir(&mut ent.mesh, json),
+        TipoComponente::Animator => sustituir(&mut ent.animator, json),
         TipoComponente::CharacterController => sustituir(&mut ent.character, json),
         TipoComponente::Camera => sustituir(&mut ent.camera, json),
         TipoComponente::Light => sustituir(&mut ent.light, json),
@@ -1531,6 +1566,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
     match tipo {
         TipoComponente::Transform => false,
         TipoComponente::MeshRenderer => crear(&mut ent.mesh, json, &mut ent.components, nombre),
+        TipoComponente::Animator => crear(&mut ent.animator, json, &mut ent.components, nombre),
         TipoComponente::CharacterController => {
             crear(&mut ent.character, json, &mut ent.components, nombre)
         }
@@ -2069,6 +2105,18 @@ pub struct InspectorPanel {
     /// no aparecer en ella; evita reescanear en cada frame cuando el modelo
     /// falta de verdad.
     rescan_for_model: Option<String>,
+    /// Nombres de controlador disponibles (los `.animator.json` bajo
+    /// `assets/animators/`, sin extensión) para el selector de
+    /// controlador de la tarjeta Animator. Se cachean por entidad
+    /// seleccionada y se refrescan al cambiar la selección o con el
+    /// botón ↻ de la sección Animator.
+    animator_names: Vec<String>,
+    animator_names_for: Option<u64>,
+    animator_names_dirty: bool,
+    /// Último valor de `animator.controller` para el que ya se
+    /// reescaneó la lista por no aparecer en ella; evita reescanear
+    /// en cada frame cuando el controlador falta de verdad.
+    rescan_for_controller: Option<String>,
     /// Portapapeles de componentes de P6 (copiar datos / componente).
     portapapeles: Option<PortapapelesComponente>,
     /// Toggles encendidos desde la tarjeta cuyo grupo aún no se ha
@@ -2172,6 +2220,10 @@ impl InspectorPanel {
             model_names_for: None,
             model_names_dirty: true,
             rescan_for_model: None,
+            animator_names: Vec::new(),
+            animator_names_for: None,
+            animator_names_dirty: true,
+            rescan_for_controller: None,
             collider_activo: None,
             physmat_ruta: None,
             physmat_valor: None,
@@ -3402,6 +3454,23 @@ impl InspectorPanel {
             self.rescan_for_model = Some(modelo_actual);
         }
 
+        // Lista de controladores disponibles (tarjeta Animator): mismo
+        // caché por entidad seleccionada que `model_names`.
+        let controlador_actual = entity
+            .animator
+            .as_ref()
+            .map(|a| a.controller.clone())
+            .unwrap_or_default();
+        let falta_controlador_en_cache = !controlador_actual.is_empty()
+            && !self.animator_names.contains(&controlador_actual)
+            && self.rescan_for_controller.as_deref() != Some(controlador_actual.as_str());
+        if self.animator_names_dirty || self.animator_names_for != Some(entity.id) || falta_controlador_en_cache {
+            self.animator_names = scan_animator_names_in(&assets_root.join("animators"));
+            self.animator_names_for = Some(entity.id);
+            self.animator_names_dirty = false;
+            self.rescan_for_controller = Some(controlador_actual);
+        }
+
         // Foto del estado de la primaria para replicar componentes
         // añadidos en multi (a nivel de render: el espejo vive fuera
         // del ScrollArea, así que la foto también debe vivir aquí).
@@ -4517,6 +4586,263 @@ impl InspectorPanel {
                     entity.mesh = None;
                     entity.components.retain(|c| c != "MeshRenderer" && c != "Material");
                 }
+                }
+
+                // ==========================================
+                // 3.4. COMPONENTE ANIMATOR (ANIMADOR)
+                // ==========================================
+                let mut accion_animator = AccionCabecera::Nada;
+
+                let mut remove_animator = false;
+
+                if es_multi {
+                    let todas_tienen_animator = entity.animator.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.animator.is_some()));
+                    if todas_tienen_animator {
+                        let (
+                            clip_prim,
+                            speed_prim,
+                            playing_prim,
+                            controller_prim,
+                        ) = {
+                            let p = entity
+                                .animator
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene Animator");
+                            (
+                                p.clip.clone(),
+                                p.speed,
+                                p.playing,
+                                p.controller.clone(),
+                            )
+                        };
+                        let mut clip_comun = true;
+                        let mut speed_comun = true;
+                        let mut playing_comun = true;
+                        let mut controller_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref a) = me.animator {
+                                    if a.clip != clip_prim {
+                                        clip_comun = false;
+                                    }
+                                    if a.speed != speed_prim {
+                                        speed_comun = false;
+                                    }
+                                    if a.playing != playing_prim {
+                                        playing_comun = false;
+                                    }
+                                    if a.controller != controller_prim {
+                                        controller_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut clip_local = clip_prim.clone();
+                        let mut speed_local = speed_prim;
+                        let mut playing_local = playing_prim;
+                        let mut controller_local = controller_prim.clone();
+                        let nombre_controlador = if controller_comun {
+                            if controller_local.is_empty() {
+                                "Ninguno".to_string()
+                            } else {
+                                controller_local.clone()
+                            }
+                        } else {
+                            "— (mixto)".to_string()
+                        };
+                        seccion_componente(ui, "animator", "▶ Animator (Animador)", TipoComponente::Animator, true, self.portapapeles.as_ref(), &mut accion_animator, |ui| {
+                            egui::Grid::new(format!("animator_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Clip:");
+                                    if clip_comun {
+                                        ui.add_sized(
+                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                            egui::TextEdit::singleline(&mut clip_local),
+                                        );
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Velocidad:");
+                                    if speed_comun {
+                                        ui.add(egui::DragValue::new(&mut speed_local).speed(0.05));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Reproduciendo:");
+                                    ui.checkbox(&mut playing_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Controlador:");
+                                    if controller_comun {
+                                        egui::ComboBox::from_id_salt(format!("animator_controller_{}", entity.id))
+                                            .selected_text(nombre_controlador)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut controller_local, String::new(), "Ninguno");
+                                                for name in &self.animator_names {
+                                                    ui.selectable_value(&mut controller_local, name.clone(), name.as_str());
+                                                }
+                                                if !controller_local.is_empty() && !self.animator_names.contains(&controller_local) {
+                                                    let missing = controller_local.clone();
+                                                    ui.selectable_value(&mut controller_local, missing.clone(), format!("{missing} (no está en assets/animators/)"));
+                                                }
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                });
+                            if ui.small_button("↻ Volver a buscar controladores").on_hover_text("Volver a buscar controladores en assets/animators/").clicked() {
+                                self.animator_names_dirty = true;
+                            }
+                            if !controller_local.is_empty() && !self.animator_names.contains(&controller_local) {
+                                ui.label(
+                                    RichText::new("⚠ Ese controlador no está en assets/animators/: la entidad usará su clip.")
+                                        .size(11.0)
+                                        .color(Color32::from_rgb(200, 120, 0)),
+                                );
+                            }
+                            ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros y estados se editan en el .animator.json.");
+                        });
+                        ui.separator();
+                        let cambio_clip = clip_comun && clip_local != clip_prim;
+                        let cambio_speed = speed_comun && speed_local != speed_prim;
+                        let cambio_playing = playing_comun && playing_local != playing_prim;
+                        let cambio_controller = controller_comun && controller_local != controller_prim;
+                        let aplicar = |a: &mut glass_core::scene::AnimatorData| {
+                            if cambio_clip {
+                                a.clip = clip_local.clone();
+                            }
+                            if cambio_speed {
+                                a.speed = speed_local;
+                            }
+                            if cambio_playing {
+                                a.playing = playing_local;
+                            }
+                            if cambio_controller {
+                                a.controller = controller_local.clone();
+                            }
+                        };
+                        if let Some(a) = entity.animator.as_mut() {
+                            aplicar(a);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(a) = me.animator.as_mut() {
+                                    aplicar(a);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut anim) = entity.animator {
+                    seccion_componente(ui, "animator", "▶ Animator (Animador)", TipoComponente::Animator, true, self.portapapeles.as_ref(), &mut accion_animator, |ui| {
+                        egui::Grid::new(format!("animator_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Clip:");
+                                ui.add_sized(
+                                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                    egui::TextEdit::singleline(&mut anim.clip),
+                                );
+                                ui.end_row();
+                                etiqueta_fija(ui, "Velocidad:");
+                                ui.add(egui::DragValue::new(&mut anim.speed).speed(0.05));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Reproduciendo:");
+                                ui.checkbox(&mut anim.playing, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Controlador:");
+                                egui::ComboBox::from_id_salt(format!("animator_controller_{}", entity.id))
+                                    .selected_text(if anim.controller.is_empty() { "Ninguno".to_string() } else { anim.controller.clone() })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut anim.controller, String::new(), "Ninguno");
+                                        for name in &self.animator_names {
+                                            ui.selectable_value(&mut anim.controller, name.clone(), name.as_str());
+                                        }
+                                        if !anim.controller.is_empty() && !self.animator_names.contains(&anim.controller) {
+                                            let missing = anim.controller.clone();
+                                            ui.selectable_value(&mut anim.controller, missing.clone(), format!("{missing} (no está en assets/animators/)"));
+                                        }
+                                    });
+                                ui.end_row();
+                            });
+                        if ui.small_button("↻ Volver a buscar controladores").on_hover_text("Volver a buscar controladores en assets/animators/").clicked() {
+                            self.animator_names_dirty = true;
+                        }
+                        if !anim.controller.is_empty() && !self.animator_names.contains(&anim.controller) {
+                            ui.label(
+                                RichText::new("⚠ Ese controlador no está en assets/animators/: la entidad usará su clip.")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(200, 120, 0)),
+                            );
+                        }
+                        ui.separator();
+                        ui.label("Estado en vivo:");
+                        egui::Grid::new(format!("animator_vivo_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Estado actual:");
+                                // Sin controlador no hay máquina: el estado
+                                // es el clip (igual que `Animator.GetCurrentState`
+                                // en C#); con controlador, el estado del FSM.
+                                let estado_mostrado = if anim.controller.is_empty() {
+                                    anim.clip.clone()
+                                } else {
+                                    anim.current_state.clone()
+                                };
+                                ui.label(if estado_mostrado.is_empty() { "—".to_string() } else { estado_mostrado });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tiempo en estado:");
+                                ui.label(if anim.controller.is_empty() { "—".to_string() } else { format!("{:.2} s", anim.state_time) });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Fundido:");
+                                ui.label(if anim.controller.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    anim.fade_from_state.as_ref().map(|origen| format!("desde {origen} · {:.2}/{:.2} s", anim.fade_elapsed, anim.fade_duration)).unwrap_or_else(|| "—".to_string())
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Parámetros:");
+                                let mut params: Vec<(&String, &f32)> = anim.params.iter().collect();
+                                params.sort_by(|a, b| a.0.cmp(b.0));
+                                let texto_params = if params.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    params.iter().map(|(n, v)| format!("{n}={v:.2}")).collect::<Vec<_>>().join(", ")
+                                };
+                                ui.label(texto_params);
+                                ui.end_row();
+                            });
+                        ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros y estados se editan en el .animator.json.");
+                    });
+                    ui.separator();
+                }
+                if accion_animator == AccionCabecera::Quitar {
+                    remove_animator = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::Animator, accion_animator);
+                }
+                if remove_animator {
+                    entity.animator = None;
+                    entity.components.retain(|c| c != "Animator");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.animator = None;
+                                me.components.retain(|c| c != "Animator");
+                            }
+                        }
+                    }
                 }
 
                 // ==========================================
@@ -13589,6 +13915,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("Outline");
                         hay_resultados |= coincide("Mask");
                         hay_resultados |= coincide("ScrollRect");
+                        hay_resultados |= coincide("Animator");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -13605,6 +13932,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             entity.mesh = Some(MeshData::default());
                             entity.components.push("MeshRenderer".into());
                             entity.components.push("Material".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Animator") && entity.animator.is_none() && ui.button("🏃 Animator").clicked() {
+                            entity.animator = Some(AnimatorData::default());
+                            entity.components.push("Animator".into());
                             self.show_add_component_menu = false;
                         }
 
