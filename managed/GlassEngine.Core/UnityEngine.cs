@@ -1274,41 +1274,179 @@ namespace UnityEngine
         public SceneManagement.Scene scene =>
             gameObject != null ? gameObject.scene : default;
 
-        public T? GetComponent<T>() where T : Component => gameObject.GetComponent<T>();
+        public T? GetComponent<T>() => gameObject.GetComponent<T>();
 
-        public T[] GetComponents<T>() where T : Component => gameObject.GetComponents<T>();
+        /// <summary>El primer componente asignable a <paramref name="type"/> (clase o interfaz) de esta entidad.</summary>
+        public Component? GetComponent(System.Type type) => gameObject.GetComponent(type);
+
+        public T[] GetComponents<T>() => gameObject.GetComponents<T>();
+
+        /// <summary>Limpia <paramref name="results"/> y la rellena con los T de esta entidad.</summary>
+        public void GetComponents<T>(System.Collections.Generic.List<T> results)
+            => gameObject.GetComponents<T>(results);
+
+        public Component[] GetComponents(System.Type type) => gameObject.GetComponents(type);
+
+        /// <summary>Limpia <paramref name="results"/> y la rellena con los asignables a <paramref name="type"/> de esta entidad.</summary>
+        public void GetComponents(System.Type type, System.Collections.Generic.List<Component> results)
+            => gameObject.GetComponents(type, results);
+
+        /// <summary>El primer T de esta entidad o de un descendiente activo (recorrido en profundidad).</summary>
+        public T? GetComponentInChildren<T>() => GetComponentInChildren<T>(false);
 
         /// <summary>El primer T de esta entidad o de un descendiente (recorrido en profundidad).</summary>
-        public T? GetComponentInChildren<T>(bool includeInactive = false) where T : Component
+        public T? GetComponentInChildren<T>(bool includeInactive)
         {
-            var todos = GetComponentsInChildren<T>(includeInactive);
-            return todos.Length > 0 ? todos[0] : null;
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnDescendientes(EntityId, includeInactive, typeof(T), lista);
+            return PrimeroDeTipo<T>(lista);
         }
+
+        public Component? GetComponentInChildren(System.Type type) => GetComponentInChildren(type, false);
+
+        public Component? GetComponentInChildren(System.Type type, bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnDescendientes(EntityId, includeInactive, type, lista);
+            return lista.Count > 0 ? lista[0] : null;
+        }
+
+        public T[] GetComponentsInChildren<T>() => GetComponentsInChildren<T>(false);
 
         /// <summary>
         /// Todos los T de esta entidad y sus descendientes (por el
         /// puente de jerarquía), en profundidad y orden de escena.
         /// </summary>
-        public T[] GetComponentsInChildren<T>(bool includeInactive = false) where T : Component
+        public T[] GetComponentsInChildren<T>(bool includeInactive)
         {
-            var lista = new System.Collections.Generic.List<T>();
-            RecogerEnDescendientes(EntityId, includeInactive, lista);
+            var resultado = new System.Collections.Generic.List<T>();
+            GetComponentsInChildren<T>(includeInactive, resultado);
+            return resultado.ToArray();
+        }
+
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena.</summary>
+        public void GetComponentsInChildren<T>(bool includeInactive, System.Collections.Generic.List<T> results)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnDescendientes(EntityId, includeInactive, typeof(T), lista);
+            FiltrarDeTipo(lista, results);
+        }
+
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena (solo activos).</summary>
+        public void GetComponentsInChildren<T>(System.Collections.Generic.List<T> results)
+            => GetComponentsInChildren<T>(false, results);
+
+        public Component[] GetComponentsInChildren(System.Type type) => GetComponentsInChildren(type, false);
+
+        public Component[] GetComponentsInChildren(System.Type type, bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnDescendientes(EntityId, includeInactive, type, lista);
             return lista.ToArray();
         }
 
-        private static void RecogerEnDescendientes<T>(
-            ulong entityId, bool includeInactive, System.Collections.Generic.List<T> lista)
-            where T : Component
+        /// <summary>El primer T de esta entidad o de un ancestro activo (subiendo por transform.parent).</summary>
+        public T? GetComponentInParent<T>() => GetComponentInParent<T>(false);
+
+        /// <summary>El primer T de esta entidad o de un ancestro (subiendo por transform.parent).</summary>
+        public T? GetComponentInParent<T>(bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnAncestros(includeInactive, typeof(T), lista);
+            return PrimeroDeTipo<T>(lista);
+        }
+
+        public Component? GetComponentInParent(System.Type type) => GetComponentInParent(type, false);
+
+        public Component? GetComponentInParent(System.Type type, bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnAncestros(includeInactive, type, lista);
+            return lista.Count > 0 ? lista[0] : null;
+        }
+
+        public T[] GetComponentsInParent<T>() => GetComponentsInParent<T>(false);
+
+        /// <summary>Todos los T de esta entidad y sus ancestros, desde la propia entidad hacia la raíz.</summary>
+        public T[] GetComponentsInParent<T>(bool includeInactive)
+        {
+            var resultado = new System.Collections.Generic.List<T>();
+            GetComponentsInParent<T>(includeInactive, resultado);
+            return resultado.ToArray();
+        }
+
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena.</summary>
+        public void GetComponentsInParent<T>(bool includeInactive, System.Collections.Generic.List<T> results)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnAncestros(includeInactive, typeof(T), lista);
+            FiltrarDeTipo(lista, results);
+        }
+
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena (solo activos).</summary>
+        public void GetComponentsInParent<T>(System.Collections.Generic.List<T> results)
+            => GetComponentsInParent<T>(false, results);
+
+        public Component[] GetComponentsInParent(System.Type type) => GetComponentsInParent(type, false);
+
+        public Component[] GetComponentsInParent(System.Type type, bool includeInactive)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerEnAncestros(includeInactive, type, lista);
+            return lista.ToArray();
+        }
+
+        /// <summary>El primer elemento de la lista que es T, o default si no hay.</summary>
+        private static T? PrimeroDeTipo<T>(System.Collections.Generic.List<Component> origen)
+        {
+            foreach (var c in origen)
+            {
+                if (c is T match) return match;
+            }
+            return default;
+        }
+
+        /// <summary>Limpia el destino y copia en él los elementos del origen que son T, en orden.</summary>
+        private static void FiltrarDeTipo<T>(
+            System.Collections.Generic.List<Component> origen, System.Collections.Generic.List<T> destino)
+        {
+            destino.Clear();
+            foreach (var c in origen)
+            {
+                if (c is T match) destino.Add(match);
+            }
+        }
+
+        /// <summary>
+        /// Recoge los componentes asignables a <paramref name="type"/> de esta
+        /// entidad y de cada ancestro, subiendo por transform.parent.
+        /// </summary>
+        private void RecogerEnAncestros(
+            bool includeInactive, System.Type type, System.Collections.Generic.List<Component> lista)
+        {
+            Transform? actual = transform;
+            while (actual != null)
+            {
+                var go = actual.gameObject;
+                if (includeInactive || go.activeInHierarchy)
+                    lista.AddRange(go.GetComponents(type));
+                actual = actual.parent;
+            }
+        }
+
+        private static void RecogerEnDescendientes(
+            ulong entityId, bool includeInactive, System.Type type,
+            System.Collections.Generic.List<Component> lista)
         {
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)
-                lista.AddRange(go.GetComponents<T>());
+                lista.AddRange(go.GetComponents(type));
             int n = RuntimeBridge.GetChildCount(entityId);
             for (int i = 0; i < n; i++)
             {
                 ulong hijo = RuntimeBridge.GetChild(entityId, i);
                 if (hijo != 0)
-                    RecogerEnDescendientes(hijo, includeInactive, lista);
+                    RecogerEnDescendientes(hijo, includeInactive, type, lista);
             }
         }
     }
@@ -2061,11 +2199,22 @@ namespace UnityEngine
                 SetActive(active.Value);
         }
 
-        public T? GetComponent<T>() where T : Component
+        public T? GetComponent<T>()
+        {
+            // La búsqueda vive en BuscarComponente, compartida con la
+            // variante por Type para que ambas tengan la misma
+            // precedencia (y materialicen RB/CC igual).
+            return BuscarComponente(typeof(T)) is T match ? match : default;
+        }
+
+        /// <summary>El primer componente asignable a <paramref name="type"/> (clase o interfaz).</summary>
+        public Component? GetComponent(System.Type type) => BuscarComponente(type);
+
+        private Component? BuscarComponente(System.Type type)
         {
             foreach (var c in _components)
             {
-                if (c is T match) return match;
+                if (c is Component comp && type.IsAssignableFrom(comp.GetType())) return comp;
             }
             // Los scripts vivos de la entidad no siempre pasan por
             // AddComponent: el huésped los registra al crearlos. Sin
@@ -2074,7 +2223,9 @@ namespace UnityEngine
             // entidad (Unity lo devuelve).
             foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
             {
-                if (host.Wrapped is T scriptMatch) return scriptMatch;
+                // Se pasa por object para no depender del tipo estático de Wrapped.
+                if ((object?)host.Wrapped is Component script && type.IsAssignableFrom(script.GetType()))
+                    return script;
             }
             // Componentes nativos de física (fachada RB/CC): si la
             // entidad tiene cuerpo o personaje en el mundo físico, el
@@ -2082,43 +2233,132 @@ namespace UnityEngine
             // haya añadido con AddComponent. Se materializa una vez y
             // queda en la lista: las lecturas siguientes devuelven la
             // misma instancia.
-            if (typeof(T) == typeof(Rigidbody) && RuntimeBridge.GetBodyHandle(EntityId) != 0)
+            if (type == typeof(Rigidbody) && RuntimeBridge.GetBodyHandle(EntityId) != 0)
             {
-                var rb = new Rigidbody { gameObject = this, name = typeof(T).Name };
+                var rb = new Rigidbody { gameObject = this, name = type.Name };
                 AddComponentInternal(rb);
-                return (T)(object)rb;
+                return rb;
             }
-            if ((typeof(T) == typeof(CharacterController) || typeof(T) == typeof(Collider))
+            if ((type == typeof(CharacterController) || type == typeof(Collider))
                 && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))
             {
                 var cc = new CharacterController { gameObject = this, name = typeof(CharacterController).Name };
                 AddComponentInternal(cc);
-                return (T)(object)cc;
+                return cc;
             }
             return null;
         }
 
         /// <summary>Todos los componentes T de la entidad (añadidos y scripts vivos).</summary>
-        public T[] GetComponents<T>() where T : Component
+        public T[] GetComponents<T>()
         {
-            var lista = new System.Collections.Generic.List<T>();
-            foreach (var c in _components)
+            var resultado = new System.Collections.Generic.List<T>();
+            GetComponents<T>(resultado);
+            return resultado.ToArray();
+        }
+
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena con los T de la entidad.</summary>
+        public void GetComponents<T>(System.Collections.Generic.List<T> results)
+        {
+            results.Clear();
+            var propios = new System.Collections.Generic.List<Component>();
+            RecogerComponentes(typeof(T), propios);
+            foreach (var c in propios)
             {
-                if (c is T match) lista.Add(match);
+                if (c is T match) results.Add(match);
             }
-            foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
-            {
-                if (host.Wrapped is T scriptMatch && !lista.Contains(scriptMatch))
-                    lista.Add(scriptMatch);
-            }
+        }
+
+        /// <summary>Todos los componentes asignables a <paramref name="type"/> (añadidos y scripts vivos).</summary>
+        public Component[] GetComponents(System.Type type)
+        {
+            var lista = new System.Collections.Generic.List<Component>();
+            RecogerComponentes(type, lista);
             return lista.ToArray();
         }
 
-        public T[] GetComponentsInChildren<T>(bool includeInactive = false) where T : Component
+        /// <summary>Como Unity: limpia <paramref name="results"/> y la rellena con los asignables a <paramref name="type"/>.</summary>
+        public void GetComponents(System.Type type, System.Collections.Generic.List<Component> results)
+        {
+            results.Clear();
+            RecogerComponentes(type, results);
+        }
+
+        /// <summary>Lista propia primero y después scripts vivos del huésped, sin duplicados.</summary>
+        private void RecogerComponentes(System.Type type, System.Collections.Generic.List<Component> destino)
+        {
+            foreach (var c in _components)
+            {
+                if (c is Component comp && type.IsAssignableFrom(comp.GetType())) destino.Add(comp);
+            }
+            foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
+            {
+                if ((object?)host.Wrapped is Component script
+                    && type.IsAssignableFrom(script.GetType())
+                    && !destino.Contains(script))
+                    destino.Add(script);
+            }
+        }
+
+        public T[] GetComponentsInChildren<T>()
+            => transform.GetComponentsInChildren<T>();
+
+        public T[] GetComponentsInChildren<T>(bool includeInactive)
             => transform.GetComponentsInChildren<T>(includeInactive);
 
-        public T? GetComponentInChildren<T>(bool includeInactive = false) where T : Component
+        public void GetComponentsInChildren<T>(bool includeInactive, System.Collections.Generic.List<T> results)
+            => transform.GetComponentsInChildren<T>(includeInactive, results);
+
+        public void GetComponentsInChildren<T>(System.Collections.Generic.List<T> results)
+            => transform.GetComponentsInChildren<T>(results);
+
+        public Component[] GetComponentsInChildren(System.Type type)
+            => transform.GetComponentsInChildren(type);
+
+        public Component[] GetComponentsInChildren(System.Type type, bool includeInactive)
+            => transform.GetComponentsInChildren(type, includeInactive);
+
+        public T? GetComponentInChildren<T>()
+            => transform.GetComponentInChildren<T>();
+
+        public T? GetComponentInChildren<T>(bool includeInactive)
             => transform.GetComponentInChildren<T>(includeInactive);
+
+        public Component? GetComponentInChildren(System.Type type)
+            => transform.GetComponentInChildren(type);
+
+        public Component? GetComponentInChildren(System.Type type, bool includeInactive)
+            => transform.GetComponentInChildren(type, includeInactive);
+
+        public T[] GetComponentsInParent<T>()
+            => transform.GetComponentsInParent<T>();
+
+        public T[] GetComponentsInParent<T>(bool includeInactive)
+            => transform.GetComponentsInParent<T>(includeInactive);
+
+        public void GetComponentsInParent<T>(bool includeInactive, System.Collections.Generic.List<T> results)
+            => transform.GetComponentsInParent<T>(includeInactive, results);
+
+        public void GetComponentsInParent<T>(System.Collections.Generic.List<T> results)
+            => transform.GetComponentsInParent<T>(results);
+
+        public Component[] GetComponentsInParent(System.Type type)
+            => transform.GetComponentsInParent(type);
+
+        public Component[] GetComponentsInParent(System.Type type, bool includeInactive)
+            => transform.GetComponentsInParent(type, includeInactive);
+
+        public T? GetComponentInParent<T>()
+            => transform.GetComponentInParent<T>();
+
+        public T? GetComponentInParent<T>(bool includeInactive)
+            => transform.GetComponentInParent<T>(includeInactive);
+
+        public Component? GetComponentInParent(System.Type type)
+            => transform.GetComponentInParent(type);
+
+        public Component? GetComponentInParent(System.Type type, bool includeInactive)
+            => transform.GetComponentInParent(type, includeInactive);
     }
 
     public class MonoBehaviour : Behaviour
