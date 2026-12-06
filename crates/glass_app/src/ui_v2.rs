@@ -516,11 +516,14 @@ pub fn build_canvas_batch_v2(
         canvas_fallback,
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
+        None,
     )
 }
 
 /// Lote Overlay con estados de pseudo-clase por entidad (D-V4-1) y
-/// colores de botón con fundido (Controles UI 5).
+/// colores de botón con fundido (Controles UI 5). `desplegable_abierto`
+/// es la entidad del Dropdown con el popup abierto (Controles UI 10):
+/// su popup se pinta encima de todos los segmentos.
 pub fn build_canvas_batch_v2_con_estados(
     scene: &SceneState,
     fonts: &mut UiFonts<'_>,
@@ -530,6 +533,7 @@ pub fn build_canvas_batch_v2_con_estados(
     canvas_fallback: &std::collections::HashMap<u64, bool>,
     estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
     colores: &std::collections::HashMap<u64, [f32; 4]>,
+    desplegable_abierto: Option<u64>,
 ) -> Vec<UiSegment> {
     use glass_ui::derivacion::derivar_documentos;
 
@@ -549,7 +553,7 @@ pub fn build_canvas_batch_v2_con_estados(
         // aquí rompería el entrelazado entre atlases (p. ej. un
         // Font del documento superior antes de un Image del inferior).
         segs.extend(build_canvas_batch_v2_documento_con_estados(
-            fonts, images, doc, screen_w, screen_h, estados, colores,
+            fonts, images, doc, screen_w, screen_h, estados, colores, desplegable_abierto,
         ));
     }
     segs
@@ -577,11 +581,165 @@ pub fn build_canvas_batch_v2_documento(
         screen_h,
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
+        None,
     )
 }
 
+/// Segmentos del popup de un Dropdown abierto (Controles UI 10):
+/// fondo + una fila por opción (la seleccionada, resaltada) + el
+/// texto de cada opción. Van en px de pantalla: la altura de fila
+/// sale de la fuente ya escalada del colocado y los límites
+/// verticales, del rect colocado del canvas raíz. Sin dropdown
+/// abierto (o sin opciones) devuelve vacío.
+fn segmentos_popup_dropdown(
+    doc: &glass_ui::documento::Documento,
+    colocado: &glass_ui::api::DocumentoColocado,
+    desplegable_abierto: Option<u64>,
+) -> Vec<Segmento> {
+    use glass_core::scene::{altura_fila_dropdown, rect_popup_dropdown_entre};
+    use glass_ui::api::RectColocado;
+    use glass_ui::documento::TipoGraphic;
+
+    let Some(abierto) = desplegable_abierto else {
+        return Vec::new();
+    };
+    let Some(nodo) = doc.nodos.iter().find(|n| n.entidad == abierto) else {
+        return Vec::new();
+    };
+    if nodo.graphic != TipoGraphic::Dropdown {
+        return Vec::new();
+    }
+    let Some(dd) = &nodo.dropdown else {
+        return Vec::new();
+    };
+    if dd.options.is_empty() {
+        return Vec::new();
+    }
+    let Some(nc) = colocado.nodos.iter().find(|c| c.entidad == abierto) else {
+        return Vec::new();
+    };
+    let Some(raiz) = colocado
+        .nodos
+        .iter()
+        .find(|c| c.entidad == doc.nodos[doc.canvas_raiz].entidad)
+    else {
+        return Vec::new();
+    };
+    let fs = nc
+        .estilos
+        .font_size
+        .unwrap_or_else(|| nodo.texto.as_ref().map(|t| t.font_size).unwrap_or(18.0));
+    let altura_fila = altura_fila_dropdown(fs);
+    let popup = rect_popup_dropdown_entre(
+        [nc.rect.x, nc.rect.y, nc.rect.ancho, nc.rect.alto],
+        dd.options.len(),
+        altura_fila,
+        raiz.rect.y,
+        raiz.rect.y + raiz.rect.alto,
+    );
+    if popup[2] <= 0.0 || popup[3] <= 0.0 {
+        return Vec::new();
+    }
+    // Colores con la opacidad del nodo, como el pintor.
+    let opacity = nc.estilos.opacity.unwrap_or(1.0);
+    let premultiplicar = |c: [f32; 4]| -> [f32; 4] {
+        let a = c[3] * opacity;
+        [c[0] * a, c[1] * a, c[2] * a, a]
+    };
+    let color_texto = premultiplicar(
+        nc.estilos.color.unwrap_or_else(|| {
+            nodo.texto
+                .as_ref()
+                .map(|t| t.color)
+                .unwrap_or([1.0, 1.0, 1.0, 1.0])
+        }),
+    );
+    let fuente = nodo
+        .texto
+        .as_ref()
+        .map(|t| t.font.clone())
+        .unwrap_or_else(|| "default".to_string());
+    let clip = Some(([popup[0], popup[1], popup[2], popup[3]], 0.0));
+    let mut segs = Vec::new();
+    // Fondo del popup.
+    segs.push(Segmento {
+        entidad: abierto,
+        modo: ModoPintado::Color,
+        rect: RectColocado { x: popup[0], y: popup[1], ancho: popup[2], alto: popup[3] },
+        color: premultiplicar([0.12, 0.12, 0.12, 1.0]),
+        degradado: None,
+        radios: [0.0; 4],
+        clip,
+        clip_radios: [0.0; 4],
+        texto: None,
+        sprite: None,
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
+        capa_superior: false,
+        orden: 0,
+        desenfoque: 0.0,
+    });
+    for (i, opcion) in dd.options.iter().enumerate() {
+        let y_fila = popup[1] + i as f32 * altura_fila;
+        if i as i32 == dd.value {
+            segs.push(Segmento {
+                entidad: abierto,
+                modo: ModoPintado::Color,
+                rect: RectColocado {
+                    x: popup[0],
+                    y: y_fila,
+                    ancho: popup[2],
+                    alto: altura_fila,
+                },
+                color: premultiplicar([0.157, 0.365, 0.58, 1.0]),
+                degradado: None,
+                radios: [0.0; 4],
+                clip,
+                clip_radios: [0.0; 4],
+                texto: None,
+                sprite: None,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                capa_superior: false,
+                orden: 0,
+                desenfoque: 0.0,
+            });
+        }
+        segs.push(Segmento {
+            entidad: abierto,
+            modo: ModoPintado::Texto,
+            rect: RectColocado {
+                x: popup[0] + 6.0,
+                y: y_fila,
+                ancho: (popup[2] - 12.0).max(0.0),
+                alto: altura_fila,
+            },
+            color: color_texto,
+            degradado: None,
+            radios: [0.0; 4],
+            clip,
+            clip_radios: [0.0; 4],
+            texto: Some((
+                opcion.clone(),
+                fs,
+                "Left".to_string(),
+                fuente.clone(),
+                0.0,
+                false,
+                false,
+            )),
+            sprite: None,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            capa_superior: false,
+            orden: 0,
+            desenfoque: 0.0,
+        });
+    }
+    segs
+}
+
 /// Lote de UN documento con estados (D-V4-1) y colores de botón
-/// (Controles UI 5).
+/// (Controles UI 5). Si `desplegable_abierto` nombra una entidad de
+/// este documento, su popup se añade DESPUÉS de los segmentos
+/// normales (encima de todo).
 pub fn build_canvas_batch_v2_documento_con_estados(
     fonts: &mut UiFonts<'_>,
     images: &UiSceneImages,
@@ -590,6 +748,7 @@ pub fn build_canvas_batch_v2_documento_con_estados(
     screen_h: f32,
     estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
     colores: &std::collections::HashMap<u64, [f32; 4]>,
+    desplegable_abierto: Option<u64>,
 ) -> Vec<UiSegment> {
     use glass_ui::api::{colocar_documento_con_estados, Viewport};
     use glass_ui::pintor::pintar_documento;
@@ -601,7 +760,8 @@ pub fn build_canvas_batch_v2_documento_con_estados(
         colores,
     );
     let medida = MedidaEscena { imagenes: images };
-    let segmentos = pintar_documento(doc, &colocado, &medida);
+    let mut segmentos = pintar_documento(doc, &colocado, &medida);
+    segmentos.extend(segmentos_popup_dropdown(doc, &colocado, desplegable_abierto));
     let uv_imagen = |s: &str| images.get(s).map(|e| e.uv);
 
     let mut segs: Vec<UiSegment> = Vec::new();
@@ -680,6 +840,7 @@ pub fn build_canvas_batch_v2_documento_mundo_con_estados(
         rect_h,
         estados,
         colores,
+        None,
     )
 }
 
@@ -2336,6 +2497,7 @@ mod tests {
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
+            None,
         );
         let hay_azul = segs
             .iter()
@@ -2362,6 +2524,7 @@ mod tests {
             &std::collections::HashMap::new(),
             &estados,
             &colores,
+            None,
         );
         let hay_verde = segs2
             .iter()

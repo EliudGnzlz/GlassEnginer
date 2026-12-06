@@ -3122,6 +3122,101 @@ pub fn fijar_valor_scrollbar(scrollbar: &mut UIScrollbarData, valor: f32) {
     scrollbar.value = redondear_pasos_scrollbar(scrollbar, valor);
 }
 
+/// Datos de un Dropdown (Controles UI 10): lista de opciones y el
+/// índice seleccionado. El caption que se pinta es `options[value]`;
+/// sin opciones (o índice fuera de rango) cae al texto de ui_text.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UIDropdownData {
+    /// Textos de las opciones, en orden.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Índice seleccionado (0..=len−1); fuera de rango = sin selección.
+    #[serde(default)]
+    pub value: i32,
+}
+
+/// Fija el índice seleccionado de un Dropdown con su contrato:
+/// clamp a 0..=len−1; sin opciones el valor queda en 0 (sin
+/// selección). La usan el post-hook de componentes, los setters C#
+/// y la tarjeta del Inspector. Función pura.
+pub fn fijar_valor_dropdown(dropdown: &mut UIDropdownData, valor: i32) {
+    let max = dropdown.options.len() as i32 - 1;
+    dropdown.value = if max < 0 { 0 } else { valor.clamp(0, max) };
+}
+
+/// Texto del caption de un Dropdown: `options[value]` si el índice
+/// es válido; si no, el texto de respaldo (el de ui_text).
+/// Función pura.
+pub fn texto_caption_dropdown(dropdown: &UIDropdownData, texto_respaldo: &str) -> String {
+    if dropdown.value >= 0 && (dropdown.value as usize) < dropdown.options.len() {
+        dropdown.options[dropdown.value as usize].clone()
+    } else {
+        texto_respaldo.to_string()
+    }
+}
+
+/// Altura de una fila del popup de un Dropdown, en px de canvas:
+/// la fuente del caption + 8 px de respiro (mínimo 20 px).
+/// Función pura.
+pub fn altura_fila_dropdown(tamano_fuente: f32) -> f32 {
+    (tamano_fuente + 8.0).max(20.0)
+}
+
+/// Rect del popup de un Dropdown sobre su rect [x, y, ancho, alto]
+/// (unidades del canvas): debajo del control si cabe en el canvas;
+/// si no, encima; si no cabe en ningún lado, recortado al canvas.
+/// El ancho del popup es el del control. Función pura.
+pub fn rect_popup_dropdown(
+    rect: [f32; 4],
+    n_opciones: usize,
+    altura_fila: f32,
+    alto_canvas: f32,
+) -> [f32; 4] {
+    rect_popup_dropdown_entre(rect, n_opciones, altura_fila, 0.0, alto_canvas)
+}
+
+/// Variante con los límites verticales explícitos (para el pintado:
+/// el rect y las filas ya vienen en px de pantalla y el canvas ocupa
+/// [y_min, y_max] en ese mismo espacio). Función pura.
+pub fn rect_popup_dropdown_entre(
+    rect: [f32; 4],
+    n_opciones: usize,
+    altura_fila: f32,
+    y_min: f32,
+    y_max: f32,
+) -> [f32; 4] {
+    let alto = n_opciones as f32 * altura_fila;
+    let debajo_y = rect[1] + rect[3];
+    if debajo_y + alto <= y_max {
+        [rect[0], debajo_y, rect[2], alto]
+    } else if rect[1] - alto >= y_min {
+        [rect[0], rect[1] - alto, rect[2], alto]
+    } else {
+        // No cabe entero en ningún lado: se recorta al canvas.
+        let y = debajo_y.max(y_min);
+        [rect[0], y, rect[2], (y_max - y).max(0.0)]
+    }
+}
+
+/// Fila del popup de un Dropdown bajo el puntero (py en px de
+/// canvas): None fuera del popup. Función pura.
+pub fn fila_dropdown_en_punto(
+    rect_popup: [f32; 4],
+    altura_fila: f32,
+    px: f32,
+    py: f32,
+) -> Option<usize> {
+    if altura_fila <= 0.0
+        || px < rect_popup[0]
+        || px >= rect_popup[0] + rect_popup[2]
+        || py < rect_popup[1]
+        || py >= rect_popup[1] + rect_popup[3]
+    {
+        return None;
+    }
+    Some(((py - rect_popup[1]) / altura_fila) as usize)
+}
+
 /// Tipo de contenido de un InputField (literales Unity): qué caracteres
 /// acepta el valor. Sin V6 (tecleo interactivo) el filtro se aplica al
 /// fijar el valor (Inspector, C#, MCP) y al pintar (derivación).
@@ -3609,6 +3704,10 @@ pub struct EntityData {
     /// `#[serde(default)]`: las escenas anteriores no traen el campo.
     #[serde(default)]
     pub ui_scrollbar: Option<UIScrollbarData>,
+    /// Lista desplegable del Canvas (Controles UI 10).
+    /// `#[serde(default)]`: las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub ui_dropdown: Option<UIDropdownData>,
     /// Elemento Imagen del Canvas (v2). `#[serde(default)]`: las
     /// escenas anteriores a la UI v2 no traen el campo.
     #[serde(default)]
@@ -3840,6 +3939,11 @@ impl EntityData {
         } else {
             None
         };
+        let ui_dropdown = if components.iter().any(|c| c == "Dropdown") {
+            Some(UIDropdownData::default())
+        } else {
+            None
+        };
         let animator = if components.iter().any(|c| c == "Animator") {
             Some(AnimatorData::default())
         } else {
@@ -3916,6 +4020,7 @@ impl EntityData {
             ui_toggle_group,
             ui_slider,
             ui_scrollbar,
+            ui_dropdown,
             ui_image,
             ui_raw_image,
             ui_drag: None,
@@ -4084,6 +4189,7 @@ pub enum UiPreset {
     ToggleGroup,
     Slider,
     Scrollbar,
+    Dropdown,
     GrupoFila,
     GrupoColumna,
     Rejilla,
@@ -4240,6 +4346,16 @@ impl SceneState {
                     "Image".into(),
                 ],
             ),
+            UiPreset::Dropdown => (
+                "Dropdown",
+                vec![
+                    "Transform".into(),
+                    "RectTransform".into(),
+                    "Dropdown".into(),
+                    "Image".into(),
+                    "Text".into(),
+                ],
+            ),
             UiPreset::GrupoFila => (
                 "Grupo Fila",
                 vec![
@@ -4364,6 +4480,27 @@ impl SceneState {
                 // vería el asa).
                 if let Some(img) = &mut ent.ui_image {
                     img.color = [0.35, 0.35, 0.35, 1.0];
+                }
+            }
+            UiPreset::Dropdown => {
+                if let Some(rt) = &mut ent.rect_transform {
+                    rt.size_delta = [160.0, 30.0];
+                }
+                // Fondo gris oscuro; el caption (blanco) y la flecha se
+                // distinguen sobre él. El caption sale de options.
+                if let Some(img) = &mut ent.ui_image {
+                    img.color = [0.35, 0.35, 0.35, 1.0];
+                }
+                if let Some(dd) = &mut ent.ui_dropdown {
+                    dd.options = vec![
+                        "Opción A".into(),
+                        "Opción B".into(),
+                        "Opción C".into(),
+                    ];
+                    dd.value = 0;
+                }
+                if let Some(txt) = &mut ent.ui_text {
+                    txt.text = String::new();
                 }
             }
         }
@@ -8298,6 +8435,99 @@ mod tests {
         assert!(direccion_scrollbar_es_horizontal(
             DireccionScrollbar::DerechaIzquierda
         ));
+    }
+
+    #[test]
+    fn ui_dropdown_data_serde_parcial_usa_defecto() {
+        let d: UIDropdownData = serde_json::from_value(
+            serde_json::json!({"options": ["A", "B", "C"], "value": 2}),
+        )
+        .unwrap();
+        assert_eq!(d.options, vec!["A", "B", "C"]);
+        assert_eq!(d.value, 2);
+    }
+
+    #[test]
+    fn ui_dropdown_data_serde_vacio_usa_defecto() {
+        let d: UIDropdownData = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(d.options.is_empty());
+        assert_eq!(d.value, 0);
+    }
+
+    fn dropdown(opciones: &[&str], valor: i32) -> UIDropdownData {
+        UIDropdownData {
+            options: opciones.iter().map(|s| s.to_string()).collect(),
+            value: valor,
+        }
+    }
+
+    #[test]
+    fn fijar_valor_dropdown_clampa() {
+        let mut d = dropdown(&["A", "B", "C"], 0);
+        fijar_valor_dropdown(&mut d, 9);
+        assert_eq!(d.value, 2);
+        fijar_valor_dropdown(&mut d, -1);
+        assert_eq!(d.value, 0);
+        fijar_valor_dropdown(&mut d, 1);
+        assert_eq!(d.value, 1);
+        // Sin opciones no hay selección: el valor queda en 0.
+        let mut d = dropdown(&[], 0);
+        fijar_valor_dropdown(&mut d, 3);
+        assert_eq!(d.value, 0);
+    }
+
+    #[test]
+    fn texto_caption_dropdown_opcion_y_respaldo() {
+        let d = dropdown(&["Rojo", "Verde", "Azul"], 1);
+        assert_eq!(texto_caption_dropdown(&d, "Elegir"), "Verde");
+        let d = dropdown(&["Rojo", "Verde", "Azul"], 7);
+        assert_eq!(texto_caption_dropdown(&d, "Elegir"), "Elegir");
+        let d = dropdown(&[], 0);
+        assert_eq!(texto_caption_dropdown(&d, "Elegir"), "Elegir");
+    }
+
+    #[test]
+    fn altura_fila_dropdown_minimo() {
+        assert_eq!(altura_fila_dropdown(18.0), 26.0);
+        assert_eq!(altura_fila_dropdown(5.0), 20.0);
+    }
+
+    #[test]
+    fn rect_popup_dropdown_debajo_y_encima() {
+        // Debajo: rect [100,50,160,30], 3 filas de 26 → popup
+        // [100,80,160,78].
+        assert_eq!(
+            rect_popup_dropdown([100.0, 50.0, 160.0, 30.0], 3, 26.0, 1080.0),
+            [100.0, 80.0, 160.0, 78.0]
+        );
+        // Encima: rect [100,1000,160,30] con canvas 1080: debajo no
+        // cabe (1030+78 > 1080) → popup [100,922,160,78].
+        assert_eq!(
+            rect_popup_dropdown([100.0, 1000.0, 160.0, 30.0], 3, 26.0, 1080.0),
+            [100.0, 922.0, 160.0, 78.0]
+        );
+    }
+
+    #[test]
+    fn rect_popup_dropdown_recorta_si_no_cabe() {
+        // 50 filas de 26 = 1300 px: ni debajo (530+1300) ni encima
+        // (500−1300) cabe en un canvas de 1080 → recortado.
+        assert_eq!(
+            rect_popup_dropdown([100.0, 500.0, 160.0, 30.0], 50, 26.0, 1080.0),
+            [100.0, 530.0, 160.0, 550.0]
+        );
+    }
+
+    #[test]
+    fn fila_dropdown_en_punto_resuelve() {
+        let popup = [100.0, 80.0, 160.0, 78.0];
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 80.0), Some(0));
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 105.0), Some(0));
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 106.0), Some(1));
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 157.0), Some(2));
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 150.0, 158.0), None);
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 99.0, 100.0), None);
+        assert_eq!(fila_dropdown_en_punto(popup, 26.0, 260.0, 100.0), None);
     }
 
     fn entidad_toggle(id: u64, grupo: Option<u64>, encendido: bool) -> EntityData {

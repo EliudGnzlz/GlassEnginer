@@ -476,6 +476,7 @@ fn documento_dorado(ruta_escena: &PathBuf) -> Vec<NodoDorado> {
                     TipoGraphic::Toggle => "Toggle".to_string(),
                     TipoGraphic::Slider => "Slider".to_string(),
                     TipoGraphic::Scrollbar => "Scrollbar".to_string(),
+                    TipoGraphic::Dropdown => "Dropdown".to_string(),
                 },
                 rect: [c.rect.x, c.rect.y, c.rect.ancho, c.rect.alto],
                 estilos: estilos_d(&c.estilos),

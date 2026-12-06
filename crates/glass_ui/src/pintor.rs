@@ -988,6 +988,81 @@ pub fn pintar_documento(
             }
         }
 
+        // --- Dropdown (Controles UI 10): caption + flecha ---
+        // El fondo (Color del Image) ya se pintó arriba como pista; el
+        // caption es el texto_visible del mapa (la opción seleccionada,
+        // medido por el layout) y la flecha «▾» va a la derecha.
+        if nd.graphic == TipoGraphic::Dropdown {
+            if let Some(ref txt) = nd.texto {
+                tiene_texto = true;
+                if !nc.mapa_texto.texto_visible.is_empty() {
+                    let base_color = estilos.color.unwrap_or(txt.color);
+                    let tc = premultiplicar(base_color, opacity);
+                    let fs = estilos.font_size.unwrap_or(txt.font_size);
+                    let caption = RectColocado {
+                        x: rect.x + 6.0,
+                        y: rect.y,
+                        ancho: (rect.ancho - 28.0).max(0.0),
+                        alto: rect.alto,
+                    };
+                    segs_nodo.push(Segmento {
+                        entidad: nc.entidad,
+                        modo: ModoPintado::Texto,
+                        rect: caption,
+                        color: tc,
+                        degradado: None,
+                        radios,
+                        clip: clip_val,
+                        clip_radios,
+                        texto: Some((
+                            nc.mapa_texto.texto_visible.clone(),
+                            fs,
+                            txt.align.clone(),
+                            txt.font.clone(),
+                            estilos.letter_spacing.unwrap_or(0.0),
+                            txt.bold,
+                            txt.italic,
+                        )),
+                        sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        capa_superior: sup,
+                        orden: 0,
+                        desenfoque: 0.0,
+                    });
+                    let flecha = RectColocado {
+                        x: rect.x + rect.ancho - 22.0,
+                        y: rect.y,
+                        ancho: 16.0,
+                        alto: rect.alto,
+                    };
+                    segs_nodo.push(Segmento {
+                        entidad: nc.entidad,
+                        modo: ModoPintado::Texto,
+                        rect: flecha,
+                        color: tc,
+                        degradado: None,
+                        radios,
+                        clip: clip_val,
+                        clip_radios,
+                        texto: Some((
+                            "\u{25be}".to_string(),
+                            fs,
+                            "Center".to_string(),
+                            txt.font.clone(),
+                            0.0,
+                            false,
+                            false,
+                        )),
+                        sprite: None,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        capa_superior: sup,
+                        orden: 0,
+                        desenfoque: 0.0,
+                    });
+                }
+            }
+        }
+
         // --- Botón sin graphic propio ---
         if !tiene_fondo && !tiene_imagen && !tiene_texto {
             if let Some(boton) = nd.boton.as_ref() {
@@ -1325,8 +1400,8 @@ mod tests {
     use crate::documento::{Documento, NodoDocumento, TipoGraphic};
     use crate::estilos::{StyleProps, Sombra};
     use glass_core::scene::{
-        CanvasData, RectMask2DData, UIButtonData, UIImageData, UIScrollbarData, UISliderData,
-        UIToggleData,
+        CanvasData, RectMask2DData, UIButtonData, UIDropdownData, UIImageData,
+        UIScrollbarData, UISliderData, UIToggleData,
     };
 
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
@@ -1349,7 +1424,7 @@ mod tests {
             canvas: None,
             imagen: None,
             texto: None,
-            boton: None, toggle: None, slider: None, scrollbar: None,
+            boton: None, toggle: None, slider: None, scrollbar: None, dropdown: None,
             drag: None,
             layout_group: None,
             layout_element: None,
@@ -1711,6 +1786,69 @@ rect_mask2d: None,
         assert_eq!(segs.len(), 1);
         // Inicio del asa = 0.5*0.8*160 = 64 → x = 74, largo 32.
         assert_eq!(segs[0].rect, RectColocado { x: 74.0, y: 20.0, ancho: 32.0, alto: 20.0 });
+    }
+
+    fn nodo_dropdown(opciones: &[&str], valor: i32) -> NodoDocumento {
+        let mut nodo = nodo_base(1, None, vec![]);
+        nodo.graphic = TipoGraphic::Dropdown;
+        nodo.dropdown = Some(UIDropdownData {
+            options: opciones.iter().map(|s| s.to_string()).collect(),
+            value: valor,
+        });
+        nodo.texto = Some(glass_core::scene::UITextData {
+            text: String::new(),
+            ..Default::default()
+        });
+        nodo
+    }
+
+    fn colocado_dropdown(rect: RectColocado, caption: &str) -> DocumentoColocado {
+        DocumentoColocado {
+            nodos: vec![NodoColocado {
+                nodo: 0,
+                entidad: 1,
+                rect,
+                estilos: StyleProps::default(),
+                mapa_texto: MapaTexto { celdas: vec![], texto_visible: caption.into() },
+                estado: EstadoPseudo::default(),
+                color_boton: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn pintor_dropdown_caption_y_flecha() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_dropdown(&["Rojo", "Verde", "Azul"], 1)],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
+        let segs = pintar_documento(&doc, &colocado_dropdown(rect, "Verde"), &MedidaImagenNula);
+        assert_eq!(segs.len(), 2);
+        // Caption: todo el rect menos 6 px a la izquierda y 22 px de
+        // flecha a la derecha.
+        assert_eq!(segs[0].modo, ModoPintado::Texto);
+        assert_eq!(segs[0].rect, RectColocado { x: 16.0, y: 20.0, ancho: 132.0, alto: 30.0 });
+        let (texto, _, _, _, _, _, _) = segs[0].texto.as_ref().unwrap();
+        assert_eq!(texto, "Verde");
+        // Flecha «▾» en los últimos 22 px.
+        assert_eq!(segs[1].modo, ModoPintado::Texto);
+        assert_eq!(segs[1].rect, RectColocado { x: 148.0, y: 20.0, ancho: 16.0, alto: 30.0 });
+        let (texto, _, _, _, _, _, _) = segs[1].texto.as_ref().unwrap();
+        assert_eq!(texto, "\u{25be}");
+    }
+
+    #[test]
+    fn pintor_dropdown_sin_caption_no_emite_texto() {
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![nodo_dropdown(&[], 0)],
+            avisos: vec![],
+        };
+        let rect = RectColocado { x: 10.0, y: 20.0, ancho: 160.0, alto: 30.0 };
+        let segs = pintar_documento(&doc, &colocado_dropdown(rect, ""), &MedidaImagenNula);
+        assert!(segs.is_empty());
     }
 
     #[test]

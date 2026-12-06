@@ -230,6 +230,7 @@ fn construir_nodo(
     let toggle = ent.ui_toggle.clone();
     let slider = ent.ui_slider.clone();
     let scrollbar = ent.ui_scrollbar.clone();
+    let dropdown = ent.ui_dropdown.clone();
 
     // InputField (V4, Q1): el texto que se ve se sintetiza del campo —
     // el valor si no está vacío, el placeholder atenuado si lo está — y
@@ -246,10 +247,12 @@ fn construir_nodo(
         TipoGraphic::Slider
     } else if scrollbar.is_some() {
         TipoGraphic::Scrollbar
+    } else if dropdown.is_some() {
+        TipoGraphic::Dropdown
     } else if input.is_some() {
         TipoGraphic::InputField
     } else if imagen.is_some() {
-        if texto_real.is_some() && toggle.is_none() {
+        if texto_real.is_some() && toggle.is_none() && dropdown.is_none() {
             avisos.push(format!(
                 "Entidad '{}' (id {}) tiene UIImage y UIText: manda la imagen; el texto queda fuera hasta que la migración lo separe en un hijo",
                 ent.name, ent.id
@@ -287,7 +290,11 @@ fn construir_nodo(
     } else if let Some(t) = &texto {
         t.raycast_target
     } else {
-        boton.is_some() || toggle.is_some() || slider.is_some() || scrollbar.is_some()
+        boton.is_some()
+            || toggle.is_some()
+            || slider.is_some()
+            || scrollbar.is_some()
+            || dropdown.is_some()
     };
 
     NodoDocumento {
@@ -307,6 +314,7 @@ fn construir_nodo(
         toggle,
         slider,
         scrollbar,
+        dropdown,
         drag: ent.ui_drag.clone(),
         layout_group: ent.layout_group.clone(),
         layout_element: ent.layout_element.clone(),
@@ -323,8 +331,8 @@ fn construir_nodo(
 mod tests {
     use super::*;
     use glass_core::scene::{
-        parsear_escena, CanvasData, UIButtonData, UIInputFieldData, UIImageData, UIRawImageData,
-        UISliderData, UIScrollbarData, UITextData, UIToggleData,
+        parsear_escena, CanvasData, UIButtonData, UIDropdownData, UIInputFieldData, UIImageData,
+        UIRawImageData, UISliderData, UIScrollbarData, UITextData, UIToggleData,
     };
 
     fn entidad(id: u64, nombre: &str) -> EntityData {
@@ -619,6 +627,45 @@ mod tests {
         let docs = derivar_documentos(&escena(ents));
         let n = nodo_de(&docs[0], 2);
         assert_eq!(n.graphic, TipoGraphic::Scrollbar);
+        assert!(n.raycast_target);
+    }
+
+    #[test]
+    fn dropdown_gana_como_graphic_y_tiene_raycast() {
+        let mut hijo = entidad(2, "Lista");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_image = Some(imagen(""));
+        hijo.ui_text = Some(texto("Elegir"));
+        hijo.ui_dropdown = Some(UIDropdownData {
+            options: vec!["Rojo".into(), "Verde".into()],
+            value: 1,
+        });
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Dropdown);
+        assert!(n
+            .dropdown
+            .as_ref()
+            .is_some_and(|d| d.options.len() == 2 && d.value == 1));
+        assert!(n.raycast_target);
+        // Sin aviso Imagen+Texto: el Dropdown los consume en un nodo.
+        assert!(docs[0].avisos.is_empty());
+    }
+
+    #[test]
+    fn dropdown_sin_imagen_sigue_con_raycast() {
+        let mut hijo = entidad(2, "Solo");
+        hijo.rect_transform = Some(rect());
+        hijo.ui_dropdown = Some(UIDropdownData::default());
+        let mut ents = vec![canvas_raiz(1), hijo];
+        enlazar(&mut ents, 1, 2);
+
+        let docs = derivar_documentos(&escena(ents));
+        let n = nodo_de(&docs[0], 2);
+        assert_eq!(n.graphic, TipoGraphic::Dropdown);
         assert!(n.raycast_target);
     }
 

@@ -2303,6 +2303,40 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn ui_set_dropdown_options(&self, entity_id: u64, value: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(dd) = ent.ui_dropdown.as_mut() else {
+            return false;
+        };
+        // Una cadena con las opciones separadas por `\n` (como la
+        // multilínea del Inspector y el getter C#).
+        dd.options = value.lines().map(|l| l.to_string()).collect();
+        let v = dd.value;
+        glass_core::scene::fijar_valor_dropdown(dd, v);
+        true
+    }
+
+    fn ui_set_dropdown_value(&self, entity_id: u64, value: i32) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let Some(dd) = ent.ui_dropdown.as_mut() else {
+            return false;
+        };
+        glass_core::scene::fijar_valor_dropdown(dd, value);
+        true
+    }
+
     fn ui_set_button_color(&self, entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -3970,6 +4004,10 @@ struct GlassEngineApp {
     /// Arrastre de Scrollbar en curso (entidad, modo): se fija en el
     /// primer frame con el botón pulsado y se limpia al soltar.
     ui_arrastre_scrollbar: Option<(u64, ModoArrastreScrollbar)>,
+    /// Dropdown con el popup abierto (entidad): se fija al completar
+    /// un clic sobre un Dropdown cerrado y se limpia al elegir una
+    /// opción, al clicar fuera o con Escape. Solo vive en Play.
+    ui_dropdown_abierto: Option<u64>,
     /// Último botón clickeado con éxito (estado `selected`).
     ui_seleccionado: Option<u64>,
     /// Estados de pseudo-clase por entidad, del frame en curso.
@@ -4518,6 +4556,9 @@ struct EstadoUiPase<'a> {
     ui_estados: &'a std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
     /// Colores de botón con fundido por entidad (ColorTint).
     ui_colores_boton: &'a std::collections::HashMap<u64, [f32; 4]>,
+    /// Dropdown con el popup abierto (entidad): el pase Overlay lo
+    /// pinta encima de todo; los pases Camera/World lo ignoran.
+    desplegable_abierto: Option<u64>,
 }
 
 /// Preparación común de los pases UI (P2b, V7): atlas de imágenes
@@ -4683,6 +4724,7 @@ fn render_ui_pase(
                 canvas_fallback,
                 estado.ui_estados,
                 estado.ui_colores_boton,
+                estado.desplegable_abierto,
             ),
             Err(_) => Vec::new(),
         }
@@ -5119,6 +5161,7 @@ fn pase_canvas_camera(
                 rt_h as f32,
                 ui.ui_estados,
                 ui.ui_colores_boton,
+                None,
             )
         };
         let rt = canvas_rts.get(&canvas_id).unwrap();
@@ -5767,6 +5810,7 @@ impl GlassEngineApp {
             ui_hover: None,
             ui_pulsado_control: None,
             ui_arrastre_scrollbar: None,
+            ui_dropdown_abierto: None,
             ui_seleccionado: None,
             ui_estados: std::collections::HashMap::new(),
             ui_colores_actuales: std::collections::HashMap::new(),
@@ -10507,6 +10551,9 @@ let resueltos = if body.has_collider {
             // clic (se calculan con la escena bloqueada y se aplican
             // después, con otro lock, para no re-bloquear).
             let mut escrituras_toggle: Vec<(u64, bool)> = Vec::new();
+            // Dropdown (Controles UI 10): elección de fila del popup
+            // abierto (entidad, índice); mismo patrón que el Toggle.
+            let mut escrituras_dropdown: Option<(u64, i32)> = None;
             if mouse_down_edge && self.ui_drag_session.is_none() {
                 // P5 (V7): el topmost decide qué canvas recibe la
                 // pulsación (antes solo se probaba el primer documento,
@@ -10528,13 +10575,23 @@ let resueltos = if body.has_collider {
                         ) else {
                             continue;
                         };
-                        if glass_ui::api::hit_test(
-                            &doc,
-                            &colocado,
-                            entrada.punto_px[0],
-                            entrada.punto_px[1],
-                        )
-                        .is_some()
+                        // Dropdown (Controles UI 10): con el popup
+                        // abierto, la pulsación se registra sobre el
+                        // canvas del desplegable aunque caiga fuera de
+                        // todo control (sobre el popup o fuera de él):
+                        // la suelta decide (elegir / cerrar) y el clic
+                        // se traga.
+                        let dropdown_aqui = self.ui_dropdown_abierto.is_some_and(|ab| {
+                            doc.nodos.iter().any(|n| n.entidad == ab)
+                        });
+                        if dropdown_aqui
+                            || glass_ui::api::hit_test(
+                                &doc,
+                                &colocado,
+                                entrada.punto_px[0],
+                                entrada.punto_px[1],
+                            )
+                            .is_some()
                         {
                             let ent_pulsada = self.rastreador_clic.pulsar(
                                 &doc,
@@ -10585,6 +10642,77 @@ let resueltos = if body.has_collider {
                                     )
                                 {
                                     soltado = true;
+                                    // Dropdown (Controles UI 10): con el
+                                    // popup abierto, la suelta se resuelve
+                                    // contra el popup (elegir fila) o el
+                                    // propio control (cerrar); el clic se
+                                    // traga y no llega a Botón/Toggle. Sin
+                                    // popup abierto, el clic sobre un
+                                    // Dropdown lo abre (brazo Dropdown del
+                                    // match de abajo).
+                                    let mut dropdown_manejado = false;
+                                    if let Some(abierto) = self.ui_dropdown_abierto {
+                                        let resuelto: Option<()> = (|| {
+                                            let nodo = doc
+                                                .nodos
+                                                .iter()
+                                                .find(|n| n.entidad == abierto)?;
+                                            let dd = nodo.dropdown.as_ref()?;
+                                            let nc = colocado
+                                                .nodos
+                                                .iter()
+                                                .find(|c| c.entidad == abierto)?;
+                                            let raiz = colocado.nodos.iter().find(|c| {
+                                                c.entidad
+                                                    == doc.nodos[doc.canvas_raiz].entidad
+                                            })?;
+                                            let fs = nc.estilos.font_size.unwrap_or_else(
+                                                || {
+                                                    nodo.texto
+                                                        .as_ref()
+                                                        .map(|t| t.font_size)
+                                                        .unwrap_or(18.0)
+                                                },
+                                            );
+                                            let altura_fila =
+                                                glass_core::scene::altura_fila_dropdown(fs);
+                                            let popup =
+                                                glass_core::scene::rect_popup_dropdown(
+                                                    [
+                                                        nc.rect.x,
+                                                        nc.rect.y,
+                                                        nc.rect.ancho,
+                                                        nc.rect.alto,
+                                                    ],
+                                                    dd.options.len(),
+                                                    altura_fila,
+                                                    raiz.rect.alto,
+                                                );
+                                            if let Some(fila) = glass_core::scene::fila_dropdown_en_punto(
+                                                popup,
+                                                altura_fila,
+                                                punto[0],
+                                                punto[1],
+                                            ) {
+                                                escrituras_dropdown =
+                                                    Some((abierto, fila as i32));
+                                            }
+                                            // Sobre el control o fuera: se
+                                            // cierra sin elegir.
+                                            self.ui_dropdown_abierto = None;
+                                            self.rastreador_clic.cancelar();
+                                            Some(())
+                                        })();
+                                        match resuelto {
+                                            Some(()) => dropdown_manejado = true,
+                                            // La entidad abierta ya no está
+                                            // en el documento: se limpia el
+                                            // estado y el clic sigue su
+                                            // curso normal.
+                                            None => self.ui_dropdown_abierto = None,
+                                        }
+                                    }
+                                    if !dropdown_manejado {
                                     match self.rastreador_clic.soltar_control(
                                         &doc,
                                         &colocado,
@@ -10648,7 +10776,17 @@ let resueltos = if body.has_collider {
                                                 None => {}
                                             }
                                         }
+                                        Some(glass_ui::api::ClicCompletado::Dropdown(
+                                            ent_dropdown,
+                                        )) => {
+                                            // Dropdown (Controles UI 10): el clic
+                                            // sobre el control cerrado abre su popup
+                                            // (el cierre y la elección van por el
+                                            // pre-chequeo de arriba).
+                                            self.ui_dropdown_abierto = Some(ent_dropdown);
+                                        }
                                         None => {}
+                                    }
                                     }
                                 }
                             }
@@ -10687,6 +10825,17 @@ let resueltos = if body.has_collider {
                             if let Some(t) = ent.ui_toggle.as_mut() {
                                 t.is_on = *valor;
                             }
+                        }
+                    }
+                }
+            }
+            // Dropdown (Controles UI 10): aplicar la elección de la fila
+            // del popup (con clamp del post-hook).
+            if let Some((id, valor)) = escrituras_dropdown {
+                if let Ok(mut scene) = self.scene_state.lock() {
+                    if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == id) {
+                        if let Some(d) = ent.ui_dropdown.as_mut() {
+                            glass_core::scene::fijar_valor_dropdown(d, valor);
                         }
                     }
                 }
@@ -14167,6 +14316,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             ui_font_failed: &mut self.ui_font_failed,
                             ui_estados: &self.ui_estados,
                             ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                         },
                         canvas_rts: &mut self.canvas_rts,
                         canvas_fallback: &mut self.canvas_fallback,
@@ -14190,6 +14340,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                             ui_font_failed: &mut self.ui_font_failed,
                             ui_estados: &self.ui_estados,
                             ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                         },
                         canvas_rts: &mut self.canvas_rts,
                         canvas_fallback: &mut self.canvas_fallback,
@@ -14247,6 +14398,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                                 ui_font_failed: &mut self.ui_font_failed,
                                 ui_estados: &self.ui_estados,
                                 ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                             },
                             canvas_rts: &mut self.canvas_rts,
                             canvas_fallback: &mut self.canvas_fallback,
@@ -14270,6 +14422,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                                 ui_font_failed: &mut self.ui_font_failed,
                                 ui_estados: &self.ui_estados,
                                 ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                             },
                             canvas_rts: &mut self.canvas_rts,
                             canvas_fallback: &mut self.canvas_fallback,
@@ -14483,6 +14636,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     ui_font_failed: &mut self.ui_font_failed,
                     ui_estados: &self.ui_estados,
                     ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                 },
                 renderer,
                 vk_ctx,
@@ -14515,6 +14669,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     ui_font_failed: &mut self.ui_font_failed,
                     ui_estados: &self.ui_estados,
                     ui_colores_boton: &self.ui_colores_actuales,
+                            desplegable_abierto: self.ui_dropdown_abierto,
                 },
                 renderer,
                 vk_ctx,
@@ -16493,6 +16648,20 @@ impl ApplicationHandler for GlassEngineApp {
                 }
                 log::info!("Cierre de ventana solicitado.");
                 event_loop.exit();
+            }
+            // Dropdown (Controles UI 10): Escape cierra el popup
+            // abierto (en editor y en standalone) sin salir de la app;
+            // el evento sigue su curso (egui también lo recibe).
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::Escape),
+                        state: ElementState::Pressed,
+                        ..
+                    },
+                ..
+            } if self.ui_dropdown_abierto.is_some() => {
+                self.ui_dropdown_abierto = None;
             }
             // Escape solo cierra la app en modo standalone/juego. En modo editor es una
             // tecla de trabajo (cancela el Grab de la herramienta 3D y operaciones
