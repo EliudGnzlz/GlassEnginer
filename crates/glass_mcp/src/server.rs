@@ -894,7 +894,7 @@ impl McpServer {
                         },
                         {
                             "name": "glass_component_get",
-                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, RawImage, InputField, DragDrop, Animator, Fog, Particles, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, AspectRatioFitter, GridLayoutGroup, RectMask2D).",
+                            "description": "Devuelve el JSON completo de un componente de una entidad (Transform, MeshRenderer, Rigidbody, Collider, CharacterController, Camera, Light, Script, AudioSource, Canvas, RectTransform, Text, Button, Image, RawImage, InputField, DragDrop, Animator, Fog, ParticleEmitter, Portal, LayoutGroup, LayoutElement, ContentSizeFitter, AspectRatioFitter, GridLayoutGroup, RectMask2D).",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
@@ -8472,6 +8472,80 @@ mod tests_catchup {
         assert_eq!(g["values"]["playing"], json!(false));
         assert_eq!(g["values"]["controller"], json!("xbot"));
     }
+
+    #[test]
+    fn component_set_get_roundtrip_particles() {
+        // Paquete B (tarjeta ParticleEmitter): no hay preset (un emisor no
+        // es una entidad: se añade por componente). El set/get va sobre un
+        // Panel creado con el preset. Cubre los 20 campos, incluidos los
+        // rangos [2]/[3], los colores [4] y los enteros (max, seed).
+        // El nombre canónico es "ParticleEmitter" (componentes.rs antes
+        // decía "Particles", que no coincidía con EntityData::new ni con
+        // las escenas; el renombre es parte del paquete).
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Panel", "canvas_id": canvas, "name": "PanelPart" }),
+        );
+        let panel = d["entity_id"].as_u64().unwrap();
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": panel, "component": "ParticleEmitter", "values": {
+                "max_particles": 500,
+                "rate": 100.0,
+                "lifetime": [1.0, 2.0],
+                "start_speed": [0.5, 1.5],
+                "start_size": [0.25, 0.5],
+                "gravity": [0.0, 2.0, 0.0],
+                "drag": 0.25,
+                "shape": "sphere",
+                "shape_radius": 0.75,
+                "shape_extents": [0.5, 0.5, 0.5],
+                "cone_angle": 25.0,
+                "local_space": true,
+                "color_start": [1.0, 0.5, 0.25, 0.75],
+                "color_end": [0.5, 0.25, 0.125, 0.0],
+                "size_end_factor": 0.5,
+                "rotation_speed": [-0.5, 0.5],
+                "stretched": true,
+                "stretch_factor": 0.125,
+                "seed": 7,
+                "playing": false
+            } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set ParticleEmitter: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": panel, "component": "ParticleEmitter" }),
+        );
+        assert_eq!(g["values"]["max_particles"], json!(500));
+        assert_eq!(g["values"]["rate"], json!(100.0));
+        assert_eq!(g["values"]["lifetime"], json!([1.0, 2.0]));
+        assert_eq!(g["values"]["start_speed"], json!([0.5, 1.5]));
+        assert_eq!(g["values"]["start_size"], json!([0.25, 0.5]));
+        assert_eq!(g["values"]["gravity"], json!([0.0, 2.0, 0.0]));
+        assert_eq!(g["values"]["drag"], json!(0.25));
+        assert_eq!(g["values"]["shape"], json!("sphere"));
+        assert_eq!(g["values"]["shape_radius"], json!(0.75));
+        assert_eq!(g["values"]["shape_extents"], json!([0.5, 0.5, 0.5]));
+        assert_eq!(g["values"]["cone_angle"], json!(25.0));
+        assert_eq!(g["values"]["local_space"], json!(true));
+        assert_eq!(g["values"]["color_start"], json!([1.0, 0.5, 0.25, 0.75]));
+        assert_eq!(g["values"]["color_end"], json!([0.5, 0.25, 0.125, 0.0]));
+        assert_eq!(g["values"]["size_end_factor"], json!(0.5));
+        assert_eq!(g["values"]["rotation_speed"], json!([-0.5, 0.5]));
+        assert_eq!(g["values"]["stretched"], json!(true));
+        assert_eq!(g["values"]["stretch_factor"], json!(0.125));
+        assert_eq!(g["values"]["seed"], json!(7));
+        assert_eq!(g["values"]["playing"], json!(false));
+    }
+
 
     #[test]
     fn component_set_get_roundtrip_layout_group_completo() {

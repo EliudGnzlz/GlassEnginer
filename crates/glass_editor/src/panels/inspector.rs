@@ -5,7 +5,7 @@ use glass_core::{
     AnimatorData,
     AudioSourceData, CameraData, CanvasData, CharacterData, ColliderSpec, ContentSizeFitterData,
     EntityData, GridLayoutGroupData, LayoutElementData, LayoutGroupData, LightData,
-    MeshData, PhysicsData,
+    MeshData, ParticleEmitterData, PhysicsData,
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
     UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData, UIMaskData,
@@ -458,6 +458,7 @@ pub enum TipoComponente {
     MeshRenderer,
     Animator,
     Rigidbody,
+    ParticleEmitter,
     Collider,
     CharacterController,
     Camera,
@@ -498,6 +499,7 @@ impl TipoComponente {
             TipoComponente::Transform => "Transform",
             TipoComponente::MeshRenderer => "MeshRenderer",
             TipoComponente::Animator => "Animator",
+            TipoComponente::ParticleEmitter => "ParticleEmitter",
             TipoComponente::Rigidbody => "Rigidbody",
             TipoComponente::Collider => "Collider",
             TipoComponente::CharacterController => "CharacterController",
@@ -1411,6 +1413,7 @@ pub fn extraer_componente(ent: &EntityData, tipo: TipoComponente) -> Option<Stri
         TipoComponente::Transform => a_json(&ent.transform),
         TipoComponente::MeshRenderer => ent.mesh.as_ref().and_then(a_json),
         TipoComponente::Animator => ent.animator.as_ref().and_then(a_json),
+        TipoComponente::ParticleEmitter => ent.particles.as_ref().and_then(a_json),
         TipoComponente::CharacterController => ent.character.as_ref().and_then(a_json),
         TipoComponente::Camera => ent.camera.as_ref().and_then(a_json),
         TipoComponente::Light => ent.light.as_ref().and_then(a_json),
@@ -1484,6 +1487,7 @@ pub fn aplicar_datos(ent: &mut EntityData, tipo: TipoComponente, json: &str) -> 
         },
         TipoComponente::MeshRenderer => sustituir(&mut ent.mesh, json),
         TipoComponente::Animator => sustituir(&mut ent.animator, json),
+        TipoComponente::ParticleEmitter => sustituir(&mut ent.particles, json),
         TipoComponente::CharacterController => sustituir(&mut ent.character, json),
         TipoComponente::Camera => sustituir(&mut ent.camera, json),
         TipoComponente::Light => sustituir(&mut ent.light, json),
@@ -1557,6 +1561,7 @@ pub fn instalar_componente(ent: &mut EntityData, tipo: TipoComponente, json: &st
         TipoComponente::Transform => false,
         TipoComponente::MeshRenderer => crear(&mut ent.mesh, json, &mut ent.components, nombre),
         TipoComponente::Animator => crear(&mut ent.animator, json, &mut ent.components, nombre),
+        TipoComponente::ParticleEmitter => crear(&mut ent.particles, json, &mut ent.components, nombre),
         TipoComponente::CharacterController => {
             crear(&mut ent.character, json, &mut ent.components, nombre)
         }
@@ -4834,6 +4839,547 @@ impl InspectorPanel {
                         }
                     }
                 }
+
+                // ==========================================
+                // 3.4b. COMPONENTE PARTICLEEMITTER (EMISOR DE PARTÍCULAS)
+                // ==========================================
+                let mut accion_particles = AccionCabecera::Nada;
+
+                let mut remove_particles = false;
+
+                if es_multi {
+                    let todas_tienen_particles = entity.particles.is_some()
+                        && multi_entities
+                            .as_ref()
+                            .is_none_or(|mes| mes.iter().all(|me| me.particles.is_some()));
+                    if todas_tienen_particles {
+                        let (
+                            max_prim,
+                            rate_prim,
+                            lifetime_prim,
+                            start_speed_prim,
+                            start_size_prim,
+                            gravity_prim,
+                            drag_prim,
+                            shape_prim,
+                            shape_radius_prim,
+                            shape_extents_prim,
+                            cone_angle_prim,
+                            local_space_prim,
+                            color_start_prim,
+                            color_end_prim,
+                            size_end_factor_prim,
+                            rotation_speed_prim,
+                            stretched_prim,
+                            stretch_factor_prim,
+                            seed_prim,
+                            playing_prim,
+                        ) = {
+                            let p = entity
+                                .particles
+                                .as_ref()
+                                .expect("la sección solo se muestra si la primaria tiene ParticleEmitter");
+                            (
+                                p.max_particles,
+                                p.rate,
+                                p.lifetime,
+                                p.start_speed,
+                                p.start_size,
+                                p.gravity,
+                                p.drag,
+                                p.shape.clone(),
+                                p.shape_radius,
+                                p.shape_extents,
+                                p.cone_angle,
+                                p.local_space,
+                                p.color_start,
+                                p.color_end,
+                                p.size_end_factor,
+                                p.rotation_speed,
+                                p.stretched,
+                                p.stretch_factor,
+                                p.seed,
+                                p.playing,
+                            )
+                        };
+                        let mut max_comun = true;
+                        let mut rate_comun = true;
+                        let mut lifetime_comun = true;
+                        let mut start_speed_comun = true;
+                        let mut start_size_comun = true;
+                        let mut gravity_comun = true;
+                        let mut drag_comun = true;
+                        let mut shape_comun = true;
+                        let mut shape_radius_comun = true;
+                        let mut shape_extents_comun = true;
+                        let mut cone_angle_comun = true;
+                        let mut local_space_comun = true;
+                        let mut color_start_comun = true;
+                        let mut color_end_comun = true;
+                        let mut size_end_factor_comun = true;
+                        let mut rotation_speed_comun = true;
+                        let mut stretched_comun = true;
+                        let mut stretch_factor_comun = true;
+                        let mut seed_comun = true;
+                        let mut playing_comun = true;
+                        if let Some(ref mes) = multi_entities {
+                            for me in mes.iter() {
+                                if let Some(ref e) = me.particles {
+                                    if e.max_particles != max_prim {
+                                        max_comun = false;
+                                    }
+                                    if e.rate != rate_prim {
+                                        rate_comun = false;
+                                    }
+                                    if e.lifetime != lifetime_prim {
+                                        lifetime_comun = false;
+                                    }
+                                    if e.start_speed != start_speed_prim {
+                                        start_speed_comun = false;
+                                    }
+                                    if e.start_size != start_size_prim {
+                                        start_size_comun = false;
+                                    }
+                                    if e.gravity != gravity_prim {
+                                        gravity_comun = false;
+                                    }
+                                    if e.drag != drag_prim {
+                                        drag_comun = false;
+                                    }
+                                    if e.shape != shape_prim {
+                                        shape_comun = false;
+                                    }
+                                    if e.shape_radius != shape_radius_prim {
+                                        shape_radius_comun = false;
+                                    }
+                                    if e.shape_extents != shape_extents_prim {
+                                        shape_extents_comun = false;
+                                    }
+                                    if e.cone_angle != cone_angle_prim {
+                                        cone_angle_comun = false;
+                                    }
+                                    if e.local_space != local_space_prim {
+                                        local_space_comun = false;
+                                    }
+                                    if e.color_start != color_start_prim {
+                                        color_start_comun = false;
+                                    }
+                                    if e.color_end != color_end_prim {
+                                        color_end_comun = false;
+                                    }
+                                    if e.size_end_factor != size_end_factor_prim {
+                                        size_end_factor_comun = false;
+                                    }
+                                    if e.rotation_speed != rotation_speed_prim {
+                                        rotation_speed_comun = false;
+                                    }
+                                    if e.stretched != stretched_prim {
+                                        stretched_comun = false;
+                                    }
+                                    if e.stretch_factor != stretch_factor_prim {
+                                        stretch_factor_comun = false;
+                                    }
+                                    if e.seed != seed_prim {
+                                        seed_comun = false;
+                                    }
+                                    if e.playing != playing_prim {
+                                        playing_comun = false;
+                                    }
+                                }
+                            }
+                        }
+                        let mut max_local = max_prim;
+                        let mut rate_local = rate_prim;
+                        let mut lifetime_local = lifetime_prim;
+                        let mut start_speed_local = start_speed_prim;
+                        let mut start_size_local = start_size_prim;
+                        let mut gravity_local = gravity_prim;
+                        let mut drag_local = drag_prim;
+                        let mut shape_local = shape_prim.clone();
+                        let mut shape_radius_local = shape_radius_prim;
+                        let mut shape_extents_local = shape_extents_prim;
+                        let mut cone_angle_local = cone_angle_prim;
+                        let mut local_space_local = local_space_prim;
+                        let mut color_start_local = color_start_prim;
+                        let mut color_end_local = color_end_prim;
+                        let mut size_end_factor_local = size_end_factor_prim;
+                        let mut rotation_speed_local = rotation_speed_prim;
+                        let mut stretched_local = stretched_prim;
+                        let mut stretch_factor_local = stretch_factor_prim;
+                        let mut seed_local = seed_prim;
+                        let mut playing_local = playing_prim;
+                        let nombre_forma = if shape_comun {
+                            match shape_local.as_str() {
+                                "point" => "Punto".to_string(),
+                                "sphere" => "Esfera".to_string(),
+                                "box" => "Caja".to_string(),
+                                "cone" => "Cono".to_string(),
+                                otro => otro.to_string(),
+                            }
+                        } else {
+                            "— (mixto)".to_string()
+                        };
+                        seccion_componente(ui, "particles", "● ParticleEmitter (Emisor de partículas)", TipoComponente::ParticleEmitter, true, self.portapapeles.as_ref(), &mut accion_particles, |ui| {
+                            egui::Grid::new(format!("particles_grid_{}", entity.id))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Máx. partículas:");
+                                    if max_comun {
+                                        ui.add(egui::DragValue::new(&mut max_local).speed(10));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Emisión (part/s):");
+                                    if rate_comun {
+                                        ui.add(egui::DragValue::new(&mut rate_local).speed(10));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Vida (s):");
+                                    if lifetime_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut lifetime_local[0]).speed(0.05).prefix("Mín. "));
+                                            ui.add(egui::DragValue::new(&mut lifetime_local[1]).speed(0.05).prefix("Máx. "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Velocidad inicial:");
+                                    if start_speed_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut start_speed_local[0]).speed(0.05).prefix("Mín. "));
+                                            ui.add(egui::DragValue::new(&mut start_speed_local[1]).speed(0.05).prefix("Máx. "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Tamaño inicial:");
+                                    if start_size_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut start_size_local[0]).speed(0.05).prefix("Mín. "));
+                                            ui.add(egui::DragValue::new(&mut start_size_local[1]).speed(0.05).prefix("Máx. "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Gravedad:");
+                                    if gravity_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut gravity_local[0]).speed(0.05).prefix("X "));
+                                            ui.add(egui::DragValue::new(&mut gravity_local[1]).speed(0.05).prefix("Y "));
+                                            ui.add(egui::DragValue::new(&mut gravity_local[2]).speed(0.05).prefix("Z "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Resistencia:");
+                                    if drag_comun {
+                                        ui.add(egui::DragValue::new(&mut drag_local).speed(0.05));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Forma:");
+                                    if shape_comun {
+                                        egui::ComboBox::from_id_salt(format!("particles_shape_{}", entity.id))
+                                            .selected_text(nombre_forma)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut shape_local, "point".to_string(), "Punto");
+                                                ui.selectable_value(&mut shape_local, "sphere".to_string(), "Esfera");
+                                                ui.selectable_value(&mut shape_local, "box".to_string(), "Caja");
+                                                ui.selectable_value(&mut shape_local, "cone".to_string(), "Cono");
+                                            });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Radio de forma:");
+                                    if shape_radius_comun {
+                                        ui.add(egui::DragValue::new(&mut shape_radius_local).speed(0.05));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Semiejes de caja:");
+                                    if shape_extents_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut shape_extents_local[0]).speed(0.05).prefix("X "));
+                                            ui.add(egui::DragValue::new(&mut shape_extents_local[1]).speed(0.05).prefix("Y "));
+                                            ui.add(egui::DragValue::new(&mut shape_extents_local[2]).speed(0.05).prefix("Z "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Ángulo del cono (°):");
+                                    if cone_angle_comun {
+                                        ui.add(egui::DragValue::new(&mut cone_angle_local).speed(0.5));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Espacio local:");
+                                    ui.checkbox(&mut local_space_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Color inicial:");
+                                    if color_start_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_start_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Color final:");
+                                    if color_end_comun {
+                                        ui.color_edit_button_rgba_unmultiplied(&mut color_end_local);
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Factor tamaño final:");
+                                    if size_end_factor_comun {
+                                        ui.add(egui::DragValue::new(&mut size_end_factor_local).speed(0.05));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Vel. rotación:");
+                                    if rotation_speed_comun {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(&mut rotation_speed_local[0]).speed(0.05).prefix("Mín. "));
+                                            ui.add(egui::DragValue::new(&mut rotation_speed_local[1]).speed(0.05).prefix("Máx. "));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Estirado:");
+                                    ui.checkbox(&mut stretched_local, "");
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Factor de estirado:");
+                                    if stretch_factor_comun {
+                                        ui.add(egui::DragValue::new(&mut stretch_factor_local).speed(0.01));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Semilla:");
+                                    if seed_comun {
+                                        ui.add(egui::DragValue::new(&mut seed_local).speed(1));
+                                    } else {
+                                        ui.label(RichText::new("—").italics());
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Reproduciendo:");
+                                    ui.checkbox(&mut playing_local, "");
+                                    ui.end_row();
+                                });
+                            ui.label("Si el dato cambia en vivo, el pool se reinicia con la configuración nueva.");
+                        });
+                        ui.separator();
+                        let aplicar = |e: &mut glass_core::scene::ParticleEmitterData| {
+                            if max_comun {
+                                e.max_particles = max_local;
+                            }
+                            if rate_comun {
+                                e.rate = rate_local;
+                            }
+                            if lifetime_comun {
+                                e.lifetime = lifetime_local;
+                            }
+                            if start_speed_comun {
+                                e.start_speed = start_speed_local;
+                            }
+                            if start_size_comun {
+                                e.start_size = start_size_local;
+                            }
+                            if gravity_comun {
+                                e.gravity = gravity_local;
+                            }
+                            if drag_comun {
+                                e.drag = drag_local;
+                            }
+                            if shape_comun {
+                                e.shape = shape_local.clone();
+                            }
+                            if shape_radius_comun {
+                                e.shape_radius = shape_radius_local;
+                            }
+                            if shape_extents_comun {
+                                e.shape_extents = shape_extents_local;
+                            }
+                            if cone_angle_comun {
+                                e.cone_angle = cone_angle_local;
+                            }
+                            if local_space_comun {
+                                e.local_space = local_space_local;
+                            }
+                            if color_start_comun {
+                                e.color_start = color_start_local;
+                            }
+                            if color_end_comun {
+                                e.color_end = color_end_local;
+                            }
+                            if size_end_factor_comun {
+                                e.size_end_factor = size_end_factor_local;
+                            }
+                            if rotation_speed_comun {
+                                e.rotation_speed = rotation_speed_local;
+                            }
+                            if stretched_comun {
+                                e.stretched = stretched_local;
+                            }
+                            if stretch_factor_comun {
+                                e.stretch_factor = stretch_factor_local;
+                            }
+                            if seed_comun {
+                                e.seed = seed_local;
+                            }
+                            if playing_comun {
+                                e.playing = playing_local;
+                            }
+                        };
+                        if let Some(e) = entity.particles.as_mut() {
+                            aplicar(e);
+                        }
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                if let Some(e) = me.particles.as_mut() {
+                                    aplicar(e);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref mut em) = entity.particles {
+                    seccion_componente(ui, "particles", "● ParticleEmitter (Emisor de partículas)", TipoComponente::ParticleEmitter, true, self.portapapeles.as_ref(), &mut accion_particles, |ui| {
+                        egui::Grid::new(format!("particles_grid_{}", entity.id))
+                            .num_columns(2)
+                            .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                etiqueta_fija(ui, "Máx. partículas:");
+                                ui.add(egui::DragValue::new(&mut em.max_particles).speed(10));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Emisión (part/s):");
+                                ui.add(egui::DragValue::new(&mut em.rate).speed(10));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Vida (s):");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.lifetime[0]).speed(0.05).prefix("Mín. "));
+                                    ui.add(egui::DragValue::new(&mut em.lifetime[1]).speed(0.05).prefix("Máx. "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Velocidad inicial:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.start_speed[0]).speed(0.05).prefix("Mín. "));
+                                    ui.add(egui::DragValue::new(&mut em.start_speed[1]).speed(0.05).prefix("Máx. "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Tamaño inicial:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.start_size[0]).speed(0.05).prefix("Mín. "));
+                                    ui.add(egui::DragValue::new(&mut em.start_size[1]).speed(0.05).prefix("Máx. "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Gravedad:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.gravity[0]).speed(0.05).prefix("X "));
+                                    ui.add(egui::DragValue::new(&mut em.gravity[1]).speed(0.05).prefix("Y "));
+                                    ui.add(egui::DragValue::new(&mut em.gravity[2]).speed(0.05).prefix("Z "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Resistencia:");
+                                ui.add(egui::DragValue::new(&mut em.drag).speed(0.05));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Forma:");
+                                egui::ComboBox::from_id_salt(format!("particles_shape_{}", entity.id))
+                                    .selected_text(match em.shape.as_str() {
+                                        "point" => "Punto".to_string(),
+                                        "sphere" => "Esfera".to_string(),
+                                        "box" => "Caja".to_string(),
+                                        "cone" => "Cono".to_string(),
+                                        otro => otro.to_string(),
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut em.shape, "point".to_string(), "Punto");
+                                        ui.selectable_value(&mut em.shape, "sphere".to_string(), "Esfera");
+                                        ui.selectable_value(&mut em.shape, "box".to_string(), "Caja");
+                                        ui.selectable_value(&mut em.shape, "cone".to_string(), "Cono");
+                                    });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Radio de forma:");
+                                ui.add(egui::DragValue::new(&mut em.shape_radius).speed(0.05));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Semiejes de caja:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.shape_extents[0]).speed(0.05).prefix("X "));
+                                    ui.add(egui::DragValue::new(&mut em.shape_extents[1]).speed(0.05).prefix("Y "));
+                                    ui.add(egui::DragValue::new(&mut em.shape_extents[2]).speed(0.05).prefix("Z "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Ángulo del cono (°):");
+                                ui.add(egui::DragValue::new(&mut em.cone_angle).speed(0.5));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Espacio local:");
+                                ui.checkbox(&mut em.local_space, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Color inicial:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut em.color_start);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Color final:");
+                                ui.color_edit_button_rgba_unmultiplied(&mut em.color_end);
+                                ui.end_row();
+                                etiqueta_fija(ui, "Factor tamaño final:");
+                                ui.add(egui::DragValue::new(&mut em.size_end_factor).speed(0.05));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Vel. rotación:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut em.rotation_speed[0]).speed(0.05).prefix("Mín. "));
+                                    ui.add(egui::DragValue::new(&mut em.rotation_speed[1]).speed(0.05).prefix("Máx. "));
+                                });
+                                ui.end_row();
+                                etiqueta_fija(ui, "Estirado:");
+                                ui.checkbox(&mut em.stretched, "");
+                                ui.end_row();
+                                etiqueta_fija(ui, "Factor de estirado:");
+                                ui.add(egui::DragValue::new(&mut em.stretch_factor).speed(0.01));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Semilla:");
+                                ui.add(egui::DragValue::new(&mut em.seed).speed(1));
+                                ui.end_row();
+                                etiqueta_fija(ui, "Reproduciendo:");
+                                ui.checkbox(&mut em.playing, "");
+                                ui.end_row();
+                            });
+                        ui.label("Si el dato cambia en vivo, el pool se reinicia con la configuración nueva.");
+                    });
+                    ui.separator();
+                }
+                if accion_particles == AccionCabecera::Quitar {
+                    remove_particles = true;
+                } else {
+                    self.ejecutar_accion_cabecera(entity, TipoComponente::ParticleEmitter, accion_particles);
+                }
+                if remove_particles {
+                    entity.particles = None;
+                    entity.components.retain(|c| c != "ParticleEmitter");
+                    if es_multi {
+                        if let Some(ref mut mes) = multi_entities {
+                            for me in mes.iter_mut() {
+                                me.particles = None;
+                                me.components.retain(|c| c != "ParticleEmitter");
+                            }
+                        }
+                    }
+                }
+
 
                 // ==========================================
                                 // 3.5. COMPONENTE CÁMARA (CAMERA ESTILO UNITY)
@@ -13906,6 +14452,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("Mask");
                         hay_resultados |= coincide("ScrollRect");
                         hay_resultados |= coincide("Animator");
+                        hay_resultados |= coincide("ParticleEmitter");
                         hay_resultados |= coincide("DragDrop");
                         hay_resultados |= coincide("LayoutGroup");
                         hay_resultados |= coincide("LayoutElement");
@@ -13928,6 +14475,12 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         if coincide("Animator") && entity.animator.is_none() && ui.button("🏃 Animator").clicked() {
                             entity.animator = Some(AnimatorData::default());
                             entity.components.push("Animator".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("ParticleEmitter") && entity.particles.is_none() && ui.button("● ParticleEmitter").clicked() {
+                            entity.particles = Some(ParticleEmitterData::default());
+                            entity.components.push("ParticleEmitter".into());
                             self.show_add_component_menu = false;
                         }
 
