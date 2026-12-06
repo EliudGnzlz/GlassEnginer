@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.85-beta**.
+Versión actual: **0.10.25.86-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.85-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.85-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.84-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.84-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.86-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.86-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.85-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.85-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.85-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.85-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.85-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.86-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.86-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.86-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -127,10 +127,11 @@ Sistemas implementados hoy, verificados en el código:
 - Panel Project completo: carpetas, creación, renombrado y movimiento de archivos, papelera y prefabs desde C#.
 - Multiselección en la Jerarquía (clic, Ctrl+clic y Mayús+clic por rango) con Inspector múltiple: valores comunes y mixtos de varias entidades a la vez, arrastre de gizmo conjunto y borrado/deshacer en un paso.
 - Inspector con candado (fijar una entidad) y modo Debug (vista en crudo de los datos).
+- Inspector ordenado en rejilla (0.10.25.86): las 23 tarjetas del Inspector comparten la misma rejilla (etiqueta de 156 px y valor estirado, con los ejes X/Y/Z en una sola celda), el menú Gizmos vive en la barra de la vista Escena con «Botones de herramientas» como primera opción, la ventana Canvas llena su hoja y su zoom dice el ajuste real, y la vista Juego ya no duplica la interfaz en modo edición.
 - Vista ortográfica con gizmo de orientación por ejes y atajo de conmutación.
 - **Importador de paquetes de Unity (`.unitypackage`)** desde el panel Project: carpetas, texturas, materiales URP/Standard convertidos a PBR, modelos FBX a GLB (con skin y animación conservados, y las matrices de skinning corregidas: los modelos con esqueleto importan a su tamaño y pose reales), prefabs y escenas, con informe por asset de lo convertido y de lo que queda fuera.
 - Informe de importación en ventana propia al terminar: resumen de la importación y las escenas convertidas con botón para abrirlas ahí mismo; en el panel Project las escenas se listan con su nombre limpio, sin la extensión interna.
-- Convertidor de scripts C# con garantía real: la comprobación compila por rondas hasta que el conjunto convertido compila él solo dentro del motor, y lo que queda fuera lo explica en claro — qué sistema de Unity aún no tiene el motor, o qué scripts convertidos le faltan. Medido sobre NeoFPS completo (1.453 scripts): 93 convertidos que el motor compila sin errores y crea en las escenas, 883 en cuarentena con su motivo y 477 de editor.
+- Convertidor de scripts C# con garantía real: la comprobación compila por rondas hasta que el conjunto convertido compila él solo dentro del motor, y lo que queda fuera lo explica en claro — qué sistema de Unity aún no tiene el motor, o qué scripts convertidos le faltan. Medido sobre NeoFPS completo (1.453 scripts): 458 convertidos que el motor compila sin errores y crea en las escenas, 518 en cuarentena con su motivo y 477 de editor.
 - Carga de escenas rápida: los modelos que la escena necesita entran en bloque y se parsean en paralelo (ya no de uno en uno por frame), la caché queda caliente tras importar un paquete, y al cambiar de escena con cambios sin guardar el editor pregunta antes de perderlos. Si a una entidad le falta su modelo, el cubo de respaldo se pinta **magenta** y la consola avisa con el nombre del modelo y de la entidad.
 - Hub más ligero: fuera la descarga de Blender portable y las actualizaciones al mínimo, con una banda de avisos descartables (por sesión o para siempre). Nada se descarga ni se instala sin un clic del usuario.
 - Generación de paquete standalone.
