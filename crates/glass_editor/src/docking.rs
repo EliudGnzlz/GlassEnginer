@@ -1712,6 +1712,41 @@ impl EditorDockingLayout {
 
             ui.separator();
 
+            // Punto 2: copia ÚNICA de Pivot/Global en la parte superior del
+            // editor (orden del usuario 2026-12-05, dos veces): no salen en
+            // ninguna escena ni ventana. Son los mismos dos botones del Area
+            // tool_settings_escena eliminada (d0f03b1), trasladados aquí.
+            let pivot_label = match self.viewport.pivot_mode {
+                crate::panels::viewport::PivotMode::Pivot => "🌐 Pivot",
+                crate::panels::viewport::PivotMode::Center => "🌐 Center",
+            };
+            if ui
+                .add_sized(egui::vec2(88.0, 24.0), egui::Button::new(pivot_label))
+                .on_hover_text("Alternar punto de pivote (Pivot / Center)")
+                .clicked()
+            {
+                self.viewport.pivot_mode = match self.viewport.pivot_mode {
+                    crate::panels::viewport::PivotMode::Pivot => crate::panels::viewport::PivotMode::Center,
+                    crate::panels::viewport::PivotMode::Center => crate::panels::viewport::PivotMode::Pivot,
+                };
+            }
+            let space_label = match self.viewport.coord_space {
+                crate::panels::viewport::CoordSpace::Global => "🧭 Global",
+                crate::panels::viewport::CoordSpace::Local => "🧭 Local",
+            };
+            if ui
+                .add_sized(egui::vec2(88.0, 24.0), egui::Button::new(space_label))
+                .on_hover_text("Alternar espacio de coordenadas (Global / Local)")
+                .clicked()
+            {
+                self.viewport.coord_space = match self.viewport.coord_space {
+                    crate::panels::viewport::CoordSpace::Global => crate::panels::viewport::CoordSpace::Local,
+                    crate::panels::viewport::CoordSpace::Local => crate::panels::viewport::CoordSpace::Global,
+                };
+            }
+
+            ui.separator();
+
             // 3. Controles de Play / Pause / Stop en el centro
             let is_playing = self.viewport.play_state == PlayState::Playing;
             let is_paused = self.viewport.play_state == PlayState::Paused;

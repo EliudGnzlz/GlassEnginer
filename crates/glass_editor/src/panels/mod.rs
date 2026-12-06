@@ -22,4 +22,4 @@ pub use gizmo_3d::GizmoAxis;
 pub use hierarchy::{EntityPreset, HierarchyPanel};
 pub use inspector::InspectorPanel;
 pub use project::ProjectPanel;
-pub use viewport::{GameResolution, GizmoMode, PivotMode, PlayState, ViewportPanel, ViewportTab};
+pub use viewport::{CoordSpace, GameResolution, GizmoMode, PivotMode, PlayState, ViewportPanel, ViewportTab};

@@ -193,6 +193,12 @@ pub enum PivotMode {
     Center,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordSpace {
+    Global,
+    Local,
+}
+
 /// Formatos de aspecto y resolución para la ventana de Game estilo Unity
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameResolution {
@@ -291,6 +297,7 @@ pub struct ViewportPanel {
     /// consume main.rs y se limpia al usarlo.
     pub step_once_requested: bool,
     pub gizmo_mode: GizmoMode,    pub pivot_mode: PivotMode,
+    pub coord_space: CoordSpace,
     pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
     // Cámara de editor
@@ -398,6 +405,7 @@ impl Default for ViewportPanel {
             play_state: PlayState::Edit,
             step_once_requested: false,
             gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
+            coord_space: CoordSpace::Global,
             overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
             editor_cam_yaw: 0.0,
