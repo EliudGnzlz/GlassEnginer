@@ -338,6 +338,11 @@ public delegate int UiSetSizeDeltaDelegate(ulong entityId, float x, float y);
     public delegate int UiSetScrollbarHandleColorDelegate(ulong entityId, float r, float g, float b, float a);
     public delegate int UiSetDropdownOptionsDelegate(ulong entityId, IntPtr valueUtf8);
     public delegate int UiSetDropdownValueDelegate(ulong entityId, int value);
+    public delegate int UiSetShadowEffectColorDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetShadowEffectDistanceDelegate(ulong entityId, float x, float y);
+    public delegate int UiSetOutlineEffectColorDelegate(ulong entityId, float r, float g, float b, float a);
+    public delegate int UiSetOutlineEffectDistanceDelegate(ulong entityId, float x, float y);
+    public delegate int UiSetOutlineUseGraphicAlphaDelegate(ulong entityId, int value);
 
 /// <summary>Entidad del último arrastre del Canvas (drag &amp; drop).</summary>
 public delegate ulong UiGetDraggedIdDelegate();

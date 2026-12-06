@@ -124,6 +124,11 @@ pub fn migrar_entidades(
         hija.ui_drag = None;
         hija.canvas = None;
         hija.layout_group = None;
+        // Shadow/Outline (Controles UI 11): el efecto es del padre
+        // (sobre su imagen); si el hijo lo heredara, el texto
+        // llevaría la misma sombra duplicada. El padre lo conserva.
+        hija.ui_shadow = None;
+        hija.ui_outline = None;
 
         {
             let padre = &mut entities[indice];
@@ -461,6 +466,32 @@ mod tests {
         assert!(entities[0].ui_image.is_some());
         assert!(entities[0].ui_toggle.is_some());
         assert!(entities[0].children.is_empty());
+    }
+
+    #[test]
+    fn shadow_no_se_duplica_en_el_hijo_separado() {
+        // Paquete 11: una entidad Imagen+Texto con Shadow se separa
+        // (el padre conserva el efecto sobre su imagen); el hijo
+        // «(Texto)» NO hereda el Shadow ni el Outline, o el texto
+        // llevaría la misma sombra duplicada.
+        let mut panel = panel_con_imagen_y_texto();
+        panel.ui_shadow = Some(Default::default());
+        panel.ui_outline = Some(Default::default());
+        let mut entities = vec![panel];
+        let mut siguiente_id = 100;
+
+        let informe = migrar_entidades(&mut entities, &mut siguiente_id);
+
+        assert!(informe.aplicada);
+        assert_eq!(informe.entidades_creadas, 1);
+        assert_eq!(entities.len(), 2);
+        assert!(entities[0].ui_shadow.is_some());
+        assert!(entities[0].ui_outline.is_some());
+        assert!(entities[0].ui_text.is_none());
+        let hija = &entities[1];
+        assert!(hija.ui_text.is_some());
+        assert!(hija.ui_shadow.is_none());
+        assert!(hija.ui_outline.is_none());
     }
 
     #[test]

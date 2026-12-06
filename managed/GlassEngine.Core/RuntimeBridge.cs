@@ -1834,6 +1834,13 @@ public struct UiBridgeCallbacks
         // orden que el struct UiBridgeCallbacks de Rust (host.rs).
         public IntPtr SetDropdownOptions;
         public IntPtr SetDropdownValue;
+        // Añadidos AL FINAL (Shadow/Outline, paquete 11 de controles):
+        // mismo orden que el struct UiBridgeCallbacks de Rust (host.rs).
+        public IntPtr SetShadowEffectColor;
+        public IntPtr SetShadowEffectDistance;
+        public IntPtr SetOutlineEffectColor;
+        public IntPtr SetOutlineEffectDistance;
+        public IntPtr SetOutlineUseGraphicAlpha;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -1900,6 +1907,11 @@ private static UiSetScrollbarDirectionDelegate? _uiSetScrollbarDirection;
 private static UiSetScrollbarHandleColorDelegate? _uiSetScrollbarHandleColor;
 private static UiSetDropdownOptionsDelegate? _uiSetDropdownOptions;
 private static UiSetDropdownValueDelegate? _uiSetDropdownValue;
+private static UiSetShadowEffectColorDelegate? _uiSetShadowEffectColor;
+private static UiSetShadowEffectDistanceDelegate? _uiSetShadowEffectDistance;
+private static UiSetOutlineEffectColorDelegate? _uiSetOutlineEffectColor;
+private static UiSetOutlineEffectDistanceDelegate? _uiSetOutlineEffectDistance;
+private static UiSetOutlineUseGraphicAlphaDelegate? _uiSetOutlineUseGraphicAlpha;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
 
@@ -2038,6 +2050,16 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
             _uiSetDropdownOptions = Marshal.GetDelegateForFunctionPointer<UiSetDropdownOptionsDelegate>(callbacks->SetDropdownOptions);
         if (callbacks->SetDropdownValue != IntPtr.Zero)
             _uiSetDropdownValue = Marshal.GetDelegateForFunctionPointer<UiSetDropdownValueDelegate>(callbacks->SetDropdownValue);
+        if (callbacks->SetShadowEffectColor != IntPtr.Zero)
+            _uiSetShadowEffectColor = Marshal.GetDelegateForFunctionPointer<UiSetShadowEffectColorDelegate>(callbacks->SetShadowEffectColor);
+        if (callbacks->SetShadowEffectDistance != IntPtr.Zero)
+            _uiSetShadowEffectDistance = Marshal.GetDelegateForFunctionPointer<UiSetShadowEffectDistanceDelegate>(callbacks->SetShadowEffectDistance);
+        if (callbacks->SetOutlineEffectColor != IntPtr.Zero)
+            _uiSetOutlineEffectColor = Marshal.GetDelegateForFunctionPointer<UiSetOutlineEffectColorDelegate>(callbacks->SetOutlineEffectColor);
+        if (callbacks->SetOutlineEffectDistance != IntPtr.Zero)
+            _uiSetOutlineEffectDistance = Marshal.GetDelegateForFunctionPointer<UiSetOutlineEffectDistanceDelegate>(callbacks->SetOutlineEffectDistance);
+        if (callbacks->SetOutlineUseGraphicAlpha != IntPtr.Zero)
+            _uiSetOutlineUseGraphicAlpha = Marshal.GetDelegateForFunctionPointer<UiSetOutlineUseGraphicAlphaDelegate>(callbacks->SetOutlineUseGraphicAlpha);
         if (callbacks->GetDraggedId != IntPtr.Zero)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
@@ -2468,6 +2490,36 @@ public static int UiSetDropdownValue(ulong entityId, int value)
 {
     if (_uiSetDropdownValue is null) return -4;
     return _uiSetDropdownValue(entityId, value);
+}
+
+public static int UiSetShadowEffectColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetShadowEffectColor is null) return -4;
+    return _uiSetShadowEffectColor(entityId, r, g, b, a);
+}
+
+public static int UiSetShadowEffectDistance(ulong entityId, float x, float y)
+{
+    if (_uiSetShadowEffectDistance is null) return -4;
+    return _uiSetShadowEffectDistance(entityId, x, y);
+}
+
+public static int UiSetOutlineEffectColor(ulong entityId, float r, float g, float b, float a)
+{
+    if (_uiSetOutlineEffectColor is null) return -4;
+    return _uiSetOutlineEffectColor(entityId, r, g, b, a);
+}
+
+public static int UiSetOutlineEffectDistance(ulong entityId, float x, float y)
+{
+    if (_uiSetOutlineEffectDistance is null) return -4;
+    return _uiSetOutlineEffectDistance(entityId, x, y);
+}
+
+public static int UiSetOutlineUseGraphicAlpha(ulong entityId, bool value)
+{
+    if (_uiSetOutlineUseGraphicAlpha is null) return -4;
+    return _uiSetOutlineUseGraphicAlpha(entityId, value ? 1 : 0);
 }
 
 public static int UiSetButtonColor(ulong entityId, float r, float g, float b, float a)

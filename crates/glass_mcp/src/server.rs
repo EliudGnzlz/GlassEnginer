@@ -8305,6 +8305,51 @@ mod tests_catchup {
     }
 
     #[test]
+    fn component_set_get_roundtrip_shadow_outline() {
+        // Paquete 11 (Shadow/Outline): no hay preset (un efecto no es
+        // una entidad: se añade por componente). El set/get va sobre
+        // un Texto creado con el preset.
+        let srv = servidor();
+        let d = llamar_json(&srv, "glass_ui_create", json!({ "preset": "Canvas" }));
+        let canvas = d["entity_id"].as_u64().unwrap();
+        let d = llamar_json(
+            &srv,
+            "glass_ui_create",
+            json!({ "preset": "Texto", "canvas_id": canvas, "name": "Titulo" }),
+        );
+        let titulo = d["entity_id"].as_u64().unwrap();
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": titulo, "component": "Shadow", "values": { "effect_color": [1.0, 0.0, 0.0, 1.0], "effect_distance": [12.0, -12.0] } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Shadow: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": titulo, "component": "Shadow" }),
+        );
+        assert_eq!(g["values"]["effect_color"], json!([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(g["values"]["effect_distance"], json!([12.0, -12.0]));
+
+        let r = llamar(
+            &srv,
+            "glass_component_set",
+            json!({ "entity_id": titulo, "component": "Outline", "values": { "effect_color": [0.0, 0.0, 1.0, 1.0], "effect_distance": [4.0, -4.0], "use_graphic_alpha": false } }),
+        );
+        assert!(!r.contains("\\\"error\\\""), "set Outline: {r}");
+        let g = llamar_json(
+            &srv,
+            "glass_component_get",
+            json!({ "entity_id": titulo, "component": "Outline" }),
+        );
+        assert_eq!(g["values"]["effect_color"], json!([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(g["values"]["effect_distance"], json!([4.0, -4.0]));
+        assert_eq!(g["values"]["use_graphic_alpha"], json!(false));
+    }
+
+    #[test]
     fn component_set_get_roundtrip_layout_group_completo() {
         // M1: round-trip completo de LayoutGroup y GridLayoutGroup por MCP
         // (la ampliación #2 de la DECISIÓN MCP UI es solo test: los brazos

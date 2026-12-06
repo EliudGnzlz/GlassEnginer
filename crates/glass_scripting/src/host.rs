@@ -397,6 +397,13 @@ struct UiBridgeCallbacks {
     // orden en RuntimeBridge.cs.
     ui_set_dropdown_options: *const c_void,
     ui_set_dropdown_value: *const c_void,
+    // Añadidos AL FINAL (Shadow/Outline, paquete 11 de controles):
+    // mismo orden en RuntimeBridge.cs.
+    ui_set_shadow_effect_color: *const c_void,
+    ui_set_shadow_effect_distance: *const c_void,
+    ui_set_outline_effect_color: *const c_void,
+    ui_set_outline_effect_distance: *const c_void,
+    ui_set_outline_use_graphic_alpha: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1314,6 +1321,16 @@ impl ScriptHost {
                         crate::bindings::ui_set_dropdown_options as *const c_void,
                     ui_set_dropdown_value: crate::bindings::ui_set_dropdown_value
                         as *const c_void,
+                    ui_set_shadow_effect_color:
+                        crate::bindings::ui_set_shadow_effect_color as *const c_void,
+                    ui_set_shadow_effect_distance:
+                        crate::bindings::ui_set_shadow_effect_distance as *const c_void,
+                    ui_set_outline_effect_color:
+                        crate::bindings::ui_set_outline_effect_color as *const c_void,
+                    ui_set_outline_effect_distance:
+                        crate::bindings::ui_set_outline_effect_distance as *const c_void,
+                    ui_set_outline_use_graphic_alpha:
+                        crate::bindings::ui_set_outline_use_graphic_alpha as *const c_void,
                 });
             }
         } else {

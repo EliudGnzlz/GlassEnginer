@@ -763,6 +763,8 @@ mod tests {
             ui_slider: None,
             ui_scrollbar: None,
             ui_dropdown: None,
+            ui_shadow: None,
+            ui_outline: None,
             ui_image: None,
             ui_raw_image: None,
             layout_group: None,

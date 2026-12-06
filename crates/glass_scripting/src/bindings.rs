@@ -1978,6 +1978,89 @@ pub unsafe extern "C" fn ui_set_dropdown_value(entity_id: u64, value: i32) -> i3
 /// # Safety
 /// No dereferencia punteros: recibe solo valores y opera sobre el
 /// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_shadow_effect_color(
+    entity_id: u64,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) -> i32 {
+    if crate::bridge::ui_set_shadow_effect_color(entity_id, r, g, b, a) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_shadow_effect_distance(
+    entity_id: u64,
+    x: f32,
+    y: f32,
+) -> i32 {
+    if crate::bridge::ui_set_shadow_effect_distance(entity_id, x, y) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_outline_effect_color(
+    entity_id: u64,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) -> i32 {
+    if crate::bridge::ui_set_outline_effect_color(entity_id, r, g, b, a) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_outline_effect_distance(
+    entity_id: u64,
+    x: f32,
+    y: f32,
+) -> i32 {
+    if crate::bridge::ui_set_outline_effect_distance(entity_id, x, y) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn ui_set_outline_use_graphic_alpha(
+    entity_id: u64,
+    value: i32,
+) -> i32 {
+    if crate::bridge::ui_set_outline_use_graphic_alpha(entity_id, value != 0) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
 pub unsafe extern "C" fn ui_set_button_color(entity_id: u64, r: f32, g: f32, b: f32, a: f32) -> i32 {
     if crate::bridge::ui_set_button_color(entity_id, r, g, b, a) {
         BRIDGE_OK
