@@ -1,4 +1,3 @@
-
 // ====
 // F10 (pieza 2b): controles de UnityEngine.UI — Text, Image y Button.
 //
