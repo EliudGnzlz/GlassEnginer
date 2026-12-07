@@ -865,12 +865,13 @@ impl ViewportPanel {
 
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
             if self.overlays_visibles {
-                let (pos_tools, pos_ajustes, pos_rejilla) =
+                let (pos_tools, _, pos_rejilla) =
                     posiciones_overlays_scene(rect.width(), rect.height());
 
                 // Campo 4: la columna de botones de herramientas se oculta
-                // desde la primera casilla del menú Gizmos. Pivot/Global y
-                // Rejilla son ajustes, no botones de herramienta: quedan.
+                // desde la primera casilla del menú Gizmos. La Rejilla es un
+                // ajuste, no un botón de herramienta: queda. (Punto 2: los
+                // botones Pivot/Global se eliminaron de la vista Escena.)
                 if self.gizmos.show_tool_buttons {
                 egui::Area::new(egui::Id::new("tools_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
@@ -901,44 +902,7 @@ impl ViewportPanel {
                     });
                 }
 
-                egui::Area::new(egui::Id::new("tool_settings_escena"))
-                    .fixed_pos(rect.left_top() + egui::vec2(pos_ajustes[0], pos_ajustes[1]))
-                    .show(ui.ctx(), |ui| {
-                        ui.set_min_width(96.0);
-                        ui.add_space(4.0);
-                        ui.spacing_mut().item_spacing.y = 4.0;
 
-                        let pivot_label = match self.pivot_mode {
-                            PivotMode::Pivot => "🌐 Pivot",
-                            PivotMode::Center => "🌐 Center",
-                        };
-                        let pivot_resp = ui.add_sized(
-                            egui::vec2(88.0, 24.0),
-                            egui::Button::new(pivot_label),
-                        );
-                        if pivot_resp.on_hover_text("Alternar punto de pivote (Pivot / Center)").clicked() {
-                            self.pivot_mode = match self.pivot_mode {
-                                PivotMode::Pivot => PivotMode::Center,
-                                PivotMode::Center => PivotMode::Pivot,
-                            };
-                        }
-
-                        let space_label = match self.coord_space {
-                            CoordSpace::Global => "🧭 Global",
-                            CoordSpace::Local => "🧭 Local",
-                        };
-                        let space_resp = ui.add_sized(
-                            egui::vec2(88.0, 24.0),
-                            egui::Button::new(space_label),
-                        );
-                        if space_resp.on_hover_text("Alternar espacio de coordenadas (Global / Local)").clicked() {
-                            self.coord_space = match self.coord_space {
-                                CoordSpace::Global => CoordSpace::Local,
-                                CoordSpace::Local => CoordSpace::Global,
-                            };
-                        }
-                        ui.add_space(4.0);
-                    });
 
                 let rejilla_antes = self.gizmos.clone();
                 egui::Area::new(egui::Id::new("grid_snap_escena"))
@@ -1034,7 +998,16 @@ impl ViewportPanel {
                     }
                 });
 
-            let painter = ui.painter();
+            // Recorte al rect de la vista Escena: todos los gizmos 3D
+            // (collider, cámara, luz, personaje, contorno de selección,
+            // overlay de malla, gizmo de transformación) se dibujan con
+            // este painter. Sin el recorte, `world_to_screen` proyecta
+            // esquinas fuera del frustum fuera de `rect` y las líneas se
+            // salían de la vista (el marco del collider pintaba sobre la
+            // barra de pestañas y la Jerarquía). `with_clip_rect`
+            // intersecta con el clip del padre: el recorte es `rect`.
+            let painter_recortado = ui.painter().with_clip_rect(rect);
+            let painter = &painter_recortado;
 
             // La rejilla ya no se pinta aquí: la dibuja el renderer en
             // el pase 3D de la escena (con profundidad), subida por la
