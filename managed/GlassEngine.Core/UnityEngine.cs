@@ -41,6 +41,69 @@ namespace UnityEngine
         public override bool Equals(object obj) => obj is Vector2 v && x == v.x && y == v.y;
         public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2);
 
+        public static Vector2 MoveTowards(Vector2 current, Vector2 target, float maxDistanceDelta)
+        {
+            Vector2 diff = target - current;
+            if (diff.sqrMagnitude <= maxDistanceDelta * maxDistanceDelta)
+                return target;
+            return current + diff.normalized * maxDistanceDelta;
+        }
+
+        public static Vector2 SmoothDamp(Vector2 current, Vector2 target, ref Vector2 currentVelocity, float smoothTime) => SmoothDamp(current, target, ref currentVelocity, smoothTime, float.PositiveInfinity, Time.deltaTime);
+
+        public static Vector2 SmoothDamp(Vector2 current, Vector2 target, ref Vector2 currentVelocity, float smoothTime, float maxSpeed) => SmoothDamp(current, target, ref currentVelocity, smoothTime, maxSpeed, Time.deltaTime);
+
+        public static Vector2 SmoothDamp(Vector2 current, Vector2 target, ref Vector2 currentVelocity, float smoothTime, float maxSpeed, float deltaTime)
+        {
+            smoothTime = MathF.Max(0.0001f, smoothTime);
+            float omega = 2f / smoothTime;
+            float x = omega * deltaTime;
+            float exp = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+            Vector2 change = current - target;
+            Vector2 originalTo = target;
+            float maxChange = maxSpeed * smoothTime;
+            change = ClampMagnitude(change, maxChange);
+            target = current - change;
+            Vector2 temp = (currentVelocity + change * omega) * deltaTime;
+            currentVelocity = (currentVelocity - temp * omega) * exp;
+            Vector2 output = target + (change + temp) * exp;
+            if (Dot(originalTo - current, output - originalTo) > 0f)
+            {
+                output = originalTo;
+                currentVelocity = (output - originalTo) / deltaTime;
+            }
+            return output;
+        }
+
+        public void Normalize()
+        {
+            float m = magnitude;
+            if (m > 1e-5f) this /= m;
+            else this = zero;
+        }
+
+        public static Vector2 Normalize(Vector2 value) => value.normalized;
+
+        public static Vector2 LerpUnclamped(Vector2 a, Vector2 b, float t) => new(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t
+        );
+
+        public static float Dot(Vector2 lhs, Vector2 rhs) => lhs.x * rhs.x + lhs.y * rhs.y;
+
+        public static Vector2 Lerp(Vector2 a, Vector2 b, float t)
+        {
+            t = Math.Clamp(t, 0f, 1f);
+            return new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        }
+
+        public static Vector2 ClampMagnitude(Vector2 vector, float maxLength)
+        {
+            if (vector.sqrMagnitude > maxLength * maxLength)
+                return vector.normalized * maxLength;
+            return vector;
+        }
+
         public override string ToString() => $"({x:F2}, {y:F2})";
     }
 
@@ -95,9 +158,115 @@ namespace UnityEngine
         public override bool Equals(object obj) => obj is Vector3 v && x == v.x && y == v.y && z == v.z;
         public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2) ^ (z.GetHashCode() >> 2);
 
+        public static Vector3 ProjectOnPlane(Vector3 vector, Vector3 planeNormal) => vector - Project(vector, planeNormal);
+
+        public static float Angle(Vector3 from, Vector3 to)
+        {
+            if (from.sqrMagnitude < 1e-15f || to.sqrMagnitude < 1e-15f) return 0f;
+            float dot = Dot(from.normalized, to.normalized);
+            dot = Math.Clamp(dot, -1f, 1f);
+            return MathF.Acos(dot) * 57.29578f;
+        }
+
+        public static float SignedAngle(Vector3 from, Vector3 to, Vector3 axis) => Angle(from, to) * MathF.Sign(Dot(axis, Cross(from, to)));
+
+        public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity, float smoothTime) => SmoothDamp(current, target, ref currentVelocity, smoothTime, float.PositiveInfinity, Time.deltaTime);
+
+        public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity, float smoothTime, float maxSpeed) => SmoothDamp(current, target, ref currentVelocity, smoothTime, maxSpeed, Time.deltaTime);
+
+        public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity, float smoothTime, float maxSpeed, float deltaTime)
+        {
+            smoothTime = MathF.Max(0.0001f, smoothTime);
+            float omega = 2f / smoothTime;
+            float x = omega * deltaTime;
+            float exp = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+            Vector3 change = current - target;
+            Vector3 originalTo = target;
+            float maxChange = maxSpeed * smoothTime;
+            change = ClampMagnitude(change, maxChange);
+            target = current - change;
+            Vector3 temp = (currentVelocity + omega * change) * deltaTime;
+            currentVelocity = (currentVelocity - omega * temp) * exp;
+            Vector3 output = target + (change + temp) * exp;
+            if (Dot(originalTo - current, output - originalTo) > 0f)
+            {
+                output = originalTo;
+                currentVelocity = (output - originalTo) / deltaTime;
+            }
+            return output;
+        }
+
+        public static Vector3 ClampMagnitude(Vector3 vector, float maxLength)
+        {
+            if (vector.sqrMagnitude > maxLength * maxLength)
+                return vector.normalized * maxLength;
+            return vector;
+        }
+
+        public static Vector3 Project(Vector3 vector, Vector3 onNormal)
+        {
+            float denom = Dot(onNormal, onNormal);
+            if (denom < 1e-10f) return zero;
+            return onNormal * Dot(vector, onNormal) / denom;
+        }
+
+        public static Vector3 Slerp(Vector3 a, Vector3 b, float t)
+        {
+            t = Math.Clamp(t, 0f, 1f);
+            float dot = Math.Clamp(Dot(a.normalized, b.normalized), -1f, 1f);
+            if (dot > 0.99999f || dot < -0.99999f)
+                return Lerp(a, b, t);
+            float theta = MathF.Acos(dot);
+            return (a * MathF.Sin((1f - t) * theta) + b * MathF.Sin(t * theta)) / MathF.Sin(theta);
+        }
+
+        public static Vector3 RotateTowards(Vector3 current, Vector3 target, float maxRadiansDelta, float maxMagnitudeDelta)
+        {
+            float newMagnitude = MoveTowards(current.magnitude, target.magnitude, maxMagnitudeDelta);
+            float angle = Angle(current, target) * (MathF.PI / 180f);
+            if (angle == 0f)
+            {
+                if (target.sqrMagnitude < 1e-15f) return zero;
+                return target.normalized * newMagnitude;
+            }
+            if (current.sqrMagnitude < 1e-15f)
+                return target.normalized * newMagnitude;
+            float tt = MathF.Min(1f, maxRadiansDelta / angle);
+            return Slerp(current, target, tt).normalized * newMagnitude;
+        }
+
+        private static float MoveTowards(float current, float target, float maxDelta)
+        {
+            if (MathF.Abs(target - current) <= maxDelta)
+                return target;
+            return current + MathF.Sign(target - current) * maxDelta;
+        }
+
+        public static Vector3 Reflect(Vector3 inDirection, Vector3 inNormal) => inDirection - 2f * Dot(inDirection, inNormal) * inNormal;
+
+        public static Vector3 LerpUnclamped(Vector3 a, Vector3 b, float t) => new(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t
+        );
+
+        public static Vector3 Scale(Vector3 a, Vector3 b) => new(a.x * b.x, a.y * b.y, a.z * b.z);
+
+        public void Normalize()
+        {
+            float m = magnitude;
+            if (m > 1e-5f) this /= m;
+            else this = zero;
+        }
+
+        public static Vector3 Normalize(Vector3 value) => value.normalized;
+
+        public static float Magnitude(Vector3 value) => value.magnitude;
+
+        public static float SqrMagnitude(Vector3 value) => value.sqrMagnitude;
+
         public override string ToString() => $"({x:F2}, {y:F2}, {z:F2})";
     }
-
     public struct Vector4
     {
         public float x;
