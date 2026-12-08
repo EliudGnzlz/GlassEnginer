@@ -108,6 +108,13 @@ struct EngineSceneBridge {
     /// compartida con la aplicación (E2): las resoluciones del puente
     /// y de la app leen la misma caché.
     physmat_lib: Arc<Mutex<PhysicsMaterialLibrary>>,
+    /// Caché de controladores de Animator cargados por el puente (PE-2/3/4):
+    /// se carga una vez por nombre y se conserva la sesión, igual que el
+    /// mapa `animator_controllers` del tick (que no invalida nunca). Los
+    /// controladores no cambian durante Play.
+    animator_controllers: Arc<
+        Mutex<std::collections::HashMap<String, Option<Arc<glass_core::animator::AnimatorController>>>>,
+    >,
 }
 /// Entrada de la tabla de handles del puente de materiales.
 #[derive(Debug, Clone)]
@@ -751,6 +758,49 @@ fn adjuntar_colliders_autorados(
 }
 
 impl EngineSceneBridge {
+    /// Controlador de Animator por nombre, con caché de sesión (PE-2/3/4).
+    /// Carga perezosa desde `assets/animators/{name}.animator.json`, el
+    /// mismo path y tratamiento de error que el tick: si no carga, None
+    /// (el llamador responde como sin controlador, sin limpiar el nombre).
+    fn controlador_animator(
+        &self,
+        name: &str,
+    ) -> Option<Arc<glass_core::animator::AnimatorController>> {
+        if let Ok(cache) = self.animator_controllers.lock() {
+            if let Some(cached) = cache.get(name) {
+                // Clonar el Arc es barato; el fallo negativo también se
+                // cachea (None) para no reintentar el disco en cada consulta.
+                return cached.clone();
+            }
+        }
+        let path = format!("assets/animators/{name}.animator.json");
+        let loaded = glass_core::animator::AnimatorController::load_from_file(&path)
+            .ok()
+            .map(Arc::new);
+        if let Ok(mut cache) = self.animator_controllers.lock() {
+            cache.insert(name.to_string(), loaded.clone());
+        }
+        loaded
+    }
+
+    /// Duración en segundos del clip de referencia de un estado (PE-3):
+    /// `state_reference_clip` (el dominante en blend trees, el mismo
+    /// camino que `advance`) + duración del clip en la caché de animaciones
+    /// del modelo de la entidad. None si no hay estado, clip o duración
+    /// conocida: el llamador aplica la regla duración-0.
+    fn duracion_estado(
+        &self,
+        ctrl: &glass_core::animator::AnimatorController,
+        state_name: &str,
+        params: &std::collections::HashMap<String, f32>,
+        model: &str,
+    ) -> Option<f32> {
+        let clip = glass_core::animator::state_reference_clip(ctrl, state_name, params)?;
+        let cache = self.asset_cache.read().ok()?;
+        let clips = cache.animations.get(model)?;
+        clips.iter().find(|c| c.name == clip).map(|c| c.duration)
+    }
+
     /// Deriva el cuerpo de una entidad de su `PhysicsData` y su matriz
     /// de mundo, EXACTAMENTE como `rebuild_physics_from_scene`: el tipo
     /// sale de `body_type`, la forma se infiere de la malla integrada
@@ -1210,6 +1260,205 @@ impl SceneBridge for EngineSceneBridge {
         };
         animator.params.insert(param.to_string(), v);
         true
+    }
+
+    /// `Animator.GetFloat/GetInteger/GetBool` de C# (PE-2): valor del
+    /// almacén; si no está fijado y el controlador lo declara, su default
+    /// (`advance` no inicializa los parámetros desde sus defaults).
+    fn animator_get_param(&self, entity_id: u64, param: &str) -> Option<f32> {
+        let controller = {
+            let state = self.scene_state.lock().ok()?;
+            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let animator = ent.animator.as_ref()?;
+            if let Some(v) = animator.params.get(param) {
+                return Some(*v);
+            }
+            animator.controller.clone()
+        };
+        if controller.is_empty() {
+            return None;
+        }
+        let ctrl = self.controlador_animator(&controller)?;
+        ctrl.param(param).map(|p| p.default)
+    }
+
+    /// `Animator.ResetTrigger` de C# (PE-2): pone a 0.0 un parámetro
+    /// fijado; uno declarado y sin fijar ya vale su default (no-op). Uno no
+    /// declarado y sin fijar devuelve `false` sin insertar nada.
+    fn animator_reset_trigger(&self, entity_id: u64, param: &str) -> bool {
+        let controller = {
+            let mut state = match self.scene_state.lock() {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+                return false;
+            };
+            let Some(animator) = ent.animator.as_mut() else {
+                return false;
+            };
+            if let Some(v) = animator.params.get_mut(param) {
+                *v = 0.0;
+                return true;
+            }
+            animator.controller.clone()
+        };
+        if controller.is_empty() {
+            return false;
+        }
+        match self.controlador_animator(&controller) {
+            Some(ctrl) => ctrl.param(param).is_some(),
+            None => false,
+        }
+    }
+
+    /// `Animator.parameterCount` de C# (PE-2): parámetros declarados del
+    /// controlador; 0 sin controlador o si no carga.
+    fn animator_parameter_count(&self, entity_id: u64) -> Option<i32> {
+        let controller = {
+            let state = self.scene_state.lock().ok()?;
+            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            ent.animator.as_ref()?.controller.clone()
+        };
+        if controller.is_empty() {
+            return Some(0);
+        }
+        let count = match self.controlador_animator(&controller) {
+            Some(ctrl) => ctrl.parameters.len(),
+            None => 0,
+        };
+        Some(match i32::try_from(count) {
+            Ok(n) => n,
+            Err(_) => i32::MAX,
+        })
+    }
+
+    /// `Animator.GetParameter(i)` de C# (PE-2): i-ésimo parámetro declarado,
+    /// con el tipo en los valores del enum de la fachada (Float=1, Int=3,
+    /// Bool=4, Trigger=9).
+    fn animator_parameter_at(&self, entity_id: u64, index: i32) -> Option<(String, i32)> {
+        let controller = {
+            let state = self.scene_state.lock().ok()?;
+            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            ent.animator.as_ref()?.controller.clone()
+        };
+        if controller.is_empty() {
+            return None;
+        }
+        let idx = usize::try_from(index).ok()?;
+        let ctrl = self.controlador_animator(&controller)?;
+        let def = ctrl.parameters.get(idx)?;
+        // Valores del enum de la fachada (no la numeración de set-param):
+        // ParamKind no tiene variante Int (solo Bool/Float/Trigger), así
+        // que Int=3 es inalcanzable por construcción; Float se nombra
+        // explícito en vez de un comodín para que no absorba nada más.
+        let kind = match def.kind {
+            glass_core::animator::ParamKind::Bool => 4,
+            glass_core::animator::ParamKind::Float => 1,
+            glass_core::animator::ParamKind::Trigger => 9,
+        };
+        Some((def.name.clone(), kind))
+    }
+
+    /// `Animator.Get*StateInfo` de C# (PE-3): (actual, origen). Durante un
+    /// fundido, `current_state` ya es el DESTINO y `fade_from_state` el
+    /// ORIGEN (`start_fade`). Sin controlador, el actual es el clip en
+    /// curso, igual que `animator_current_state`.
+    fn animator_state_names(&self, entity_id: u64) -> Option<(String, String)> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let animator = ent.animator.as_ref()?;
+        if animator.controller.is_empty() {
+            return Some((animator.clip.clone(), String::new()));
+        }
+        Some((
+            animator.current_state.clone(),
+            animator.fade_from_state.clone().unwrap_or_default(),
+        ))
+    }
+
+    /// `Animator.Get*StateInfo/GetAnimatorTransitionInfo/IsInTransition` de
+    /// C# (PE-3): relojes en segundos. Un fundido instantáneo no es una
+    /// transición en curso. Las duraciones se derivan en el momento de la
+    /// consulta (`state_reference_clip` + duración del clip en la caché de
+    /// animaciones del modelo); si no se conocen, 0.0 y C# normaliza a 0.
+    fn animator_state_times(&self, entity_id: u64) -> Option<(f32, f32, f32, f32, bool, f32, f32)> {
+        // Se clona lo necesario bajo el candado de escena y se suelta antes
+        // de tocar la caché de controladores y la de activos: nunca se
+        // retienen dos candados a la vez.
+        let (
+            controller,
+            current_state,
+            state_time,
+            fade_from_state,
+            fade_from_time,
+            in_transition,
+            fade_duration,
+            fade_elapsed,
+            params,
+            model,
+        ) = {
+            let state = self.scene_state.lock().ok()?;
+            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let animator = ent.animator.as_ref()?;
+            (
+                animator.controller.clone(),
+                animator.current_state.clone(),
+                animator.state_time,
+                animator.fade_from_state.clone(),
+                animator.fade_from_time,
+                animator.fade_from_state.is_some() && animator.fade_duration > 0.0,
+                animator.fade_duration,
+                animator.fade_elapsed,
+                animator.params.clone(),
+                ent.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default(),
+            )
+        };
+        let (state_duration, fade_from_duration) = if controller.is_empty() {
+            (0.0, 0.0)
+        } else if let Some(ctrl) = self.controlador_animator(&controller) {
+            (
+                self.duracion_estado(&ctrl, &current_state, &params, &model)
+                    .unwrap_or(0.0),
+                fade_from_state
+                    .as_ref()
+                    .and_then(|from| self.duracion_estado(&ctrl, from, &params, &model))
+                    .unwrap_or(0.0),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        Some((
+            state_time,
+            state_duration,
+            fade_from_time,
+            fade_from_duration,
+            in_transition,
+            fade_duration,
+            fade_elapsed,
+        ))
+    }
+
+    /// `Animator.layerCount` de C# (PE-4): `true` si la entidad tiene un
+    /// controlador que carga.
+    fn animator_has_controller(&self, entity_id: u64) -> bool {
+        let controller = {
+            let state = match self.scene_state.lock() {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let Some(ent) = state.entities.iter().find(|e| e.id == entity_id) else {
+                return false;
+            };
+            let Some(animator) = ent.animator.as_ref() else {
+                return false;
+            };
+            animator.controller.clone()
+        };
+        if controller.is_empty() {
+            return false;
+        }
+        self.controlador_animator(&controller).is_some()
     }
 
     /// `Animator.GetCurrentState` de C#: con controlador, el estado actual
@@ -14149,6 +14398,7 @@ impl ApplicationHandler for GlassEngineApp {
             asset_cache: self.asset_cache.clone(),
             pending_script_spawns: self.pending_script_spawns.clone(),
             physmat_lib: self.physmat_lib.clone(),
+            animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }));
         register_material_bridge(Box::new(EngineMaterialBridge {
             scene_state: self.scene_state.clone(),
@@ -16650,6 +16900,7 @@ mod spawn_bridge_tests {
             physmat_lib: Arc::new(Mutex::new(PhysicsMaterialLibrary::new(
                 std::path::PathBuf::from("."),
             ))),
+            animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -18248,5 +18499,204 @@ mod r9_graph_stamp_tests {
         std::fs::write(&s, [0u8]).unwrap();
         assert!(!graph_stamp_path(&s).exists());
         assert!(graph_spv_needs_rebuild("{}", &s));
+    }
+}
+
+#[cfg(test)]
+mod tests_animator_read {
+    use super::*;
+
+    /// Sonda PE-2/PE-3/PE-4: los lectores del Animator del puente, contra un
+    /// controlador real y un clip con duración conocida. El puente carga el
+    /// controlador desde `assets/animators/{nombre}.animator.json` relativo
+    /// al CWD, así que el test trabaja en un tempdir y restaura el CWD al
+    /// salir. Un candado estático serializa los tests que cambian el CWD.
+    static CWD_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const CONTROLADOR: &str = r#"{
+        "default_state": "Idle",
+        "parameters": [
+            {"name": "Speed", "kind": "float", "default": 0.0},
+            {"name": "walk", "kind": "bool", "default": 0.0}
+        ],
+        "states": [
+            {"name": "Idle", "clip": "Idle"},
+            {"name": "Locomocion", "clip": ""}
+        ],
+        "transitions": []
+    }"#;
+
+    fn entidad(id: u64, controlador: &str, estado: &str, tiempo: f32) -> glass_core::EntityData {
+        let json = format!(
+            r#"{{
+            "id": {id}, "active": true, "name": "Sonda{id}", "tag": "Untagged",
+            "layer": "Default", "is_static": false, "components": ["Animator"], "children": [],
+            "transform": {{"position": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0], "rotation": [0.0, 0.0, 0.0]}},
+            "mesh": {{"color": [1.0, 1.0, 1.0], "wireframe": false, "shader": "", "model": "modelo_test"}},
+            "animator": {{"clip": "Idle", "speed": 1.0, "playing": true, "controller": "{controlador}"}}
+        }}"#
+        );
+        let mut ent: glass_core::EntityData =
+            serde_json::from_str(&json).expect("entidad de sonda");
+        let anim = ent.animator.as_mut().unwrap();
+        anim.current_state = estado.to_string();
+        anim.state_time = tiempo;
+        ent
+    }
+
+    fn puente_con_sonda() -> EngineSceneBridge {
+        let bridge = EngineSceneBridge {
+            scene_state: Arc::new(Mutex::new(SceneState::new())),
+            scene_manager: Arc::new(Mutex::new(SceneManager::new("."))),
+            physics_world: Arc::new(Mutex::new(PhysicsWorld::new())),
+            asset_cache: glass_renderer::AssetCache::new(),
+            pending_script_spawns: Arc::new(Mutex::new(Vec::new())),
+            physmat_lib: Arc::new(Mutex::new(PhysicsMaterialLibrary::new(
+                std::path::PathBuf::from("."),
+            ))),
+            animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        };
+        // Clip "Idle" de 2 s en el modelo de las entidades de sonda.
+        bridge
+            .asset_cache
+            .write()
+            .unwrap()
+            .animations
+            .insert(
+                "modelo_test".to_string(),
+                vec![glass_renderer::skin::AnimationClip {
+                    name: "Idle".to_string(),
+                    duration: 2.0,
+                    channels: Vec::new(),
+                }],
+            );
+        bridge
+    }
+
+    #[test]
+    fn lectores_animator_con_controlador_real() {
+        let _guardia = CWD_GUARD.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("sonda_pe234_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("assets/animators")).unwrap();
+        std::fs::write(
+            base.join("assets/animators/locomocion.animator.json"),
+            CONTROLADOR,
+        )
+        .unwrap();
+        let cwd_previo = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&base).unwrap();
+
+        let resultado = std::panic::catch_unwind(|| {
+            let bridge = puente_con_sonda();
+            let mut e1 = entidad(9001, "locomocion", "Idle", 1.0);
+            e1.animator
+                .as_mut()
+                .unwrap()
+                .params
+                .insert("Speed".to_string(), 2.5);
+            e1.animator
+                .as_mut()
+                .unwrap()
+                .params
+                .insert("Trig".to_string(), 1.0);
+            let mut e2 = entidad(9002, "", "Idle", 0.0);
+            e2.animator = None;
+            let e3 = entidad(9003, "", "Idle", 0.0);
+            {
+                let mut state = bridge.scene_state.lock().unwrap();
+                state.entities.push(e1);
+                state.entities.push(e2);
+                state.entities.push(e3);
+            }
+
+            // PE-2: lectores de parámetros
+            assert_eq!(bridge.animator_get_param(9001, "Speed"), Some(2.5));
+            assert_eq!(bridge.animator_get_param(9001, "walk"), Some(0.0));
+            assert_eq!(bridge.animator_get_param(9001, "NoExiste"), None);
+            assert_eq!(bridge.animator_parameter_count(9001), Some(2));
+            assert_eq!(
+                bridge.animator_parameter_at(9001, 0),
+                Some(("Speed".to_string(), 1))
+            );
+            assert_eq!(
+                bridge.animator_parameter_at(9001, 1),
+                Some(("walk".to_string(), 4))
+            );
+            assert_eq!(bridge.animator_parameter_at(9001, 2), None);
+            assert_eq!(bridge.animator_parameter_at(9001, -1), None);
+            // ResetTrigger: fijado -> 0.0 y true; no declarado y sin fijar
+            // -> false y SIN insertar.
+            assert!(bridge.animator_reset_trigger(9001, "Trig"));
+            assert_eq!(bridge.animator_get_param(9001, "Trig"), Some(0.0));
+            assert!(!bridge.animator_reset_trigger(9001, "NoExiste"));
+            assert_eq!(bridge.animator_get_param(9001, "NoExiste"), None);
+
+            // PE-3: nombres y relojes; la duración del estado se deriva
+            // del clip (Idle = 2 s), no es 0.
+            assert_eq!(
+                bridge.animator_state_names(9001),
+                Some(("Idle".to_string(), String::new()))
+            );
+            assert_eq!(
+                bridge.animator_state_times(9001),
+                Some((1.0, 2.0, 0.0, 0.0, false, 0.0, 0.0))
+            );
+            // Fundido Idle -> Idle: origen y destino con duración 2 s.
+            {
+                let mut state = bridge.scene_state.lock().unwrap();
+                let anim = state
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.id == 9001)
+                    .unwrap()
+                    .animator
+                    .as_mut()
+                    .unwrap();
+                anim.current_state = "Idle".to_string();
+                anim.state_time = 0.2;
+                anim.fade_from_state = Some("Idle".to_string());
+                anim.fade_from_time = 0.5;
+                anim.fade_duration = 0.25;
+                anim.fade_elapsed = 0.1;
+            }
+            assert_eq!(
+                bridge.animator_state_names(9001),
+                Some(("Idle".to_string(), "Idle".to_string()))
+            );
+            assert_eq!(
+                bridge.animator_state_times(9001),
+                Some((0.2, 2.0, 0.5, 2.0, true, 0.25, 0.1))
+            );
+
+            // PE-4: controlador
+            assert!(bridge.animator_has_controller(9001));
+            assert!(!bridge.animator_has_controller(9002));
+            assert!(!bridge.animator_has_controller(9003));
+
+            // Entidad sin Animator: todo None/false.
+            assert_eq!(bridge.animator_get_param(9002, "Speed"), None);
+            assert_eq!(bridge.animator_parameter_count(9002), None);
+            assert_eq!(bridge.animator_state_names(9002), None);
+            assert_eq!(bridge.animator_state_times(9002), None);
+
+            // Entidad con Animator sin controlador: 0 parámetros, estado
+            // = clip en curso.
+            assert_eq!(bridge.animator_parameter_count(9003), Some(0));
+            assert_eq!(
+                bridge.animator_state_names(9003),
+                Some(("Idle".to_string(), String::new()))
+            );
+            assert_eq!(
+                bridge.animator_state_times(9003),
+                Some((0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0))
+            );
+        });
+
+        std::env::set_current_dir(&cwd_previo).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        if let Err(e) = resultado {
+            std::panic::resume_unwind(e);
+        }
     }
 }

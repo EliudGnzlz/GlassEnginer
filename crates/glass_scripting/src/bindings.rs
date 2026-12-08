@@ -891,6 +891,220 @@ pub unsafe extern "C" fn animator_crossfade(
 }
 
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Lectura del Animator (PE-2 parámetros, PE-3 estado, PE-4 capas)
+// ---------------------------------------------------------------------------
+
+/// Relojes de la máquina de estados para `Animator.Get*StateInfo` (PE-3).
+/// `#[repr(C)]` con el orden fijado en la tabla ABI; C# lo lee por
+/// desplazamientos de 4 bytes (28 bytes en total). Tiempos y duraciones en
+/// segundos; `in_transition` es 1 durante un fundido con duración > 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StateTimes {
+    pub state_time: f32,
+    pub state_duration: f32,
+    pub fade_from_time: f32,
+    pub fade_from_duration: f32,
+    pub in_transition: i32,
+    pub fade_duration: f32,
+    pub fade_elapsed: f32,
+}
+
+/// Lee un parámetro del controlador y lo escribe en `out_value`. Si el
+/// parámetro no está fijado pero el controlador lo declara, devuelve su
+/// valor por defecto. Devuelve `BRIDGE_OK`, `BRIDGE_ERR_NOT_FOUND` si la
+/// entidad no existe, no tiene Animator o el parámetro no existe, y
+/// `BRIDGE_ERR_NULL_PTR` si `name` o `out_value` son nulos.
+#[no_mangle]
+/// # Safety
+/// `name` debe ser null o apuntar a una cadena C válida (terminada en
+/// nulo, en UTF-8) y legible durante la llamada. `out_value` debe ser null
+/// o apuntar a un `f32` válido, alineado y escribible. La función
+/// comprueba ambos null.
+pub unsafe extern "C" fn animator_get_param(
+    entity_id: u64,
+    name: *const c_char,
+    out_value: *mut f32,
+) -> i32 {
+    if name.is_null() || out_value.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let param = match unsafe { CStr::from_ptr(name) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    match crate::bridge::animator_get_param(entity_id, param) {
+        Some(v) => {
+            unsafe { *out_value = v };
+            BRIDGE_OK
+        }
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Pone a 0.0 un parámetro del controlador (`Animator.ResetTrigger`). No
+/// pasa por `animator_set_param`, porque allí kind 2 siempre guarda 1.0.
+/// Devuelve `BRIDGE_OK` si el parámetro estaba fijado o está declarado, y
+/// `BRIDGE_ERR_NOT_FOUND` si no existe (sin insertar nada) o si la entidad
+/// no existe o no tiene Animator.
+#[no_mangle]
+/// # Safety
+/// `name` debe ser null o apuntar a una cadena C válida
+/// (terminada en nulo, en UTF-8) y legible durante la llamada;
+/// la función comprueba el null.
+pub unsafe extern "C" fn animator_reset_trigger(entity_id: u64, name: *const c_char) -> i32 {
+    if name.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let param = match unsafe { CStr::from_ptr(name) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::animator_reset_trigger(entity_id, param) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+/// Número de parámetros declarados por el controlador de la entidad (0 sin
+/// controlador). Devuelve `BRIDGE_ERR_NOT_FOUND` (-1) si la entidad no
+/// existe o no tiene Animator; el conteo nunca es negativo.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn animator_parameter_count(entity_id: u64) -> i32 {
+    match crate::bridge::animator_parameter_count(entity_id) {
+        Some(n) => n,
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// i-ésimo parámetro declarado por el controlador, en orden. Escribe el
+/// nombre en `name_buf` con el protocolo de dos llamadas de
+/// `copy_str_to_buf` (con `name_cap = 0` devuelve los bytes que hacen
+/// falta) y el tipo en `out_kind` con los valores del enum de la fachada
+/// (`AnimatorControllerParameterType`: Float=1, Int=3, Bool=4, Trigger=9),
+/// no con la numeración de `animator_set_param`. Devuelve
+/// `BRIDGE_ERR_NOT_FOUND` si el índice está fuera de rango o la entidad
+/// no existe o no tiene Animator.
+// `copy_str_to_buf` devuelve bytes (>= 0) en el éxito, como
+// `animator_current_state`. Manda el protocolo existente: >= 0 = éxito,
+// negativo = código de error.
+#[no_mangle]
+/// # Safety
+/// `name_buf` debe ser null (consulta de tamaño, con `name_cap = 0`) o
+/// apuntar a memoria válida y escribible para `name_cap` bytes. `out_kind`
+/// debe ser null o apuntar a un `i32` válido, alineado y escribible. La
+/// función comprueba los null.
+pub unsafe extern "C" fn animator_parameter_at(
+    entity_id: u64,
+    index: i32,
+    name_buf: *mut c_char,
+    name_cap: usize,
+    out_kind: *mut i32,
+) -> i32 {
+    if out_kind.is_null() || (name_buf.is_null() && name_cap > 0) {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let Some((name, kind)) = crate::bridge::animator_parameter_at(entity_id, index) else {
+        return BRIDGE_ERR_NOT_FOUND;
+    };
+    unsafe { *out_kind = kind };
+    unsafe { copy_str_to_buf(&name, name_buf, name_cap) }
+}
+
+/// Nombres de estado de la máquina: `cur` = estado actual (el DESTINO
+/// durante un fundido) y `from` = origen del fundido o cadena vacía. Cada
+/// nombre se copia con `copy_str_to_buf`; con ambas capacidades a 0
+/// devuelve el mayor de los dos tamaños necesarios, de modo que el host
+/// reserva dos búferes de ese tamaño y repite la llamada.
+// (>= 0) según el protocolo de dos fases existente, no `BRIDGE_OK`.
+#[no_mangle]
+/// # Safety
+/// `cur_buf` y `from_buf` deben ser null (consulta de tamaño, con su
+/// capacidad a 0) o apuntar a memoria válida y escribible para
+/// `cur_cap` / `from_cap` bytes durante la llamada; la función comprueba
+/// los null con capacidad distinta de 0.
+pub unsafe extern "C" fn animator_state_names(
+    entity_id: u64,
+    cur_buf: *mut c_char,
+    cur_cap: usize,
+    from_buf: *mut c_char,
+    from_cap: usize,
+) -> i32 {
+    if (cur_buf.is_null() && cur_cap > 0) || (from_buf.is_null() && from_cap > 0) {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let Some((cur, from)) = crate::bridge::animator_state_names(entity_id) else {
+        return BRIDGE_ERR_NOT_FOUND;
+    };
+    let rc_cur = unsafe { copy_str_to_buf(&cur, cur_buf, cur_cap) };
+    if rc_cur < 0 {
+        return rc_cur;
+    }
+    let rc_from = unsafe { copy_str_to_buf(&from, from_buf, from_cap) };
+    if rc_from < 0 {
+        return rc_from;
+    }
+    rc_cur.max(rc_from)
+}
+
+/// Relojes de la máquina de estados de la entidad (ver `StateTimes`).
+/// Devuelve `BRIDGE_OK`, `BRIDGE_ERR_NOT_FOUND` si la entidad no existe o
+/// no tiene Animator, y `BRIDGE_ERR_NULL_PTR` si `out` es nulo.
+#[no_mangle]
+/// # Safety
+/// `out` debe ser null o apuntar a un `StateTimes` válido, alineado y
+/// escribible durante la llamada; la función comprueba el null.
+pub unsafe extern "C" fn animator_state_times(entity_id: u64, out: *mut StateTimes) -> i32 {
+    if out.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    match crate::bridge::animator_state_times(entity_id) {
+        Some((
+            state_time,
+            state_duration,
+            fade_from_time,
+            fade_from_duration,
+            in_transition,
+            fade_duration,
+            fade_elapsed,
+        )) => {
+            unsafe {
+                *out = StateTimes {
+                    state_time,
+                    state_duration,
+                    fade_from_time,
+                    fade_from_duration,
+                    in_transition: i32::from(in_transition),
+                    fade_duration,
+                    fade_elapsed,
+                };
+            }
+            BRIDGE_OK
+        }
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// 1 si la entidad tiene un controlador que carga, 0 si no lo tiene o no
+/// tiene Animator (indistinguible por diseño).
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn animator_has_controller(entity_id: u64) -> i32 {
+    if crate::bridge::animator_has_controller(entity_id) {
+        1
+    } else {
+        0
+    }
+}
+
 // Luces (Light.color / Light.intensity desde C#)
 // ---------------------------------------------------------------------------
 

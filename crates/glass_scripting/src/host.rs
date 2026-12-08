@@ -254,6 +254,32 @@ type InitAnimatorFsmBridgeFn = unsafe extern "system" fn(
     *const c_void, // animator_crossfade
 );
 
+
+/// Puente de lectura de parámetros del Animator (PE-2): entrega a C#
+/// los lectores de parámetros (`Animator.GetFloat/GetInteger/GetBool/
+/// GetParameter/parameterCount/ResetTrigger`). Export NUEVO y separado:
+/// `InitAnimatorFsmBridge` ya fijó sus 3 punteros posicionales y los
+/// ensamblados viejos dependen de ese orden. Dos exports de 4 y 3 punteros
+/// en vez de uno de 7: `netcorehost::FnPtr` no está implementado para
+/// funciones `system` de 7 argumentos (E0277) y el máximo probado en este
+/// archivo es 4 (`InitSceneBridge`).
+type InitAnimatorReadBridgeFn = unsafe extern "system" fn(
+    *const c_void, // animator_get_param
+    *const c_void, // animator_reset_trigger
+    *const c_void, // animator_parameter_count
+    *const c_void, // animator_parameter_at
+);
+
+/// Puente de lectura de estado del Animator (PE-3/PE-4): entrega a C# los
+/// lectores de estado y de controlador (`Animator.Get*StateInfo/
+/// IsInTransition`, `Animator.layerCount`). Export NUEVO y separado, como
+/// el de parámetros.
+type InitAnimatorStateBridgeFn = unsafe extern "system" fn(
+    *const c_void, // animator_state_names
+    *const c_void, // animator_state_times
+    *const c_void, // animator_has_controller
+);
+
 /// Puente de luces (bloque de luces): entrega a C# los callbacks para
 /// cambiar el color y la intensidad de la luz de una entidad
 /// (`Light.color`, `Light.intensity`). Export NUEVO y separado, como los
@@ -955,6 +981,57 @@ impl ScriptHost {
             log::warn!(
                 "Animator FSM no estara disponible: el ensamblado managed \
                  no exporta InitAnimatorFsmBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+
+        // Puente de lectura de parámetros del Animator: opcional como los
+        // demás. Un ensamblado anterior a este bloque no exporta
+        // `InitAnimatorReadBridge`; el motor arranca igual y los lectores
+        // de parámetros devolverán sus valores por defecto (puente no
+        // conectado) hasta recompilar el managed. El puente FSM no se ve
+        // afectado.
+        if let Ok(init_read_fn) = loader.get_function_with_unmanaged_callers_only::<InitAnimatorReadBridgeFn>(
+            bridge_type,
+            pdcstr!("InitAnimatorReadBridge"),
+        ) {
+            log::info!("Vinculando callbacks Rust <-> C# Animator Read FFI...");
+            unsafe {
+                init_read_fn(
+                    crate::bindings::animator_get_param as *const c_void,
+                    crate::bindings::animator_reset_trigger as *const c_void,
+                    crate::bindings::animator_parameter_count as *const c_void,
+                    crate::bindings::animator_parameter_at as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Los lectores de parámetros del Animator no estaran disponibles: el ensamblado managed \
+                 no exporta InitAnimatorReadBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de lectura de estado del Animator: opcional como los demás.
+        // Un ensamblado anterior a este bloque no exporta
+        // `InitAnimatorStateBridge`; el motor arranca igual y los lectores
+        // de estado devolverán sus valores por defecto hasta recompilar el
+        // managed.
+        if let Ok(init_state_fn) = loader.get_function_with_unmanaged_callers_only::<InitAnimatorStateBridgeFn>(
+            bridge_type,
+            pdcstr!("InitAnimatorStateBridge"),
+        ) {
+            log::info!("Vinculando callbacks Rust <-> C# Animator State FFI...");
+            unsafe {
+                init_state_fn(
+                    crate::bindings::animator_state_names as *const c_void,
+                    crate::bindings::animator_state_times as *const c_void,
+                    crate::bindings::animator_has_controller as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Los lectores de estado del Animator no estaran disponibles: el ensamblado managed \
+                 no exporta InitAnimatorStateBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

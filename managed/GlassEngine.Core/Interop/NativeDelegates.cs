@@ -87,6 +87,30 @@ public delegate int AnimatorCurrentStateDelegate(ulong entityId, IntPtr buffer, 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int AnimatorCrossFadeDelegate(ulong entityId, IntPtr nameUtf8, float fade);
 
+
+// Puente de lectura del Animator (InitAnimatorReadBridge, PE-2/PE-3/PE-4).
+// Mismo orden que la tabla ABI.
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorGetParamDelegate(ulong entityId, IntPtr name, out float value);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorResetTriggerDelegate(ulong entityId, IntPtr name);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorParameterCountDelegate(ulong entityId);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorParameterAtDelegate(ulong entityId, int index, IntPtr nameBuf, nuint nameCap, out int kind);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorStateNamesDelegate(ulong entityId, IntPtr curBuf, nuint curCap, IntPtr fromBuf, nuint fromCap);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorStateTimesDelegate(ulong entityId, IntPtr outTimes);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorHasControllerDelegate(ulong entityId);
+
 // ---------------------------------------------------------------------------
 // Punto de interacción de los grafos (Shader.SetInteractionPoint).
 // ---------------------------------------------------------------------------

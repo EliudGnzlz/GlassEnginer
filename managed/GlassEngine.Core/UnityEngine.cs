@@ -3160,6 +3160,375 @@ namespace UnityEngine
             nombre = null;
             return false;
         }
+
+
+        // ---------------------------------------------------------------
+        // Lectores de parámetros (PE-2)
+        // ---------------------------------------------------------------
+
+        /// <summary>
+        /// Lee un parámetro float del controlador. Si el parámetro no existe
+        /// o el puente no está conectado, avisa y devuelve 0.
+        /// </summary>
+        public float GetFloat(string name) => LeerParametro(nameof(GetFloat), name);
+
+        /// <summary>
+        /// Lee un parámetro float por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y devuelve 0.
+        /// </summary>
+        public float GetFloat(int id) => LeerParametro(nameof(GetFloat), id);
+
+        /// <summary>
+        /// Lee un parámetro entero del controlador. El motor guarda todos los
+        /// parámetros como f32; el valor se trunca a int (exacto hasta 2^24).
+        /// Si el parámetro no existe, avisa y devuelve 0.
+        /// </summary>
+        public int GetInteger(string name) => (int)LeerParametro(nameof(GetInteger), name);
+
+        /// <summary>
+        /// Lee un parámetro entero por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y devuelve 0.
+        /// </summary>
+        public int GetInteger(int id) => (int)LeerParametro(nameof(GetInteger), id);
+
+        /// <summary>
+        /// Lee un parámetro bool del controlador (true si el valor guardado no
+        /// es 0). Si el parámetro no existe, avisa y devuelve false.
+        /// </summary>
+        public bool GetBool(string name) => LeerParametro(nameof(GetBool), name) != 0f;
+
+        /// <summary>
+        /// Lee un parámetro bool por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y devuelve false.
+        /// </summary>
+        public bool GetBool(int id) => LeerParametro(nameof(GetBool), id) != 0f;
+
+        /// <summary>
+        /// Número de parámetros declarados por el controlador (0 sin
+        /// controlador o si el puente no está conectado).
+        /// </summary>
+        public int parameterCount
+        {
+            get
+            {
+                int n = RuntimeBridge.AnimatorParameterCount(EntityId);
+                if (n < 0)
+                {
+                    Debug.LogWarning($"[Animator] parameterCount devolvió {n} en la entidad {EntityId}; se usa 0.");
+                    return 0;
+                }
+                return n;
+            }
+        }
+
+        /// <summary>
+        /// Parámetro declarado en la posición <paramref name="index"/>, en el
+        /// orden del controlador. Lanza <see cref="ArgumentOutOfRangeException"/>
+        /// si el índice está fuera de rango.
+        /// </summary>
+        public AnimatorControllerParameter GetParameter(int index)
+        {
+            int rc = RuntimeBridge.AnimatorParameterAt(EntityId, index, out string nombre, out int kind);
+            if (rc != 0)
+            {
+                if (rc != -1)
+                    Debug.LogWarning($"[Animator] GetParameter({index}) devolvió {rc} en la entidad {EntityId}.");
+                throw new ArgumentOutOfRangeException(nameof(index), index,
+                    $"[Animator] GetParameter({index}): índice fuera de rango en la entidad {EntityId}.");
+            }
+            return new AnimatorControllerParameter
+            {
+                name = nombre,
+                type = (AnimatorControllerParameterType)kind,
+            };
+        }
+
+        /// <summary>
+        /// Pone a 0 un trigger del controlador. Si el parámetro no existe,
+        /// avisa y no hace nada (no se inserta).
+        /// </summary>
+        public void ResetTrigger(string name)
+        {
+            int rc = RuntimeBridge.AnimatorResetTrigger(EntityId, name);
+            if (rc != 0)
+                Debug.LogWarning($"[Animator] ResetTrigger('{name}') devolvió {rc} en la entidad {EntityId}; se ignora.");
+        }
+
+        /// <summary>
+        /// Pone a 0 un trigger por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y no hace nada.
+        /// </summary>
+        public void ResetTrigger(int id)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] ResetTrigger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorResetTrigger(EntityId, nombre);
+            if (rc != 0)
+                Debug.LogWarning($"[Animator] ResetTrigger({id} '{nombre}') devolvió {rc} en la entidad {EntityId}; se ignora.");
+        }
+
+        // Lee el f32 del almacén nativo; con error avisa y devuelve 0.
+        private float LeerParametro(string metodo, string name)
+        {
+            int rc = RuntimeBridge.AnimatorGetParam(EntityId, name, out float valor);
+            if (rc == 0)
+                return valor;
+            Debug.LogWarning($"[Animator] {metodo}('{name}') devolvió {rc} en la entidad {EntityId}; se devuelve el valor por defecto.");
+            return 0f;
+        }
+
+        // Igual que LeerParametro(string, string), resolviendo antes el hash.
+        private float LeerParametro(string metodo, int id)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] {metodo}({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se devuelve el valor por defecto.");
+                return 0f;
+            }
+            int rc = RuntimeBridge.AnimatorGetParam(EntityId, nombre, out float valor);
+            if (rc == 0)
+                return valor;
+            Debug.LogWarning($"[Animator] {metodo}({id} '{nombre}') devolvió {rc} en la entidad {EntityId}; se devuelve el valor por defecto.");
+            return 0f;
+        }
+
+        // ---------------------------------------------------------------
+        // Información de estado (PE-3). La capa se ignora en v1.
+        // ---------------------------------------------------------------
+
+        /// <summary>
+        /// Información del estado actual. Durante una transición es el estado
+        /// de ORIGEN; sin transición, el estado en curso. La capa se ignora
+        /// en v1. Si el puente no responde, avisa y devuelve el valor vacío.
+        /// </summary>
+        public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layerIndex)
+        {
+            if (!LeerNombresEstado(nameof(GetCurrentAnimatorStateInfo), out string actual, out string origen)
+                || !LeerRelojes(nameof(GetCurrentAnimatorStateInfo), out var t))
+                return default;
+
+            if (EnTransicion(t.InTransition, t.FadeDuration) && origen.Length > 0)
+                return new AnimatorStateInfo(StringToHash(origen), Normalizar(t.FadeFromTime, t.FadeFromDuration));
+            return new AnimatorStateInfo(StringToHash(actual), Normalizar(t.StateTime, t.StateDuration));
+        }
+
+        /// <summary>
+        /// Información del estado siguiente. Durante una transición es el
+        /// estado de DESTINO; sin transición coincide con el estado actual.
+        /// La capa se ignora en v1.
+        /// </summary>
+        public AnimatorStateInfo GetNextAnimatorStateInfo(int layerIndex)
+        {
+            if (!LeerNombresEstado(nameof(GetNextAnimatorStateInfo), out string actual, out _)
+                || !LeerRelojes(nameof(GetNextAnimatorStateInfo), out var t))
+                return default;
+
+            return new AnimatorStateInfo(StringToHash(actual), Normalizar(t.StateTime, t.StateDuration));
+        }
+
+        /// <summary>
+        /// Información de la transición en curso (duración en segundos y
+        /// avance normalizado). Sin transición devuelve el valor vacío. La
+        /// capa se ignora en v1.
+        /// </summary>
+        public AnimatorTransitionInfo GetAnimatorTransitionInfo(int layerIndex)
+        {
+            if (!LeerRelojes(nameof(GetAnimatorTransitionInfo), out var t))
+                return default;
+            if (!EnTransicion(t.InTransition, t.FadeDuration))
+                return default;
+            return new AnimatorTransitionInfo(t.FadeDuration, Normalizar(t.FadeElapsed, t.FadeDuration));
+        }
+
+        /// <summary>
+        /// True si hay un fundido en curso. Un fundido instantáneo no cuenta
+        /// como transición. La capa se ignora en v1.
+        /// </summary>
+        public bool IsInTransition(int layerIndex)
+        {
+            return LeerRelojes(nameof(IsInTransition), out var t)
+                && EnTransicion(t.InTransition, t.FadeDuration);
+        }
+
+        private bool LeerNombresEstado(string metodo, out string actual, out string origen)
+        {
+            int rc = RuntimeBridge.AnimatorStateNames(EntityId, out actual, out origen);
+            if (rc == 0)
+                return true;
+            Debug.LogWarning($"[Animator] {metodo}: el puente devolvió {rc} en la entidad {EntityId}; se devuelve el valor vacío.");
+            return false;
+        }
+
+        private bool LeerRelojes(
+            string metodo,
+            out (float StateTime, float StateDuration, float FadeFromTime, float FadeFromDuration, bool InTransition, float FadeDuration, float FadeElapsed) relojes)
+        {
+            int rc = RuntimeBridge.AnimatorStateTimes(EntityId, out relojes);
+            if (rc == 0)
+                return true;
+            Debug.LogWarning($"[Animator] {metodo}: el puente devolvió {rc} en la entidad {EntityId}; se devuelve el valor vacío.");
+            return false;
+        }
+
+        private static bool EnTransicion(bool enFundido, float duracionFundido) => enFundido && duracionFundido > 0f;
+
+        // Regla duración-0: toda normalización con duración 0 devuelve 0.
+        private static float Normalizar(float tiempo, float duracion) => duracion > 0f ? tiempo / duracion : 0f;
+
+        // ---------------------------------------------------------------
+        // Capas (PE-4, modelo local v1: una sola capa)
+        // ---------------------------------------------------------------
+
+        // Peso de la capa base. Limitación v1: el motor no tiene capas, así
+        // que este valor no llega al animador nativo.
+        private float _pesoCapaBase = 1f;
+
+        /// <summary>
+        /// Número de capas: 1 si la entidad tiene controlador y 0 si no. El
+        /// animador nativo no tiene capas; la base es la única.
+        /// </summary>
+        public int layerCount
+        {
+            get
+            {
+                int rc = RuntimeBridge.AnimatorHasController(EntityId);
+                if (rc < 0)
+                {
+                    Debug.LogWarning($"[Animator] layerCount devolvió {rc} en la entidad {EntityId}; se usa 0.");
+                    return 0;
+                }
+                return rc == 1 ? 1 : 0;
+            }
+        }
+
+        /// <summary>
+        /// Peso de la capa indicada. La capa 0 devuelve el peso guardado
+        /// (1 por defecto); cualquier otra avisa y devuelve 0.
+        /// </summary>
+        public float GetLayerWeight(int layerIndex)
+        {
+            if (layerIndex == 0)
+                return _pesoCapaBase;
+            Debug.LogWarning($"[Animator] GetLayerWeight({layerIndex}): capa inexistente en la entidad {EntityId}; se devuelve 0.");
+            return 0f;
+        }
+
+        /// <summary>
+        /// Fija el peso de la capa indicada. Solo la capa 0 guarda el valor;
+        /// cualquier otra avisa y no hace nada. Limitación v1: el peso no
+        /// llega al motor, que no tiene capas.
+        /// </summary>
+        public void SetLayerWeight(int layerIndex, float weight)
+        {
+            if (layerIndex != 0)
+            {
+                Debug.LogWarning($"[Animator] SetLayerWeight({layerIndex}): capa inexistente en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            _pesoCapaBase = weight;
+        }
+
+        /// <summary>
+        /// Reproduce el estado indicado por hash (ver <see cref="StringToHash"/>)
+        /// con el Play por nombre. Limitación v1: la capa y el tiempo de inicio
+        /// se ignoran. Si el hash no tiene nombre registrado o colisionó, avisa
+        /// y no hace nada.
+        /// </summary>
+        public void Play(int stateNameHash, int layer, float normalizedTime)
+        {
+            if (normalizedTime != 0f)
+                Debug.LogWarning($"[Animator] Play({stateNameHash}, {layer}, {normalizedTime}): el tiempo de inicio se ignora en v1 (el motor no lo soporta aún).");
+            if (!TryResolverNombreParametro(stateNameHash, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] Play({stateNameHash}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            Play(nombre);
+        }
+
+        /// <summary>
+        /// Salta con fundido al estado indicado por hash (ver
+        /// <see cref="StringToHash"/>) con el CrossFade por nombre. Limitación
+        /// v1: la capa y el desfase de tiempo se ignoran, y la duración se
+        /// trata en segundos como en <see cref="CrossFade(string, float)"/>.
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y no hace nada.
+        /// </summary>
+        public void CrossFade(int stateHashName, float normalizedTransitionDuration, int layer, float normalizedTimeOffset)
+        {
+            if (normalizedTimeOffset != 0f)
+                Debug.LogWarning($"[Animator] CrossFade({stateHashName}, {normalizedTransitionDuration}, {layer}, {normalizedTimeOffset}): el desfase de tiempo se ignora en v1 (el motor no lo soporta aún).");
+            if (!TryResolverNombreParametro(stateHashName, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] CrossFade({stateHashName}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            CrossFade(nombre, normalizedTransitionDuration);
+        }
+    }
+
+
+    /// <summary>
+    /// Parámetro declarado por el controlador de un <see cref="Animator"/>
+    /// (ver <see cref="Animator.GetParameter"/>). <see cref="nameHash"/> se
+    /// calcula de <see cref="name"/> con <see cref="Animator.StringToHash"/>,
+    /// que además registra el nombre para los fijadores por hash.
+    /// </summary>
+    public class AnimatorControllerParameter
+    {
+        /// <summary>Nombre del parámetro.</summary>
+        public string name { get; set; } = "";
+
+        /// <summary>Hash del nombre (<see cref="Animator.StringToHash"/>).</summary>
+        public int nameHash => Animator.StringToHash(name);
+
+        /// <summary>Tipo del parámetro según la declaración del controlador.</summary>
+        public AnimatorControllerParameterType type { get; set; }
+    }
+
+    /// <summary>
+    /// Información de un estado de la máquina de animación. Los estados del
+    /// controlador tienen nombre plano, así que <see cref="fullPathHash"/> es
+    /// el <see cref="Animator.StringToHash"/> del nombre. El valor por defecto
+    /// (todo a cero) indica que no hay información.
+    /// </summary>
+    public struct AnimatorStateInfo
+    {
+        internal AnimatorStateInfo(int fullPathHash, float normalizedTime)
+        {
+            this.fullPathHash = fullPathHash;
+            this.normalizedTime = normalizedTime;
+        }
+
+        /// <summary>Hash del nombre del estado.</summary>
+        public int fullPathHash { get; }
+
+        /// <summary>
+        /// Tiempo del estado dividido por la duración de su clip (la parte
+        /// entera cuenta los bucles). Con duración 0 o desconocida vale 0.
+        /// </summary>
+        public float normalizedTime { get; }
+    }
+
+    /// <summary>
+    /// Información de la transición (fundido) en curso. El valor por defecto
+    /// (todo a cero) indica que no hay transición.
+    /// </summary>
+    public struct AnimatorTransitionInfo
+    {
+        internal AnimatorTransitionInfo(float duration, float normalizedTime)
+        {
+            this.duration = duration;
+            this.normalizedTime = normalizedTime;
+        }
+
+        /// <summary>Duración total del fundido, en segundos.</summary>
+        public float duration { get; }
+
+        /// <summary>Avance del fundido entre 0 y 1 (0 si la duración es 0).</summary>
+        public float normalizedTime { get; }
     }
 
     /// <summary>

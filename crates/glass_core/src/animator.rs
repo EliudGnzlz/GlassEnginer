@@ -241,7 +241,7 @@ fn weighted_children<'a>(
 /// en un estado con blend tree, el hijo DOMINANTE según el valor
 /// actual del parámetro (auditoría M-23: antes era siempre el de
 /// menor threshold, aunque su peso fuese 0); sin blend, su clip.
-fn state_reference_clip(
+pub fn state_reference_clip(
     controller: &AnimatorController,
     state_name: &str,
     params: &std::collections::HashMap<String, f32>,

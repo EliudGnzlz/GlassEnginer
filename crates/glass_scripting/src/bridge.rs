@@ -190,6 +190,52 @@ pub trait SceneBridge: Send + Sync + 'static {
     fn animator_crossfade(&self, _entity_id: u64, _name: &str, _fade: f32) -> bool {
         false
     }
+
+    /// Lee un parámetro del controlador (PE-2): el valor del almacén; si
+    /// no está fijado pero el controlador lo declara, su `default`. `None`
+    /// si la entidad no existe, no tiene Animator o el parámetro no existe.
+    /// Por defecto no hace nada, como `animator_set_param`.
+    fn animator_get_param(&self, _entity_id: u64, _param: &str) -> Option<f32> {
+        None
+    }
+
+    /// Pone un parámetro a 0.0 (PE-2, `Animator.ResetTrigger`). `true` si
+    /// estaba fijado o está declarado; `false` si no existe, sin insertar
+    /// nada.
+    fn animator_reset_trigger(&self, _entity_id: u64, _param: &str) -> bool {
+        false
+    }
+
+    /// Número de parámetros declarados por el controlador (PE-2): 0 sin
+    /// controlador, `None` si la entidad no existe o no tiene Animator.
+    fn animator_parameter_count(&self, _entity_id: u64) -> Option<i32> {
+        None
+    }
+
+    /// i-ésimo parámetro declarado (PE-2): nombre y tipo con los valores
+    /// del enum de la fachada (Float=1, Int=3, Bool=4, Trigger=9). `None`
+    /// si el índice está fuera de rango o no hay Animator.
+    fn animator_parameter_at(&self, _entity_id: u64, _index: i32) -> Option<(String, i32)> {
+        None
+    }
+
+    /// Nombres de estado (PE-3): (actual = destino en fundido, origen del
+    /// fundido o cadena vacía). `None` si no hay Animator.
+    fn animator_state_names(&self, _entity_id: u64) -> Option<(String, String)> {
+        None
+    }
+
+    /// Relojes de la máquina (PE-3), en el orden de `AnimatorStateClocks`.
+    /// `None` si no hay Animator.
+    fn animator_state_times(&self, _entity_id: u64) -> Option<AnimatorStateClocks> {
+        None
+    }
+
+    /// `true` si la entidad tiene un controlador que carga (PE-4).
+    fn animator_has_controller(&self, _entity_id: u64) -> bool {
+        false
+    }
+
     /// Color de la luz de la entidad (bloque de luces): muta
     /// `light.color` del componente. El motor ya lee
     /// `light.color * light.intensity` cada frame, así que basta con
@@ -827,6 +873,77 @@ pub(crate) fn animator_current_state(entity_id: u64) -> String {
 pub(crate) fn animator_crossfade(entity_id: u64, name: &str, fade: f32) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.animator_crossfade(entity_id, name, fade)
+    } else {
+        false
+    }
+}
+
+
+/// Relojes de la máquina de estados (PE-3), en el mismo orden que
+/// `bindings::StateTimes`: (state_time, state_duration, fade_from_time,
+/// fade_from_duration, in_transition, fade_duration, fade_elapsed).
+/// Tiempos y duraciones en segundos.
+pub type AnimatorStateClocks = (f32, f32, f32, f32, bool, f32, f32);
+
+/// Lee un parámetro del controlador (PE-2) a través del puente activo;
+/// sin puente, `None`.
+pub(crate) fn animator_get_param(entity_id: u64, param: &str) -> Option<f32> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_get_param(entity_id, param)
+    } else {
+        None
+    }
+}
+
+/// Pone un parámetro a 0.0 (PE-2) a través del puente activo.
+pub(crate) fn animator_reset_trigger(entity_id: u64, param: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_reset_trigger(entity_id, param)
+    } else {
+        false
+    }
+}
+
+/// Número de parámetros declarados (PE-2) a través del puente activo.
+pub(crate) fn animator_parameter_count(entity_id: u64) -> Option<i32> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_parameter_count(entity_id)
+    } else {
+        None
+    }
+}
+
+/// i-ésimo parámetro declarado (PE-2) a través del puente activo.
+pub(crate) fn animator_parameter_at(entity_id: u64, index: i32) -> Option<(String, i32)> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_parameter_at(entity_id, index)
+    } else {
+        None
+    }
+}
+
+/// Nombres de estado (PE-3) a través del puente activo.
+pub(crate) fn animator_state_names(entity_id: u64) -> Option<(String, String)> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_state_names(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Relojes de la máquina (PE-3) a través del puente activo.
+pub(crate) fn animator_state_times(entity_id: u64) -> Option<AnimatorStateClocks> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_state_times(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Presencia de controlador (PE-4) a través del puente activo.
+pub(crate) fn animator_has_controller(entity_id: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_has_controller(entity_id)
     } else {
         false
     }

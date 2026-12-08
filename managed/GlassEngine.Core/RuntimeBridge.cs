@@ -1152,6 +1152,245 @@ private static InputAxisCountDelegate? _inputAxisCount;
     }
 
     // -----------------------------------------------------------------------
+
+    // -----------------------------------------------------------------------
+    // Puente de lectura del Animator (PE-2 parámetros, PE-3 estado, PE-4 capas)
+    // -----------------------------------------------------------------------
+    //
+    // Exports NUEVOS y separados: InitAnimatorFsmBridge ya fijó sus 3 punteros
+    // posicionales y los ensamblados viejos dependen de ese orden. Dos exports
+    // de 4 y 3 punteros en vez de uno de 7: el host Rust (netcorehost) no
+    // implementa FnPtr para funciones `system` de 7 argumentos. Si el motor
+    // no encuentra uno, sus delegados quedan nulos y sus lectores devuelven
+    // -4 con sus salidas en el valor por defecto, en vez de tumbar el proceso.
+
+    private static AnimatorGetParamDelegate? _animatorGetParam;
+    private static AnimatorResetTriggerDelegate? _animatorResetTrigger;
+    private static AnimatorParameterCountDelegate? _animatorParameterCount;
+    private static AnimatorParameterAtDelegate? _animatorParameterAt;
+    private static AnimatorStateNamesDelegate? _animatorStateNames;
+    private static AnimatorStateTimesDelegate? _animatorStateTimes;
+    private static AnimatorHasControllerDelegate? _animatorHasController;
+
+    // Tamaño del StateTimes #[repr(C)] de Rust: 6 f32 + 1 i32.
+    private const int AnimatorStateTimesBytes = 28;
+
+    /// <summary>True cuando Rust conectó el puente de lectura del Animator.</summary>
+    public static bool AnimatorReadAvailable => _animatorGetParam is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitAnimatorReadBridge")]
+    public static void InitAnimatorReadBridge(
+        IntPtr getParamFn,
+        IntPtr resetTriggerFn,
+        IntPtr parameterCountFn,
+        IntPtr parameterAtFn)
+    {
+        if (getParamFn != IntPtr.Zero)
+            _animatorGetParam = Marshal.GetDelegateForFunctionPointer<AnimatorGetParamDelegate>(getParamFn);
+        if (resetTriggerFn != IntPtr.Zero)
+            _animatorResetTrigger = Marshal.GetDelegateForFunctionPointer<AnimatorResetTriggerDelegate>(resetTriggerFn);
+        if (parameterCountFn != IntPtr.Zero)
+            _animatorParameterCount = Marshal.GetDelegateForFunctionPointer<AnimatorParameterCountDelegate>(parameterCountFn);
+        if (parameterAtFn != IntPtr.Zero)
+            _animatorParameterAt = Marshal.GetDelegateForFunctionPointer<AnimatorParameterAtDelegate>(parameterAtFn);
+
+        Log(2, "GlassEngine.Core AnimatorReadBridge inicializado exitosamente desde Rust.");
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "InitAnimatorStateBridge")]
+    public static void InitAnimatorStateBridge(
+        IntPtr stateNamesFn,
+        IntPtr stateTimesFn,
+        IntPtr hasControllerFn)
+    {
+        if (stateNamesFn != IntPtr.Zero)
+            _animatorStateNames = Marshal.GetDelegateForFunctionPointer<AnimatorStateNamesDelegate>(stateNamesFn);
+        if (stateTimesFn != IntPtr.Zero)
+            _animatorStateTimes = Marshal.GetDelegateForFunctionPointer<AnimatorStateTimesDelegate>(stateTimesFn);
+        if (hasControllerFn != IntPtr.Zero)
+            _animatorHasController = Marshal.GetDelegateForFunctionPointer<AnimatorHasControllerDelegate>(hasControllerFn);
+
+        Log(2, "GlassEngine.Core AnimatorStateBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Lee un parámetro del controlador (valor f32 del almacén nativo, o su
+    /// default declarado si no está fijado). Devuelve 0 si existe, -1 si la
+    /// entidad no existe, no tiene Animator o el parámetro no existe, -2 si
+    /// el nombre es nulo y -4 si el puente no está conectado. Con error,
+    /// <paramref name="value"/> queda en 0.
+    /// </summary>
+    public static int AnimatorGetParam(ulong entityId, string name, out float value)
+    {
+        value = 0f;
+        if (_animatorGetParam is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            int rc = _animatorGetParam(entityId, utf8, out float leido);
+            if (rc == 0)
+                value = leido;
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Pone a 0 un parámetro del controlador sin pasar por
+    /// <see cref="AnimatorSetParam"/> (allí el trigger siempre guarda 1).
+    /// Devuelve 0 si el parámetro existe, -1 si no existe (no se inserta
+    /// nada) o no hay Animator, -2 si el nombre es nulo y -4 si el puente no
+    /// está conectado.
+    /// </summary>
+    public static int AnimatorResetTrigger(ulong entityId, string name)
+    {
+        if (_animatorResetTrigger is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _animatorResetTrigger(entityId, utf8);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Número de parámetros declarados por el controlador (0 sin
+    /// controlador). Devuelve -1 si la entidad no existe o no tiene
+    /// Animator y -4 si el puente no está conectado.
+    /// </summary>
+    public static int AnimatorParameterCount(ulong entityId)
+    {
+        if (_animatorParameterCount is null) return -4;
+        return _animatorParameterCount(entityId);
+    }
+
+    /// <summary>
+    /// i-ésimo parámetro declarado por el controlador. <paramref name="kind"/>
+    /// usa los valores de <c>AnimatorControllerParameterType</c> (Float=1,
+    /// Int=3, Bool=4, Trigger=9). Devuelve 0 si existe, -1 si el índice está
+    /// fuera de rango o no hay Animator y -4 si el puente no está conectado.
+    /// </summary>
+    public static int AnimatorParameterAt(ulong entityId, int index, out string name, out int kind)
+    {
+        name = "";
+        kind = 0;
+        if (_animatorParameterAt is null) return -4;
+        int needed = _animatorParameterAt(entityId, index, IntPtr.Zero, 0, out _);
+        if (needed < 0) return needed;
+
+        byte[] buf = new byte[needed + 1];
+        GCHandle handle = GCHandle.Alloc(buf, GCHandleType.Pinned);
+        try
+        {
+            int rc = _animatorParameterAt(entityId, index, handle.AddrOfPinnedObject(), (nuint)buf.Length, out int leido);
+            if (rc < 0) return rc;
+            name = DecodificarUtf8Terminado(buf);
+            kind = leido;
+            return 0;
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
+
+    /// <summary>
+    /// Nombres de estado de la máquina: <paramref name="current"/> es el
+    /// estado actual (el destino durante un fundido) y <paramref name="from"/>
+    /// el origen del fundido o "". Devuelve 0 si la entidad tiene Animator,
+    /// -1 si no y -4 si el puente no está conectado.
+    /// </summary>
+    public static int AnimatorStateNames(ulong entityId, out string current, out string from)
+    {
+        current = "";
+        from = "";
+        if (_animatorStateNames is null) return -4;
+        int needed = _animatorStateNames(entityId, IntPtr.Zero, 0, IntPtr.Zero, 0);
+        if (needed < 0) return needed;
+
+        byte[] bufActual = new byte[needed + 1];
+        byte[] bufOrigen = new byte[needed + 1];
+        GCHandle hActual = GCHandle.Alloc(bufActual, GCHandleType.Pinned);
+        GCHandle hOrigen = default;
+        try
+        {
+            hOrigen = GCHandle.Alloc(bufOrigen, GCHandleType.Pinned);
+            int rc = _animatorStateNames(
+                entityId,
+                hActual.AddrOfPinnedObject(), (nuint)bufActual.Length,
+                hOrigen.AddrOfPinnedObject(), (nuint)bufOrigen.Length);
+            if (rc < 0) return rc;
+            current = DecodificarUtf8Terminado(bufActual);
+            from = DecodificarUtf8Terminado(bufOrigen);
+            return 0;
+        }
+        finally
+        {
+            if (hOrigen.IsAllocated)
+                hOrigen.Free();
+            hActual.Free();
+        }
+    }
+
+    /// <summary>
+    /// Relojes de la máquina de estados, en segundos. Devuelve 0 si la
+    /// entidad tiene Animator, -1 si no y -4 si el puente no está conectado;
+    /// con error, <paramref name="times"/> queda a cero.
+    /// </summary>
+    public static int AnimatorStateTimes(
+        ulong entityId,
+        out (float StateTime, float StateDuration, float FadeFromTime, float FadeFromDuration, bool InTransition, float FadeDuration, float FadeElapsed) times)
+    {
+        times = default;
+        if (_animatorStateTimes is null) return -4;
+        IntPtr buf = Marshal.AllocHGlobal(AnimatorStateTimesBytes);
+        try
+        {
+            int rc = _animatorStateTimes(entityId, buf);
+            if (rc != 0) return rc;
+            times = (
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 0)),
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 4)),
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 8)),
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 12)),
+                Marshal.ReadInt32(buf, 16) != 0,
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 20)),
+                BitConverter.Int32BitsToSingle(Marshal.ReadInt32(buf, 24)));
+            return 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    /// <summary>
+    /// 1 si la entidad tiene un controlador que carga, 0 si no lo tiene o no
+    /// tiene Animator, y -4 si el puente no está conectado.
+    /// </summary>
+    public static int AnimatorHasController(ulong entityId)
+    {
+        if (_animatorHasController is null) return -4;
+        return _animatorHasController(entityId);
+    }
+
+    // Decodifica UTF-8 hasta el primer byte nulo (o el final del búfer).
+    private static string DecodificarUtf8Terminado(byte[] buf)
+    {
+        int len = Array.IndexOf(buf, (byte)0);
+        if (len < 0)
+            len = buf.Length;
+        return System.Text.Encoding.UTF8.GetString(buf, 0, len);
+    }
+
     // Puente de luces (Light.color / Light.intensity)
     // -----------------------------------------------------------------------
     //
