@@ -381,6 +381,99 @@ impl CanvasPanel {
     /// siempre existe (la ventana retorna antes si no hay Overlay),
     /// así que los botones van siempre habilitados. Se pinta en la
     /// `ui` que recibe, que la ventana prepara en vertical.
+    /// Columna de herramientas UI para la vista Escena en modo Canvas
+    /// (punto de campo 2026-12-08): los mismos 5 botones de creación
+    /// de la estantería (Texto, Botón, Panel, Imagen, InputField) con
+    /// la misma maquinaria y el mismo padre. Sin Canvas, el ➕ crea uno
+    /// y los 5 van deshabilitados, como en la estantería.
+    pub fn render_herramientas_ui_columna(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene_state: &Arc<Mutex<SceneState>>,
+        seleccion: &mut Option<u64>,
+    ) {
+        let (activo, seleccion_sin_canvas) = {
+            let Ok(scene) = scene_state.lock() else {
+                return;
+            };
+            let activo = canvas_activo(&scene, *seleccion, self.canvas_elegido);
+            let seleccion_sin_canvas = match *seleccion {
+                Some(sel)
+                    if scene.get_entity(sel).is_some()
+                        && scene.canvas_ancestro_de(sel).is_none() =>
+                {
+                    Some(sel)
+                }
+                _ => None,
+            };
+            (activo, seleccion_sin_canvas)
+        };
+
+        if activo.is_none() {
+            if ui
+                .add_sized(
+                    [36.0, 36.0],
+                    egui::Button::new("➕").corner_radius(RADIO_BOTON_CREACION),
+                )
+                .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
+                .clicked()
+            {
+                self.ejecutar_accion(AccionCanvas::Canvas, scene_state, seleccion);
+            }
+            for boton in botones_estanteria() {
+                let _ = ui
+                    .add_enabled(
+                        false,
+                        egui::Button::new(boton.glifo)
+                            .corner_radius(RADIO_BOTON_CREACION)
+                            .min_size(egui::vec2(36.0, 36.0)),
+                    )
+                    .on_hover_text(format!(
+                        "{} (crea primero un Canvas)",
+                        boton.tooltip
+                    ));
+            }
+            return;
+        }
+
+        let mut accion = None;
+        {
+            let Ok(scene) = scene_state.lock() else {
+                return;
+            };
+            for boton in botones_estanteria() {
+                if ui
+                    .add_sized(
+                        [36.0, 36.0],
+                        egui::Button::new(boton.glifo)
+                            .corner_radius(RADIO_BOTON_CREACION),
+                    )
+                    .on_hover_text(boton.tooltip)
+                    .clicked()
+                {
+                    let padre = match seleccion_sin_canvas {
+                        Some(sel) => sel,
+                        None => match activo {
+                            Some(a) => padre_para_nuevo(&scene, *seleccion, a),
+                            None => continue,
+                        },
+                    };
+                    accion = Some(match boton.preset {
+                        EntityPreset::UIText => AccionCanvas::Texto { padre },
+                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
+                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
+                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
+                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
+                        _ => continue,
+                    });
+                }
+            }
+        }
+        if let Some(accion) = accion {
+            self.ejecutar_accion(accion, scene_state, seleccion);
+        }
+    }
+
     pub fn render_columna_creacion(
         &mut self,
         ui: &mut egui::Ui,

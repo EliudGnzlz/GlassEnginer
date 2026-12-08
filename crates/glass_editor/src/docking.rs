@@ -276,6 +276,27 @@ impl EditorDockingLayout {
         }
     }
 
+    /// ¿Está la ventana 🖼 Canvas como pestaña activa de su hoja?
+    /// (Punto de campo modo Canvas, 2026-12-08.) No la hoja con foco:
+    /// clicar la vista Escena para usar una herramienta no debe sacar
+    /// del modo Canvas.
+    fn canvas_activo_en_dock(&self) -> bool {
+        let Some(ruta) = self.dock_state.find_tab(&EditorTab::CanvasView) else {
+            return false;
+        };
+        let ruta_nodo = NodePath {
+            surface: ruta.surface,
+            node: ruta.node,
+        };
+        match &self.dock_state[ruta_nodo] {
+            egui_dock::Node::Leaf(hoja) => hoja
+                .tabs
+                .get(hoja.active.0)
+                .is_some_and(|t| *t == EditorTab::CanvasView),
+            _ => false,
+        }
+    }
+
     pub fn new() -> Self {
         // El preset guardado se lee UNA vez y se usa tanto en el literal
         // como en apply_preset: así el arranque no reescribe el archivo
@@ -1860,6 +1881,12 @@ impl EditorDockingLayout {
             self.set_tab_visible(EditorTab::UiTools, true);
         }
 
+        // Punto de campo modo Canvas (2026-12-08): la pestaña 🖼 Canvas
+        // activa en su hoja pone al editor en modo Canvas; la columna de
+        // herramientas de la vista Escena cambia a las de UI. Se fija
+        // antes del dock (el visor toma prestado el viewport).
+        self.viewport.modo_canvas = self.canvas_activo_en_dock();
+
         let mut tab_viewer = EditorTabViewer {
             hierarchy: &mut self.hierarchy,
             viewport: &mut self.viewport,
@@ -2527,7 +2554,7 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     (true, Some(id)) => Some((&mut *self.mesh_tool, id)),
                     _ => None,
                 };
-                self.viewport.render_scene_tab(ui, self.scene_texture_id, self.game_texture_id, self.selected_entity_id, self.scene_state, mesh, self.hierarchy);
+                self.viewport.render_scene_tab(ui, self.scene_texture_id, self.game_texture_id, self.selected_entity_id, self.scene_state, mesh, self.hierarchy, Some(self.canvas_ui));
             }
             EditorTab::GameView => {
                 self.viewport.render_game_tab(ui, self.game_texture_id, self.selected_entity_id, self.scene_state);

@@ -40,6 +40,9 @@ fn fondo_canvas_escena() -> egui::Color32 {
 // «Canvas» — botones de 36 px + respiro; el área del Canvas se toma
 // tras ella.
 const ANCHO_COLUMNA_CREACION: f32 = 44.0;
+/// Ancho de la columna de jerarquía del Canvas activo dentro de la
+/// ventana «Canvas» (punto de campo modo Canvas, 2026-12-08).
+const ANCHO_JERARQUIA_CANVAS: f32 = 200.0;
 
 // Campo 3: altura de la barra superior de la vista Escena y su fondo
 // (el gris del panel_fill de la UI Unity).
@@ -297,6 +300,11 @@ pub struct ViewportPanel {
     /// consume main.rs y se limpia al usarlo.
     pub step_once_requested: bool,
     pub gizmo_mode: GizmoMode,    pub pivot_mode: PivotMode,
+    /// Modo Canvas (punto de campo 2026-12-08): true cuando la ventana
+    /// 🖼 Canvas es la pestaña activa de su hoja; la columna de
+    /// herramientas de la vista Escena cambia entonces a las de UI.
+    /// Lo fija el layout cada frame, antes de mostrar el dock.
+    pub modo_canvas: bool,
     pub coord_space: CoordSpace,
     pub overlays_visibles: bool,
     pub active_tab: ViewportTab,
@@ -405,6 +413,7 @@ impl Default for ViewportPanel {
             play_state: PlayState::Edit,
             step_once_requested: false,
             gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
+            modo_canvas: false,
             coord_space: CoordSpace::Global,
             overlays_visibles: true,
             active_tab: ViewportTab::SceneView,
@@ -683,6 +692,11 @@ impl ViewportPanel {
         scene_state: &Arc<Mutex<SceneState>>,
         mut mesh: Option<(&mut super::mesh_tool::MeshToolPanel, u64)>,
         hierarchy: &mut HierarchyPanel,
+        // Punto de campo modo Canvas (2026-12-08): el panel de Canvas
+        // para pintar la columna de herramientas UI en la vista Escena.
+        // None en la ruta de compatibilidad (sin panel disponible): la
+        // columna muestra entonces las herramientas 3D de siempre.
+        canvas_panel: Option<&mut super::canvas_ui::CanvasPanel>,
     ) {
         self.active_tab = ViewportTab::SceneView;
 
@@ -880,24 +894,40 @@ impl ViewportPanel {
                         ui.add_space(4.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let btn_size = egui::vec2(28.0, 24.0);
-                        let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
-                            let selected = self.gizmo_mode == mode;
-                            let resp = ui.add_sized(
-                                btn_size,
-                                egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
-                            );
-                            if resp.clicked() {
-                                self.gizmo_mode = mode;
+                        // Punto de campo modo Canvas (2026-12-08): en
+                        // modo Canvas la columna cambia a las herramientas
+                        // de UI; fuera de él, las 6 de 3D de siempre. Sin
+                        // panel de Canvas disponible (ruta de compat), la
+                        // columna cae a las 3D aunque modo_canvas sea true.
+                        match canvas_panel {
+                            Some(panel) if self.modo_canvas => {
+                                panel.render_herramientas_ui_columna(
+                                    ui,
+                                    scene_state,
+                                    selected_entity_id,
+                                );
                             }
-                            resp.on_hover_text(tip);
-                        };
+                            _ => {
+                                let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
+                                    let selected = self.gizmo_mode == mode;
+                                    let resp = ui.add_sized(
+                                        btn_size,
+                                        egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
+                                    );
+                                    if resp.clicked() {
+                                        self.gizmo_mode = mode;
+                                    }
+                                    resp.on_hover_text(tip);
+                                };
 
-                        tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
-                        tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
-                        tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
-                        tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
-                        tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
-                        tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
+                                tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
+                                tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
+                                tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
+                                tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
+                                tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
+                                tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
+                            }
+                        }
                         ui.add_space(4.0);
                     });
                 }
@@ -2811,7 +2841,10 @@ impl ViewportPanel {
                 total.min.x + ANCHO_COLUMNA_CREACION,
                 total.min.y + self.canvas_view.alto_barra_ultimo,
             ),
-            total.max,
+            egui::pos2(
+                total.max.x - ANCHO_JERARQUIA_CANVAS,
+                total.max.y,
+            ),
         );
         let z_fit_para_zoom =
             zoom_ajuste(ref_w, ref_h, area_estimada.width(), area_estimada.height());
@@ -2877,12 +2910,62 @@ impl ViewportPanel {
             selected_entity_id,
             activo,
         );
+        // Punto de campo modo Canvas (2026-12-08): la ventana muestra
+        // SOLO la jerarquía del Canvas activo (los elementos UI), no la
+        // jerarquía entera de la escena. Misma fuente y misma fila que
+        // la sección «Elementos de la UI» del panel Canvas/UI; el clic
+        // selecciona. La columna ocupa su ancho a la derecha y el área
+        // 2D se estrecha en ese ancho (también en area_estimada).
+        let rect_jerarquia = egui::Rect::from_min_max(
+            egui::pos2(
+                total_restante.max.x - ANCHO_JERARQUIA_CANVAS,
+                total_restante.min.y,
+            ),
+            total_restante.max,
+        );
+        let mut ui_jerarquia = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect_jerarquia)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        ui_jerarquia.label(egui::RichText::new("Jerarquía del Canvas").strong());
+        let elementos: Vec<(u64, usize, String)> = match scene_state.lock() {
+            Ok(scene) => super::canvas_ui::elementos_ui(&scene, activo)
+                .into_iter()
+                .map(|(id, profundidad)| {
+                    let nombre = scene
+                        .get_entity(id)
+                        .map(|e| e.name.clone())
+                        .unwrap_or_default();
+                    (id, profundidad, nombre)
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        if elementos.is_empty() {
+            ui_jerarquia.label("(sin elementos: añade el primero desde la columna 🧰)");
+        } else {
+            egui::ScrollArea::vertical().show(&mut ui_jerarquia, |ui| {
+                for (id, profundidad, nombre) in &elementos {
+                    let texto = format!("{}{}", "  ".repeat(*profundidad), nombre);
+                    if ui
+                        .selectable_label(*selected_entity_id == Some(*id), texto)
+                        .clicked()
+                    {
+                        *selected_entity_id = Some(*id);
+                    }
+                }
+            });
+        }
         let area = egui::Rect::from_min_max(
             egui::pos2(
                 total_restante.min.x + ANCHO_COLUMNA_CREACION,
                 total_restante.min.y,
             ),
-            total_restante.max,
+            egui::pos2(
+                total_restante.max.x - ANCHO_JERARQUIA_CANVAS,
+                total_restante.max.y,
+            ),
         );
         // Campo scroll: el área entera lleva el fondo del canvas, no
         // solo el marco ajustado: en una hoja estrecha el marco queda
@@ -3220,7 +3303,7 @@ impl ViewportPanel {
         hierarchy: &mut HierarchyPanel,
     ) {
         match self.active_tab {
-            ViewportTab::SceneView => self.render_scene_tab(ui, texture_id, None, selected_entity_id, scene_state, None, hierarchy),
+            ViewportTab::SceneView => self.render_scene_tab(ui, texture_id, None, selected_entity_id, scene_state, None, hierarchy, None),
             ViewportTab::GameView => self.render_game_tab(ui, texture_id, selected_entity_id, scene_state),
         }
     }
