@@ -1677,9 +1677,10 @@ impl EditorDockingLayout {
         // Solo en el espacio Editor: en «Herramientas» esos controles
         // (gizmo, pivote, reproducción) no tienen vista sobre la que actuar.
         if espacio == EspacioTrabajo::Editor {
-        // Sin franja teñida a todo ancho (campo 2026-12-06, modelo Unity):
-        // la fila ya no lleva Frame con el tinte de playmode. El tinte
-        // vive solo en la píldora del grupo de Play (ver abajo).
+        // Sin franja teñida a todo ancho (campo 2026-12-06, modelo Unity)
+        // ni píldora con tinte (corrección de campo 2026-12-08): la fila
+        // no lleva Frame con el tinte de playmode; el grupo de Play son
+        // cuatro botones con icono y etiqueta corta (ver abajo).
         let centro_barra = ui.max_rect().center().x;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1745,22 +1746,20 @@ impl EditorDockingLayout {
             ui.separator();
 
             // 3. Controles de Play: grupo compacto CENTRADO en la barra
-            // (modelo Unity; campo 2026-12-06). El tinte de playmode ya
-            // no tiñe toda la fila: vive solo en la píldora del grupo.
+            // (modelo: la foto de la .88 del principal — corrección de
+            // campo 2026-12-08, líneas 15:07/15:13; manda la 15:13).
+            // Icono + etiqueta corta y FIJA (Jugar / Pausar / Detenido /
+            // Paso) en los cuatro estados: sin píldora teñida, sin tinte
+            // de playmode y sin texto dinámico de color (JUGANDO verde,
+            // PAUSADO amarillo, Detener rojo). El estado activo se marca
+            // con el seleccionado propio del botón, como en la .88.
             let is_playing = self.viewport.play_state == PlayState::Playing;
             let is_paused = self.viewport.play_state == PlayState::Paused;
-            let is_edit = self.viewport.play_state == PlayState::Edit;
-
-            let texto_play: &str = if is_playing { "▶ JUGANDO" } else { "▶ Jugar" };
-            let texto_pausa: &str = if is_paused { "⏸ PAUSADO" } else { "⏸ Pausar" };
-            let texto_parar: &str = if is_edit { "⏹ Detenido" } else { "⏹ Detener" };
-            let texto_paso: &str = "⏭ Paso";
 
             // Ancho del grupo medido con la fuente real de los botones:
             // cada botón = texto + 2*button_padding.x; 3 huecos entre los
-            // 4 botones; la píldora suma su margen interior. El ancho
-            // depende del estado (JUGANDO es más ancho que Jugar), así
-            // que se mide en cada frame con las etiquetas actuales.
+            // 4 botones. Las etiquetas son fijas, así que el ancho no
+            // depende del estado.
             let ancho_boton = |ui: &egui::Ui, texto: &str| -> f32 {
                 let fuente = egui::TextStyle::Button.resolve(ui.style());
                 ui.painter()
@@ -1770,46 +1769,32 @@ impl EditorDockingLayout {
                     + 2.0 * ui.spacing().button_padding.x
             };
             let separacion = ui.spacing().item_spacing.x;
-            let margen_pildora = 6.0;
-            let ancho_pildora = ancho_boton(ui, texto_play)
-                + ancho_boton(ui, texto_pausa)
-                + ancho_boton(ui, texto_parar)
-                + ancho_boton(ui, texto_paso)
-                + 3.0 * separacion
-                + 2.0 * margen_pildora;
+            let ancho_grupo = ancho_boton(ui, "▶ Jugar")
+                + ancho_boton(ui, "⏸ Pausar")
+                + ancho_boton(ui, "⏹ Detenido")
+                + ancho_boton(ui, "⏭ Paso")
+                + 3.0 * separacion;
             // El cursor ya apunta `item_spacing` más allá del último hijo;
             // `add_space` avanza solo el hueco, sin añadir otro
             // `item_spacing` (egui: «won't be added _again_ by add_space»).
-            let espacio = (centro_barra - ancho_pildora / 2.0
+            let espacio = (centro_barra - ancho_grupo / 2.0
                 - ui.next_widget_position().x)
                 .max(0.0);
             ui.add_space(espacio);
 
-            let tinte_playmode = crate::panels::viewport::color_tinte_playmode(self.viewport.play_state)
-                .unwrap_or(egui::Color32::TRANSPARENT);
-            egui::Frame::new()
-                .fill(tinte_playmode)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .corner_radius(egui::CornerRadius::same(4))
-                .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = separacion;
-
-            let play_text = if is_playing {
-                egui::RichText::new(texto_play).color(egui::Color32::from_rgb(20, 240, 100)).strong()
-            } else {
-                egui::RichText::new(texto_play)
-            };
-            if ui.selectable_label(is_playing, play_text).on_hover_text("Iniciar simulación del juego").clicked() {
+            if ui
+                .add(egui::Button::new("▶ Jugar").selected(is_playing))
+                .on_hover_text("Iniciar simulación del juego")
+                .clicked()
+            {
                 self.viewport.play_state = PlayState::Playing;
             }
 
-            let pause_text = if is_paused {
-                egui::RichText::new(texto_pausa).color(egui::Color32::from_rgb(255, 200, 40)).strong()
-            } else {
-                egui::RichText::new(texto_pausa)
-            };
-            if ui.selectable_label(is_paused, pause_text).on_hover_text("Pausar / Reanudar la simulación").clicked() {
+            if ui
+                .add(egui::Button::new("⏸ Pausar").selected(is_paused))
+                .on_hover_text("Pausar / Reanudar la simulación")
+                .clicked()
+            {
                 if is_playing {
                     self.viewport.play_state = PlayState::Paused;
                 } else if is_paused {
@@ -1817,25 +1802,22 @@ impl EditorDockingLayout {
                 }
             }
 
-            let stop_text = if is_edit {
-                egui::RichText::new(texto_parar).color(egui::Color32::GRAY)
-            } else {
-                egui::RichText::new(texto_parar).color(egui::Color32::LIGHT_RED).strong()
-            };
-            if ui.button(stop_text).on_hover_text("Detener simulación y reiniciar jugador").clicked() {
+            if ui
+                .button("⏹ Detenido")
+                .on_hover_text("Detener simulación y reiniciar jugador")
+                .clicked()
+            {
                 self.viewport.play_state = PlayState::Edit;
             }
 
             // Paso único: avanza un frame de simulación estando en pausa.
             if ui
-                .add_enabled(is_paused, egui::Button::new(texto_paso))
+                .add_enabled(is_paused, egui::Button::new("⏭ Paso"))
                 .on_hover_text("Avanzar un frame de simulación")
                 .clicked()
             {
                 self.viewport.step_once_requested = true;
             }
-            });
-            });
 
             // 4. Selector de Diseños (Layouts) y Resolución a la derecha
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
