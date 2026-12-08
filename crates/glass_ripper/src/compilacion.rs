@@ -42,6 +42,7 @@ pub fn verificar_compilacion(
          \x20   <TargetFramework>net8.0</TargetFramework>\n\
          \x20   <ImplicitUsings>disable</ImplicitUsings>\n\
          \x20   <Nullable>enable</Nullable>\n\
+         \x20   <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n\
          \x20   <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n\
          \x20 </PropertyGroup>\n\
          \x20 <ItemGroup>\n\
@@ -181,6 +182,7 @@ pub fn verificar_compilacion_lote(
          \x20   <TargetFramework>net8.0</TargetFramework>\n\
          \x20   <ImplicitUsings>disable</ImplicitUsings>\n\
          \x20   <Nullable>enable</Nullable>\n\
+         \x20   <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n\
          \x20   <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n\
          \x20 </PropertyGroup>\n\
          \x20 <ItemGroup>\n\
