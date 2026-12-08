@@ -796,10 +796,19 @@ impl Default for LightData {
 impl LightData {
     /// (cos_outer, cos_inner) del cono Spot con los ángulos saneados:
     /// outer se acota a [1°, 179°] e inner nunca supera a outer.
+    /// Los grados guardados son el ángulo COMPLETO del cono (como en
+    /// Unity y como lo dibuja el gizmo del editor); el shader compara
+    /// contra el coseno del SEMIángulo, así que aquí se divide entre
+    /// 2 — antes se pasaba el ángulo entero y un foco de 45° en el
+    /// Inspector alumbraba 90° (defecto de campo del 2026-12-08,
+    /// verificado por Análisis).
     pub fn spot_cone_cos(&self) -> (f32, f32) {
         let outer = self.spot_outer_deg.clamp(1.0, 179.0);
         let inner = self.spot_inner_deg.min(outer).max(0.0);
-        (outer.to_radians().cos(), inner.to_radians().cos())
+        (
+            (outer * 0.5).to_radians().cos(),
+            (inner * 0.5).to_radians().cos(),
+        )
     }
 }
 
@@ -1118,8 +1127,12 @@ pub fn resolve_ambient(entities: &[EntityData]) -> ResolvedAmbient {
 /// Migración G1 de una escena: si ninguna entidad activa porta
 /// ambiente, añade AL FINAL una entidad "Ambiente" con los valores
 /// heredados equivalentes. La intensidad es 0,25 si la escena tiene
-/// luz principal — el mismo predicado de `SceneState::main_light`
-/// (entidad activa con luz, de cualquier tipo) — y 0,06 si no.
+/// alguna luz activa, de cualquier tipo (una escena alumbrada solo
+/// por un Spot no es «sin luz» a efectos del ambiente; este
+/// predicado es deliberadamente más amplio que
+/// `SceneState::main_light`, que desde el arreglo del 2026-12-08
+/// solo admite la direccional porque alimenta el término de sol)
+/// — y 0,06 si no.
 /// Devuelve la intensidad escrita, o None si ya había portador
 /// (idempotente). `new_id` es el id para la entidad nueva.
 pub fn migrate_scene_ambient(entities: &mut Vec<EntityData>, new_id: u64) -> Option<f32> {
@@ -5464,9 +5477,21 @@ impl SceneState {
             })
     }
 
-    /// Retorna la luz direccional o principal activa en la escena
+    /// Retorna la luz DIRECCIONAL activa de la escena: es la única
+    /// que alimenta el término de sol (dirección, color y sombra CSM
+    /// del frame). Antes devolvía la primera luz activa de cualquier
+    /// tipo, así que en una escena sin direccional un Spot o un Point
+    /// se promovía a sol y alumbraba todo como luz paralela, sin que
+    /// su rango ni sus ángulos tuvieran efecto (defecto de campo del
+    /// 2026-12-08, verificado por Análisis). Sin direccional, el
+    /// término de sol queda a cero.
     pub fn main_light(&self) -> Option<&EntityData> {
-        self.entities.iter().find(|e| e.active && e.light.is_some())
+        self.entities.iter().find(|e| {
+            e.active
+                && e.light
+                    .as_ref()
+                    .is_some_and(|l| l.light_type == "Directional")
+        })
     }
 
     /// Guarda el estado de la escena en un archivo JSON en disco.
@@ -9770,7 +9795,17 @@ mod scene_index_tests {
         light.spot_outer_deg = 200.0;
         light.spot_inner_deg = 10.0;
         let (cos_outer, _) = light.spot_cone_cos();
-        assert!((cos_outer - 179.0_f32.to_radians().cos()).abs() < 1e-6);
+        assert!((cos_outer - (179.0_f32 * 0.5).to_radians().cos()).abs() < 1e-6);
+
+        // El ángulo guardado es el COMPLETO (como en Unity): un foco
+        // de 45° alumbra un cono de 45°, así que el coseno que sale es
+        // el del SEMIángulo (22,5°). Antes el test fijaba el ángulo
+        // entero, que era el defecto de campo del 2026-12-08.
+        light.spot_outer_deg = 45.0;
+        light.spot_inner_deg = 35.0;
+        let (cos_outer, cos_inner) = light.spot_cone_cos();
+        assert!((cos_outer - 22.5_f32.to_radians().cos()).abs() < 1e-6);
+        assert!((cos_inner - 17.5_f32.to_radians().cos()).abs() < 1e-6);
     }
 
     #[test]
