@@ -6,7 +6,7 @@ namespace UnityEngine;
 /// Componente para mallas deformables (skinning). No gestiona materiales por si
 /// mismo: delega la superficie completa en el MeshRenderer hermano de la entidad.
 /// </summary>
-public sealed class SkinnedMeshRenderer : Component
+public class SkinnedMeshRenderer : Renderer
 {
     // Respaldo local de updateWhenOffscreen; el puente aun no expone la propiedad.
     private bool _updateWhenOffscreen;

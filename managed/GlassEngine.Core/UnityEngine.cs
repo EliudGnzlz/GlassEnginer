@@ -2791,7 +2791,7 @@ namespace UnityEngine
         }
     }
 
-    public class AudioSource : Component
+    public class AudioSource : Behaviour
     {
         private AudioClip _clip;
 
@@ -2930,6 +2930,18 @@ namespace UnityEngine
 
         /// <summary>True si el último <see cref="Play"/> quedó aceptado por el motor.</summary>
         public bool IsPlaying { get; private set; }
+
+        /// <summary>
+        /// Posición del root del Animator. v1: el motor todavía no extrae root motion de los clips,
+        /// así que devuelve la posición del transform del componente (root motion sin extraer aún).
+        /// </summary>
+        public Vector3 rootPosition => gameObject != null ? transform.position : Vector3.zero;
+
+        /// <summary>
+        /// Rotación del root del Animator. v1: el motor todavía no extrae root motion de los clips,
+        /// así que devuelve la rotación del transform del componente (root motion sin extraer aún).
+        /// </summary>
+        public Quaternion rootRotation => gameObject != null ? transform.rotation : Quaternion.identity;
 
         /// <summary>
         /// Modo de descarte del animador. Limitación v1: el valor se guarda y se

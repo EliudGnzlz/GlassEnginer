@@ -9,7 +9,7 @@ namespace UnityEngine;
 /// Componente que expone los materiales de la malla de la entidad.
 /// Cada rango (submalla) tiene un material compartido y, opcionalmente, una instancia propia.
 /// </summary>
-public sealed class MeshRenderer : Component
+public class MeshRenderer : Renderer
 {
     // Numero de rangos (submallas) de la entidad; 0 si no hay malla o el puente no responde.
     private int RangeCount => RuntimeBridge.MaterialRangeCount(EntityId);
