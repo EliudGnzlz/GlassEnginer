@@ -1008,6 +1008,9 @@ namespace UnityEngine
         /// <summary>Marcas de ocultación/guardado estilo Unity (solo el dato en v1).</summary>
         public HideFlags hideFlags { get; set; } = HideFlags.None;
 
+        /// <summary>En v1, un Object cuenta como verdadero si su referencia no es nula.</summary>
+        public static implicit operator bool(Object obj) => obj is not null;
+
         /// <summary>
         /// Clon histórico SOLO gestionado: crea otro wrapper en C# pero
         /// ninguna entidad en la escena del motor (su EntityId queda a
@@ -1466,6 +1469,12 @@ namespace UnityEngine
                 OnEnabledChanged(value);
             }
         }
+
+        /// <summary>
+        /// True si el componente está habilitado y su <see cref="GameObject"/> está
+        /// activo en la jerarquía, con la misma semántica que en Unity.
+        /// </summary>
+        public bool isActiveAndEnabled => enabled && gameObject != null && gameObject.activeInHierarchy;
 
         /// <summary>Aviso de cambio efectivo de <see cref="enabled"/> (MonoBehaviour lo reenvía a su huésped, D13).</summary>
         internal virtual void OnEnabledChanged(bool value) { }
@@ -2630,6 +2639,18 @@ namespace UnityEngine
         public float pitch { get; set; } = 1.0f;
         public bool loop { get; set; } = false;
 
+        private Audio.AudioMixerGroup? _outputAudioMixerGroup;
+
+        /// <summary>Grupo del mezclador por el que sale la fuente (fachada
+        /// F2: tipo Audio.AudioMixerGroup, como en Unity; acepta null). En v1
+        /// es solo el dato: el motor todavía no aplica el enrutado real del
+        /// audio al mezclador.</summary>
+        public Audio.AudioMixerGroup? outputAudioMixerGroup
+        {
+            get => _outputAudioMixerGroup;
+            set => _outputAudioMixerGroup = value;
+        }
+
         private ulong _handle;
         private bool _paused;
 
@@ -2711,6 +2732,21 @@ namespace UnityEngine
         }
     }
     /// <summary>
+    /// Modo de descarte del <see cref="Animator"/>, espejo de <c>AnimatorCullingMode</c> de Unity.
+    /// </summary>
+    public enum AnimatorCullingMode
+    {
+        /// <summary>Anima siempre, aunque la entidad no sea visible.</summary>
+        AlwaysAnimate = 0,
+
+        /// <summary>Fuera de cámara no actualiza transformadas; la máquina de estados sigue avanzando.</summary>
+        CullUpdateTransforms = 1,
+
+        /// <summary>Fuera de cámara detiene la animación por completo.</summary>
+        CullCompletely = 2,
+    }
+
+    /// <summary>
     /// Reproductor de animaciones con piel (bloque de skinning), espejo
     /// mínimo del <c>Animator</c> de Unity. La pose la evalúa el motor en
     /// Rust cada frame (muestreo del clip, matrices de articulación,
@@ -2718,13 +2754,20 @@ namespace UnityEngine
     /// igual que en Unity. Sin llamadas, la entidad con componente
     /// Animator en la escena ya reproduce su clip por defecto sola.
     /// </summary>
-    public class Animator : Component
+    public class Animator : Behaviour
     {
         /// <summary>Clip aceptado por el último <see cref="Play"/> ("" = ninguno).</summary>
         public string CurrentClip { get; private set; } = "";
 
         /// <summary>True si el último <see cref="Play"/> quedó aceptado por el motor.</summary>
         public bool IsPlaying { get; private set; }
+
+        /// <summary>
+        /// Modo de descarte del animador. Limitación v1: el valor se guarda y se
+        /// lee, pero el animador nativo aún no aplica modos de descarte; la
+        /// entidad se anima siempre como con <see cref="AnimatorCullingMode.AlwaysAnimate"/>.
+        /// </summary>
+        public AnimatorCullingMode cullingMode { get; set; } = AnimatorCullingMode.AlwaysAnimate;
 
         /// <summary>
         /// Reproduce el clip indicado en bucle desde el principio. Si el
@@ -2769,6 +2812,83 @@ namespace UnityEngine
         }
 
         /// <summary>
+        /// Fija un parámetro entero del controlador. El motor guarda todos los
+        /// parámetros como f32, así que el valor se envía convertido a float.
+        /// </summary>
+        public void SetInteger(string name, int value)
+        {
+            int rc = RuntimeBridge.AnimatorSetParam(EntityId, name, 1, (float)value);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetInteger('{name}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
+        /// Fija un parámetro bool por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y no hace nada.
+        /// </summary>
+        public void SetBool(int id, bool value)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] SetBool({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 0, value ? 1f : 0f);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetBool({id} '{nombre}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
+        /// Fija un parámetro float por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y no hace nada.
+        /// </summary>
+        public void SetFloat(int id, float value)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] SetFloat({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 1, value);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetFloat({id} '{nombre}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
+        /// Fija un parámetro entero por hash (ver <see cref="StringToHash"/>).
+        /// El motor guarda todos los parámetros como f32, así que el valor se
+        /// envía convertido a float. Si el hash no tiene nombre registrado o
+        /// colisionó, avisa y no hace nada.
+        /// </summary>
+        public void SetInteger(int id, int value)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] SetInteger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 1, (float)value);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetInteger({id} '{nombre}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
+        /// Dispara un trigger por hash (ver <see cref="StringToHash"/>).
+        /// Si el hash no tiene nombre registrado o colisionó, avisa y no hace nada.
+        /// </summary>
+        public void SetTrigger(int id)
+        {
+            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            {
+                Debug.LogWarning($"[Animator] SetTrigger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 2, 1f);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetTrigger({id} '{nombre}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
         /// Salta al estado/clip indicado con un fundido de <paramref name="fadeSeconds"/>.
         /// Con controlador lo resuelve la FSM; sin controlador es un crossfade libre.
         /// </summary>
@@ -2796,6 +2916,80 @@ namespace UnityEngine
             if (!string.IsNullOrEmpty(state))
                 return state;
             return CurrentClip;
+        }
+
+        // Registro hash → nombre para resolver los fijadores por id.
+        private static readonly Dictionary<int, string> _nombresPorHash = new();
+        private static readonly HashSet<int> _hashesColisionados = new();
+        private static readonly object _cerrojoRegistro = new();
+
+        /// <summary>
+        /// Convierte un nombre de parámetro en su id entero: FNV-1a de 32 bits
+        /// sobre los bytes UTF-8 del nombre. Registra el par hash → nombre para
+        /// los fijadores por id; si dos nombres distintos dan el mismo hash, se
+        /// conserva el primero, el hash queda marcado como colisionado y se
+        /// avisa. Con nombre nulo o vacío devuelve 0 y no registra nada.
+        /// </summary>
+        public static int StringToHash(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return 0;
+
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name);
+            uint hash = 2166136261u;
+            unchecked
+            {
+                foreach (byte b in bytes)
+                {
+                    hash ^= b;
+                    hash *= 16777619u;
+                }
+            }
+            int id = unchecked((int)hash);
+
+            string? previo = null;
+            lock (_cerrojoRegistro)
+            {
+                if (_nombresPorHash.TryGetValue(id, out string? registrado))
+                {
+                    if (!string.Equals(registrado, name, StringComparison.Ordinal))
+                    {
+                        // El aviso salta solo la primera vez que se detecta
+                        // la colisión: el corpus recalcula sus hashes en cada
+                        // carga y repetirlo en cada llamada sería ruido.
+                        if (_hashesColisionados.Add(id))
+                            previo = registrado;
+                    }
+                }
+                else
+                {
+                    _nombresPorHash.Add(id, name);
+                }
+            }
+
+            if (previo != null)
+                Debug.LogWarning($"[Animator] StringToHash: colisión de hash {id} entre '{previo}' y '{name}'; los fijadores por id ignorarán este hash.");
+
+            return id;
+        }
+
+        /// <summary>
+        /// Resuelve el nombre registrado para un hash de <see cref="StringToHash"/>.
+        /// Devuelve false (y <paramref name="nombre"/> = null) si el hash no está
+        /// registrado o colisionó.
+        /// </summary>
+        internal static bool TryResolverNombreParametro(int hash, out string? nombre)
+        {
+            lock (_cerrojoRegistro)
+            {
+                if (!_hashesColisionados.Contains(hash) && _nombresPorHash.TryGetValue(hash, out string? registrado))
+                {
+                    nombre = registrado;
+                    return true;
+                }
+            }
+            nombre = null;
+            return false;
         }
     }
 
