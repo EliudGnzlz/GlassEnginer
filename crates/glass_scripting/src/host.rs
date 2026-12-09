@@ -534,6 +534,13 @@ type InitFogBridgeFn = unsafe extern "system" fn(
 type InitDontDestroyOnLoadBridgeFn = unsafe extern "system" fn(
     *const c_void, // entity_dont_destroy_on_load
 );
+/// Puente de entidad vacía (paquete 4): entrega a C# el callback para
+/// crear una entidad vacía en la escena viva
+/// (`RuntimeBridge.CreateEmptyEntity`, el `new GameObject()` de
+/// Unity). Export NUEVO y separado, como los demás.
+type InitCreateEmptyEntityBridgeFn = unsafe extern "system" fn(
+    *const c_void, // create_empty_entity
+);
 /// Puente de ScriptableObject (paquete 2): entrega a C# el callback
 /// para leer el `.so.json` de un asset por su guid
 /// (`RuntimeBridge.ScriptableObjectJson`). Export NUEVO y separado,
@@ -1587,6 +1594,28 @@ impl ScriptHost {
             log::warn!(
                 "Object.DontDestroyOnLoad no estara disponible: el ensamblado managed \
                  no exporta InitDontDestroyOnLoadBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de entidad vacía (paquete 4): opcional e
+        // independiente, como los demás. Un ensamblado anterior no
+        // exporta `InitCreateEmptyEntityBridge`; el motor arranca
+        // igual y `new GameObject()` quedará sin entidad nativa
+        // (EntityId 0, el comportamiento anterior).
+        if let Ok(init_vacia_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitCreateEmptyEntityBridgeFn>(
+                bridge_type,
+                pdcstr!("InitCreateEmptyEntityBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# CreateEmptyEntity FFI...");
+            unsafe {
+                init_vacia_fn(crate::bindings::create_empty_entity as *const c_void);
+            }
+        } else {
+            log::warn!(
+                "new GameObject() no creara entidad nativa: el ensamblado managed \
+                 no exporta InitCreateEmptyEntityBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

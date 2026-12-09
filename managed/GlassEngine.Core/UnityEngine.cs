@@ -1181,11 +1181,15 @@ namespace UnityEngine
         public static implicit operator bool(Object obj) => obj is not null;
 
         /// <summary>
-        /// Clon histórico SOLO gestionado: crea otro wrapper en C# pero
-        /// ninguna entidad en la escena del motor (su EntityId queda a
-        /// 0). Se conserva por compatibilidad; la instanciación real es
+        /// Clona un GameObject sobre una entidad REAL vacía (paquete
+        /// 4): el clon nace en la escena viva con su transform
+        /// copiada, como el `Instantiate` de Unity, pero SIN los
+        /// componentes del original (malla, física y scripts no se
+        /// copian; la instanciación real con modelo y script es
         /// <see cref="GameObject.Spawn"/> /
-        /// <see cref="GameObject.CreatePrimitive"/>.
+        /// <see cref="GameObject.CreatePrimitive"/>). Antes del
+        /// paquete 4 el clon era solo un wrapper gestionado sin
+        /// entidad (EntityId 0).
         /// </summary>
         public static T Instantiate<T>(T original) where T : Object
         {
@@ -2197,6 +2201,19 @@ namespace UnityEngine
             return go;
         }
 
+        /// <summary>
+        /// Crea un GameObject. Con entidad dada (el camino de escena:
+        /// GetOrCreate, MaterializarDeEscena, el huésped) la envuelve.
+        /// Sin entidad (el `new GameObject()` de Unity, paquete 4),
+        /// crea una entidad VACÍA real en la escena viva por el puente
+        /// (solo Transform, sin malla, sin física y sin script) y se
+        /// registra en el mapa, así que aparece en la jerarquía, la
+        /// encuentran Find/FindWithTag y su transform, SetActive,
+        /// Destroy y DontDestroyOnLoad actúan sobre el motor. Si el
+        /// puente no está (motor anterior o pruebas sin nativo), queda
+        /// sin entidad (EntityId 0, el comportamiento anterior: solo
+        /// el almacén local del transform) y avisa en el log.
+        /// </summary>
         public GameObject(string name = "GameObject", ulong entityId = 0)
         {
             this.name = name;
@@ -2206,6 +2223,21 @@ namespace UnityEngine
             if (entityId != 0)
             {
                 _entityMap[entityId] = this;
+            }
+            else
+            {
+                // Paquete 4: el GameObject creado por código nace con
+                // entidad nativa real, como en Unity.
+                ulong creada = RuntimeBridge.CreateEmptyEntity(name);
+                if (creada != 0)
+                {
+                    this.EntityId = creada;
+                    _entityMap[creada] = this;
+                }
+                else
+                {
+                    Debug.Log($"[GameObject] '{name}' creado sin entidad nativa (puente de entidad vacía no disponible): EntityId 0, solo local.");
+                }
             }
         }
 

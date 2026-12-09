@@ -3312,6 +3312,18 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    /// Entidad vacía en la escena viva (paquete 4): el `new
+    /// GameObject()` de Unity — solo Transform, sin malla, sin física
+    /// y sin script. El nombre vacío se lee como "Entity", como en el
+    /// spawn. Devuelve su id, o `None` si el candado no se pudo tomar.
+    fn create_empty_entity(&self, name: &str) -> Option<u64> {
+        let Ok(mut state) = self.scene_state.lock() else {
+            return None;
+        };
+        let nombre = if name.is_empty() { "Entity" } else { name };
+        Some(state.create_entity(nombre.to_string(), vec!["Transform".to_string()]))
+    }
+
     /// Contenido del `.so.json` del ScriptableObject con este guid
     /// (paquete 2): el runtime resuelve así un campo ScriptableObject
     /// al asset compartido. None sin registro o sin archivo.

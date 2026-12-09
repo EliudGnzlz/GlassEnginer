@@ -3219,6 +3219,50 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     // -----------------------------------------------------------------------
+    // Puente de entidad vacía (paquete 4: new GameObject())
+    // -----------------------------------------------------------------------
+    // Export NUEVO e independiente (InitCreateEmptyEntityBridge): si el
+    // motor es un binario anterior a este bloque, el delegado queda nulo
+    // y `new GameObject()` queda sin entidad nativa (EntityId 0, el
+    // comportamiento anterior), como el resto de puentes ante un motor
+    // viejo.
+
+    private static CreateEmptyEntityDelegate? _createEmptyEntity;
+
+    /// <summary>True cuando Rust conectó el puente de entidad vacía.</summary>
+    public static bool CreateEmptyEntityBridgeAvailable => _createEmptyEntity is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitCreateEmptyEntityBridge")]
+    public static void InitCreateEmptyEntityBridge(IntPtr createEmptyFn)
+    {
+        if (createEmptyFn != IntPtr.Zero)
+            _createEmptyEntity = Marshal.GetDelegateForFunctionPointer<CreateEmptyEntityDelegate>(createEmptyFn);
+
+        Log(2, "GlassEngine.Core CreateEmptyEntityBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Crea una entidad VACÍA en la escena viva (paquete 4): como el
+    /// `new GameObject()` de Unity — solo Transform, sin malla, sin
+    /// física y sin script. Devuelve el id de la entidad creada, o 0
+    /// si el puente no está o el motor la rechazó (ver el log).
+    /// </summary>
+    public static ulong CreateEmptyEntity(string name)
+    {
+        if (_createEmptyEntity is null) return 0;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name ?? string.Empty);
+        try
+        {
+            int byteCount = System.Text.Encoding.UTF8.GetByteCount(name ?? string.Empty);
+            return _createEmptyEntity(utf8, (UIntPtr)byteCount);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Puente de ScriptableObject (paquete 2)
     // -----------------------------------------------------------------------
     // Export NUEVO e independiente (InitScriptableObjectBridge): si el
