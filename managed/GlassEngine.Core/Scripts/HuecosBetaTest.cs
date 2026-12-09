@@ -29,6 +29,11 @@ public class HuecosBetaTest : GlassBehaviour
     private float _t;
     private bool _montado;
     private bool _hitPared;
+    // Paquete 3: el hit contra la pared debe traer su `controller` — el
+    // mismo _cc que mueve este script, no null ni otra instancia.
+    private bool _hitControllerVisto;
+    private bool _hitControllerOk;
+    private string _hitControllerDetalle = "sin hit";
     private bool _globalOk = true;
     private int _fase;
 
@@ -85,6 +90,17 @@ public class HuecosBetaTest : GlassBehaviour
 
     public override void OnControllerColliderHit(GlassEngine.Core.Physics.ControllerColliderHit hit)
     {
+        if (!_hitControllerVisto)
+        {
+            _hitControllerVisto = true;
+            bool misma = object.ReferenceEquals(hit.controller, _cc);
+            bool entidad = hit.controller != null && hit.controller.EntityId == EntityId;
+            _hitControllerOk = hit.controller != null && misma && entidad;
+            _hitControllerDetalle = hit.controller == null
+                ? "controller=null"
+                : $"misma_instancia={misma} entidad={hit.controller.EntityId} (propia {EntityId})";
+            Debug.Log($"[HUECOS] HIT_CONTROLLER {_hitControllerDetalle}");
+        }
         if (Math.Abs(hit.normal.y) < 0.3f && !_hitPared)
         {
             _hitPared = true;
@@ -117,6 +133,7 @@ public class HuecosBetaTest : GlassBehaviour
             bool okTunel = _tunel.GetLinearVelocity(out Vector3 vt) && vt.X > 40f;
             Resultado("tunel_sin_ccd", okTunel, $"proyectil_discreto_vx={F(vt.X)}");
             Resultado("hit_cc", _hitPared, "OnControllerColliderHit con normal horizontal");
+            Resultado("hit_controller", _hitControllerOk, $"hit.controller es el _cc que se movía: {_hitControllerDetalle}");
             bool okFlags = (_cc.LastFlags & CollisionFlags.Sides) != 0 || _hitPared;
             Resultado("flags_cc", okFlags, $"ultimos_flags={_cc.LastFlags} vel_cc=({F(_cc.Velocity.X)},{F(_cc.Velocity.Y)})");
         }
