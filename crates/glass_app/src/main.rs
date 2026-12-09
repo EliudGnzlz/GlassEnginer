@@ -8270,6 +8270,32 @@ fn lanzar_hub_al_salir() {
                     }
                 }
             }
+            "glass_resources_load" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if path.is_empty() {
+                    return Some(Err(
+                        "Field 'path' is required (ruta de Resources sin extensión)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.resources_load(&path) {
+                    Some(json) => Ok(json),
+                    None => Err(format!(
+                        "Resources.Load('{path}') no devolvió activo: la ruta no existe, el activo no es cargable o la fachada no exporta ResourcesLoad"
+                    )),
+                };
+                Some(r.map(texto))
+            }
             "glass_play_control" => {
                 let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("");
                 let estado = self.editor_layout.viewport.play_state;

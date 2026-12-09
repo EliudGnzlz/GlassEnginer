@@ -4181,6 +4181,154 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     /// <summary>
+    /// Carga un activo por Resources.Load (PS-1B) para la herramienta
+    /// MCP glass_resources_load y devuelve un snapshot JSON de la
+    /// instancia. Códigos como DescribeScriptClass: >0 = bytes del
+    /// JSON (escritos si el búfer cabía); -1 = no encontrado;
+    /// -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ResourcesLoad")]
+    public static int ResourcesLoad(IntPtr pathUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string? ruta = Marshal.PtrToStringUTF8(pathUtf8);
+            if (string.IsNullOrWhiteSpace(ruta))
+            {
+                return -3;
+            }
+            UnityEngine.Object? activo = UnityEngine.CargadorRecursos.Cargar(ruta, typeof(UnityEngine.ScriptableObject));
+            if (activo is null)
+            {
+                return -1;
+            }
+            return EscribirUtf8EnBufer(SnapshotRecurso(activo), bufer, capacidad);
+        }
+        catch
+        {
+            return -3;
+        }
+    }
+
+    private static string SnapshotRecurso(UnityEngine.Object activo)
+    {
+        var campos = new System.Collections.Generic.Dictionary<string, object?>();
+        foreach (System.Reflection.FieldInfo campo in activo.GetType().GetFields(
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic))
+        {
+            if (campo.IsNotSerialized ||
+                campo.Name.StartsWith("<", System.StringComparison.Ordinal))
+            {
+                continue;
+            }
+            object? valor;
+            try
+            {
+                valor = campo.GetValue(activo);
+            }
+            catch
+            {
+                valor = null;
+            }
+            campos[campo.Name] = ValorSnapshot(valor, 0);
+        }
+        var raiz = new System.Collections.Generic.Dictionary<string, object?>
+        {
+            ["tipo"] = activo.GetType().FullName,
+            ["nombre"] = activo.name,
+            ["campos"] = campos,
+        };
+        return System.Text.Json.JsonSerializer.Serialize(raiz);
+    }
+
+    private static object? ValorSnapshot(object? valor, int profundidad)
+    {
+        if (valor is null)
+        {
+            return null;
+        }
+        System.Type tipo = valor.GetType();
+        if (valor is string || valor is bool)
+        {
+            return valor;
+        }
+        if (valor is char caracter)
+        {
+            return caracter.ToString();
+        }
+        if (tipo.IsPrimitive)
+        {
+            return valor;
+        }
+        if (tipo.IsEnum)
+        {
+            return valor.ToString();
+        }
+        // Solo los valores con estructura se truncan por profundidad:
+        // las hojas (arriba) siempre salen con su valor.
+        if (profundidad > 3)
+        {
+            return "<" + tipo.Name + ">";
+        }
+        if (valor is UnityEngine.ScriptableObject)
+        {
+            return new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["$scriptable"] = tipo.FullName,
+            };
+        }
+        if (tipo == typeof(UnityEngine.Vector2) || tipo == typeof(UnityEngine.Vector3) ||
+            tipo == typeof(UnityEngine.Vector4) || tipo == typeof(UnityEngine.Quaternion))
+        {
+            return ComponentesSnapshot(valor, tipo, new[] { "x", "y", "z", "w" });
+        }
+        if (tipo == typeof(UnityEngine.Color))
+        {
+            return ComponentesSnapshot(valor, tipo, new[] { "r", "g", "b", "a" });
+        }
+        if (valor is System.Array arreglo)
+        {
+            var lista = new System.Collections.Generic.List<object?>();
+            int n = System.Math.Min(arreglo.Length, 32);
+            for (int i = 0; i < n; i++)
+            {
+                lista.Add(ValorSnapshot(arreglo.GetValue(i), profundidad + 1));
+            }
+            return lista;
+        }
+        if (valor is System.Collections.IList listaOrigen)
+        {
+            var lista = new System.Collections.Generic.List<object?>();
+            int n = System.Math.Min(listaOrigen.Count, 32);
+            for (int i = 0; i < n; i++)
+            {
+                lista.Add(ValorSnapshot(listaOrigen[i], profundidad + 1));
+            }
+            return lista;
+        }
+        return "<" + tipo.Name + ">";
+    }
+
+    private static System.Collections.Generic.Dictionary<string, object?> ComponentesSnapshot(
+        object valor, System.Type tipo, string[] nombres)
+    {
+        var resultado = new System.Collections.Generic.Dictionary<string, object?>();
+        foreach (string nombre in nombres)
+        {
+            System.Reflection.FieldInfo? campo = tipo.GetField(
+                nombre,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+            if (campo is not null)
+            {
+                resultado[nombre] = campo.GetValue(valor);
+            }
+        }
+        return resultado;
+    }
+
+    /// <summary>
     /// Lista las clases de script alojables (proyecto + fachada) como
     /// JSON, para el menú «Añadir Componente» ([AddComponentMenu]).
     /// Misma convención de búfer que DescribeScriptClass.
@@ -4738,6 +4886,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, $"[{instance.GetType().Name}] Excepción en callback de contacto: {ex}");
         }
     }
+
+    /// <summary>Acceso interno al resolvedor de tipos para la fachada (Resources, PS-1B).</summary>
+    internal static Type? ResolveScriptType(string typeName) => ResolveType(typeName);
 
     private static Type? ResolveType(string typeName)
     {

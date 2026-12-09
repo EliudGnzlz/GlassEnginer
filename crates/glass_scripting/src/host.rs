@@ -557,6 +557,10 @@ type ApplyScriptDataFn = unsafe extern "system" fn(i32, *const c_char) -> i32;
 /// JSON de descriptores (escritos si el búfer cabía); -1 = clase no
 /// encontrada, -2 = no es MonoBehaviour, -3 = error interno.
 type DescribeScriptClassFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
+/// ResourcesLoad(rutaUtf8, búfer, capacidad) -> i32 (PS-1B): bytes del
+/// JSON del snapshot del activo cargado por Resources.Load (escritos si
+/// el búfer cabía); -1 = no encontrado, -3 = error interno.
+type ResourcesLoadFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -591,6 +595,7 @@ pub struct ScriptHost {
     apply_script_data_fn: Option<ApplyScriptDataFn>,
     /// Opcional: descriptores de clase para el Inspector (atributos).
     describe_script_class_fn: Option<DescribeScriptClassFn>,
+    resources_load_fn: Option<ResourcesLoadFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -622,6 +627,7 @@ impl ScriptHost {
             load_script_assembly_fn: None,
             apply_script_data_fn: None,
             describe_script_class_fn: None,
+            resources_load_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -1602,6 +1608,21 @@ impl ScriptHost {
             );
         }
         self.describe_script_class_fn = describe_script_class_fn.map(|f| *f);
+        // ResourcesLoad (PS-1B): misma resolución tolerante — sin el
+        // export, la herramienta MCP glass_resources_load devuelve
+        // error y nada más se rompe.
+        let resources_load_fn = loader
+            .get_function_with_unmanaged_callers_only::<ResourcesLoadFn>(
+                bridge_type,
+                pdcstr!("ResourcesLoad"),
+            )
+            .ok();
+        if resources_load_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta ResourcesLoad: la herramienta MCP glass_resources_load no podrá cargar recursos."
+            );
+        }
+        self.resources_load_fn = resources_load_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -1680,6 +1701,15 @@ impl ScriptHost {
         let f = self.describe_script_class_fn?;
         let c_name = CString::new(class_name).ok()?;
         leer_json_bufer(|buf, cap| unsafe { f(c_name.as_ptr(), buf, cap) })
+    }
+
+    /// Carga un recurso con Resources.Load (PS-1B) y devuelve el
+    /// snapshot JSON de la instancia. `None` si la fachada no exporta
+    /// ResourcesLoad o si la carga no encontró el activo.
+    pub fn resources_load(&mut self, path: &str) -> Option<String> {
+        let f = self.resources_load_fn?;
+        let c_path = CString::new(path).ok()?;
+        leer_json_bufer(|buf, cap| unsafe { f(c_path.as_ptr(), buf, cap) })
     }
 
     /// Lista las clases de script alojables como JSON (para el menú

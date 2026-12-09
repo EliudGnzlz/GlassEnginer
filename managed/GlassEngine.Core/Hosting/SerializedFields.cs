@@ -34,15 +34,25 @@ internal static class SerializedFields
     /// se avisan por <paramref name="warnOnce"/> (clave, mensaje) y no detienen el resto.
     /// </summary>
     public static void Apply(object target, JsonElement fields, Action<string, string> warnOnce)
+        => Apply(target, fields, warnOnce, resolverReferencias: null);
+
+    /// <summary>
+    /// Variante con resolución opcional de referencias a activos ({"$ref": …}):
+    /// <paramref name="resolverReferencias"/> recibe (valor JSON, tipo del campo) y
+    /// devuelve la instancia o null. Sin resolver se comporta exactamente como la v1.
+    /// </summary>
+    public static void Apply(object target, JsonElement fields, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(warnOnce);
         if (fields.ValueKind != JsonValueKind.Object)
             return;
-        AplicarMiembros(target, fields, warnOnce);
+        AplicarMiembros(target, fields, warnOnce, resolverReferencias);
     }
 
-    private static void AplicarMiembros(object destino, JsonElement miembros, Action<string, string> warnOnce)
+    private static void AplicarMiembros(object destino, JsonElement miembros, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias = null)
     {
         Type tipo = destino.GetType();
         string nombreTipo = tipo.FullName ?? tipo.Name;
@@ -58,7 +68,7 @@ internal static class SerializedFields
                 continue;
             }
 
-            string? razon = RazonNoConvertible(campo.FieldType);
+            string? razon = RazonNoConvertible(campo.FieldType, propiedad.Value, resolverReferencias is not null);
             if (razon is not null)
             {
                 warnOnce($"fields|{nombreTipo}|{nombre}|no-convertible",
@@ -68,7 +78,7 @@ internal static class SerializedFields
 
             try
             {
-                campo.SetValue(destino, Convertir(propiedad.Value, campo.FieldType, warnOnce));
+                campo.SetValue(destino, Convertir(propiedad.Value, campo.FieldType, warnOnce, resolverReferencias));
             }
             catch (Exception ex)
             {
@@ -174,7 +184,60 @@ internal static class SerializedFields
         return razon is null ? null : $"elemento {elemento.Name}: {razon}";
     }
 
-    private static object? Convertir(JsonElement valor, Type tipo, Action<string, string> warnOnce)
+    // Variante con resolver (PS-1B): sin resolver devuelve exactamente lo de la v1; con
+    // resolver, los tipos UnityEngine.Object sin conversión propia son convertibles si el
+    // valor es null o {"$ref": …}, y en arrays/List<> lo son por elemento.
+    private static string? RazonNoConvertible(Type tipo, JsonElement valor, bool conResolver)
+    {
+        if (!conResolver)
+            return RazonNoConvertible(tipo);
+        if (EsReferenciaPorGuid(tipo))
+            return valor.ValueKind == JsonValueKind.Null || TieneRef(valor) ? null : "referencia sin forma $ref";
+        return RazonTipoConResolver(tipo);
+    }
+
+    // Como RazonNoConvertible(Type), pero admite referencias por GUID (también en elementos).
+    private static string? RazonTipoConResolver(Type tipo)
+    {
+        if (EsReferenciaPorGuid(tipo))
+            return null;
+        if (tipo.IsArray)
+        {
+            if (tipo.GetArrayRank() != 1)
+                return "arreglo multidimensional";
+            return RazonElementoConResolver(tipo.GetElementType()!);
+        }
+        if (EsLista(tipo, out Type? elemento))
+            return RazonElementoConResolver(elemento);
+        return RazonNoConvertible(tipo);
+    }
+
+    private static string? RazonElementoConResolver(Type elemento)
+    {
+        string? razon = RazonTipoConResolver(elemento);
+        return razon is null ? null : $"elemento {elemento.Name}: {razon}";
+    }
+
+    // Deriva de UnityEngine.Object (subiendo la jerarquía) y no tiene conversión propia
+    // previa en Convertir (activos por nombre: AudioClip, Sprite, Texture/Texture2D).
+    private static bool EsReferenciaPorGuid(Type tipo)
+    {
+        if (tipo == typeof(AudioClip) || tipo == typeof(LayerMask) || tipo == typeof(AnimationCurve)
+            || tipo == typeof(Sprite) || tipo == typeof(Texture2D) || tipo == typeof(Texture))
+            return false;
+        for (Type? t = tipo; t is not null; t = t.BaseType)
+        {
+            if (t == typeof(UnityEngine.Object))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TieneRef(JsonElement valor) =>
+        valor.ValueKind == JsonValueKind.Object && valor.TryGetProperty("$ref", out _);
+
+    private static object? Convertir(JsonElement valor, Type tipo, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias = null)
     {
         if (valor.ValueKind == JsonValueKind.Null && !tipo.IsValueType)
             return null;
@@ -207,7 +270,7 @@ internal static class SerializedFields
 
         switch (Type.GetTypeCode(tipo))
         {
-            case TypeCode.Boolean: return valor.GetBoolean();
+            case TypeCode.Boolean: return Booleano(valor);
             case TypeCode.String: return valor.GetString();
             case TypeCode.Char: return Caracter(valor);
             case TypeCode.SByte: return (sbyte)Entero(valor, sbyte.MinValue, sbyte.MaxValue);
@@ -345,13 +408,26 @@ internal static class SerializedFields
             return sprite;
         }
 
+        // Referencia a otro activo (PS-1B): tipos UnityEngine.Object sin conversión propia
+        // previa (ScriptableObject, GameObject, Component, Material…). Sin resolver no se
+        // alcanza (RazonNoConvertible lo filtra antes); se mantiene la razón de siempre.
+        if (EsReferenciaPorGuid(tipo))
+        {
+            if (valor.ValueKind == JsonValueKind.Null)
+                return null;
+            if (resolverReferencias is null)
+                throw new FormatException(RazonNoConvertible(tipo) ?? "referencia a objeto de Unity (no soportada en v1)");
+            object? resuelto = resolverReferencias(valor, tipo);
+            return resuelto is not null && tipo.IsInstanceOfType(resuelto) ? resuelto : null;
+        }
+
         if (tipo.IsArray)
         {
             Type elemento = tipo.GetElementType()!;
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
             int i = 0;
             foreach (JsonElement item in valor.EnumerateArray())
-                arreglo.SetValue(Convertir(item, elemento, warnOnce), i++);
+                arreglo.SetValue(Convertir(item, elemento, warnOnce, resolverReferencias), i++);
             return arreglo;
         }
 
@@ -359,15 +435,30 @@ internal static class SerializedFields
         {
             var lista = (IList)Activator.CreateInstance(tipo)!;
             foreach (JsonElement item in valor.EnumerateArray())
-                lista.Add(Convertir(item, elementoLista, warnOnce));
+                lista.Add(Convertir(item, elementoLista, warnOnce, resolverReferencias));
             return lista;
         }
 
         // Tipo propio (clase o struct): instancia nueva y mismas reglas de campo.
         ExigirObjeto(valor);
         object instancia = Activator.CreateInstance(tipo, nonPublic: true)!;
-        AplicarMiembros(instancia, valor, warnOnce);
+        AplicarMiembros(instancia, valor, warnOnce, resolverReferencias);
         return instancia;
+    }
+
+    // Unity serializa los booleanos como 0/1 en su YAML: el JSON
+    // resultante trae un número, no un true/false. Se aceptan ambas
+    // formas (la de autor, true/false, y la de Unity, 0/1); sin esto,
+    // todo campo bool de un asset o escena real se descartaba con aviso.
+    private static bool Booleano(JsonElement valor)
+    {
+        if (valor.ValueKind == JsonValueKind.True)
+            return true;
+        if (valor.ValueKind == JsonValueKind.False)
+            return false;
+        if (valor.ValueKind == JsonValueKind.Number && valor.TryGetInt64(out long n))
+            return n != 0;
+        throw new FormatException("se esperaba un booleano (true/false o 0/1)");
     }
 
     private static long Entero(JsonElement valor, long min, long max)

@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 10] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set"];
+pub const APP_EXEC_TOOLS: [&str; 11] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -327,6 +327,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_ui_create"
             | "glass_material_create"
             | "glass_material_set"
+            | "glass_resources_load"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -801,6 +802,17 @@ impl McpServer {
                                     "propiedades": { "type": "object", "description": "Parcial de MaterialData (claves snake_case del asset) fusionado sobre los valores por defecto y validado por rangos (clave desconocida o tipo incompatible se rechazan)" }
                                 },
                                 "required": ["nombre"]
+                            }
+                        },
+                        {
+                            "name": "glass_resources_load",
+                            "description": "Carga un activo de datos (ScriptableObject) por Resources.Load con la ruta de Resources (sin extensión, p. ej. \"Ajustes/Audio\") contra el proyecto abierto en el editor en vivo y devuelve un snapshot JSON de la instancia compartida: tipo, nombre y campos serializados ya poblados desde el asset (las referencias a otros activos salen como {\"$scriptable\": \"<Tipo>\"}). Si la ruta no existe o el activo no es cargable devuelve error. La carga usa la misma caché que el juego: lo cargado aquí es la misma instancia que verán los scripts. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string", "description": "Ruta del recurso relativa a una carpeta Resources, sin extensión (p. ej. \"FpsSettings_Audio\" o \"Ajustes/Audio\")" }
+                                },
+                                "required": ["path"]
                             }
                         },
                         {
@@ -6924,6 +6936,17 @@ impl McpServer {
                     id,
                     -32008,
                     "glass_console_log necesita el editor en vivo (la consola es del layout de la app)",
+                )
+            }
+
+            "glass_resources_load" => {
+                // Resources.Load corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app (servidor suelto o tests) no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_resources_load necesita el editor en vivo (Resources.Load corre en el host de scripts de la app)",
                 )
             }
 
