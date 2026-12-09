@@ -56,6 +56,27 @@ type InitHierarchyBridgeFn = unsafe extern "system" fn(*const HierarchyBridgeCal
 // de aridad que los 7 punteros sueltos superaban (auditoría C6).
 type InitAudioBridgeFn = unsafe extern "system" fn(*const AudioBridgeCallbacks);
 
+/// Inicializador managed del puente de aplicación (`InitApplicationBridge`,
+/// PS-1): entrega a C# los callbacks de `UnityEngine.Application`
+/// (estado Play, anfitrión, info del proyecto, escenas del build, tope
+/// de fotogramas y salida). Export NUEVO y separado, como los demás;
+/// viaja como struct por la misma razón que el de audio. El orden de
+/// campos es el contrato con `ApplicationBridgeCallbacks` de
+/// `RuntimeBridge.cs`: no reordenar.
+type InitApplicationBridgeFn = unsafe extern "system" fn(*const ApplicationBridgeCallbacks);
+
+#[repr(C)]
+struct ApplicationBridgeCallbacks {
+    is_playing: *const c_void,
+    is_editor: *const c_void,
+    get_info: *const c_void,
+    scene_count: *const c_void,
+    scene_path_at: *const c_void,
+    get_target_frame_rate: *const c_void,
+    set_target_frame_rate: *const c_void,
+    request_quit: *const c_void,
+}
+
 #[repr(C)]
 struct AudioBridgeCallbacks {
     play_2d: *const c_void,
@@ -937,6 +958,37 @@ impl ScriptHost {
             log::warn!(
                 "SceneManager.LoadScene no estara disponible: el ensamblado managed \
                  no exporta InitSceneBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de aplicación (PS-1): opcional como los demás. Sin el
+        // export, `UnityEngine.Application` de C# cae a sus respaldos
+        // declarados en lugar de tumbar el proceso.
+        if let Ok(init_app_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitApplicationBridgeFn>(
+                bridge_type,
+                pdcstr!("InitApplicationBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Application FFI...");
+            unsafe {
+                init_app_fn(&ApplicationBridgeCallbacks {
+                    is_playing: crate::bindings::application_is_playing as *const c_void,
+                    is_editor: crate::bindings::application_is_editor as *const c_void,
+                    get_info: crate::bindings::application_get_info as *const c_void,
+                    scene_count: crate::bindings::application_scene_count as *const c_void,
+                    scene_path_at: crate::bindings::application_scene_path_at as *const c_void,
+                    get_target_frame_rate: crate::bindings::application_get_target_frame_rate
+                        as *const c_void,
+                    set_target_frame_rate: crate::bindings::application_set_target_frame_rate
+                        as *const c_void,
+                    request_quit: crate::bindings::application_request_quit as *const c_void,
+                });
+            }
+        } else {
+            log::warn!(
+                "UnityEngine.Application no estara disponible: el ensamblado managed \
+                 no exporta InitApplicationBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

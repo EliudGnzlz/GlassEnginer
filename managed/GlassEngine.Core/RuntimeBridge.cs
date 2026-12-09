@@ -1035,6 +1035,158 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return ReadNativeString((buf, cap) => _sceneNameAt(index, buf, cap));
     }
 
+    // ---------------------------------------------------------------------
+    // Puente de aplicación (UnityEngine.Application, PS-1)
+    // ---------------------------------------------------------------------
+
+    // Tabla de punteros que Rust rellena y entrega a InitApplicationBridge.
+    // El orden de los campos debe coincidir exactamente con la struct del lado Rust.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ApplicationBridgeCallbacks
+    {
+        public IntPtr IsPlaying;
+        public IntPtr IsEditor;
+        public IntPtr GetInfo;
+        public IntPtr SceneCount;
+        public IntPtr ScenePathAt;
+        public IntPtr GetTargetFrameRate;
+        public IntPtr SetTargetFrameRate;
+        public IntPtr RequestQuit;
+    }
+
+    private static Interop.ApplicationIsPlayingDelegate? _applicationIsPlaying;
+    private static Interop.ApplicationIsEditorDelegate? _applicationIsEditor;
+    private static Interop.ApplicationGetInfoDelegate? _applicationGetInfo;
+    private static Interop.ApplicationSceneCountDelegate? _applicationSceneCount;
+    private static Interop.ApplicationScenePathAtDelegate? _applicationScenePathAt;
+    private static Interop.ApplicationGetTargetFrameRateDelegate? _applicationGetTargetFrameRate;
+    private static Interop.ApplicationSetTargetFrameRateDelegate? _applicationSetTargetFrameRate;
+    private static Interop.ApplicationRequestQuitDelegate? _applicationRequestQuit;
+
+    // Se considera disponible el puente si al menos IsPlaying está vinculado.
+    public static bool ApplicationBridgeAvailable => _applicationIsPlaying != null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitApplicationBridge")]
+    public static unsafe void InitApplicationBridge(ApplicationBridgeCallbacks* callbacks)
+    {
+        if (callbacks == null)
+        {
+            return;
+        }
+
+        if (callbacks->IsPlaying != IntPtr.Zero)
+        {
+            _applicationIsPlaying = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationIsPlayingDelegate>(callbacks->IsPlaying);
+        }
+        if (callbacks->IsEditor != IntPtr.Zero)
+        {
+            _applicationIsEditor = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationIsEditorDelegate>(callbacks->IsEditor);
+        }
+        if (callbacks->GetInfo != IntPtr.Zero)
+        {
+            _applicationGetInfo = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationGetInfoDelegate>(callbacks->GetInfo);
+        }
+        if (callbacks->SceneCount != IntPtr.Zero)
+        {
+            _applicationSceneCount = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationSceneCountDelegate>(callbacks->SceneCount);
+        }
+        if (callbacks->ScenePathAt != IntPtr.Zero)
+        {
+            _applicationScenePathAt = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationScenePathAtDelegate>(callbacks->ScenePathAt);
+        }
+        if (callbacks->GetTargetFrameRate != IntPtr.Zero)
+        {
+            _applicationGetTargetFrameRate = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationGetTargetFrameRateDelegate>(callbacks->GetTargetFrameRate);
+        }
+        if (callbacks->SetTargetFrameRate != IntPtr.Zero)
+        {
+            _applicationSetTargetFrameRate = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationSetTargetFrameRateDelegate>(callbacks->SetTargetFrameRate);
+        }
+        if (callbacks->RequestQuit != IntPtr.Zero)
+        {
+            _applicationRequestQuit = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationRequestQuitDelegate>(callbacks->RequestQuit);
+        }
+
+        Log(2, "GlassEngine.Core ApplicationBridge inicializado exitosamente desde Rust.");
+    }
+
+    public static bool AppIsPlaying()
+    {
+        var fn = _applicationIsPlaying;
+        return fn != null && fn() != 0;
+    }
+
+    public static bool AppIsEditor()
+    {
+        var fn = _applicationIsEditor;
+        return fn != null && fn() != 0;
+    }
+
+    // Claves admitidas por el anfitrión: productName, companyName, version, dataPath, projectRoot.
+    public static string? AppGetInfo(string key)
+    {
+        var fn = _applicationGetInfo;
+        if (fn == null || key == null)
+        {
+            return null;
+        }
+        return ReadNativeStringWithKey(key, (keyPtr, buffer, capacity) => fn(keyPtr, buffer, capacity));
+    }
+
+    // Devuelve 0 si el puente no está conectado o no hay proyecto abierto (−1 nativo).
+    public static int AppSceneCount()
+    {
+        var fn = _applicationSceneCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int count = fn();
+        return count < 0 ? 0 : count;
+    }
+
+    public static string? AppScenePathAt(int index)
+    {
+        var fn = _applicationScenePathAt;
+        if (fn == null)
+        {
+            return null;
+        }
+        return ReadNativeString((buffer, capacity) => fn(index, buffer, capacity));
+    }
+
+    // −1 si el puente no está conectado (equivale a «defecto de la plataforma»).
+    public static int AppGetTargetFrameRate()
+    {
+        var fn = _applicationGetTargetFrameRate;
+        return fn != null ? fn() : -1;
+    }
+
+    public static void AppSetTargetFrameRate(int value)
+    {
+        _applicationSetTargetFrameRate?.Invoke(value);
+    }
+
+    public static void AppRequestQuit()
+    {
+        _applicationRequestQuit?.Invoke();
+    }
+
+    // Variante de ReadNativeString para funciones que reciben además una clave UTF-8.
+    // La clave se reserva en memoria nativa durante las dos llamadas y se libera siempre.
+    private static string? ReadNativeStringWithKey(string key, Func<IntPtr, IntPtr, UIntPtr, int> fetch)
+    {
+        IntPtr keyPtr = Marshal.StringToCoTaskMemUTF8(key);
+        try
+        {
+            return ReadNativeString((buffer, capacity) => fetch(keyPtr, buffer, capacity));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(keyPtr);
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Puente de animación (Animator.Play, bloque de skinning)
     // -----------------------------------------------------------------------

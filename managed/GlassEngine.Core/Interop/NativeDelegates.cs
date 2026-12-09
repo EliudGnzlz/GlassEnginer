@@ -55,6 +55,43 @@ public delegate int SceneCountDelegate();
 public delegate int SceneNameAtDelegate(int index, IntPtr buffer, UIntPtr capacity);
 
 // ---------------------------------------------------------------------------
+// Aplicación (UnityEngine.Application, PS-1): estado del anfitrión e
+// información del proyecto abierto.
+// ---------------------------------------------------------------------------
+
+/// <summary>1 si el motor está en Play (Application.isPlaying).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationIsPlayingDelegate();
+
+/// <summary>1 si el anfitrión es el editor (Application.isEditor).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationIsEditorDelegate();
+
+/// <summary>Escribe un campo de texto del proyecto por clave; con cap=0 solo informa el tamano.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationGetInfoDelegate(IntPtr keyUtf8, IntPtr buffer, UIntPtr capacity);
+
+/// <summary>Numero de escenas en scenes_in_build del proyecto abierto.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationSceneCountDelegate();
+
+/// <summary>Escribe la ruta de la escena del build en la posicion indicada.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationScenePathAtDelegate(int index, IntPtr buffer, UIntPtr capacity);
+
+/// <summary>Tope de fotogramas pedido por los scripts (-1 = defecto de la plataforma).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationGetTargetFrameRateDelegate();
+
+/// <summary>Fija el tope de fotogramas que el bucle principal honra.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate void ApplicationSetTargetFrameRateDelegate(int value);
+
+/// <summary>Levanta la petición de salida (Application.Quit).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate void ApplicationRequestQuitDelegate();
+
+// ---------------------------------------------------------------------------
 // Animacion con piel (Animator.Play, bloque de skinning).
 // ---------------------------------------------------------------------------
 

@@ -1495,6 +1495,16 @@ impl McpServer {
                             }
                         },
                         {
+                            "name": "glass_application_info",
+                            "description": "Devuelve la información del proyecto abierto (nombre, compañía, versión, rutas dataPath y raíz, escenas del build), el estado Play en vivo, si el anfitrión es el editor, la plataforma derivada (Windows/Linux/OSX × Editor/Player según SO del proceso y anfitrión), el targetFrameRate vigente y el ritmo efectivo que honra el bucle. Acepta el argumento opcional target_frame_rate (entero) para fijar el tope de fotogramas de los scripts (−1 = defecto del proyecto).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "target_frame_rate": {"type": "integer"}
+                                }
+                            }
+                        },
+                        {
                             "name": "glass_memory_stats",
                             "description": "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
                             "inputSchema": {
@@ -2364,6 +2374,81 @@ impl McpServer {
 
             // Memoria del proceso (RSS) y del allocator GPU (Fase 0):
             // lo que no se puede medir va como null, nunca inventado.
+                        // Información de la aplicación y del proyecto (PS-1): estado de UnityEngine.Application,
+            // plataforma derivada del anfitrión y del SO, y control del tope de fotogramas de scripts.
+            "glass_application_info" => {
+                if let Some(valor_bruto) = args.get("target_frame_rate") {
+                    match valor_bruto.as_i64() {
+                        Some(valor) => {
+                            glass_scripting::app_info::set_target_frame_rate(valor as i32);
+                        }
+                        None => {
+                            return McpResponse::error(
+                                id,
+                                -32602,
+                                "target_frame_rate debe ser un entero".to_string(),
+                            );
+                        }
+                    }
+                }
+
+                let info = glass_scripting::app_info::application_info();
+
+                let os = std::env::consts::OS;
+                let base_plataforma = match os {
+                    "macos" => "OSX",
+                    "windows" => "Windows",
+                    _ => "Linux",
+                };
+                let es_editor = glass_scripting::app_info::is_editor_host();
+                let plataforma = format!(
+                    "{}{}",
+                    base_plataforma,
+                    if es_editor { "Editor" } else { "Player" }
+                );
+
+                let (product_name, company_name, version, data_path, project_root, scenes_in_build, project_target_fps) =
+                    match &info {
+                        Some(i) => (
+                            json!(i.product_name),
+                            json!(i.company_name),
+                            json!(i.version),
+                            json!(i.data_path),
+                            json!(i.project_root),
+                            json!(i.scenes_in_build),
+                            json!(i.target_fps),
+                        ),
+                        None => (
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                        ),
+                    };
+
+                let datos = json!({
+                    "proyecto": info.is_some(),
+                    "product_name": product_name,
+                    "company_name": company_name,
+                    "version": version,
+                    "data_path": data_path,
+                    "project_root": project_root,
+                    "scenes_in_build": scenes_in_build,
+                    "project_target_fps": project_target_fps,
+                    "is_playing": glass_scripting::app_info::is_playing(),
+                    "is_editor": es_editor,
+                    "platform": plataforma,
+                    "target_frame_rate": glass_scripting::app_info::target_frame_rate(),
+                    "effective_target_fps": glass_scripting::app_info::effective_target_fps(),
+                });
+
+                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
+                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
+            }
+
             "glass_memory_stats" => {
                 let pm = glass_core::profiling::process_memory_snapshot();
                 let gpu = glass_core::profiling::gpu_memory_snapshot();

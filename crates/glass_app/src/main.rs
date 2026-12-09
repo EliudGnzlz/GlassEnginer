@@ -581,6 +581,27 @@ fn proyecto_de_una_escena(scene_path: &str) -> Option<std::path::PathBuf> {
     Some(proyecto_lock::raiz_canonica(&raiz).unwrap_or(raiz))
 }
 
+/// Registra en el puente de scripting la información del proyecto
+/// abierto, para que la fachada `UnityEngine.Application` (PS-1) la
+/// cachee: nombres y versión del `project.json`, la carpeta Assets
+/// como `dataPath` y las escenas del build. La fachada no inventa
+/// rutas: las recibe del anfitrión, que es quien abrió el proyecto.
+fn registrar_info_aplicacion(raiz: &std::path::Path) {
+    let ajustes = glass_core::ProjectSettings::load_or_default(raiz.join("project.json"));
+    let con_mayus = raiz.join("Assets");
+    let data_path = if con_mayus.is_dir() { con_mayus } else { raiz.join("assets") };
+    let info = glass_scripting::app_info::ApplicationInfo {
+        product_name: ajustes.name,
+        company_name: ajustes.company_name,
+        version: ajustes.version,
+        data_path: data_path.to_string_lossy().into_owned(),
+        project_root: raiz.to_string_lossy().into_owned(),
+        scenes_in_build: ajustes.scenes_in_build,
+        target_fps: ajustes.target_fps,
+    };
+    glass_scripting::app_info::set_application_info(info);
+}
+
 /// Librería de materiales físicos anclada a la carpeta Assets del
 /// proyecto vigente (C3). Sin proyecto abierto, la raíz es "." y las
 /// referencias simplemente no resuelven (caen al legado/defecto).
@@ -7702,6 +7723,8 @@ fn lanzar_hub_al_salir() {
             ),
         }
         self.refrescar_physmat_lib();
+        // PS-1: la fachada `Application` pasa a ver el proyecto recién anclado.
+        registrar_info_aplicacion(&raiz);
     }
 
     /// Compila (si hace falta) y carga el ensamblado de scripts del
@@ -10067,6 +10090,14 @@ let resueltos = if body.has_collider {
         let simulation_running = simulation_running
             || (self.editor_layout.viewport.play_state == glass_editor::PlayState::Paused
                 && std::mem::take(&mut self.editor_layout.viewport.step_once_requested));
+        // PS-1: `Application.isPlaying` en vivo. En pausa sigue siendo Play,
+        // como en Unity; solo el modo Edit cuenta como "no jugando".
+        #[cfg(feature = "editor")]
+        let jugando = self.is_standalone
+            || self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit;
+        #[cfg(not(feature = "editor"))]
+        let jugando = true;
+        glass_scripting::app_info::set_playing(jugando);
         // La foto de Play se toma AQUÍ, antes de que ningún script o
         // paso de física de este frame toque la escena: la transición
         // se detecta al final del frame (handle_play_transitions) y
@@ -14414,6 +14445,29 @@ impl ApplicationHandler for GlassEngineApp {
         }));
 
 
+        // PS-1: antes de inicializar el ScriptHost, el puente de scripting
+        // recibe quién es el anfitrión y la información del proyecto vigente,
+        // para que la fachada `UnityEngine.Application` la cachee. Al cambiar
+        // de proyecto, el reanclaje (`reanclar_al_proyecto`) la refresca.
+        glass_scripting::app_info::set_editor_host(cfg!(feature = "editor") && !self.is_standalone);
+        // `raiz_proyecto_actual` solo existe con la feature de editor; en el
+        // jugador la raíz vigente es la del gestor de escenas.
+        #[cfg(feature = "editor")]
+        let raiz_info = self.raiz_proyecto_actual.clone().or_else(|| {
+            self.scene_manager
+                .lock()
+                .ok()
+                .map(|m| m.vfs().root().to_path_buf())
+        });
+        #[cfg(not(feature = "editor"))]
+        let raiz_info = self
+            .scene_manager
+            .lock()
+            .ok()
+            .map(|m| m.vfs().root().to_path_buf());
+        if let Some(raiz) = raiz_info {
+            registrar_info_aplicacion(&raiz);
+        }
         let managed_dir = self
             .raiz_motor
             .join("managed/GlassEngine.Core/bin/Debug/net8.0");
@@ -15413,6 +15467,25 @@ impl ApplicationHandler for GlassEngineApp {
                     event_loop.exit();
                     return;
                 }
+                // Inicio del fotograma, para honrar `Application.targetFrameRate` al final.
+                let inicio_frame = std::time::Instant::now();
+                // PS-1: `Application.Quit()` desde script. En el editor detiene
+                // Play (como en Unity); en modo Edit o sin editor cierra el proceso.
+                if glass_scripting::app_info::take_quit_request() {
+                    #[cfg(feature = "editor")]
+                    {
+                        if self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit {
+                            self.editor_layout.viewport.play_state = glass_editor::PlayState::Edit;
+                            // Un redraw más para que la transición de Play se procese.
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                            return;
+                        }
+                    }
+                    event_loop.exit();
+                    return;
+                }
                 if let Err(e) = self.render_frame() {
                     // Un `VK_TIMEOUT` con la bandera levantada es la firma del
                     // syscall interrumpido por la señal, no un fallo del motor.
@@ -15427,6 +15500,17 @@ impl ApplicationHandler for GlassEngineApp {
                 if self.salir_del_proceso {
                     event_loop.exit();
                     return;
+                }
+                // Ritmo de fotogramas: el dueño del fotograma es este bucle; la
+                // fachada C# nunca duerme. Con vsync el present ya puede haber
+                // consumido el presupuesto y la espera queda en cero.
+                let fps = glass_scripting::app_info::effective_target_fps();
+                if fps > 0 {
+                    let presupuesto = std::time::Duration::from_secs_f64(1.0 / fps as f64);
+                    let transcurrido = inicio_frame.elapsed();
+                    if transcurrido < presupuesto {
+                        std::thread::sleep(presupuesto - transcurrido);
+                    }
                 }
                 if let Some(w) = &self.window {
                     w.request_redraw();

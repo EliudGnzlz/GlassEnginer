@@ -783,6 +783,128 @@ pub unsafe extern "C" fn scene_count() -> i32 {
 }
 
 // ---------------------------------------------------------------------------
+// Aplicación (UnityEngine.Application desde C#, PS-1)
+// ---------------------------------------------------------------------------
+//
+// La información del proyecto la registra el anfitrión en
+// `crate::app_info` al abrir el proyecto; estas exportaciones la
+// sirven a la fachada. Sin proyecto registrado devuelven
+// `BRIDGE_ERR_NOT_FOUND` y la fachada cae a sus respaldos declarados.
+
+/// Estado Play en vivo del motor: 1 si la simulación está en Play
+/// (`Application.isPlaying`), 0 si no.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_is_playing() -> i32 {
+    i32::from(crate::app_info::is_playing())
+}
+
+/// 1 si el anfitrión es el editor (`Application.isEditor` y la mitad
+/// «Editor» de `Application.platform`), 0 si es el jugador.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_is_editor() -> i32 {
+    i32::from(crate::app_info::is_editor_host())
+}
+
+/// Escribe en `out` un campo de texto de la información del proyecto.
+/// Claves: `productName`, `companyName`, `version`, `dataPath`,
+/// `projectRoot`. Con `cap == 0` sólo informa del tamaño necesario.
+/// Devuelve la longitud escrita, o un código negativo
+/// (`BRIDGE_ERR_NOT_FOUND` si no hay proyecto o la clave no existe).
+/// # Safety
+/// `key` debe apuntar a una cadena C válida (terminada en nulo, en
+/// UTF-8); `out` debe ser null (consulta de tamaño) o apuntar a
+/// memoria válida y escribible para `cap` bytes durante la llamada.
+pub unsafe extern "C" fn application_get_info(
+    key: *const c_char,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    if key.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let key = match unsafe { CStr::from_ptr(key) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    let Some(info) = crate::app_info::application_info() else {
+        return BRIDGE_ERR_NOT_FOUND;
+    };
+    let value = match key {
+        "productName" => info.product_name.as_str(),
+        "companyName" => info.company_name.as_str(),
+        "version" => info.version.as_str(),
+        "dataPath" => info.data_path.as_str(),
+        "projectRoot" => info.project_root.as_str(),
+        _ => return BRIDGE_ERR_NOT_FOUND,
+    };
+    unsafe { copy_str_to_buf(value, out, cap) }
+}
+
+/// Número de escenas en `scenes_in_build` del proyecto abierto: el
+/// rango válido de `Application.CanStreamedLevelBeLoaded(int)`.
+/// `BRIDGE_ERR_NOT_FOUND` si no hay proyecto registrado.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_scene_count() -> i32 {
+    match crate::app_info::application_info() {
+        Some(info) => info.scenes_in_build.len() as i32,
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Escribe en `out` la ruta (relativa a la raíz del proyecto) de la
+/// escena en la posición `index` de `scenes_in_build`. Con `cap == 0`
+/// sólo informa del tamaño necesario.
+/// # Safety
+/// `out` debe ser null (consulta de tamaño) o apuntar a memoria
+/// válida y escribible para `cap` bytes durante la llamada.
+pub unsafe extern "C" fn application_scene_path_at(
+    index: i32,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    if index < 0 {
+        return BRIDGE_ERR_NOT_FOUND;
+    }
+    let Some(info) = crate::app_info::application_info() else {
+        return BRIDGE_ERR_NOT_FOUND;
+    };
+    match info.scenes_in_build.get(index as usize) {
+        Some(path) => unsafe { copy_str_to_buf(path, out, cap) },
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Tope de fotogramas vigente pedido por los scripts
+/// (`Application.targetFrameRate`): −1 = el valor por defecto de la
+/// plataforma (el `target_fps`/`vsync` del proyecto).
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_get_target_frame_rate() -> i32 {
+    crate::app_info::target_frame_rate()
+}
+
+/// Fija el tope de fotogramas que el bucle principal honra durmiendo
+/// el resto del fotograma. La fachada no duerme: escribe aquí y el
+/// dueño del fotograma es el bucle de glass_app.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_set_target_frame_rate(value: i32) {
+    crate::app_info::set_target_frame_rate(value);
+}
+
+/// Levanta la petición de salida (`Application.Quit`): el bucle del
+/// anfitrión la consume — en el jugador cierra la aplicación; en el
+/// editor detiene Play.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_request_quit() {
+    crate::app_info::request_quit();
+}
+
+// ---------------------------------------------------------------------------
 // Animación con piel (Animator.Play desde C#)
 // ---------------------------------------------------------------------------
 
