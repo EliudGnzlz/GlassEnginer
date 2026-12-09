@@ -8356,6 +8356,45 @@ fn lanzar_hub_al_salir() {
                 };
                 Some(r.map(texto))
             }
+            "glass_texture2d_probe" => {
+                let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(4);
+                let height = args.get("height").and_then(|v| v.as_u64()).unwrap_or(4);
+                let format = args
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("RGBA32")
+                    .to_string();
+                let mip_chain = args
+                    .get("mip_chain")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if width == 0 || width > 64 || height == 0 || height > 64 {
+                    return Some(Err(
+                        "Field 'width'/'height' fuera de rango (1..=64)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let args_json = serde_json::json!({
+                    "width": width,
+                    "height": height,
+                    "format": format,
+                    "mip_chain": mip_chain,
+                })
+                .to_string();
+                let r = match self.script_host.texture2d_probe(&args_json) {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "Texture2DProbe no devolvió resultado: la fachada no exporta Texture2DProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
             "glass_instance_id" => {
                 let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 if entity_id == 0 {

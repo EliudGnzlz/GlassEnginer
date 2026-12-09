@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 13] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate"];
+pub const APP_EXEC_TOOLS: [&str; 14] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -330,6 +330,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_resources_load"
             | "glass_instance_id"
             | "glass_instantiate"
+            | "glass_texture2d_probe"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -838,6 +839,19 @@ impl McpServer {
                                     "parent_id": { "type": "integer", "description": "Entidad padre de la copia; sin él, la copia nace como hermana del original" }
                                 },
                                 "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_texture2d_probe",
+                            "description": "Crea una Texture2D por la fachada real en el editor en vivo con un patrón determinista y devuelve formato, mipmap_count, tamaño y hash de los datos crudos y si el round-trip LoadRaw/GetRaw cierra. Un formato sin diseño devuelve ok=false con el error declarado. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "width": { "type": "integer", "description": "Ancho en píxeles (1..64), defecto 4" },
+                                    "height": { "type": "integer", "description": "Alto en píxeles (1..64), defecto 4" },
+                                    "format": { "type": "string", "description": "Nombre del TextureFormat de Unity, defecto RGBA32" },
+                                    "mip_chain": { "type": "boolean", "description": "Generar la cadena de mipmaps, defecto true" }
+                                }
                             }
                         },
                         {
@@ -6994,6 +7008,17 @@ impl McpServer {
                     id,
                     -32008,
                     "glass_instantiate necesita el editor en vivo (Object.Instantiate corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_texture2d_probe" => {
+                // Texture2D corre en el host de scripts de la app: esta
+                // tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_texture2d_probe necesita el editor en vivo (Texture2D corre en el host de scripts de la app)",
                 )
             }
 

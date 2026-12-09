@@ -4302,6 +4302,182 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    /// <summary>
+    /// Export para la herramienta MCP glass_texture2d_probe (PS-4):
+    /// crea una Texture2D por la fachada real con un patrón
+    /// determinista y devuelve los hechos medidos en JSON (formato,
+    /// mipmap_count, tamaño y hash de los datos crudos, primer píxel
+    /// del nivel 1 y si el round-trip LoadRaw/GetRaw cierra). Un
+    /// formato sin diseño devuelve ok=false con su
+    /// NotSupportedException declarada: es un resultado válido de la
+    /// sonda, no un fallo de transporte. Códigos como los vecinos:
+    /// &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "Texture2DProbe")]
+    public static int Texture2DProbe(IntPtr argsUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string? argsTexto = Marshal.PtrToStringUTF8(argsUtf8);
+            int ancho = 4;
+            int alto = 4;
+            string nombreFormato = "RGBA32";
+            bool conMipmaps = true;
+
+            try
+            {
+                using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(argsTexto ?? "{}");
+                System.Text.Json.JsonElement raiz = doc.RootElement;
+                if (raiz.TryGetProperty("width", out System.Text.Json.JsonElement elWidth))
+                {
+                    ancho = elWidth.GetInt32();
+                }
+                if (raiz.TryGetProperty("height", out System.Text.Json.JsonElement elHeight))
+                {
+                    alto = elHeight.GetInt32();
+                }
+                if (raiz.TryGetProperty("format", out System.Text.Json.JsonElement elFormat))
+                {
+                    nombreFormato = elFormat.GetString() ?? nombreFormato;
+                }
+                if (raiz.TryGetProperty("mip_chain", out System.Text.Json.JsonElement elMip))
+                {
+                    conMipmaps = elMip.GetBoolean();
+                }
+            }
+            catch (Exception exParseo)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"argumentos inválidos: {exParseo.Message}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            if (ancho < 1 || ancho > 64 || alto < 1 || alto > 64)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"argumentos inválidos: width/height fuera de rango (1..=64), recibido width={ancho} height={alto}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            if (!Enum.TryParse<UnityEngine.TextureFormat>(nombreFormato, ignoreCase: true, out UnityEngine.TextureFormat formato))
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"formato desconocido: {nombreFormato}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            UnityEngine.Texture2D tex;
+            try
+            {
+                tex = new UnityEngine.Texture2D(ancho, alto, formato, conMipmaps);
+            }
+            catch (NotSupportedException exNoSoportado)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"NotSupportedException: {exNoSoportado.Message}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            // Rellenamos el nivel 0 con el patrón determinista de la sonda.
+            UnityEngine.Color32[] texeles = new UnityEngine.Color32[ancho * alto];
+            for (int y = 0; y < alto; y++)
+            {
+                for (int x = 0; x < ancho; x++)
+                {
+                    byte r = (byte)((x * 37 + y * 11) % 256);
+                    byte g = (byte)((x * 13 + y * 53) % 256);
+                    byte b = (byte)((x * 71 + y * 7) % 256);
+                    byte a = (byte)(255 - ((x * 3 + y * 5) % 100));
+                    texeles[y * ancho + x] = new UnityEngine.Color32(r, g, b, a);
+                }
+            }
+            tex.SetPixels32(texeles);
+
+            byte[] crudos = tex.GetRawTextureData();
+
+            // Round-trip: reconstruimos otra textura idéntica desde los
+            // bytes crudos y comparamos dato a dato y píxel a píxel.
+            UnityEngine.Texture2D texReconstruida = new UnityEngine.Texture2D(ancho, alto, formato, conMipmaps);
+            texReconstruida.LoadRawTextureData(crudos);
+            byte[] crudosReconstruidos = texReconstruida.GetRawTextureData();
+
+            bool datosIguales = crudos.Length == crudosReconstruidos.Length;
+            if (datosIguales)
+            {
+                for (int i = 0; i < crudos.Length; i++)
+                {
+                    if (crudos[i] != crudosReconstruidos[i])
+                    {
+                        datosIguales = false;
+                        break;
+                    }
+                }
+            }
+
+            // El round-trip se juzga sobre los BYTES: en los formatos
+            // con pérdida (RGB565, RGBA4444, ARGB4444 y los sin alfa)
+            // el píxel leído tras cargar es el valor cuantizado por el
+            // propio formato, como en Unity, así que comparar píxeles
+            // contra el patrón previo a la cuantización no es un
+            // criterio válido. La decodificación por píxel de cada
+            // formato la afirma la sonda Ps4Probe (S1 inversa).
+            bool roundtrip = datosIguales;
+
+            int[]? mip1PrimerPixel = null;
+            if (tex.mipmapCount > 1)
+            {
+                UnityEngine.Color32 mip1 = tex.GetPixel(0, 0, 1);
+                mip1PrimerPixel = new int[] { mip1.r, mip1.g, mip1.b, mip1.a };
+            }
+
+            byte[] hashCrudos = System.Security.Cryptography.SHA256.HashData(crudos);
+            string hashHex = Convert.ToHexString(hashCrudos).ToLowerInvariant();
+
+            int bytesPrefijo = Math.Min(32, crudos.Length);
+            string prefijoHex = Convert.ToHexString(crudos, 0, bytesPrefijo).ToLowerInvariant();
+
+            var resultado = new Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["width"] = ancho,
+                ["height"] = alto,
+                ["format"] = formato.ToString(),
+                ["mipmap_count"] = tex.mipmapCount,
+                ["raw_length"] = crudos.Length,
+                ["raw_sha256"] = hashHex,
+                ["raw_first32_hex"] = prefijoHex,
+                ["mip1_first_pixel"] = mip1PrimerPixel,
+                ["roundtrip"] = roundtrip,
+            };
+
+            return EscribirUtf8EnBufer(System.Text.Json.JsonSerializer.Serialize(resultado), bufer, capacidad);
+        }
+        catch
+        {
+            return -3;
+        }
+    }
+
     private static string SnapshotRecurso(UnityEngine.Object activo)
     {
         var campos = new System.Collections.Generic.Dictionary<string, object?>();

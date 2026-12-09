@@ -574,6 +574,11 @@ type GetInstanceIdForEntityFn = unsafe extern "system" fn(u64) -> i32;
 /// clona la entidad por el Object.Instantiate real de la fachada;
 /// devuelve el EntityId de la raíz copia, 0 si el clon falló.
 type InstantiateEntityFn = unsafe extern "system" fn(u64, u64, i32) -> u64;
+/// Texture2DProbe(argsUtf8, búfer, capacidad) -> i32 (PS-4): recibe
+/// el JSON de argumentos de la sonda de texturas y escribe el JSON de
+/// hechos medidos sobre la Texture2D creada por la fachada;
+/// -3 = error interno.
+type Texture2DProbeFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -612,6 +617,8 @@ pub struct ScriptHost {
     /// Opcional (PS-3): las fachadas sin PS-3 no los exportan.
     get_instance_id_fn: Option<GetInstanceIdForEntityFn>,
     instantiate_entity_fn: Option<InstantiateEntityFn>,
+    /// Opcional (PS-4): las fachadas sin PS-4 no lo exportan.
+    texture2d_probe_fn: Option<Texture2DProbeFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -646,6 +653,7 @@ impl ScriptHost {
             resources_load_fn: None,
             get_instance_id_fn: None,
             instantiate_entity_fn: None,
+            texture2d_probe_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -1690,6 +1698,21 @@ impl ScriptHost {
             );
         }
         self.instantiate_entity_fn = instantiate_entity_fn.map(|f| *f);
+        // Texture2DProbe (PS-4): misma resolución tolerante — sin el
+        // export, la herramienta MCP glass_texture2d_probe devuelve
+        // error y nada más se rompe.
+        let texture2d_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<Texture2DProbeFn>(
+                bridge_type,
+                pdcstr!("Texture2DProbe"),
+            )
+            .ok();
+        if texture2d_probe_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta Texture2DProbe: la herramienta MCP glass_texture2d_probe no podrá crear texturas."
+            );
+        }
+        self.texture2d_probe_fn = texture2d_probe_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -1804,6 +1827,16 @@ impl ScriptHost {
         } else {
             Some(id)
         }
+    }
+
+    /// Ejecuta la sonda de Texture2D de la fachada (PS-4): crea la
+    /// textura con el patrón determinista y devuelve el JSON de
+    /// hechos medidos. `None` si la fachada no exporta Texture2DProbe
+    /// o si el export devolvió su código de error.
+    pub fn texture2d_probe(&mut self, args_json: &str) -> Option<String> {
+        let f = self.texture2d_probe_fn?;
+        let c_args = CString::new(args_json).ok()?;
+        leer_json_bufer(|buf, cap| unsafe { f(c_args.as_ptr(), buf, cap) })
     }
 
     /// Lista las clases de script alojables como JSON (para el menú
