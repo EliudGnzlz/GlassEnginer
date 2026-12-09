@@ -737,6 +737,7 @@ mod tests {
             tag: "Untagged".to_string(),
             layer: "Default".to_string(),
             is_static: false,
+            dont_destroy_on_load: false,
             components: Vec::new(),
             transform: TransformData::default(),
             mesh: None,

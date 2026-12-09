@@ -1410,6 +1410,38 @@ namespace UnityEngine
                 }
             }
         }
+
+        /// <summary>
+        /// DontDestroyOnLoad de Unity: marca el objeto para que el cambio
+        /// de escena NO lo destruya ni lo descargue —sigue vivo y
+        /// funcionando en la escena nueva, con su subárbol (hijos y
+        /// descendientes) y su instancia de script intacta (su estado no
+        /// se reinicia)—. Acepta un GameObject o un Component (en cuyo
+        /// caso se marca su GameObject, como en Unity); solo tiene efecto
+        /// sobre una entidad del motor (EntityId != 0); para un objeto
+        /// solo-gestionado no hay nada nativo que marcar. Destroy sigue
+        /// pudiendo destruirlo.
+        /// </summary>
+        public static void DontDestroyOnLoad(Object obj)
+        {
+            GameObject? go = obj switch
+            {
+                GameObject g => g,
+                Component c => c.gameObject,
+                _ => null,
+            };
+            if (go != null)
+            {
+                if (go.EntityId != 0 && RuntimeBridge.DontDestroyOnLoad(go.EntityId))
+                {
+                    Debug.Log($"[DontDestroyOnLoad] '{go.name}' (EntityId: {go.EntityId}) sobrevive al cambio de escena.");
+                }
+                else
+                {
+                    Debug.Log($"[DontDestroyOnLoad] '{go.name}' no se pudo marcar (EntityId: {go.EntityId}).");
+                }
+            }
+        }
     }
 
     /// <summary>

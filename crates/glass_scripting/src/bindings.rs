@@ -2547,6 +2547,21 @@ pub unsafe extern "C" fn entity_destroy(entity_id: u64) -> i32 {
     }
 }
 
+/// Callback invocado por C# (`Object.DontDestroyOnLoad`) para marcar una
+/// entidad: el cambio de escena no la destruye a ella ni a sus
+/// descendientes. Devuelve `BRIDGE_OK` si existía y
+/// `BRIDGE_ERR_NOT_FOUND` si no (o si no hay puente).
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn entity_dont_destroy_on_load(entity_id: u64) -> i32 {
+    if crate::bridge::dont_destroy_on_load(entity_id) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
 /// Callback invocado por C# (`GameObject.InstantiatePrefab`) para crear
 /// una instancia de un Prefab (`.prefab.json`) en la escena viva.
 ///
@@ -2996,6 +3011,8 @@ mod tests {
         next_spawn_id: Mutex<u64>,
         /// Entidades desactivadas por set_active.
         inactivas: Mutex<std::collections::HashSet<u64>>,
+        /// Entidades marcadas con DontDestroyOnLoad.
+        marcadas: Mutex<std::collections::HashSet<u64>>,
     }
 
     impl crate::bridge::SceneBridge for FakeBridge {
@@ -3074,6 +3091,17 @@ mod tests {
                 .is_some()
         }
 
+        fn dont_destroy_on_load(&self, entity_id: u64) -> bool {
+            if !self.spawns.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&entity_id) {
+                return false;
+            }
+            self.marcadas
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(entity_id);
+            true
+        }
+
         fn set_entity_active(&self, entity_id: u64, active: bool) -> bool {
             if !self.spawns.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&entity_id) {
                 return false;
@@ -3106,6 +3134,7 @@ mod tests {
             spawns: Mutex::new(std::collections::HashMap::new()),
             next_spawn_id: Mutex::new(100),
             inactivas: Mutex::new(std::collections::HashSet::new()),
+            marcadas: Mutex::new(std::collections::HashSet::new()),
         }));
         guard
     }
@@ -3365,6 +3394,21 @@ mod tests {
         let mut huerfano = spec_valido();
         huerfano.parent_id = 4242;
         assert_eq!(unsafe { entity_spawn(&huerfano) }, 0);
+
+        restore();
+    }
+
+    /// DontDestroyOnLoad por el FFI: marca una entidad viva (idempotente)
+    /// y rechaza la inexistente con el código de la casa.
+    #[test]
+    fn entity_dont_destroy_on_load_marca_y_rechaza() {
+        let _g = install_fake();
+
+        let id = unsafe { entity_spawn(&spec_valido()) };
+        assert_ne!(id, 0, "el spawn debe crear la entidad");
+        assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
+        assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
+        assert_eq!(unsafe { entity_dont_destroy_on_load(999) }, BRIDGE_ERR_NOT_FOUND);
 
         restore();
     }

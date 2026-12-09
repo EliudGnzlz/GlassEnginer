@@ -228,7 +228,23 @@ impl SceneManager {
         // El parseo se hizo sobre `entities` (no releyendo el archivo dentro de
         // `load_from_json`) para reportar un `SceneError::Parse` con la ruta y el
         // mensaje de serde, y para no leer el disco dos veces.
-        scene.replace_entities(entities);
+        //
+        // DontDestroyOnLoad (Unity): las entidades marcadas de la escena
+        // actual —con todos sus descendientes— NO se destruyen: se suman a
+        // la escena nueva. Sus ids se conservan intactos (sus instancias de
+        // script y sus wrappers de C# siguen vivos con ese id); los ids de
+        // la escena nueva que choquen con una superviviente se reasignan.
+        let (nuevas, supervivientes) = repartir_cambio_escena(&scene.entities, entities);
+        let n_supervivientes = supervivientes.len();
+        let mut todas = nuevas;
+        todas.extend(supervivientes);
+        scene.replace_entities(todas);
+        if n_supervivientes > 0 {
+            log::info!(
+                "DontDestroyOnLoad: {n_supervivientes} entidad(es) sobreviven al cambio a '{}'.",
+                short_scene_name(&key)
+            );
+        }
 
         // `script_data.class_name` es la fuente de verdad (lleva además los
         // parámetros del componente), pero una escena antigua o editada a mano
@@ -349,6 +365,108 @@ pub fn short_scene_name(asset_key: &str) -> String {
     let file = asset_key.rsplit(['/', '\\']).next().unwrap_or(asset_key);
     let stem = file.strip_suffix(".scene.json").unwrap_or(file);
     stem.to_string()
+}
+
+/// Reparte un cambio de escena entre lo que llega y lo que se queda
+/// (DontDestroyOnLoad de Unity).
+///
+/// Devuelve `(nuevas, supervivientes)`:
+///
+/// - `supervivientes`: las entidades de la escena actual marcadas con
+///   `dont_destroy_on_load` y TODOS sus descendientes (cierre por
+///   `children`, como en Unity). Conservan sus ids intactos: sus
+///   instancias de script y sus wrappers de C# siguen vivos con ese id
+///   y reasignarlos los rompería. Un hijo marcado de un padre NO marcado
+///   se desprende (`parent = None`); sus `children` quedan solo con
+///   supervivientes.
+/// - `nuevas`: las entidades de la escena que se carga, con los ids que
+///   choquen con una superviviente reasignados por encima del máximo de
+///   ambas listas. Las referencias `parent`/`children` dentro de la
+///   escena nueva siguen el remapeo: la escena nueva es dato inerte y
+///   nada vivo la referencia, así que reasignarla a ella es seguro.
+///
+/// Sin marcas, devuelve la escena nueva tal cual y una lista vacía:
+/// la sustitución pura de siempre.
+pub fn repartir_cambio_escena(
+    actual: &[crate::scene::EntityData],
+    nuevas: Vec<crate::scene::EntityData>,
+) -> (Vec<crate::scene::EntityData>, Vec<crate::scene::EntityData>) {
+    use std::collections::{HashMap, HashSet};
+
+    // Cierre de supervivientes: marcadas + descendientes por `children`.
+    let por_id: HashMap<u64, &crate::scene::EntityData> =
+        actual.iter().map(|e| (e.id, e)).collect();
+    let mut ids_supervivientes: HashSet<u64> = HashSet::new();
+    let mut pila: Vec<u64> = actual
+        .iter()
+        .filter(|e| e.dont_destroy_on_load)
+        .map(|e| e.id)
+        .collect();
+    while let Some(id) = pila.pop() {
+        if !ids_supervivientes.insert(id) {
+            continue;
+        }
+        if let Some(ent) = por_id.get(&id) {
+            for hijo in &ent.children {
+                pila.push(*hijo);
+            }
+        }
+    }
+    if ids_supervivientes.is_empty() {
+        return (nuevas, Vec::new());
+    }
+
+    // Las supervivientes se clonan con sus ids intactos; el padre que no
+    // sobrevive se suelta y los hijos que no sobreviven se podan (no
+    // pueden, por construcción: el cierre incluye a los descendientes).
+    let mut supervivientes: Vec<crate::scene::EntityData> = actual
+        .iter()
+        .filter(|e| ids_supervivientes.contains(&e.id))
+        .cloned()
+        .collect();
+    for ent in &mut supervivientes {
+        if let Some(padre) = ent.parent {
+            if !ids_supervivientes.contains(&padre) {
+                ent.parent = None;
+            }
+        }
+        ent.children
+            .retain(|hijo| ids_supervivientes.contains(hijo));
+    }
+
+    // La escena nueva reasigna solo los ids que choquen con una
+    // superviviente; el resto queda como viene de disco.
+    let mut max_id = nuevas
+        .iter()
+        .map(|e| e.id)
+        .chain(ids_supervivientes.iter().copied())
+        .max()
+        .unwrap_or(0);
+    let mut remapeo: HashMap<u64, u64> = HashMap::new();
+    let mut nuevas = nuevas;
+    for ent in nuevas.iter_mut() {
+        if ids_supervivientes.contains(&ent.id) {
+            max_id += 1;
+            remapeo.insert(ent.id, max_id);
+            ent.id = max_id;
+        }
+    }
+    if !remapeo.is_empty() {
+        for ent in nuevas.iter_mut() {
+            if let Some(padre) = ent.parent {
+                if let Some(nuevo) = remapeo.get(&padre) {
+                    ent.parent = Some(*nuevo);
+                }
+            }
+            for hijo in ent.children.iter_mut() {
+                if let Some(nuevo) = remapeo.get(hijo) {
+                    *hijo = *nuevo;
+                }
+            }
+        }
+    }
+
+    (nuevas, supervivientes)
 }
 
 #[cfg(test)]
@@ -474,6 +592,117 @@ mod tests {
             .find(|e| e.name == "Jugador")
             .expect("la escena cargada debe tener un Jugador")
             .id
+    }
+
+    /// DontDestroyOnLoad: la marcada y sus descendientes sobreviven al
+    /// cambio; la no marcada, no. Las supervivientes conservan su id.
+    #[test]
+    fn dont_destroy_preserva_marcada_y_descendientes() {
+        let base = tmp_project("ddl");
+        write_scene(&base, "Nivel2", |s| {
+            s.create_entity("Piso2".into(), vec!["Transform".into()]);
+        });
+
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+        let guardian = scene.create_entity("Guardián".into(), vec!["Transform".into()]);
+        let hijo = scene.create_entity("Hijo".into(), vec!["Transform".into()]);
+        scene.reparent(hijo, Some(guardian));
+        scene.create_entity("Efímero".into(), vec!["Transform".into()]);
+        scene.get_entity_mut(guardian).unwrap().dont_destroy_on_load = true;
+
+        mgr.request_load("Nivel2").expect("debe validar");
+        let loaded = mgr
+            .apply_pending(&mut scene)
+            .expect("debe aplicar")
+            .expect("debe haber carga");
+
+        let nombres: Vec<&str> = scene.entities.iter().map(|e| e.name.as_str()).collect();
+        assert!(nombres.contains(&"Guardián"), "la marcada sobrevive: {nombres:?}");
+        assert!(nombres.contains(&"Hijo"), "el descendiente sobrevive: {nombres:?}");
+        assert!(nombres.contains(&"Piso2"), "la escena nueva llega: {nombres:?}");
+        assert!(!nombres.contains(&"Efímero"), "la no marcada se destruye: {nombres:?}");
+        // Ids intactos: la superviviente sigue siendo la misma entidad.
+        let g = scene.entities.iter().find(|e| e.name == "Guardián").unwrap();
+        assert_eq!(g.id, guardian);
+        let h = scene.entities.iter().find(|e| e.name == "Hijo").unwrap();
+        assert_eq!(h.parent, Some(guardian), "el hijo sigue emparentado");
+        assert_eq!(loaded.entity_ids.len(), 3);
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// DontDestroyOnLoad: si la escena nueva trae un id que choca con una
+    /// superviviente, se reasigna SOLO la nueva (con sus referencias).
+    #[test]
+    fn dont_destroy_reasigna_solo_la_colision_de_la_nueva() {
+        let base = tmp_project("ddl_col");
+        // La escena nueva trae a mano el mismo id que tendrá la marcada
+        // (la primera entidad creada en la escena actual es id 1).
+        write_scene(&base, "Nivel2", |s| {
+            let piso = s.create_entity("Piso2".into(), vec!["Transform".into()]);
+            assert_eq!(piso, 1, "la escena nueva arranca en id 1");
+        });
+
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+        let guardian = scene.create_entity("Guardián".into(), vec!["Transform".into()]);
+        assert_eq!(guardian, 1, "la marcada también es id 1");
+        scene.get_entity_mut(guardian).unwrap().dont_destroy_on_load = true;
+
+        mgr.request_load("Nivel2").expect("debe validar");
+        mgr.apply_pending(&mut scene).expect("debe aplicar");
+
+        assert_eq!(scene.entities.len(), 2, "una superviviente + una nueva");
+        let g = scene.entities.iter().find(|e| e.name == "Guardián").unwrap();
+        assert_eq!(g.id, 1, "la superviviente conserva su id");
+        let p = scene.entities.iter().find(|e| e.name == "Piso2").unwrap();
+        assert_ne!(p.id, 1, "la nueva se reasignó fuera de la colisión");
+        assert!(scene.next_entity_id > p.id.max(g.id));
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// DontDestroyOnLoad: un hijo marcado de un padre NO marcado se
+    /// desprende y sobrevive como raíz.
+    #[test]
+    fn dont_destroy_hijo_marcado_se_desprende_del_padre() {
+        let base = tmp_project("ddl_hijo");
+        write_scene(&base, "Nivel2", |s| {
+            s.create_entity("Piso2".into(), vec!["Transform".into()]);
+        });
+
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+        let padre = scene.create_entity("Padre".into(), vec!["Transform".into()]);
+        let hijo = scene.create_entity("Hijo".into(), vec!["Transform".into()]);
+        scene.reparent(hijo, Some(padre));
+        scene.get_entity_mut(hijo).unwrap().dont_destroy_on_load = true;
+
+        mgr.request_load("Nivel2").expect("debe validar");
+        mgr.apply_pending(&mut scene).expect("debe aplicar");
+
+        let nombres: Vec<&str> = scene.entities.iter().map(|e| e.name.as_str()).collect();
+        assert!(nombres.contains(&"Hijo"), "el hijo marcado sobrevive: {nombres:?}");
+        assert!(!nombres.contains(&"Padre"), "el padre no marcado se destruye: {nombres:?}");
+        let h = scene.entities.iter().find(|e| e.name == "Hijo").unwrap();
+        assert_eq!(h.parent, None, "el hijo queda como raíz");
+        assert!(h.children.is_empty());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// DontDestroyOnLoad: sin marcas, el cambio es la sustitución pura
+    /// de siempre (sin supervivientes ni remapeos).
+    #[test]
+    fn dont_destroy_sin_marcas_sustitucion_pura() {
+        let (nuevas, supervivientes) = repartir_cambio_escena(
+            &[crate::scene::EntityData::new(1, "Vieja".into(), vec![])],
+            vec![crate::scene::EntityData::new(2, "Nueva".into(), vec![])],
+        );
+        assert!(supervivientes.is_empty());
+        assert_eq!(nuevas.len(), 1);
+        assert_eq!(nuevas[0].id, 2, "la nueva conserva su id sin colisiones");
     }
 
     #[test]

@@ -920,6 +920,15 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Marca una entidad con DontDestroyOnLoad de Unity: el cambio de
+    /// escena no la destruye a ella ni a sus descendientes (el
+    /// `SceneManager` las suma a la escena nueva, con sus ids intactos).
+    /// `Destroy` sigue pudiendo destruirla. Devuelve `true` si la
+    /// entidad existe.
+    fn dont_destroy_on_load(&self, _entity_id: u64) -> bool {
+        false
+    }
+
     /// Activa o desactiva una entidad (la base de los pools): una
     /// entidad inactiva no se dibuja, y su cuerpo sale del mundo físico
     /// al desactivarla y vuelve a crearse —desde su `PhysicsData` y la
@@ -2274,6 +2283,15 @@ pub(crate) fn instantiate_prefab(path: &str, position: [f32; 3]) -> Option<u64> 
 pub(crate) fn destroy_entity(entity_id: u64) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.destroy_entity(entity_id)
+    } else {
+        false
+    }
+}
+
+/// Reenvía al motor un DontDestroyOnLoad procedente de C#.
+pub(crate) fn dont_destroy_on_load(entity_id: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.dont_destroy_on_load(entity_id)
     } else {
         false
     }

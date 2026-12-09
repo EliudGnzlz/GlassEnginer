@@ -527,6 +527,13 @@ type InitPrefabBridgeFn = unsafe extern "system" fn(
 type InitFogBridgeFn = unsafe extern "system" fn(
     *const c_void, // scene_set_fog
 );
+/// Puente de DontDestroyOnLoad (Unity): entrega a C# el callback para
+/// marcar una entidad que sobrevive al cambio de escena
+/// (`Object.DontDestroyOnLoad`). Export NUEVO y separado, como los
+/// demás.
+type InitDontDestroyOnLoadBridgeFn = unsafe extern "system" fn(
+    *const c_void, // entity_dont_destroy_on_load
+);
 /// Puente de FOV de la cámara principal (Fase 10): entrega a C# el
 /// callback para fijar el FOV desde un script
 /// (`RuntimeBridge.SetCameraFov`, miras con zoom). Export NUEVO y
@@ -1550,6 +1557,29 @@ impl ScriptHost {
             log::warn!(
                 "RuntimeBridge.SetFog no estara disponible: el ensamblado managed \
                  no exporta InitFogBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de DontDestroyOnLoad: opcional e independiente, como
+        // los demás. Un ensamblado anterior no exporta
+        // `InitDontDestroyOnLoadBridge`; el motor arranca igual y
+        // `Object.DontDestroyOnLoad` devolverá false.
+        if let Ok(init_ddl_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitDontDestroyOnLoadBridgeFn>(
+                bridge_type,
+                pdcstr!("InitDontDestroyOnLoadBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# DontDestroyOnLoad FFI...");
+            unsafe {
+                init_ddl_fn(
+                    crate::bindings::entity_dont_destroy_on_load as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Object.DontDestroyOnLoad no estara disponible: el ensamblado managed \
+                 no exporta InitDontDestroyOnLoadBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

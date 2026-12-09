@@ -3185,6 +3185,40 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     // -----------------------------------------------------------------------
+    // Puente de DontDestroyOnLoad (Object.DontDestroyOnLoad)
+    // -----------------------------------------------------------------------
+    // Export NUEVO e independiente (InitDontDestroyOnLoadBridge): si el
+    // motor es un binario anterior a este bloque, el delegado queda nulo
+    // y DontDestroyOnLoad devuelve false, como el resto de puentes ante
+    // un motor viejo.
+
+    private static EntityDontDestroyOnLoadDelegate? _entityDontDestroyOnLoad;
+
+    /// <summary>True cuando Rust conectó el puente de DontDestroyOnLoad.</summary>
+    public static bool DontDestroyOnLoadBridgeAvailable => _entityDontDestroyOnLoad is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitDontDestroyOnLoadBridge")]
+    public static void InitDontDestroyOnLoadBridge(IntPtr dontDestroyFn)
+    {
+        if (dontDestroyFn != IntPtr.Zero)
+            _entityDontDestroyOnLoad = Marshal.GetDelegateForFunctionPointer<EntityDontDestroyOnLoadDelegate>(dontDestroyFn);
+
+        Log(2, "GlassEngine.Core DontDestroyOnLoadBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Marca una entidad con DontDestroyOnLoad de Unity: el cambio de
+    /// escena no la destruye a ella ni a sus descendientes (siguen vivos
+    /// y funcionando en la escena nueva, con sus ids intactos).
+    /// Devuelve true si la entidad existe.
+    /// </summary>
+    public static bool DontDestroyOnLoad(ulong entityId)
+    {
+        if (_entityDontDestroyOnLoad is null) return false;
+        return _entityDontDestroyOnLoad(entityId) == 0;
+    }
+
+    // -----------------------------------------------------------------------
     // Puente de FOV de cámara (RuntimeBridge.SetCameraFov, Fase 10)
     // -----------------------------------------------------------------------
     // Export NUEVO e independiente (InitCameraFovBridge): si el motor

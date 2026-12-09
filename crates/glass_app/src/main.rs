@@ -3221,6 +3221,21 @@ impl SceneBridge for EngineSceneBridge {
         existed
     }
 
+    /// DontDestroyOnLoad de Unity (el puente lo marca desde C#): fija el
+    /// flag en la entidad; el cambio de escena la suma a la escena nueva
+    /// con sus ids intactos (`repartir_cambio_escena`). Destroy sigue
+    /// pudiendo destruirla: el flag no protege del borrado explícito.
+    fn dont_destroy_on_load(&self, entity_id: u64) -> bool {
+        let Ok(mut state) = self.scene_state.lock() else {
+            return false;
+        };
+        let Some(ent) = state.get_entity_mut(entity_id) else {
+            return false;
+        };
+        ent.dont_destroy_on_load = true;
+        true
+    }
+
     /// Activar/desactivar (la base física de los pools): la inactiva
     /// pierde su cuerpo; al reactivarla, el cuerpo se recrea desde su
     /// `PhysicsData` con `body_spec_for`, el mismo camino del spawn.
@@ -8985,7 +9000,15 @@ fn lanzar_hub_al_salir() {
                     .clear();
                 self.player_script_handle = None;
                 self.player_body_handle = None;
-                self.script_host.destroy_all_instances();
+                // DontDestroyOnLoad: las instancias de las supervivientes
+                // NO se destruyen —`loaded.entity_ids` ya las incluye y
+                // sus ids no cambiaron en el reparto, así que la
+                // reconciliación las mantiene vivas con su estado (su
+                // `Start` no vuelve a correr). El resto se destruye como
+                // siempre; `instantiate_scene_scripts` salta las vivas.
+                self.script_host.destroy_instances_not_in(
+                    &loaded.entity_ids.iter().copied().collect(),
+                );
 
                 // 1a. Punto de interacción: quien lo publicaba era un
                 // script de la escena anterior; si quedara fijado, la
@@ -10285,7 +10308,29 @@ let resueltos = if body.has_collider {
             }
             return;
         }
+        // DontDestroyOnLoad: las supervivientes del cambio de escena ya
+        // tienen instancia viva (su estado no se reinicia); no se crea
+        // otra encima. En el resto de vías (arranque, Stop) no hay
+        // instancias vivas y el mapa sale vacío, sin cambiar nada.
+        let vivas: std::collections::HashMap<u64, i32> = self
+            .script_host
+            .instance_entities()
+            .into_iter()
+            .map(|(h, e, _)| (e, h))
+            .collect();
         for (entity_id, class_name) in scripted {
+            if let Some(&handle) = vivas.get(entity_id) {
+                // La instancia ya vive: solo se repone el handle del
+                // jugador si la superviviente es él (su cuerpo se recreó
+                // en el rebuild de física del cambio de escena).
+                if class_name.ends_with("PlayerController") {
+                    self.player_script_handle = Some(handle);
+                    if let Ok(physics) = self.physics_world.lock() {
+                        self.player_body_handle = physics.get_body_by_entity(*entity_id);
+                    }
+                }
+                continue;
+            }
             match self.script_host.create_instance(*entity_id, class_name) {
                 Ok(handle) => {
                     log::info!("Script '{class_name}' instanciado para entidad {entity_id} (handle {handle}).");

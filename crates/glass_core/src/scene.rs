@@ -3943,6 +3943,12 @@ pub struct EntityData {
     pub tag: String,
     pub layer: String,
     pub is_static: bool,
+    /// DontDestroyOnLoad de Unity: marcada en runtime por
+    /// `Object.DontDestroyOnLoad`; el cambio de escena (`SceneManager`)
+    /// no la destruye a ella ni a sus descendientes. `#[serde(default)]`:
+    /// las escenas anteriores no traen el campo.
+    #[serde(default)]
+    pub dont_destroy_on_load: bool,
     pub components: Vec<String>,
     pub transform: TransformData,
     pub mesh: Option<MeshData>,
@@ -4332,6 +4338,7 @@ impl EntityData {
             tag,
             layer: "Default".into(),
             is_static,
+            dont_destroy_on_load: false,
             components,
             transform: TransformData::default(),
             mesh,
