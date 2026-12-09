@@ -1110,6 +1110,89 @@ private static InputAxisCountDelegate? _inputAxisCount;
         Log(2, "GlassEngine.Core ApplicationBridge inicializado exitosamente desde Rust.");
     }
 
+    // Tabla de punteros que Rust rellena y entrega a InitLightProbesBridge.
+    // El orden de los campos debe coincidir exactamente con la struct del lado Rust.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LightProbesBridgeCallbacks
+    {
+        public IntPtr Count;
+        public IntPtr Tetrahedralize;
+        public IntPtr TetrahedraCount;
+    }
+
+    private static Interop.LightProbesCountDelegate? _lightProbesCount;
+    private static Interop.LightProbesTetrahedralizeDelegate? _lightProbesTetrahedralize;
+    private static Interop.LightProbesTetrahedraCountDelegate? _lightProbesTetrahedraCount;
+
+    // Se considera disponible el puente si al menos Count está vinculado.
+    public static bool LightProbesBridgeAvailable => _lightProbesCount != null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitLightProbesBridge")]
+    public static unsafe void InitLightProbesBridge(LightProbesBridgeCallbacks* callbacks)
+    {
+        if (callbacks == null)
+        {
+            return;
+        }
+
+        if (callbacks->Count != IntPtr.Zero)
+        {
+            _lightProbesCount = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesCountDelegate>(callbacks->Count);
+        }
+
+        if (callbacks->Tetrahedralize != IntPtr.Zero)
+        {
+            _lightProbesTetrahedralize = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesTetrahedralizeDelegate>(callbacks->Tetrahedralize);
+        }
+
+        if (callbacks->TetrahedraCount != IntPtr.Zero)
+        {
+            _lightProbesTetrahedraCount = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesTetrahedraCountDelegate>(callbacks->TetrahedraCount);
+        }
+
+        Log(2, "GlassEngine.Core LightProbesBridge inicializado exitosamente desde Rust.");
+    }
+
+    // Devuelve 0 si el puente no está conectado (los exports nativos de
+    // LightProbes devuelven siempre el conteo real, nunca negativos; el
+    // clamp es defensivo como en AppSceneCount).
+    public static int LightProbesCountNative()
+    {
+        var fn = _lightProbesCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int count = fn();
+        return count < 0 ? 0 : count;
+    }
+
+    // Reconstruye la estructura derivada del registro y devuelve los
+    // tetraedros resultantes; 0 si el puente no está conectado.
+    public static int LightProbesTetrahedralizeNative()
+    {
+        var fn = _lightProbesTetrahedralize;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int tetrahedra = fn();
+        return tetrahedra < 0 ? 0 : tetrahedra;
+    }
+
+    // Tetraedros de la última reconstrucción; 0 si el puente no está
+    // conectado.
+    public static int LightProbesTetrahedraCountNative()
+    {
+        var fn = _lightProbesTetrahedraCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int tetrahedra = fn();
+        return tetrahedra < 0 ? 0 : tetrahedra;
+    }
+
     public static bool AppIsPlaying()
     {
         var fn = _applicationIsPlaying;
@@ -4299,6 +4382,37 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch
         {
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_lightprobes_info (PS-5):
+    /// reconstruye la estructura por la fachada real
+    /// (LightProbes.Tetrahedralize) y devuelve el estado medido del
+    /// registro en JSON ({count, tetrahedra}). Códigos como los
+    /// vecinos: &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "LightProbesInfo")]
+    public static int LightProbesInfo(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            // Reconstruye por la fachada real antes de medir el estado.
+            UnityEngine.LightProbes.Tetrahedralize();
+
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["count"] = UnityEngine.LightProbes.count,
+                ["tetrahedra"] = LightProbesTetrahedraCountNative()
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"LightProbesInfo falló: {ex.Message}");
+            return -3;
         }
     }
 

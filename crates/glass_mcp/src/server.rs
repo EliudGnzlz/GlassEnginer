@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 14] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe"];
+pub const APP_EXEC_TOOLS: [&str; 15] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -331,6 +331,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_instance_id"
             | "glass_instantiate"
             | "glass_texture2d_probe"
+            | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -852,6 +853,14 @@ impl McpServer {
                                     "format": { "type": "string", "description": "Nombre del TextureFormat de Unity, defecto RGBA32" },
                                     "mip_chain": { "type": "boolean", "description": "Generar la cadena de mipmaps, defecto true" }
                                 }
+                            }
+                        },
+                        {
+                            "name": "glass_lightprobes_info",
+                            "description": "Consulta el registro real de LightProbes del motor a través de la fachada en vivo: llama a LightProbes.Tetrahedralize() y devuelve count de registros y tetraedros de la estructura reconstruida. El registro está vacío por construcción (el formato de escena no tiene probes), así que el resultado honesto es count=0, tetrahedra=0 medidos, no un error. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
                             }
                         },
                         {
@@ -7019,6 +7028,17 @@ impl McpServer {
                     id,
                     -32008,
                     "glass_texture2d_probe necesita el editor en vivo (Texture2D corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_lightprobes_info" => {
+                // LightProbes corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_lightprobes_info necesita el editor en vivo (LightProbes corre en el host de scripts de la app)",
                 )
             }
 

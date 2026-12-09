@@ -92,6 +92,24 @@ public delegate void ApplicationSetTargetFrameRateDelegate(int value);
 public delegate void ApplicationRequestQuitDelegate();
 
 // ---------------------------------------------------------------------------
+// LightProbes (UnityEngine.LightProbes, PS-5): registro real de probes del
+// motor. El registro está vacío por construcción: el motor no tiene tipo de
+// probe ni datos de probe en su formato de escena.
+// ---------------------------------------------------------------------------
+
+/// <summary>Número de registros del registro real de probes.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesCountDelegate();
+
+/// <summary>Reconstruye la estructura de interpolación y devuelve el número de tetraedros.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesTetrahedralizeDelegate();
+
+/// <summary>Tetraedros resultantes de la última reconstrucción.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesTetrahedraCountDelegate();
+
+// ---------------------------------------------------------------------------
 // Animacion con piel (Animator.Play, bloque de skinning).
 // ---------------------------------------------------------------------------
 

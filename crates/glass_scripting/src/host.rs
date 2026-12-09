@@ -65,6 +65,11 @@ type InitAudioBridgeFn = unsafe extern "system" fn(*const AudioBridgeCallbacks);
 /// `RuntimeBridge.cs`: no reordenar.
 type InitApplicationBridgeFn = unsafe extern "system" fn(*const ApplicationBridgeCallbacks);
 
+/// Init del puente de LightProbes (PS-5): mismo patrón que el de
+/// aplicación; los campos son el contrato con
+/// `LightProbesBridgeCallbacks` de RuntimeBridge.cs.
+type InitLightProbesBridgeFn = unsafe extern "system" fn(*const LightProbesBridgeCallbacks);
+
 #[repr(C)]
 struct ApplicationBridgeCallbacks {
     is_playing: *const c_void,
@@ -75,6 +80,13 @@ struct ApplicationBridgeCallbacks {
     get_target_frame_rate: *const c_void,
     set_target_frame_rate: *const c_void,
     request_quit: *const c_void,
+}
+
+#[repr(C)]
+struct LightProbesBridgeCallbacks {
+    count: *const c_void,
+    tetrahedralize: *const c_void,
+    tetrahedra_count: *const c_void,
 }
 
 #[repr(C)]
@@ -579,6 +591,10 @@ type InstantiateEntityFn = unsafe extern "system" fn(u64, u64, i32) -> u64;
 /// hechos medidos sobre la Texture2D creada por la fachada;
 /// -3 = error interno.
 type Texture2DProbeFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
+/// LightProbesInfo(búfer, capacidad) -> i32 (PS-5): escribe el JSON
+/// con el estado del registro de LightProbes medido por la fachada;
+/// negativos = error, misma convención que ListScriptClasses.
+type LightProbesInfoFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -619,6 +635,8 @@ pub struct ScriptHost {
     instantiate_entity_fn: Option<InstantiateEntityFn>,
     /// Opcional (PS-4): las fachadas sin PS-4 no lo exportan.
     texture2d_probe_fn: Option<Texture2DProbeFn>,
+    /// Opcional (PS-5): las fachadas sin PS-5 no lo exportan.
+    lightprobes_info_fn: Option<LightProbesInfoFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -654,6 +672,7 @@ impl ScriptHost {
             get_instance_id_fn: None,
             instantiate_entity_fn: None,
             texture2d_probe_fn: None,
+            lightprobes_info_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -1021,6 +1040,31 @@ impl ScriptHost {
             log::warn!(
                 "UnityEngine.Application no estara disponible: el ensamblado managed \
                  no exporta InitApplicationBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de LightProbes (PS-5): opcional como los demás. Sin el
+        // export, `UnityEngine.LightProbes` de C# cae a sus respaldos
+        // declarados en lugar de tumbar el proceso.
+        if let Ok(init_lightprobes_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitLightProbesBridgeFn>(
+                bridge_type,
+                pdcstr!("InitLightProbesBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# LightProbes FFI...");
+            unsafe {
+                init_lightprobes_fn(&LightProbesBridgeCallbacks {
+                    count: crate::bindings::light_probes_count as *const c_void,
+                    tetrahedralize: crate::bindings::light_probes_tetrahedralize as *const c_void,
+                    tetrahedra_count: crate::bindings::light_probes_tetrahedra_count
+                        as *const c_void,
+                });
+            }
+        } else {
+            log::warn!(
+                "UnityEngine.LightProbes no estara disponible: el ensamblado managed \
+                 no exporta InitLightProbesBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 
@@ -1713,6 +1757,21 @@ impl ScriptHost {
             );
         }
         self.texture2d_probe_fn = texture2d_probe_fn.map(|f| *f);
+        // LightProbesInfo (PS-5): misma resolución tolerante — sin el
+        // export, la herramienta MCP glass_lightprobes_info devuelve
+        // error y nada más se rompe.
+        let lightprobes_info_fn = loader
+            .get_function_with_unmanaged_callers_only::<LightProbesInfoFn>(
+                bridge_type,
+                pdcstr!("LightProbesInfo"),
+            )
+            .ok();
+        if lightprobes_info_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta LightProbesInfo: la herramienta MCP glass_lightprobes_info no podrá consultar el registro."
+            );
+        }
+        self.lightprobes_info_fn = lightprobes_info_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -1837,6 +1896,15 @@ impl ScriptHost {
         let f = self.texture2d_probe_fn?;
         let c_args = CString::new(args_json).ok()?;
         leer_json_bufer(|buf, cap| unsafe { f(c_args.as_ptr(), buf, cap) })
+    }
+
+    /// Estado del registro de LightProbes medido por la fachada
+    /// (PS-5): JSON `{count, tetrahedra}` tras Tetrahedralize().
+    /// `None` si la fachada no exporta LightProbesInfo o si el
+    /// export devolvió su código de error.
+    pub fn lightprobes_info(&mut self) -> Option<String> {
+        let f = self.lightprobes_info_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
     /// Lista las clases de script alojables como JSON (para el menú

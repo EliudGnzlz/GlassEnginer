@@ -905,6 +905,33 @@ pub unsafe extern "C" fn application_request_quit() {
 }
 
 // ---------------------------------------------------------------------------
+// LightProbes (PS-5)
+// ---------------------------------------------------------------------------
+
+/// Número de registros de LightProbes: consulta el registro real de
+/// `glass_core`, vacío por construcción si la escena no aporta probes.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn light_probes_count() -> i32 {
+    glass_core::probes::probe_count() as i32
+}
+
+/// Reconstruye la estructura derivada desde el registro real y devuelve el
+/// número de tetraedros resultante (`LightProbes.Tetrahedralize`).
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn light_probes_tetrahedralize() -> i32 {
+    glass_core::probes::tetrahedralize() as i32
+}
+
+/// Número de tetraedros de la última reconstrucción.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn light_probes_tetrahedra_count() -> i32 {
+    glass_core::probes::tetrahedra_count() as i32
+}
+
+// ---------------------------------------------------------------------------
 // Animación con piel (Animator.Play desde C#)
 // ---------------------------------------------------------------------------
 
