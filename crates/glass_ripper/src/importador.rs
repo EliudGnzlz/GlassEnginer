@@ -13,7 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::escenas::{convertir_escena, convertir_prefab, ContextoEscena, PrefabConvertido};
+use crate::escenas::{
+    convertir_escena, convertir_prefab, convertir_scriptableobject, ContextoEscena,
+    PrefabConvertido,
+};
 use crate::escritor::{escribir_asset, ResultadoEscritura};
 use crate::fisico::convertir_material_fisico;
 use crate::informe::InformeImportacion;
@@ -65,6 +68,7 @@ pub fn importar_paquete(
     imp.fase_materiales();
     imp.fase_modelos();
     imp.fase_scripts();
+    imp.fase_scriptableobjects();
     imp.fase_prefabs();
     imp.fase_escenas();
     imp.fase_resto();
@@ -89,6 +93,7 @@ enum Tipo {
     Prefab,
     Escena,
     Script,
+    ScriptableObject,
     AudioWav,
     AudioOtro,
     YamlSinConversor,
@@ -279,6 +284,7 @@ impl<'v> Importador<'v> {
                 Tipo::Modelo => con_extension(esp, "glb"),
                 Tipo::Prefab => con_extension(esp, "prefab.json"),
                 Tipo::Escena => con_extension(esp, "scene.json"),
+                Tipo::ScriptableObject => con_extension(esp, "so.json"),
                 Tipo::Script | Tipo::AudioWav | Tipo::Copia => esp.to_string(),
                 _ => continue,
             };
@@ -581,6 +587,47 @@ impl<'v> Importador<'v> {
                     "{sin_referencias} scripts en Incompatibles sin referencias de scripts convertidos"
                 ),
             );
+        }
+    }
+
+    /// Fase de ScriptableObjects (paquete 2): cada `.asset` convierte a
+    /// `{stem}.so.json` con sus objetos (clase + campos). Corre después
+    /// de `fase_scripts` porque necesita `clases` (script-guid → clase).
+    fn fase_scriptableobjects(&mut self) {
+        let clases = &self.clases;
+        let clase = |g: &str| clases.get(g).cloned();
+        for i in self.indices(Tipo::ScriptableObject) {
+            let e = &self.lectura.entradas[i];
+            let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
+                continue;
+            };
+            let texto = match texto_de(e) {
+                Ok(t) => t,
+                Err(m) => {
+                    self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
+                    continue;
+                }
+            };
+            match convertir_scriptableobject(&e.guid, texto, &clase) {
+                Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
+                    Ok(json) => {
+                        self.salida
+                            .escribir(&e.guid, ruta, destino, json.as_bytes(), None, &avisos);
+                    }
+                    Err(err) => self.salida.linea(
+                        &e.guid,
+                        Some(ruta),
+                        EstadoInforme::NoConvertido,
+                        &format!("no se pudo serializar: {err}"),
+                    ),
+                },
+                Err(err) => self.salida.linea(
+                    &e.guid,
+                    Some(ruta),
+                    EstadoInforme::NoConvertido,
+                    &err,
+                ),
+            }
         }
     }
 
@@ -898,6 +945,7 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
         "prefab" => Tipo::Prefab,
         "unity" => Tipo::Escena,
         "cs" => Tipo::Script,
+        "asset" => Tipo::ScriptableObject,
         "wav" => Tipo::AudioWav,
         "mp3" | "ogg" | "flac" | "aif" | "aiff" => Tipo::AudioOtro,
         _ => {

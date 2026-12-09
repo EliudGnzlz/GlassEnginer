@@ -116,6 +116,14 @@ struct EngineSceneBridge {
     animator_controllers: Arc<
         Mutex<std::collections::HashMap<String, Option<Arc<glass_core::animator::AnimatorController>>>>,
     >,
+    /// Índice guid → ruta original del asset, leído de
+    /// `assets/.glass/guids.json` (paquete 2, ScriptableObject). `None` =
+    /// aún no cargado; `Some` vacío = sin registro en el proyecto.
+    so_registry: Arc<Mutex<Option<std::collections::HashMap<String, String>>>>,
+    /// Contenido del `.so.json` ya leído, por guid. También se cachea el
+    /// fallo (`None`) para no releer el disco por cada campo que apunte
+    /// al mismo asset ausente.
+    so_json_cache: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
 }
 /// Entrada de la tabla de handles del puente de materiales.
 #[derive(Debug, Clone)]
@@ -782,6 +790,74 @@ impl EngineSceneBridge {
             cache.insert(name.to_string(), loaded.clone());
         }
         loaded
+    }
+
+    /// Contenido del `.so.json` del ScriptableObject con este guid
+    /// (paquete 2), con caché de aciertos y fallos por guid, igual que
+    /// `controlador_animator`. Sin registro o sin archivo, None.
+    fn leer_scriptable_object_json(&self, guid: &str) -> Option<String> {
+        if let Ok(cache) = self.so_json_cache.lock() {
+            if let Some(hit) = cache.get(guid) {
+                return hit.clone();
+            }
+        }
+        let resultado = self.leer_so_json_sin_cache(guid);
+        if let Ok(mut cache) = self.so_json_cache.lock() {
+            cache.insert(guid.to_string(), resultado.clone());
+        }
+        resultado
+    }
+
+    /// Lee el `.so.json` sin caché: guid → ruta original en
+    /// `assets/.glass/guids.json` → misma regla de destino que el
+    /// importador (espejo + `.so.json`) → contenido del archivo.
+    fn leer_so_json_sin_cache(&self, guid: &str) -> Option<String> {
+        let ruta = {
+            let mut registro = self.so_registry.lock().ok()?;
+            if registro.is_none() {
+                *registro = Self::cargar_registro_guids(&self.scene_manager);
+            }
+            registro.as_ref()?.get(guid)?.clone()
+        };
+        let relativo = ruta
+            .strip_prefix("Assets/")
+            .or_else(|| ruta.strip_prefix("Packages/"))
+            .unwrap_or(&ruta);
+        let base = match relativo.rfind('.') {
+            Some(p) if p > 0 => &relativo[..p],
+            _ => relativo,
+        };
+        let destino = format!("{base}.so.json");
+        let raiz = self
+            .scene_manager
+            .lock()
+            .ok()?
+            .vfs()
+            .root()
+            .to_path_buf();
+        let assets = raiz.join("Assets");
+        let assets = if assets.is_dir() { assets } else { raiz.join("assets") };
+        std::fs::read_to_string(assets.join(destino)).ok()
+    }
+
+    /// guid → ruta original del asset, desde `assets/.glass/guids.json`.
+    /// None si no hay registro (proyecto sin importaciones).
+    fn cargar_registro_guids(
+        scene_manager: &Arc<Mutex<SceneManager>>,
+    ) -> Option<std::collections::HashMap<String, String>> {
+        let raiz = scene_manager.lock().ok()?.vfs().root().to_path_buf();
+        let assets = raiz.join("Assets");
+        let assets = if assets.is_dir() { assets } else { raiz.join("assets") };
+        let texto = std::fs::read_to_string(assets.join(".glass").join("guids.json")).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&texto).ok()?;
+        let entradas = json.get("entradas")?.as_object()?;
+        let mut mapa = std::collections::HashMap::new();
+        for (guid, e) in entradas {
+            if let Some(ruta) = e.get("ruta").and_then(|r| r.as_str()) {
+                mapa.insert(guid.clone(), ruta.to_string());
+            }
+        }
+        Some(mapa)
     }
 
     /// Duración en segundos del clip de referencia de un estado (PE-3):
@@ -3234,6 +3310,13 @@ impl SceneBridge for EngineSceneBridge {
         };
         ent.dont_destroy_on_load = true;
         true
+    }
+
+    /// Contenido del `.so.json` del ScriptableObject con este guid
+    /// (paquete 2): el runtime resuelve así un campo ScriptableObject
+    /// al asset compartido. None sin registro o sin archivo.
+    fn scriptable_object_json(&self, guid: &str) -> Option<String> {
+        self.leer_scriptable_object_json(guid)
     }
 
     /// Activar/desactivar (la base física de los pools): la inactiva
@@ -16512,6 +16595,8 @@ impl ApplicationHandler for GlassEngineApp {
             pending_script_spawns: self.pending_script_spawns.clone(),
             physmat_lib: self.physmat_lib.clone(),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            so_registry: Arc::new(Mutex::new(None)),
+            so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }));
         register_material_bridge(Box::new(EngineMaterialBridge {
             scene_state: self.scene_state.clone(),
@@ -19043,6 +19128,8 @@ mod spawn_bridge_tests {
                 std::path::PathBuf::from("."),
             ))),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            so_registry: Arc::new(Mutex::new(None)),
+            so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -20697,6 +20784,8 @@ mod tests_animator_read {
                 std::path::PathBuf::from("."),
             ))),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            so_registry: Arc::new(Mutex::new(None)),
+            so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
         // Clip "Idle" de 2 s en el modelo de las entidades de sonda.
         bridge

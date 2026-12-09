@@ -534,6 +534,13 @@ type InitFogBridgeFn = unsafe extern "system" fn(
 type InitDontDestroyOnLoadBridgeFn = unsafe extern "system" fn(
     *const c_void, // entity_dont_destroy_on_load
 );
+/// Puente de ScriptableObject (paquete 2): entrega a C# el callback
+/// para leer el `.so.json` de un asset por su guid
+/// (`RuntimeBridge.ScriptableObjectJson`). Export NUEVO y separado,
+/// como los demás.
+type InitScriptableObjectBridgeFn = unsafe extern "system" fn(
+    *const c_void, // scriptable_object_json
+);
 /// Puente de FOV de la cámara principal (Fase 10): entrega a C# el
 /// callback para fijar el FOV desde un script
 /// (`RuntimeBridge.SetCameraFov`, miras con zoom). Export NUEVO y
@@ -1580,6 +1587,27 @@ impl ScriptHost {
             log::warn!(
                 "Object.DontDestroyOnLoad no estara disponible: el ensamblado managed \
                  no exporta InitDontDestroyOnLoadBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de ScriptableObject: opcional e independiente, como los
+        // demás. Un ensamblado anterior no exporta
+        // `InitScriptableObjectBridge`; el motor arranca igual y los
+        // campos ScriptableObject quedarán en null.
+        if let Ok(init_so_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitScriptableObjectBridgeFn>(
+                bridge_type,
+                pdcstr!("InitScriptableObjectBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# ScriptableObject FFI...");
+            unsafe {
+                init_so_fn(crate::bindings::scriptable_object_json as *const c_void);
+            }
+        } else {
+            log::warn!(
+                "La resolucion de ScriptableObject no estara disponible: el ensamblado managed \
+                 no exporta InitScriptableObjectBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 
