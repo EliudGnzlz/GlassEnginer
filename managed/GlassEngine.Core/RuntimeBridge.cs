@@ -2470,6 +2470,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Puente de clonación de entidades (Object.Instantiate, PS-3)
+    // -----------------------------------------------------------------------
+    //
+    // Export NUEVO e independiente, como el de Prefabs: si Rust es un
+    // binario anterior a PS-3 y no expone InitCloneBridge, el delegado
+    // queda nulo y CloneEntity devuelve 0 con log.
+
+    private static EntityCloneDelegate? _entityClone;
+
+    /// <summary>True cuando Rust conectó el puente de clonación de entidades.</summary>
+    public static bool CloneBridgeAvailable => _entityClone is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitCloneBridge")]
+    public static void InitCloneBridge(IntPtr cloneFn)
+    {
+        if (cloneFn != IntPtr.Zero)
+            _entityClone = Marshal.GetDelegateForFunctionPointer<EntityCloneDelegate>(cloneFn);
+
+        Log(2, "GlassEngine.Core CloneBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Duplica una entidad viva con todo su subárbol (la raíz copia
+    /// nace como hermana de la original, con sus cuerpos físicos
+    /// creados y los scripts de las copias encolados para la
+    /// reconciliación del frame). Devuelve el id de la entidad raíz
+    /// copia, o 0 si el puente no está o la entidad no existe.
+    /// </summary>
+    public static ulong CloneEntity(ulong entityId)
+    {
+        if (_entityClone is null)
+        {
+            Log(0, "[CloneEntity] Puente de clonación no inicializado (falta InitCloneBridge).");
+            return 0;
+        }
+        return _entityClone(entityId);
+    }
+
 
     /// <summary>
     /// Crea una entidad REAL en la escena viva: malla por nombre
@@ -4207,6 +4246,59 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch
         {
             return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_instance_id (PS-3): el
+    /// GetInstanceID() real de la fachada para la entidad dada (lo
+    /// asigna en esta primera consulta si aún no tenía). La app
+    /// valida antes que la entidad exista en la escena.
+    /// int.MinValue = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "GetInstanceIdForEntity")]
+    public static int GetInstanceIdForEntity(ulong entityId)
+    {
+        try
+        {
+            return UnityEngine.GameObject.GetOrCreateConNombreReal(entityId).GetInstanceID();
+        }
+        catch
+        {
+            return int.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_instantiate (PS-3):
+    /// clona la entidad por el Object.Instantiate real de la fachada
+    /// (con padre si useParent != 0; parentId 0 con useParent =
+    /// raíz). Devuelve el EntityId de la raíz copia, o 0 si el clon
+    /// falló o lanzó.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "InstantiateEntity")]
+    public static ulong InstantiateEntity(ulong entityId, ulong parentId, int useParent)
+    {
+        try
+        {
+            UnityEngine.GameObject go = UnityEngine.GameObject.GetOrCreateConNombreReal(entityId);
+            UnityEngine.Object clon;
+            if (useParent != 0)
+            {
+                UnityEngine.Transform? padre = parentId == 0
+                    ? null
+                    : UnityEngine.GameObject.GetOrCreateConNombreReal(parentId).transform;
+                clon = UnityEngine.Object.Instantiate(go, padre);
+            }
+            else
+            {
+                clon = UnityEngine.Object.Instantiate(go);
+            }
+            return (clon as UnityEngine.GameObject)?.EntityId ?? 0;
+        }
+        catch
+        {
+            return 0;
         }
     }
 

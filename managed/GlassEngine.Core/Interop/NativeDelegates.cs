@@ -234,6 +234,14 @@ public delegate ulong EntitySpawnDelegate(ref SpawnSpecData spec);
 public delegate int EntityDestroyDelegate(ulong entityId);
 
 /// <summary>
+/// Clona una entidad viva con todo su subárbol (PS-3, base de
+/// Object.Instantiate): devuelve el id de la entidad raíz copia,
+/// o 0 si la entidad no existe o el motor no soporta la clonación.
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate ulong EntityCloneDelegate(ulong entityId);
+
+/// <summary>
 /// Activa (1) o desactiva (0) una entidad: la inactiva no se dibuja y no
 /// tiene cuerpo; al reactivarla el cuerpo se recrea. Devuelve 0 si la
 /// entidad existe, -1 si no.

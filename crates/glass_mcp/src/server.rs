@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 11] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load"];
+pub const APP_EXEC_TOOLS: [&str; 13] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -328,6 +328,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_material_create"
             | "glass_material_set"
             | "glass_resources_load"
+            | "glass_instance_id"
+            | "glass_instantiate"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -813,6 +815,29 @@ impl McpServer {
                                     "path": { "type": "string", "description": "Ruta del recurso relativa a una carpeta Resources, sin extensión (p. ej. \"FpsSettings_Audio\" o \"Ajustes/Audio\")" }
                                 },
                                 "required": ["path"]
+                            }
+                        },
+                        {
+                            "name": "glass_instance_id",
+                            "description": "Devuelve el GetInstanceID() real de UnityEngine.Object para la entidad dada (el ID entero único y estable de la sesión; la primera consulta lo asigna). Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad en la escena viva" }
+                                },
+                                "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_instantiate",
+                            "description": "Clona una entidad viva con todo su subárbol por el Object.Instantiate real de la fachada (la copia nace como hermana o bajo parent_id conservando el transform local del original respecto al padre) y devuelve la entidad copia y su instance ID. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad a clonar" },
+                                    "parent_id": { "type": "integer", "description": "Entidad padre de la copia; sin él, la copia nace como hermana del original" }
+                                },
+                                "required": ["entity_id"]
                             }
                         },
                         {
@@ -6947,6 +6972,28 @@ impl McpServer {
                     id,
                     -32008,
                     "glass_resources_load necesita el editor en vivo (Resources.Load corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_instance_id" => {
+                // GetInstanceID corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app (servidor suelto o tests) no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_instance_id necesita el editor en vivo (GetInstanceID corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_instantiate" => {
+                // Object.Instantiate corre en el host de scripts de la
+                // app: esta tool la sirve el ejecutor de app
+                // (APP_EXEC_TOOLS). Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_instantiate necesita el editor en vivo (Object.Instantiate corre en el host de scripts de la app)",
                 )
             }
 

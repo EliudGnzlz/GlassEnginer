@@ -1774,6 +1774,18 @@ pub unsafe extern "C" fn entity_destroy(entity_id: u64) -> i32 {
     }
 }
 
+/// Callback invocado por C# (`RuntimeBridge.CloneEntity`, base de
+/// `Object.Instantiate`) para duplicar una entidad viva con todo su
+/// subárbol: cuerpos físicos de las copias y scripts encolados para
+/// la próxima reconciliación. Devuelve el id de la raíz copia, o 0 si
+/// la entidad no existe o el motor no soporta la clonación.
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn entity_clone(entity_id: u64) -> u64 {
+    std::panic::catch_unwind(|| crate::bridge::clone_entity(entity_id).unwrap_or(0)).unwrap_or(0)
+}
+
 /// Callback invocado por C# (`GameObject.InstantiatePrefab`) para crear
 /// una instancia de un Prefab (`.prefab.json`) en la escena viva.
 ///

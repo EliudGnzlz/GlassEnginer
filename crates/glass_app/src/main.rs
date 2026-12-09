@@ -2245,6 +2245,66 @@ impl SceneBridge for EngineSceneBridge {
         existed
     }
 
+    /// Clonación en tiempo de juego (PS-3, `Object.Instantiate`): la
+    /// entidad y todo su subárbol se duplican con
+    /// `SceneState::duplicate_entity` (la raíz copia nace como hermana
+    /// de la original); los cuerpos de las copias que traen física se
+    /// crean en esta misma llamada, como en `instantiate_prefab`, y
+    /// las clases de script de las copias se encolan en
+    /// `pending_script_spawns` para que la reconciliación del frame
+    /// cree sus instancias, como en `spawn_entity`.
+    fn clone_entity(&self, entity_id: u64) -> Option<u64> {
+        // Fase 1, candado de escena: duplicar y recoger los body_spec
+        // y las clases de script del subárbol nuevo.
+        let (root_id, body_specs, scripts) = {
+            let Ok(mut state) = self.scene_state.lock() else {
+                return None;
+            };
+            let root_id = state.duplicate_entity(entity_id)?;
+            let world_matrices = state.compute_world_matrices();
+            let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
+            let mut body_specs = Vec::new();
+            let mut scripts: Vec<(u64, String)> = Vec::new();
+            let mut stack = vec![root_id];
+            while let Some(id) = stack.pop() {
+                let Some(ent) = state.get_entity(id) else {
+                    continue;
+                };
+                stack.extend(ent.children.iter().copied());
+                if ent.physics.is_some() {
+                    if let Some(bs) = Self::body_spec_for(&world_matrices, ent, &mut lib) {
+                        body_specs.push(bs);
+                    }
+                }
+                // La clase sale de `script_data.class_name`; si está
+                // vacía, del campo `script` heredado.
+                let class = ent
+                    .script_data
+                    .as_ref()
+                    .map(|d| d.class_name.as_str())
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| ent.script.as_deref().filter(|s| !s.is_empty()));
+                if let Some(class) = class {
+                    scripts.push((id, class.to_owned()));
+                }
+            }
+            (root_id, body_specs, scripts)
+        };
+
+        // Fase 2, sin el candado de escena: cuerpos y scripts.
+        for body_spec in body_specs {
+            self.create_body(body_spec);
+        }
+        if !scripts.is_empty() {
+            let mut pending = self
+                .pending_script_spawns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.extend(scripts);
+        }
+        Some(root_id)
+    }
+
     /// Activar/desactivar (la base física de los pools): la inactiva
     /// pierde su cuerpo; al reactivarla, el cuerpo se recrea desde su
     /// `PhysicsData` con `body_spec_for`, el mismo camino del spawn.
@@ -8292,6 +8352,93 @@ fn lanzar_hub_al_salir() {
                     Some(json) => Ok(json),
                     None => Err(format!(
                         "Resources.Load('{path}') no devolvió activo: la ruta no existe, el activo no es cargable o la fachada no exporta ResourcesLoad"
+                    )),
+                };
+                Some(r.map(texto))
+            }
+            "glass_instance_id" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                if entity_id == 0 {
+                    return Some(Err(
+                        "Field 'entity_id' is required (ID numérico de la entidad)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let existe = {
+                    let Ok(state) = self.scene_state.lock() else {
+                        return Some(Err("El candado de la escena no responde".to_string()));
+                    };
+                    state.get_entity(entity_id).is_some()
+                };
+                if !existe {
+                    return Some(Err(format!(
+                        "No existe ninguna entidad con entity_id {entity_id} en la escena viva"
+                    )));
+                }
+                let r = match self.script_host.get_instance_id_for_entity(entity_id) {
+                    Some(instance_id) => Ok(format!(
+                        "{{\"entity_id\":{entity_id},\"instance_id\":{instance_id}}}"
+                    )),
+                    None => Err(
+                        "GetInstanceID no devolvió resultado: el ensamblado managed no exporta GetInstanceIdForEntity"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
+            "glass_instantiate" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                if entity_id == 0 {
+                    return Some(Err(
+                        "Field 'entity_id' is required (ID numérico de la entidad)".to_string(),
+                    ));
+                }
+                let parent_id = args.get("parent_id").and_then(|v| v.as_u64());
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                {
+                    let Ok(state) = self.scene_state.lock() else {
+                        return Some(Err("El candado de la escena no responde".to_string()));
+                    };
+                    if state.get_entity(entity_id).is_none() {
+                        return Some(Err(format!(
+                            "No existe ninguna entidad con entity_id {entity_id} en la escena viva"
+                        )));
+                    }
+                    if let Some(pid) = parent_id {
+                        if state.get_entity(pid).is_none() {
+                            return Some(Err(format!(
+                                "No existe ninguna entidad padre con entity_id {pid} en la escena viva"
+                            )));
+                        }
+                    }
+                }
+                let r = match self
+                    .script_host
+                    .instantiate_entity(entity_id, parent_id.unwrap_or(0), parent_id.is_some())
+                {
+                    Some(clone_entity_id) => {
+                        match self.script_host.get_instance_id_for_entity(clone_entity_id) {
+                            Some(clone_instance_id) => Ok(format!(
+                                "{{\"entity_id\":{entity_id},\"clone_entity_id\":{clone_entity_id},\"clone_instance_id\":{clone_instance_id}}}"
+                            )),
+                            None => Err(
+                                "Object.Instantiate clonó la entidad pero GetInstanceID no devolvió resultado"
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                    None => Err(format!(
+                        "Object.Instantiate de la entidad {entity_id} no devolvió entidad copia: el clon falló o el ensamblado managed no exporta InstantiateEntity"
                     )),
                 };
                 Some(r.map(texto))

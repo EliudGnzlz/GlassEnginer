@@ -1180,36 +1180,182 @@ namespace UnityEngine
         /// <summary>En v1, un Object cuenta como verdadero si su referencia no es nula.</summary>
         public static implicit operator bool(Object obj) => obj is not null;
 
+        // ── Asignador de InstanceID (diseño P-S/PS-3) ────────────────────────
+        // Un único contador de proceso para todos los objetos. Es de 64 bits para
+        // detectar el desbordamiento de int sin dar la vuelta. Nunca se decrementa
+        // ni se reinicia, así que ningún número se reutiliza.
+        private static long _contadorInstanceId;
+
+        // Cerrojo único para el mapa de entidades y las asignaciones perezosas.
+        private static readonly object _cerrojoInstanceId = new();
+
+        // EntityId → instanceID de los objetos con entidad. La entrada se retira
+        // en GameObject.UnregisterEntity.
+        private static readonly Dictionary<ulong, int> _instanceIdPorEntidad = new();
+
+        // ID perezoso de los objetos solo-gestionados (0 = sin asignar).
+        private int _instanceIdGestionado;
+
         /// <summary>
-        /// Clon histórico SOLO gestionado: crea otro wrapper en C# pero
-        /// ninguna entidad en la escena del motor (su EntityId queda a
-        /// 0). Se conserva por compatibilidad; la instanciación real es
-        /// <see cref="GameObject.Spawn"/> /
-        /// <see cref="GameObject.CreatePrimitive"/>.
+        /// Pide un número nuevo al asignador de proceso. Lanza si superaría int.MaxValue.
         /// </summary>
-        public static T Instantiate<T>(T original) where T : Object
+        private static int EmitirInstanceId()
         {
-            if (original is GameObject go)
-            {
-                var clone = new GameObject($"{go.name} (Clone)");
-                clone.transform.position = go.transform.position;
-                clone.transform.rotation = go.transform.rotation;
-                clone.transform.localScale = go.transform.localScale;
-                Debug.Log($"[Instantiate] Clonado GameObject '{clone.name}' en Pos={clone.transform.position}");
-                return (T)(object)clone;
-            }
-            return original;
+            long valor = System.Threading.Interlocked.Increment(ref _contadorInstanceId);
+            if (valor > int.MaxValue)
+                throw new InvalidOperationException(
+                    $"Asignador de InstanceID agotado: el siguiente valor ({valor}) supera int.MaxValue. " +
+                    "Los IDs no se reutilizan.");
+            return (int)valor;
         }
 
-        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation) where T : Object
+        /// <summary>
+        /// Devuelve el EntityId por el que este objeto entra en el mapa
+        /// de entidades, o 0 si va por el campo perezoso. SOLO el
+        /// GameObject entra en el mapa: la entidad es suya y el mapa
+        /// ancla su ID a la vida de la entidad (el wrapper puede
+        /// recrearse y el ID no cambia). Un Component tiene su PROPIO
+        /// ID perezoso, distinto del de su GameObject, como en Unity
+        /// (cada Object tiene el suyo); enrutarlos al mapa haría que
+        /// el GameObject y todos sus componentes compartieran número,
+        /// rompiendo la unicidad por instancia.
+        /// </summary>
+        private ulong ResolverEntidadParaInstanceId() => this switch
         {
-            var res = Instantiate(original);
-            if (res is GameObject go)
+            GameObject go => go.EntityId,
+            _ => 0UL,
+        };
+
+        /// <summary>
+        /// ID entero único y estable de esta instancia durante la sesión. Los valores son positivos y empiezan en 1.
+        /// </summary>
+        public int GetInstanceID()
+        {
+            ulong entidad = ResolverEntidadParaInstanceId();
+
+            if (entidad != 0)
             {
-                go.transform.position = position;
-                go.transform.rotation = rotation;
+                lock (_cerrojoInstanceId)
+                {
+                    // Re-resolver DENTRO del cerrojo: si un Destroy
+                    // concurrente ya desregistró la entidad, este
+                    // objeto ya es solo-gestionado y su número vive en
+                    // el campo perezoso (UnregisterEntity lo transfirió
+                    // ahí); sin esta segunda lectura, la ventana entre
+                    // la retirada del mapa y EntityId = 0 emitiría un
+                    // número nuevo y reinsertaría una entrada huérfana.
+                    entidad = ResolverEntidadParaInstanceId();
+                    if (entidad != 0)
+                    {
+                        if (_instanceIdPorEntidad.TryGetValue(entidad, out int existente))
+                            return existente;
+
+                        // Solo se pide número al asignador cuando se crea la entrada.
+                        int nuevo = EmitirInstanceId();
+                        _instanceIdPorEntidad.Add(entidad, nuevo);
+                        return nuevo;
+                    }
+                }
             }
-            return res;
+
+            // Camino rápido sin cerrojo cuando el ID ya está asignado.
+            int actual = System.Threading.Volatile.Read(ref _instanceIdGestionado);
+            if (actual != 0)
+                return actual;
+
+            lock (_cerrojoInstanceId)
+            {
+                if (_instanceIdGestionado == 0)
+                    System.Threading.Volatile.Write(ref _instanceIdGestionado, EmitirInstanceId());
+                return _instanceIdGestionado;
+            }
+        }
+
+        /// <summary>
+        /// Retira la entrada del mapa EntityId → instanceID. No toca el contador.
+        /// Si hay un heredero (el wrapper que se está desregistrando),
+        /// el número pasa a su campo perezoso: un GameObject destruido
+        /// sigue devolviendo SU instanceID (como en Unity) sin ocupar
+        /// la entrada del mapa ni emitir un número nuevo.
+        /// </summary>
+        internal static void RetirarInstanceIdDeEntidad(ulong entityId, Object? heredero = null)
+        {
+            lock (_cerrojoInstanceId)
+            {
+                if (_instanceIdPorEntidad.Remove(entityId, out int emitido) && heredero is not null)
+                    heredero.FijarIdPerezoso(emitido);
+            }
+        }
+
+        /// <summary>Fija el ID perezoso si aún no tiene uno (herencia al destruir la entidad).</summary>
+        internal void FijarIdPerezoso(int id)
+        {
+            lock (_cerrojoInstanceId)
+            {
+                if (_instanceIdGestionado == 0)
+                    System.Threading.Volatile.Write(ref _instanceIdGestionado, id);
+            }
+        }
+
+        /// <summary>
+        /// Pone el ID perezoso a 0 para que un clon no herede el ID del original.
+        /// </summary>
+        internal void ReiniciarIdParaClon()
+        {
+            lock (_cerrojoInstanceId)
+            {
+                System.Threading.Volatile.Write(ref _instanceIdGestionado, 0);
+            }
+        }
+
+        /// <summary>
+        /// Instanciación real de Unity: sobre un GameObject/Component con
+        /// entidad duplica la entidad nativa y su subárbol; sobre un
+        /// ScriptableObject u otro Object de datos clona sus datos
+        /// serializados. Forma no genérica.
+        /// </summary>
+        public static Object Instantiate(Object original)
+        {
+            var clon = InstanciarNucleo(original, out _);
+            return clon!;
+        }
+
+        /// <summary>
+        /// Como <see cref="Instantiate(Object)"/>, dejando el clon hijo
+        /// del padre dado conservando el transform LOCAL del original
+        /// respecto al padre nuevo (semántica oficial de Unity para
+        /// Instantiate(Object, Transform), verificada en el paso 0 de
+        /// PS-3: la posición y rotación existentes del original se usan
+        /// como locales del clon).
+        /// </summary>
+        public static Object Instantiate(Object original, Transform parent)
+        {
+            var clon = InstanciarNucleo(original, out var clonRaiz);
+            AplicarPadreConservandoLocal(clonRaiz, original, parent);
+            return clon!;
+        }
+
+        /// <summary>Forma genérica de <see cref="Instantiate(Object)"/>.</summary>
+        public static T Instantiate<T>(T original) where T : Object
+        {
+            return (T)Instantiate((Object)original!);
+        }
+
+        /// <summary>Forma genérica de <see cref="Instantiate(Object, Transform)"/>.</summary>
+        public static T Instantiate<T>(T original, Transform parent) where T : Object
+        {
+            return (T)Instantiate((Object)original!, parent);
+        }
+
+        /// <summary>
+        /// Instancia el original y coloca el clon en la posición y
+        /// rotación de MUNDO dadas (forma no genérica).
+        /// </summary>
+        public static Object Instantiate(Object original, Vector3 position, Quaternion rotation)
+        {
+            var clon = InstanciarNucleo(original, out var clonRaiz);
+            AplicarPosicionRotacionMundo(clonRaiz, position, rotation);
+            return clon!;
         }
 
         /// <summary>
@@ -1217,12 +1363,155 @@ namespace UnityEngine
         /// padre dado conservando su transform de mundo (la forma de
         /// Unity que usa el Dungeon para poblar contenedores).
         /// </summary>
+        public static Object Instantiate(Object original, Vector3 position, Quaternion rotation, Transform parent)
+        {
+            var clon = InstanciarNucleo(original, out var clonRaiz);
+            AplicarPosicionRotacionMundo(clonRaiz, position, rotation);
+            if (clonRaiz is not null)
+                clonRaiz.transform.SetParent(parent, true);
+            return clon!;
+        }
+
+        /// <summary>
+        /// Forma genérica de <see cref="Instantiate(Object, Vector3, Quaternion)"/>.
+        /// </summary>
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation) where T : Object
+        {
+            return (T)Instantiate((Object)original!, position, rotation);
+        }
+
+        /// <summary>
+        /// Forma genérica de <see cref="Instantiate(Object, Vector3, Quaternion, Transform)"/>.
+        /// </summary>
         public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation, Transform parent) where T : Object
         {
-            var res = Instantiate(original, position, rotation);
-            if (res is GameObject go && parent is not null)
-                go.transform.SetParent(parent, true);
-            return res;
+            return (T)Instantiate((Object)original!, position, rotation, parent);
+        }
+
+        /// <summary>
+        /// Núcleo de la instanciación: según el tipo real del original,
+        /// clona datos serializados (ScriptableObject y demás assets) o
+        /// duplica la entidad nativa (GameObject y Component con
+        /// entidad). <paramref name="clonRaiz"/> es el GameObject raíz
+        /// del clon cuando lo hay (aunque el componente devuelto aún no
+        /// exista porque su huésped nace en la reconciliación): las
+        /// sobrecargas con padre o posición lo usan para colocar la
+        /// raíz aunque el valor devuelto sea null.
+        /// </summary>
+        private static Object? InstanciarNucleo(Object original, out GameObject? clonRaiz)
+        {
+            clonRaiz = null;
+            if (original is null)
+                throw new ArgumentNullException(nameof(original));
+
+            if (original is ScriptableObject)
+            {
+                var clon = ClonadorDatos.ClonarDatosSerializados(original);
+                ((ScriptableObject)clon).OnEnable();
+                return clon;
+            }
+
+            if (original is GameObject go)
+            {
+                if (go.EntityId != 0)
+                {
+                    clonRaiz = ClonarGameObject(go);
+                    return clonRaiz;
+                }
+
+                // Hueco (ii), declarado en el diseño: GameObject creado
+                // por código, sin entidad nativa — clon gestionado
+                // histórico mínimo (wrapper + transform local).
+                var clonGo = new GameObject(go.name + " (Clone)");
+                clonGo.transform.position = go.transform.position;
+                clonGo.transform.rotation = go.transform.rotation;
+                clonGo.transform.localScale = go.transform.localScale;
+                clonRaiz = clonGo;
+                return clonGo;
+            }
+
+            if (original is Component comp)
+            {
+                if (comp.gameObject is null || comp.gameObject.EntityId == 0)
+                {
+                    Debug.LogError($"[Instantiate] No se puede instanciar el Component '{comp.GetType().Name}': no vive en un GameObject con entidad.");
+                    return null;
+                }
+
+                clonRaiz = ClonarGameObject(comp.gameObject);
+                if (clonRaiz is null)
+                    return null;
+
+                if (original is Transform)
+                    return clonRaiz.transform;
+
+                // Puede ser null para scripts cuyo huésped aún no nace;
+                // la reconciliación del motor lo crea antes del
+                // siguiente Update, el mismo contrato que GameObject.Spawn.
+                return clonRaiz.GetComponent(comp.GetType());
+            }
+
+            // Cualquier otro Object de datos (Material, Texture, Mesh…):
+            // Unity también clona estos assets copiando sus datos.
+            return ClonadorDatos.ClonarDatosSerializados(original);
+        }
+
+        /// <summary>
+        /// Duplica la entidad nativa de <paramref name="original"/> y su
+        /// subárbol a través del puente del motor, devolviendo el
+        /// wrapper del GameObject clonado (con el sufijo «(Clone)» de
+        /// Unity en su nombre).
+        /// </summary>
+        private static GameObject? ClonarGameObject(GameObject original)
+        {
+            ulong nuevoId = RuntimeBridge.CloneEntity(original.EntityId);
+            if (nuevoId == 0)
+            {
+                Debug.LogError($"[Instantiate] El motor no pudo clonar '{original.name}' (EntityId: {original.EntityId}).");
+                return null;
+            }
+
+            var clon = GameObject.GetOrCreate(nuevoId, original.name);
+            clon.name = original.name + " (Clone)";
+            return clon;
+        }
+
+        /// <summary>
+        /// Reparenta la raíz del clon bajo <paramref name="parent"/>
+        /// con worldPositionStays: false y reafirma el transform local
+        /// del original: el clon conserva el LOCAL respecto al padre
+        /// nuevo. Sin raíz (asset de datos) no hace nada, como en Unity.
+        /// </summary>
+        private static void AplicarPadreConservandoLocal(GameObject? clonRaiz, Object original, Transform? parent)
+        {
+            if (clonRaiz is null)
+                return;
+            Transform? tOrig = original switch
+            {
+                GameObject g => g.transform,
+                Component c => c.gameObject?.transform,
+                _ => null
+            };
+            if (tOrig is null)
+                return;
+
+            var tClon = clonRaiz.transform;
+            tClon.SetParent(parent, false);
+            tClon.localPosition = tOrig.localPosition;
+            tClon.localRotation = tOrig.localRotation;
+            tClon.localScale = tOrig.localScale;
+        }
+
+        /// <summary>
+        /// Coloca la raíz del clon en la posición y rotación de MUNDO
+        /// indicadas; sin raíz (asset de datos) no hace nada.
+        /// </summary>
+        private static void AplicarPosicionRotacionMundo(GameObject? clonRaiz, Vector3 position, Quaternion rotation)
+        {
+            if (clonRaiz is null)
+                return;
+            clonRaiz.transform.position = position;
+            clonRaiz.transform.rotation = rotation;
         }
 
         // --- Búsqueda de objetos en escena (C2) ---
@@ -1400,9 +1689,18 @@ namespace UnityEngine
             {
                 if (go.EntityId != 0 && RuntimeBridge.DestroyEntity(go.EntityId))
                 {
-                    GameObject.UnregisterEntity(go.EntityId);
-                    Debug.Log($"[Destroy] Entidad destruida: '{go.name}' (EntityId: {go.EntityId})");
-                    go.EntityId = 0;
+                    ulong destruida = go.EntityId;
+                    // Desregistrar + EntityId = 0 bajo el cerrojo del
+                    // asignador: la secuencia es atómica frente a un
+                    // GetInstanceID concurrente, que re-resuelve su
+                    // entidad dentro del mismo cerrojo y ya encuentra
+                    // el número transferido en el campo perezoso.
+                    lock (_cerrojoInstanceId)
+                    {
+                        GameObject.UnregisterEntity(destruida);
+                        go.EntityId = 0;
+                    }
+                    Debug.Log($"[Destroy] Entidad destruida: '{go.name}' (EntityId: {destruida})");
                 }
                 else
                 {
@@ -2216,7 +2514,9 @@ namespace UnityEngine
         /// </summary>
         internal static void UnregisterEntity(ulong entityId)
         {
+            _entityMap.TryGetValue(entityId, out var go);
             _entityMap.Remove(entityId);
+            Object.RetirarInstanceIdDeEntidad(entityId, go);
         }
 
         /// <summary>

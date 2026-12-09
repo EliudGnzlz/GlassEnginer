@@ -450,6 +450,12 @@ type InitSpawnBridgeFn = unsafe extern "system" fn(
 type InitPrefabBridgeFn = unsafe extern "system" fn(
     *const c_void, // entity_instantiate_prefab
 );
+/// Puente de clonación de entidades (PS-3, `Object.Instantiate`):
+/// export nuevo y separado, como los demás; entrega un único callback
+/// (`entity_clone`) al ensamblado managed.
+type InitCloneBridgeFn = unsafe extern "system" fn(
+    *const c_void, // entity_clone
+);
 /// Puente de niebla en vivo (afinado visual de la Fase 9): entrega a
 /// C# el callback para fijar la niebla de la escena desde un script
 /// (`RuntimeBridge.SetFog`, sistemas de clima). Export NUEVO y
@@ -561,6 +567,13 @@ type DescribeScriptClassFn = unsafe extern "system" fn(*const c_char, *mut u8, i
 /// JSON del snapshot del activo cargado por Resources.Load (escritos si
 /// el búfer cabía); -1 = no encontrado, -3 = error interno.
 type ResourcesLoadFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -> i32;
+/// GetInstanceIdForEntity(entityId) -> i32 (PS-3): el GetInstanceID()
+/// real de la fachada para la entidad dada; i32::MIN = error interno.
+type GetInstanceIdForEntityFn = unsafe extern "system" fn(u64) -> i32;
+/// InstantiateEntity(entityId, parentId, useParent) -> u64 (PS-3):
+/// clona la entidad por el Object.Instantiate real de la fachada;
+/// devuelve el EntityId de la raíz copia, 0 si el clon falló.
+type InstantiateEntityFn = unsafe extern "system" fn(u64, u64, i32) -> u64;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -596,6 +609,9 @@ pub struct ScriptHost {
     /// Opcional: descriptores de clase para el Inspector (atributos).
     describe_script_class_fn: Option<DescribeScriptClassFn>,
     resources_load_fn: Option<ResourcesLoadFn>,
+    /// Opcional (PS-3): las fachadas sin PS-3 no los exportan.
+    get_instance_id_fn: Option<GetInstanceIdForEntityFn>,
+    instantiate_entity_fn: Option<InstantiateEntityFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -628,6 +644,8 @@ impl ScriptHost {
             apply_script_data_fn: None,
             describe_script_class_fn: None,
             resources_load_fn: None,
+            get_instance_id_fn: None,
+            instantiate_entity_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -1377,6 +1395,28 @@ impl ScriptHost {
             );
         }
 
+        // Puente de clonación de entidades (PS-3): opcional e
+        // independiente, como los demás. Un ensamblado anterior a
+        // PS-3 no exporta `InitCloneBridge`; el motor arranca igual y
+        // `Object.Instantiate` sobre entidades responderá error
+        // controlado hasta recompilar el managed.
+        if let Ok(init_clone_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitCloneBridgeFn>(
+                bridge_type,
+                pdcstr!("InitCloneBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Clone FFI...");
+            unsafe {
+                init_clone_fn(crate::bindings::entity_clone as *const c_void);
+            }
+        } else {
+            log::warn!(
+                "Object.Instantiate no estara disponible: el ensamblado managed \
+                 no exporta InitCloneBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
         // Puente de niebla en vivo: opcional e independiente, como los
         // demás. Un ensamblado anterior no exporta `InitFogBridge`; el
         // motor arranca igual y `RuntimeBridge.SetFog` devolverá false.
@@ -1623,6 +1663,33 @@ impl ScriptHost {
             );
         }
         self.resources_load_fn = resources_load_fn.map(|f| *f);
+        // GetInstanceIdForEntity e InstantiateEntity (PS-3): misma
+        // resolución tolerante — sin los exports, las herramientas
+        // MCP glass_instance_id y glass_instantiate devuelven error.
+        let get_instance_id_fn = loader
+            .get_function_with_unmanaged_callers_only::<GetInstanceIdForEntityFn>(
+                bridge_type,
+                pdcstr!("GetInstanceIdForEntity"),
+            )
+            .ok();
+        if get_instance_id_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta GetInstanceIdForEntity: la herramienta MCP glass_instance_id no podrá consultar el instance ID."
+            );
+        }
+        self.get_instance_id_fn = get_instance_id_fn.map(|f| *f);
+        let instantiate_entity_fn = loader
+            .get_function_with_unmanaged_callers_only::<InstantiateEntityFn>(
+                bridge_type,
+                pdcstr!("InstantiateEntity"),
+            )
+            .ok();
+        if instantiate_entity_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta InstantiateEntity: la herramienta MCP glass_instantiate no podrá clonar entidades."
+            );
+        }
+        self.instantiate_entity_fn = instantiate_entity_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -1710,6 +1777,33 @@ impl ScriptHost {
         let f = self.resources_load_fn?;
         let c_path = CString::new(path).ok()?;
         leer_json_bufer(|buf, cap| unsafe { f(c_path.as_ptr(), buf, cap) })
+    }
+
+    /// El GetInstanceID() real de la fachada para la entidad (PS-3).
+    /// `None` si la fachada no exporta GetInstanceIdForEntity o si
+    /// el export devolvió su código de error (i32::MIN).
+    pub fn get_instance_id_for_entity(&self, entity_id: u64) -> Option<i32> {
+        let f = self.get_instance_id_fn?;
+        let id = unsafe { f(entity_id) };
+        if id == i32::MIN {
+            None
+        } else {
+            Some(id)
+        }
+    }
+
+    /// Clona la entidad por el Object.Instantiate real de la fachada
+    /// (PS-3): `use_parent` distingue «bajo parent_id» de «hermana»;
+    /// con `use_parent` y parent_id 0 la copia nace en la raíz.
+    /// `None` si no hay export o el clon falló (EntityId 0).
+    pub fn instantiate_entity(&self, entity_id: u64, parent_id: u64, use_parent: bool) -> Option<u64> {
+        let f = self.instantiate_entity_fn?;
+        let id = unsafe { f(entity_id, parent_id, use_parent as i32) };
+        if id == 0 {
+            None
+        } else {
+            Some(id)
+        }
     }
 
     /// Lista las clases de script alojables como JSON (para el menú
