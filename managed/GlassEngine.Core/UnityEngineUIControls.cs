@@ -450,6 +450,33 @@ namespace UnityEngine.UI
     {
         public UnityEvent onClick { get; } = new UnityEvent();
 
+        /// <summary>
+        /// Materializa el Button de fachada de un GameObject cuya
+        /// entidad tiene botón NATIVO en la escena (ui_button), si
+        /// aún no tiene uno: mismo patrón que Rigidbody con el cuerpo
+        /// físico. Lo llaman el despachador de EventSystems antes de
+        /// repartir un evento y GetComponent&lt;Button&gt;, para que
+        /// exista UNA sola instancia por entidad y los listeners de
+        /// onClick registrados por los scripts sean los que reciban
+        /// el clic real. Devuelve el Button o null si la entidad no
+        /// tiene botón nativo.
+        /// </summary>
+        internal static Button MaterializarSiNativo(GameObject go)
+        {
+            if (go == null)
+                return null;
+            // GetComponents (no GetComponent): aquel materializa y
+            // volvería a entrar aquí en bucle.
+            var existentes = go.GetComponents<Button>();
+            if (existentes.Length > 0)
+                return existentes[0];
+            if (!GlassEngine.Core.RuntimeBridge.UiGetButtonInfo(go.EntityId, out bool interactable))
+                return null;
+            var boton = go.AddComponent<Button>();
+            boton.interactable = interactable;
+            return boton;
+        }
+
         private void Press()
         {
             if (!IsInteractable())

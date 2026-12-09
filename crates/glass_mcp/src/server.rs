@@ -51,7 +51,12 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 15] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info"];
+/// Ojo: TODAS las de esta lista van clasificadas como mutantes en
+/// `is_mutating_tool` aunque alguna sea de solo lectura (p. ej.
+/// `glass_eventsystem_info`): la marca es lo que las enruta por la
+/// Command Queue hasta la app, que es donde vive su estado; sin la
+/// marca, `call_tool` las ejecutaría en el servidor y darían -32008.
+pub const APP_EXEC_TOOLS: [&str; 17] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -316,6 +321,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_editor_selection"
             | "glass_editor_camera"
             | "glass_play_control"
+            | "glass_eventsystem_info"
+            | "glass_pointer_event"
             | "glass_scene_save"
             | "glass_scene_load"
             | "glass_scene_new"
@@ -986,6 +993,28 @@ impl McpServer {
                                     "action": { "type": "string", "enum": ["play", "pause", "stop", "step"] }
                                 },
                                 "required": ["action"]
+                            }
+                        },
+                        {
+                            "name": "glass_eventsystem_info",
+                            "description": "Estado del despachador de eventos de puntero de EventSystems (F10): entidad bajo el puntero, entidad pulsada, si hay arrastre y los últimos eventos despachados a C#. La ejecuta la app; requiere el editor en marcha.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
+                            }
+                        },
+                        {
+                            "name": "glass_pointer_event",
+                            "description": "Simula un evento de puntero de EventSystems sobre una entidad: lo entrega al despachador de C# (ExecuteEvents), así que un click sobre un botón dispara su onClick y los handlers IPointer* de sus scripts. La ejecuta la app; requiere el editor en marcha y el host de scripts inicializado.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad objetivo" },
+                                    "kind": { "type": "string", "enum": ["enter", "exit", "down", "up", "click", "begin_drag", "drag", "end_drag", "drop"] },
+                                    "x": { "type": "number", "description": "Posición X del puntero en píxeles del Canvas" },
+                                    "y": { "type": "number", "description": "Posición Y del puntero en píxeles del Canvas" }
+                                },
+                                "required": ["entity_id", "kind"]
                             }
                         },
                         {
@@ -6286,7 +6315,7 @@ impl McpServer {
                 }
             }
 
-            "glass_play_control" | "glass_scene_save" | "glass_scene_new" | "glass_undo" | "glass_redo" => {
+            "glass_play_control" | "glass_scene_save" | "glass_scene_new" | "glass_undo" | "glass_redo" | "glass_eventsystem_info" | "glass_pointer_event" => {
                 McpResponse::error(
                     id,
                     -32008,

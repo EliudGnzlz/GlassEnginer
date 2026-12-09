@@ -882,6 +882,15 @@ pub trait SceneBridge: Send + Sync + 'static {
         0
     }
 
+    /// Info del botón nativo de la entidad (F10, despachador): si la
+    /// entidad tiene componente `ui_button` en la escena, devuelve
+    /// `Some(interactable)`; si no tiene botón, `None`. La usa la
+    /// fachada para materializar el `UnityEngine.UI.Button` de la
+    /// entidad (mismo patrón que Rigidbody con `GetBodyHandle`).
+    fn ui_button_info(&self, _entity_id: u64) -> Option<bool> {
+        None
+    }
+
     /// Crea una entidad NUEVA en la escena viva (bloque de
     /// instanciación): malla, transformada, física inferida de la malla
     /// y, si el spec trae clase, el componente de script declarado (la
@@ -2285,6 +2294,16 @@ pub(crate) fn ui_dragged_id() -> u64 {
         cell.ui_dragged_id()
     } else {
         0
+    }
+}
+
+/// Info del botón nativo de la entidad a través del puente activo
+/// (F10): `Some(interactable)` si la entidad tiene `ui_button`.
+pub(crate) fn ui_button_info(entity_id: u64) -> Option<bool> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_button_info(entity_id)
+    } else {
+        None
     }
 }
 

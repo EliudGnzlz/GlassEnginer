@@ -2093,6 +2093,11 @@ public struct UiBridgeCallbacks
         public IntPtr SetScrollRectHorizontalScrollbar;
         public IntPtr SetScrollRectVerticalScrollbar;
         public IntPtr SetScrollRectNormalizedPosition;
+        // AL FINAL, tras los paquetes de controles (F10,
+        // despachador): info del botón
+        // nativo de una entidad. Un host anterior no lo escribe y un
+        // managed anterior no lo lee; ningún offset se mueve.
+        public IntPtr GetButtonInfo;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -2178,6 +2183,7 @@ private static UiSetScrollRectVerticalScrollbarDelegate? _uiSetScrollRectVertica
 private static UiSetScrollRectNormalizedPositionDelegate? _uiSetScrollRectNormalizedPosition;
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
+    private static UiGetButtonInfoDelegate? _uiGetButtonInfo;
 
 public static bool UiBridgeAvailable => _uiSetText != null;
 
@@ -2352,6 +2358,8 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
             _uiGetDraggedId = Marshal.GetDelegateForFunctionPointer<UiGetDraggedIdDelegate>(callbacks->GetDraggedId);
         if (callbacks->GetDropTargetId != IntPtr.Zero)
             _uiGetDropTargetId = Marshal.GetDelegateForFunctionPointer<UiGetDropTargetIdDelegate>(callbacks->GetDropTargetId);
+        if (callbacks->GetButtonInfo != IntPtr.Zero)
+            _uiGetButtonInfo = Marshal.GetDelegateForFunctionPointer<UiGetButtonInfoDelegate>(callbacks->GetButtonInfo);
 
     Log(2, "GlassEngine.Core UiBridge inicializado exitosamente desde Rust.");
 }
@@ -2970,6 +2978,68 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_uiGetDropTargetId is null) return 0;
         return _uiGetDropTargetId();
+    }
+
+    /// <summary>Botón nativo de la entidad (F10): true si la entidad
+    /// tiene componente ui_button en la escena; en ese caso
+    /// <paramref name="interactable"/> trae su estado. Sin puente o
+    /// sin botón devuelve false.</summary>
+    public static bool UiGetButtonInfo(ulong entityId, out bool interactable)
+    {
+        interactable = false;
+        if (_uiGetButtonInfo is null) return false;
+        int raw = 0;
+        int found = _uiGetButtonInfo(entityId, out raw);
+        if (found == 0) return false;
+        interactable = raw != 0;
+        return true;
+    }
+
+    // Punto de entrada del despachador de eventos de puntero (F10):
+    // Rust (glass_ui::eventos vía glass_scripting) lo resuelve de
+    // forma tolerante — un ensamblado sin este método arranca igual y
+    // los eventos solo quedan en el log de Rust. La semántica de cada
+    // tipo y la burbuja por la jerarquía viven en
+    // EventSystem.DispatchNativePointerEvent (UnityEngineEventSystems).
+    // kind: 0 Enter, 1 Exit, 2 Down, 3 Up, 4 Click, 5 BeginDrag,
+    // 6 Drag, 7 EndDrag, 8 Drop (contrato de EventoPuntero::codigo).
+    // Códigos: 0 = despachado; -1 = tipo desconocido; -3 = la
+    // excepción de un handler ya se logueó (nunca cruza la frontera).
+    // Los campos viajan en struct por puntero (espejo de
+    // PointerEventFfi en host.rs): la firma con 9 argumentos sueltos
+    // supera la aridad que netcorehost resuelve como FnPtr.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PointerEventNative
+    {
+        public ulong EntityId;
+        public int Kind;
+        public float X;
+        public float Y;
+        public int Button;
+        public float PressX;
+        public float PressY;
+        public int Dragging;
+        public ulong DraggedId;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "DispatchPointerEvent")]
+    public static unsafe int DispatchPointerEvent(PointerEventNative* ev)
+    {
+        if (ev is null)
+        {
+            return -3;
+        }
+        try
+        {
+            return UnityEngine.EventSystems.EventSystem.DispatchNativePointerEvent(
+                ev->EntityId, ev->Kind, ev->X, ev->Y, ev->Button,
+                ev->PressX, ev->PressY, ev->Dragging != 0, ev->DraggedId);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"[EventSystems] Error despachando el evento {ev->Kind} en la entidad {ev->EntityId}: {ex.Message}");
+            return -3;
+        }
     }
     /// <summary>
     /// Estado actual de la máquina: con controlador, el nombre del

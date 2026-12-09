@@ -212,7 +212,142 @@ namespace UnityEngine.EventSystems
         void OnCancel(BaseEventData eventData);
     }
 
-    // ---- El sistema de eventos: singleton y selección actual ----
+    // ---- Resultado de un raycast de UI (forma de Unity) ----
+
+    public struct RaycastResult
+    {
+        public GameObject gameObject;
+        public float distance;
+        public float index;
+        public int depth;
+        public int sortingLayer;
+        public int sortingOrder;
+        public Vector3 worldPosition;
+        public Vector3 worldNormal;
+        public Vector2 screenPosition;
+
+        public bool isValid => gameObject != null;
+
+        public override string ToString()
+        {
+            return gameObject != null
+                ? $"RaycastResult: {gameObject.name} dist={distance} depth={depth}"
+                : "RaycastResult: (none)";
+        }
+    }
+
+    // ---- ExecuteEvents: el reparto de Unity sobre la jerarquía ----
+    //
+    // Réplica funcional del ExecuteEvents de Unity: Execute corre el
+    // handler sobre TODOS los componentes del GameObject que
+    // implementan la interfaz (y se detiene si el dato se marca
+    // usado); ExecuteHierarchy sube por los padres hasta el primer
+    // GameObject que atiende el evento y devuelve ese GameObject;
+    // GetEventHandler devuelve el primer GameObject de la cadena
+    // (empezando por el propio) que tiene un handler del tipo.
+
+    public static class ExecuteEvents
+    {
+        public delegate void EventFunction<T>(T handler, BaseEventData eventData)
+            where T : IEventSystemHandler;
+
+        public static bool Execute<T>(GameObject target, BaseEventData eventData, EventFunction<T> functor)
+            where T : IEventSystemHandler
+        {
+            if (target == null || functor == null)
+                return false;
+            bool ejecutado = false;
+            // GetComponents<T> de la fachada exige T : Component; los
+            // handlers son interfaces, así que se enumeran los
+            // componentes y se filtran por la interfaz, como hace el
+            // ExecuteEvents real con su lista interna.
+            foreach (var componente in target.GetComponents<Component>())
+            {
+                if (componente is T handler)
+                {
+                    functor(handler, eventData);
+                    ejecutado = true;
+                    if (eventData != null && eventData.used)
+                        break;
+                }
+            }
+            return ejecutado;
+        }
+
+        public static GameObject ExecuteHierarchy<T>(
+            GameObject root, BaseEventData eventData, EventFunction<T> functor)
+            where T : IEventSystemHandler
+        {
+            GameObject actual = root;
+            while (actual != null)
+            {
+                if (Execute(actual, eventData, functor))
+                    return actual;
+                var padre = actual.transform != null ? actual.transform.parent : null;
+                actual = padre != null ? padre.gameObject : null;
+            }
+            return null;
+        }
+
+        public static GameObject GetEventHandler<T>(GameObject root)
+            where T : IEventSystemHandler
+        {
+            GameObject actual = root;
+            while (actual != null)
+            {
+                foreach (var componente in actual.GetComponents<Component>())
+                {
+                    if (componente is T)
+                        return actual;
+                }
+                var padre = actual.transform != null ? actual.transform.parent : null;
+                actual = padre != null ? padre.gameObject : null;
+            }
+            return null;
+        }
+
+        public static T ValidateEventData<T>(BaseEventData data) where T : class
+        {
+            if (data is T valido)
+                return valido;
+            throw new System.ArgumentException(
+                $"Invalid type passed to event: {data?.GetType().Name}, expected: {typeof(T).Name}");
+        }
+
+        // Funciones de evento estándar, como las de Unity.
+        public static readonly EventFunction<IPointerEnterHandler> pointerEnterHandler =
+            (handler, data) => handler.OnPointerEnter(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IPointerExitHandler> pointerExitHandler =
+            (handler, data) => handler.OnPointerExit(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IPointerDownHandler> pointerDownHandler =
+            (handler, data) => handler.OnPointerDown(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IPointerUpHandler> pointerUpHandler =
+            (handler, data) => handler.OnPointerUp(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IPointerClickHandler> pointerClickHandler =
+            (handler, data) => handler.OnPointerClick(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IInitializePotentialDragHandler> initializePotentialDrag =
+            (handler, data) => handler.OnInitializePotentialDrag(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IBeginDragHandler> beginDragHandler =
+            (handler, data) => handler.OnBeginDrag(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IDragHandler> dragHandler =
+            (handler, data) => handler.OnDrag(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IEndDragHandler> endDragHandler =
+            (handler, data) => handler.OnEndDrag(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IDropHandler> dropHandler =
+            (handler, data) => handler.OnDrop(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<IScrollHandler> scrollHandler =
+            (handler, data) => handler.OnScroll(ValidateEventData<PointerEventData>(data));
+        public static readonly EventFunction<ISelectHandler> selectHandler =
+            (handler, data) => handler.OnSelect(data);
+        public static readonly EventFunction<IDeselectHandler> deselectHandler =
+            (handler, data) => handler.OnDeselect(data);
+        public static readonly EventFunction<ISubmitHandler> submitHandler =
+            (handler, data) => handler.OnSubmit(data);
+        public static readonly EventFunction<ICancelHandler> cancelHandler =
+            (handler, data) => handler.OnCancel(data);
+    }
+
+    // ---- El sistema de eventos: singleton, selección y despacho ----
 
     public class EventSystem : MonoBehaviour
     {
@@ -224,16 +359,24 @@ namespace UnityEngine.EventSystems
             set => s_Current = value;
         }
 
-        private GameObject m_CurrentSelected;
-        private bool m_AlreadySelecting;
+        // La selección y el estado del puntero son del SISTEMA (uno
+        // por proceso de Play), no de la instancia: el despachador
+        // nativo puede entregar eventos sin que exista un componente
+        // EventSystem en la escena, y currentSelectedGameObject debe
+        // reflejar lo seleccionado igualmente.
+        private static GameObject s_CurrentSelected;
+        private static bool s_PointerOverUi;
+        // Guardia de reentrada a nivel de sistema: la selección es estática
+        // y puede aplicarse sin instancia de EventSystem.
+        private static bool s_AlreadySelecting;
 
         public GameObject firstSelectedGameObject { get; set; }
         public bool sendNavigationEvents { get; set; } = true;
         public int pixelDragThreshold { get; set; } = 10;
 
-        public GameObject currentSelectedGameObject => m_CurrentSelected;
+        public GameObject currentSelectedGameObject => s_CurrentSelected;
 
-        public bool alreadySelecting => m_AlreadySelecting;
+        public bool alreadySelecting => s_AlreadySelecting;
 
         public bool IsPointerOverGameObject()
         {
@@ -241,11 +384,11 @@ namespace UnityEngine.EventSystems
         }
 
         // El hit-test de puntero vive en el motor (raycast_target de
-        // los elementos UI); hasta que el despachador de F10 lo
-        // conecte, esto devuelve el estado sin puntero.
+        // los elementos UI): el despachador nativo (glass_ui) marca
+        // este estado con cada Enter/Exit que entrega.
         public bool IsPointerOverGameObject(int pointerId)
         {
-            return false;
+            return s_PointerOverUi;
         }
 
         public void SetSelectedGameObject(GameObject selected)
@@ -255,25 +398,195 @@ namespace UnityEngine.EventSystems
 
         public void SetSelectedGameObject(GameObject selected, BaseEventData pointer)
         {
-            if (m_AlreadySelecting)
+            AplicarSeleccion(selected, pointer);
+        }
+
+        // Aplica la selección del sistema sin requerir instancia: la usa
+        // el despachador nativo cuando no hay EventSystem en la escena.
+        internal static void AplicarSeleccion(GameObject selected, BaseEventData pointer)
+        {
+            if (s_AlreadySelecting)
                 return;
-            m_AlreadySelecting = true;
+            s_AlreadySelecting = true;
             try
             {
-                if (m_CurrentSelected == selected)
+                if (s_CurrentSelected == selected)
                     return;
-                m_CurrentSelected = selected;
+                var anterior = s_CurrentSelected;
+                s_CurrentSelected = selected;
                 if (pointer != null)
                     pointer.selectedObject = selected;
-                // Los avisos OnSelect/OnDeselect a los handlers los
-                // despacha la pieza siguiente de F10 por los métodos
-                // mágicos del host; aquí se guarda el estado, que es
-                // lo que el pool consulta (currentSelectedGameObject).
+                // Avisos a los handlers (pieza del despachador): la
+                // selección nueva recibe OnSelect y la anterior
+                // OnDeselect, por ExecuteEvents como en Unity.
+                var datos = pointer ?? new BaseEventData();
+                datos.selectedObject = selected;
+                if (anterior != null)
+                    ExecuteEvents.Execute(anterior, datos, ExecuteEvents.deselectHandler);
+                if (selected != null)
+                    ExecuteEvents.Execute(selected, datos, ExecuteEvents.selectHandler);
             }
             finally
             {
-                m_AlreadySelecting = false;
+                s_AlreadySelecting = false;
             }
+        }
+
+        // ---- Despacho de los eventos que entrega el motor ----
+        //
+        // El despachador nativo (glass_ui::eventos::DespachadorPuntero)
+        // ya resolvió la máquina de estados del gesto (hover, clic,
+        // arrastre) contra el hit-test de los Graphic; aquí cada
+        // evento se convierte en un PointerEventData y se reparte con
+        // ExecuteEvents siguiendo la semántica de Unity:
+        // - Enter/Exit: directos sobre el objetivo.
+        // - Down: burbuja hasta el primer IPointerDownHandler; ese
+        //   GameObject queda como pointerPress y pasa a seleccionado.
+        // - Up: lo recibe pointerPress (burbuja desde él).
+        // - Click: lo recibe pointerPress (burbuja desde él); en un
+        //   Button materializado, su OnPointerClick dispara onClick.
+        // - BeginDrag/Drag/EndDrag: sobre el handler de arrastre de
+        //   la cadena de pointerPress (pointerDrag).
+        // - Drop: burbuja desde el objetivo de la suelta, con
+        //   pointerDrag = lo arrastrado.
+        // kinds: 0 Enter, 1 Exit, 2 Down, 3 Up, 4 Click, 5 BeginDrag,
+        // 6 Drag, 7 EndDrag, 8 Drop (EventoPuntero::codigo en Rust).
+        private static PointerEventData s_PointerData;
+        private static GameObject s_PointerPress;
+        private static GameObject s_PointerDrag;
+
+        // Última posición entregada, para el delta frame a frame.
+        private static Vector2 s_UltimaPosicion;
+        private static bool s_HayUltimaPosicion;
+
+        // Estado del último Down, para la ventana de doble clic.
+        private static GameObject s_UltimoObjetivoClick;
+        private static float s_UltimoTiempoClick;
+        private static int s_UltimoConteoClick;
+        private const float VentanaDobleClicSeg = 0.3f;
+
+        internal static int DispatchNativePointerEvent(
+            ulong entityId, int kind, float x, float y, int button,
+            float pressX, float pressY, bool dragging, ulong draggedId)
+        {
+            var sistema = current;
+            if (s_PointerData == null)
+                s_PointerData = new PointerEventData(sistema);
+            var datos = s_PointerData;
+            datos.Reset();
+            datos.position = new Vector2(x, y);
+            datos.pressPosition = new Vector2(pressX, pressY);
+            // delta = movimiento desde el último evento entregado (como en
+            // Unity), cero en el primero. Se actualiza con cada evento.
+            datos.delta = s_HayUltimaPosicion
+                ? datos.position - s_UltimaPosicion
+                : Vector2.zero;
+            s_UltimaPosicion = datos.position;
+            s_HayUltimaPosicion = true;
+            datos.button = (PointerEventData.InputButton)button;
+            datos.dragging = dragging;
+            datos.selectedObject = s_CurrentSelected;
+
+            var objetivo = GameObject.GetOrCreateConNombreReal(entityId);
+            // Un objetivo con botón nativo en la escena tiene su
+            // Button de fachada materializado ANTES de repartir: su
+            // OnPointerClick (vía IPointerClickHandler) es quien
+            // dispara onClick, igual que en Unity.
+            UI.Button.MaterializarSiNativo(objetivo);
+
+            switch (kind)
+            {
+                case 0: // Enter
+                    s_PointerOverUi = true;
+                    datos.pointerEnter = objetivo;
+                    datos.hovered.Add(objetivo);
+                    ExecuteEvents.Execute(objetivo, datos, ExecuteEvents.pointerEnterHandler);
+                    break;
+                case 1: // Exit
+                    s_PointerOverUi = false;
+                    datos.pointerEnter = null;
+                    datos.hovered.Remove(objetivo);
+                    ExecuteEvents.Execute(objetivo, datos, ExecuteEvents.pointerExitHandler);
+                    break;
+                case 2: // Down
+                    datos.rawPointerPress = objetivo;
+                    datos.pointerPress = null;
+                    datos.eligibleForClick = true;
+                    // Doble clic: un Down sobre el mismo objetivo dentro de
+                    // VentanaDobleClicSeg incrementa el conteo; si no, 1.
+                    float ahora = Time.realtimeSinceStartup;
+                    int conteo = (objetivo == s_UltimoObjetivoClick
+                                  && ahora - s_UltimoTiempoClick <= VentanaDobleClicSeg)
+                        ? s_UltimoConteoClick + 1
+                        : 1;
+                    datos.clickCount = conteo;
+                    datos.clickTime = ahora;
+                    s_UltimoObjetivoClick = objetivo;
+                    s_UltimoTiempoClick = ahora;
+                    s_UltimoConteoClick = conteo;
+                    var atendido = ExecuteEvents.ExecuteHierarchy(
+                        objetivo, datos, ExecuteEvents.pointerDownHandler);
+                    s_PointerPress = atendido ?? objetivo;
+                    datos.pointerPress = s_PointerPress;
+                    ExecuteEvents.ExecuteHierarchy(
+                        objetivo, datos, ExecuteEvents.initializePotentialDrag);
+                    AplicarSeleccion(s_PointerPress, datos);
+                    break;
+                case 3: // Up
+                    if (s_PointerPress != null)
+                    {
+                        datos.pointerPress = s_PointerPress;
+                        ExecuteEvents.ExecuteHierarchy(
+                            s_PointerPress, datos, ExecuteEvents.pointerUpHandler);
+                    }
+                    break;
+                case 4: // Click
+                    if (s_PointerPress != null)
+                    {
+                        datos.pointerPress = s_PointerPress;
+                        ExecuteEvents.ExecuteHierarchy(
+                            s_PointerPress, datos, ExecuteEvents.pointerClickHandler);
+                    }
+                    s_PointerPress = null;
+                    break;
+                case 5: // BeginDrag
+                    if (s_PointerPress != null)
+                    {
+                        var inicio = ExecuteEvents.ExecuteHierarchy(
+                            s_PointerPress, datos, ExecuteEvents.beginDragHandler);
+                        s_PointerDrag = inicio ?? s_PointerPress;
+                        datos.pointerDrag = s_PointerDrag;
+                    }
+                    break;
+                case 6: // Drag
+                    if (s_PointerDrag != null)
+                    {
+                        datos.pointerDrag = s_PointerDrag;
+                        ExecuteEvents.ExecuteHierarchy(
+                            s_PointerDrag, datos, ExecuteEvents.dragHandler);
+                    }
+                    break;
+                case 7: // EndDrag
+                    if (s_PointerDrag != null)
+                    {
+                        datos.pointerDrag = s_PointerDrag;
+                        ExecuteEvents.ExecuteHierarchy(
+                            s_PointerDrag, datos, ExecuteEvents.endDragHandler);
+                    }
+                    s_PointerDrag = null;
+                    s_PointerPress = null;
+                    break;
+                case 8: // Drop
+                    datos.pointerDrag = draggedId != 0
+                        ? GameObject.GetOrCreateConNombreReal(draggedId)
+                        : s_PointerDrag;
+                    ExecuteEvents.ExecuteHierarchy(
+                        objetivo, datos, ExecuteEvents.dropHandler);
+                    break;
+                default:
+                    return -1;
+            }
+            return 0;
         }
     }
 }
