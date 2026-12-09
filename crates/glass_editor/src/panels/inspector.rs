@@ -9,7 +9,7 @@ use glass_core::{
     RectMask2DData, RectTransformData, SceneState, ScriptComponentData, UIButtonData, UITextData,
     UIImageData, UIInputFieldData, UIRawImageData, UIAspectRatioFitterData,
     UIToggleData, UIToggleGroupData, UIShadowData, UIOutlineData, UIMaskData,
-    UIScrollRectData,
+    UIScrollRectData, UISliderData, UIScrollbarData, UIDropdownData,
     UIColorBlockData,
     UIDragData,
 };
@@ -2086,6 +2086,9 @@ pub fn escala_proporcional(actual: [f32; 3], eje: usize, nuevo: f32) -> [f32; 3]
 pub struct InspectorPanel {
     show_add_component_menu: bool,
     busqueda_componente: String,
+    /// Al abrir el menú «Añadir Componente», el ScrollArea baja solo
+    /// hasta él (en un Inspector largo nace bajo el pliegue).
+    desplazar_a_menu: bool,
     /// Id de la raíz de instancia para la que se pide confirmación de
     /// reversión de prefab (Fase C); la ventana se muestra mientras viva.
     confirmando_revertir_prefab: Option<u64>,
@@ -2216,6 +2219,7 @@ impl InspectorPanel {
         Self {
             show_add_component_menu: false,
             busqueda_componente: String::new(),
+            desplazar_a_menu: false,
             confirmando_revertir_prefab: None,
             resultado_revertir_prefab: None,
             accion_override_prefab: None,
@@ -14416,14 +14420,20 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                     }
                     if ui.button("➕ Añadir Componente").clicked() {
                         self.show_add_component_menu = !self.show_add_component_menu;
-                        if !self.show_add_component_menu {
+                        if self.show_add_component_menu {
+                            // Al abrir, el ScrollArea baja solo hasta el
+                            // menú: si no, en un Inspector largo el menú
+                            // nace bajo el pliegue y parece que el botón
+                            // no hace nada.
+                            self.desplazar_a_menu = true;
+                        } else {
                             self.busqueda_componente.clear();
                         }
                     }
                 });
 
                 if self.show_add_component_menu {
-                    ui.group(|ui| {
+                    let respuesta_menu = ui.group(|ui| {
                         ui.label(RichText::new("Selecciona Componente a Añadir:").strong());
                         ui.add(
                             egui::TextEdit::singleline(&mut self.busqueda_componente)
@@ -14457,6 +14467,9 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                         hay_resultados |= coincide("InputField");
                         hay_resultados |= coincide("Toggle");
                         hay_resultados |= coincide("ToggleGroup");
+                        hay_resultados |= coincide("Slider");
+                        hay_resultados |= coincide("Scrollbar");
+                        hay_resultados |= coincide("Dropdown");
                         hay_resultados |= coincide("Shadow");
                         hay_resultados |= coincide("Outline");
                         hay_resultados |= coincide("Mask");
@@ -14644,13 +14657,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.show_add_component_menu = false;
                         }
 
-                        if entity.ui_button.is_none() && ui.button("🔘 Button").clicked() {
+                        if coincide("Button") && entity.ui_button.is_none() && ui.button("🔘 Button").clicked() {
                             entity.ui_button = Some(UIButtonData::default());
                             entity.components.push("Button".into());
                             self.show_add_component_menu = false;
                         }
 
-                        if entity.ui_image.is_none() && ui.button("🖼 Image").clicked() {
+                        if coincide("Image") && entity.ui_image.is_none() && ui.button("🖼 Image").clicked() {
                             entity.ui_image = Some(UIImageData::default());
                             entity.components.push("Image".into());
                             self.show_add_component_menu = false;
@@ -14680,6 +14693,24 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.show_add_component_menu = false;
                         }
 
+                        if coincide("Slider") && entity.ui_slider.is_none() && ui.button("🎚 Slider").clicked() {
+                            entity.ui_slider = Some(UISliderData::default());
+                            entity.components.push("Slider".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Scrollbar") && entity.ui_scrollbar.is_none() && ui.button("↕ Scrollbar").clicked() {
+                            entity.ui_scrollbar = Some(UIScrollbarData::default());
+                            entity.components.push("Scrollbar".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        if coincide("Dropdown") && entity.ui_dropdown.is_none() && ui.button("▾ Dropdown").clicked() {
+                            entity.ui_dropdown = Some(UIDropdownData::default());
+                            entity.components.push("Dropdown".into());
+                            self.show_add_component_menu = false;
+                        }
+
                         if coincide("Shadow") && entity.ui_shadow.is_none() && ui.button("◐ Shadow").clicked() {
                             entity.ui_shadow = Some(UIShadowData::default());
                             entity.components.push("Shadow".into());
@@ -14704,7 +14735,7 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.show_add_component_menu = false;
                         }
 
-                        if entity.ui_drag.is_none() && ui.button("✋ Drag & Drop").clicked() {
+                        if coincide("DragDrop") && entity.ui_drag.is_none() && ui.button("✋ Drag & Drop").clicked() {
                             entity.ui_drag = Some(UIDragData::default());
                             entity.components.push("DragDrop".into());
                             self.show_add_component_menu = false;
@@ -14746,6 +14777,13 @@ seccion_componente(ui, "light", "☼ Luz (Light)", TipoComponente::Light, true, 
                             self.show_add_component_menu = false;
                         }
                     });
+                    if self.desplazar_a_menu {
+                        // El menú nace bajo el botón: si el Inspector
+                        // es largo, queda bajo el pliegue; bajar el
+                        // ScrollArea hasta él en el mismo frame.
+                        ui.scroll_to_rect(respuesta_menu.response.rect, Some(egui::Align::BOTTOM));
+                        self.desplazar_a_menu = false;
+                    }
                 }
             });
         });
