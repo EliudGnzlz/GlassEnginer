@@ -5,6 +5,7 @@
 //! `execute_tool_legacy` de `server.rs`.
 
 pub mod escena;
+pub mod render;
 
 
 use crate::protocol::McpResponse;
@@ -58,7 +59,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 16] = {
+const REGISTRO_ARR: [ToolDef; 30] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -67,11 +68,16 @@ const REGISTRO_ARR: [ToolDef; 16] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 16];
+    let mut arr = [canario; 30];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
         i += 1;
+    }
+    let mut j = 0;
+    while j < render::DEFS_RENDER.len() {
+        arr[i + 1 + j] = render::DEFS_RENDER[j];
+        j += 1;
     }
     arr
 };
@@ -87,23 +93,23 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_frame_timing",
     "glass_application_info",
     "glass_destroy_immediate_probe",
-    "glass_render_stats",
-    "glass_render_lighting_debug",
-    "glass_light_assignment",
+
+
+
     "glass_texture_info",
     "glass_shader_schema_get",
-    "glass_material_property_set",
+
     "glass_shader_graph_validate",
     "glass_shader_node_add",
     "glass_shader_compile_check",
     "glass_shader_pass_configure",
-    "glass_render_pass_stats",
+
     "glass_shader_preset_apply",
-    "glass_render_draw_stats",
+
     "glass_character_state",
     "glass_physics_cast",
     "glass_list_contact_events",
-    "glass_capture_viewport",
+
     "glass_reload_shaders",
     "glass_play_audio",
     "glass_audio_buses",
@@ -113,8 +119,8 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_ui_stats",
     "glass_ui_style_get",
     "glass_ui_style_set",
-    "glass_material_set",
-    "glass_material_create",
+
+
     "glass_ui_create",
     "glass_asset_validate",
     "glass_asset_reload",
@@ -134,14 +140,14 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_particle_stats",
     "glass_get_audio_status",
     "glass_simulate_player",
-    "glass_bake_lightmap",
+
     "glass_get_input_axes",
-    "glass_list_materials",
-    "glass_set_entity_material",
+
+
     "glass_set_ui_text",
     "glass_physmat_list",
     "glass_physmat_get",
-    "glass_material_get",
+
     "glass_physmat_set",
     "glass_find_entities",
     "glass_animator_play",
@@ -152,7 +158,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_instance_id",
     "glass_instantiate",
     "glass_texture2d_probe",
-    "glass_lightprobes_info",
+
     "glass_scripts_list",
     "glass_scripts_compile",
     "glass_list_assets",

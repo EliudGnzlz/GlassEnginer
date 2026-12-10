@@ -1,7 +1,5 @@
 use crate::protocol::{McpRequest, McpResponse};
 use crate::scene::SceneState;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use glass_audio::AudioSystem;
 use glass_physics::{BodyHandle, PhysicsWorld};
 use serde_json::json;
@@ -250,7 +248,7 @@ fn referencia_physmat(name: &str) -> Result<String, String> {
     Ok(reference)
 }
 
-fn material_get_nombre_base(nombre: &str) -> Result<String, (i32, String)> {
+pub(crate) fn material_get_nombre_base(nombre: &str) -> Result<String, (i32, String)> {
     let nombre_base = nombre.strip_suffix(".material.json").unwrap_or(nombre);
     if nombre_base.is_empty()
         || !nombre_base
@@ -272,7 +270,7 @@ fn material_get_path(assets_root: &std::path::Path, nombre_base: &str) -> std::p
         .join(format!("{nombre_base}.material.json"))
 }
 
-fn material_get_desde_raiz_base(
+pub(crate) fn material_get_desde_raiz_base(
     assets_root: &std::path::Path,
     nombre_base: &str,
 ) -> Result<serde_json::Value, (i32, String)> {
@@ -558,14 +556,7 @@ impl McpServer {
                         tools::definicion_por_orden(0),
                         tools::definicion_por_orden(1),
                         tools::definicion_por_orden(2),
-                        {
-                            "name": "glass_capture_viewport",
-                            "description": "Devuelve el último snapshot del Viewport 3D offscreen si el motor lo publicó en la escena. Si no existe (motor no ejecutándose con editor, o sin frame capturado), devuelve una imagen degradada sintética marcada con \"synthetic\": true, nunca una captura real disfrazada.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(3),
                         {
                             "name": "glass_reload_shaders",
                             "description": "Activa el flag shaders_reloaded_flag de la escena. ATENCIÓN: los shaders SPIR-V están embebidos en el binario con include_bytes!, por lo que esta llamada NO reconstruye el pipeline en caliente; exige recompilar glass_renderer y reiniciar el motor.",
@@ -716,31 +707,8 @@ impl McpServer {
                         // ninguna tool de listado que cubra assets/materials/.
                         // Por indicación de P1 no se crea aquí: la decisión del
                         // listado queda anotada para el buzón.
-                        {
-                            "name": "glass_material_set",
-                            "description": "Escribe propiedades de un asset .material.json existente (frente MCP Materiales). Escritura atómica con validación en dos pasos antes de tocar disco ni caché: 'propiedades' es un objeto parcial por campo (claves snake_case del asset); variant_of y variant_overrides pueden escribirse como campos de nivel superior. Si el material no existe no se crea nada. Mutante: pasa por la Command Queue.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (base [A-Za-z0-9_-]+)" },
-                                    "propiedades": { "type": "object", "description": "Objeto parcial con claves snake_case del asset" }
-                                },
-                                "required": ["nombre", "propiedades"]
-                            }
-                        },
-                        {
-                            "name": "glass_material_create",
-                            "description": "Creación atómica de un asset .material.json desde MCP (frente MCP Materiales). El nombre debe ser [A-Za-z0-9_-]+ sin extensión ni separadores de ruta (si trae '.material.json' se rechaza). 'shader' es \"pbr\" (defecto) o \"graph:<nombre>\" apuntando a un grafo registrado o presente en assets/shader_graphs/. 'propiedades' es un parcial de MaterialData (claves snake_case del asset) que se fusiona sobre MaterialData::default() con aplicar_overrides_material y se valida con los rangos de las defs PBR; clave desconocida, variant_of/variant_overrides dentro del parcial o tipo incompatible se rechazan antes de escribir. Si el archivo ya existe no se sobrescribe. Devuelve el asset serializado que quedó en assets/materials/<nombre>.material.json y refresca la caché del editor. Si algo falla no se escribe nada en disco ni se toca la caché. Mutante: pasa por la Command Queue.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "nombre": { "type": "string", "description": "Nombre del material: solo [A-Za-z0-9_-]+, sin extensión ni separadores de ruta" },
-                                    "shader": { "type": "string", "description": "Shader del material: \"pbr\" (defecto) o \"graph:<nombre>\" de un grafo existente" },
-                                    "propiedades": { "type": "object", "description": "Parcial de MaterialData (claves snake_case del asset) fusionado sobre los valores por defecto y validado por rangos (clave desconocida o tipo incompatible se rechazan)" }
-                                },
-                                "required": ["nombre"]
-                            }
-                        },
+                        tools::definicion_por_orden(15),
+                        tools::definicion_por_orden(16),
                         {
                             "name": "glass_resources_load",
                             "description": "Carga un activo de datos (ScriptableObject) por Resources.Load con la ruta de Resources (sin extensión, p. ej. \"Ajustes/Audio\") contra el proyecto abierto en el editor en vivo y devuelve un snapshot JSON de la instancia compartida: tipo, nombre y campos serializados ya poblados desde el asset (las referencias a otros activos salen como {\"$scriptable\": \"<Tipo>\"}). Si la ruta no existe o el activo no es cargable devuelve error. La carga usa la misma caché que el juego: lo cargado aquí es la misma instancia que verán los scripts. Mutante: pasa por la cola de la app (APP_EXEC).",
@@ -788,14 +756,7 @@ impl McpServer {
                                 }
                             }
                         },
-                        {
-                            "name": "glass_lightprobes_info",
-                            "description": "Consulta el registro real de LightProbes del motor a través de la fachada en vivo: llama a LightProbes.Tetrahedralize() y devuelve count de registros y tetraedros de la estructura reconstruida. El registro está vacío por construcción (el formato de escena no tiene probes), así que el resultado honesto es count=0, tetrahedra=0 medidos, no un error. Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(21),
                         {
                             "name": "glass_destroy_immediate_probe",
                             "description": "Ejercita Object.DestroyImmediate real a través de la fachada en vivo: destruye en el acto un GameObject, un Component y un ScriptableObject, comprueba que GameObject.Find y GetComponent ya no los encuentran, que la conversión a bool da false (fake-null), que una segunda destrucción es no-op, y que destruir el Transform de un GameObject se rechaza con log de error sin afectar al resto del objeto. Devuelve los hechos medidos en JSON. Mutante: pasa por la cola de la app (APP_EXEC).",
@@ -949,17 +910,7 @@ impl McpServer {
                                 "required": ["name"]
                             }
                         },
-                        {
-                            "name": "glass_material_get",
-                            "description": "Solo lectura: devuelve el JSON crudo del asset de material tal cual está en disco (variant_of y variant_overrides visibles, sin resolver). Acepta el nombre con o sin el sufijo '.material.json'.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "nombre": { "type": "string", "description": "Nombre del material, con o sin el sufijo '.material.json' (solo [A-Za-z0-9_-]+)." }
-                                },
-                                "required": ["nombre"]
-                            }
-                        },
+                        tools::definicion_por_orden(43),
 
                         {
                             "name": "glass_physmat_set",
@@ -1274,23 +1225,7 @@ impl McpServer {
                                 "required": ["action"]
                             }
                         },
-                        {
-                            "name": "glass_bake_lightmap",
-                            "description": "Hornea el lightmap de la escena actual (sol + luces puntuales, con oclusión por raycasts) y lo escribe en assets/lightmaps/<nombre>.lm.png/.json, listo para que el runtime lo cargue.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": "string",
-                                        "description": "Nombre base de los archivos (sin extensión). Por defecto 'LiveScene'."
-                                    },
-                                    "density": {
-                                        "type": "number",
-                                        "description": "Densidad de téxeles por metro (default 8)"
-                                    }
-                                }
-                            }
-                        },
+                        tools::definicion_por_orden(71),
                         {
                             "name": "glass_get_input_axes",
                             "description": "Devuelve los ejes de entrada configurados (Input Manager): nombre, teclas, gravity, dead, sensitivity, snap e invert.",
@@ -1299,26 +1234,8 @@ impl McpServer {
                                 "properties": {}
                             }
                         },
-                        {
-                            "name": "glass_list_materials",
-                            "description": "Lista los materiales disponibles en assets/materials/ con sus parámetros (albedo, textura, metallic, roughness, emisivo, tiling, transparente).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_set_entity_material",
-                            "description": "Asigna un material de assets/materials/ a la malla de una entidad (nombre sin extensión .material.json; cadena vacía para quitarlo).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "integer", "description": "Id de la entidad" },
-                                    "material": { "type": "string", "description": "Nombre del material" }
-                                },
-                                "required": ["entity_id", "material"]
-                            }
-                        },
+                        tools::definicion_por_orden(73),
+                        tools::definicion_por_orden(74),
                         {
                             "name": "glass_set_ui_text",
                             "description": "Pone el texto del componente UIText de una entidad del Canvas (lo crea con valores por defecto si la entidad no lo tiene).",
@@ -1502,26 +1419,9 @@ impl McpServer {
                                 }
                             }
                         },
-                        {
-                            "name": "glass_render_stats",
-                            "description": "Estadísticas de render del último frame recolectado (Fase 2): entidades consideradas y descartadas por frustum culling en la vista de juego, y draw calls por vista y del pase de sombras.",
-                            "inputSchema": {"type": "object", "properties": {}}
-                        },
-                        {
-                            "name": "glass_render_lighting_debug",
-                            "description": "Iluminación del último frame (Fase 2S): luz direccional principal, luces puntuales publicadas en el UBO (posición, color, intensidad, rango y cubo de sombra) y niebla de la escena. Es la misma foto que consumen los nodos de luz de los grafos.",
-                            "inputSchema": {"type": "object", "properties": {}}
-                        },
-                        {
-                            "name": "glass_light_assignment",
-                            "description": "Asignación de luces POR OBJETO del último frame (integración de iluminación): dada una entidad con malla (entity_id), devuelve su ranura en el buffer dinámico de luces y los ids de las luces que la alumbran según la asignación con histéresis. Sin entity_id devuelve el modo (global/por objeto) y cuántos objetos tienen asignación.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": {"type": "integer", "description": "Id de la entidad a consultar (opcional)."}
-                                }
-                            }
-                        },
+                        tools::definicion_por_orden(94),
+                        tools::definicion_por_orden(95),
+                        tools::definicion_por_orden(96),
                         
                         {
                             "name": "glass_texture_info",
@@ -1543,18 +1443,7 @@ impl McpServer {
                                 }
                             }
                         },
-                        {
-                            "name": "glass_material_property_set",
-                            "description": "Fija el valor de una propiedad del shader de grafo de una entidad viva (Fase 2S): se escribe en MeshData.shader_properties y el motor lo sube a su UBO de propiedades en el siguiente frame.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": {"type": "number", "description": "ID de la entidad."},
-                                    "property": {"type": "string", "description": "Nombre de la propiedad del shader."},
-                                    "value": {"description": "Nuevo valor de la propiedad (tipo según el esquema del grafo)."}
-                                }
-                            }
-                        },
+                        tools::definicion_por_orden(99),
                         {
                             "name": "glass_shader_graph_validate",
                             "description": "Valida un grafo de shader en disco (Fase 2S): lee assets/shader_graphs/<graph>.graph.json, comprueba que el JSON deserializa como ShaderGraph y que compila el fragment y el vertex shader. Devuelve valid=false con el error concreto si algo falla.",
@@ -1622,22 +1511,8 @@ impl McpServer {
                                 "required": ["graph", "preset", "entity_id"]
                             }
                         },
-                        {
-                            "name": "glass_render_pass_stats",
-                            "description": "Draw calls por pase del último frame (Fase 2S): forward (vistas de juego y escena), sombras del sol, sombras con vértices de grafo y contornos.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_render_draw_stats",
-                            "description": "Enlaces del último frame renderizado (Fase 2S, S6): cuántos pipelines y descriptor sets se enlazaron en los pases de vista, con los draw calls forward de referencia. Tras la ordenación de draws, los enlaces de pipeline se acercan al número de shaders distintos.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        }
+                        tools::definicion_por_orden(105),
+                        tools::definicion_por_orden(106)
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.
@@ -2145,103 +2020,12 @@ impl McpServer {
             // Estadísticas de render del último frame (Fase 2): culling
             // por frustum y draw calls por vista, del registro global
             // que alimenta la app al recolectar los draws.
-            "glass_render_stats" => {
-                let stats = glass_core::render_stats::render_stats_snapshot();
-                let drawn = stats.entities_considered.saturating_sub(stats.entities_culled);
-                let pct = if stats.entities_considered > 0 {
-                    (stats.entities_culled as f64 * 1000.0 / stats.entities_considered as f64).round() / 10.0
-                } else {
-                    0.0
-                };
-                let mut datos = json!({
-                    "entities_considered": stats.entities_considered,
-                    "entities_culled": stats.entities_culled,
-                    "entities_drawn": drawn,
-                    "culling_pct": pct,
-                    "game_draw_calls": stats.game_draw_calls,
-                    "scene_draw_calls": stats.scene_draw_calls,
-                    "shadow_draw_calls": stats.shadow_draw_calls,
-                    "scene_triangles": stats.scene_triangles,
-                    "game_triangles": stats.game_triangles
-                });
-                if stats.entities_considered == 0 {
-                    datos.as_object_mut().unwrap().insert(
-                        "note".to_string(),
-                        json!("sin datos: ningún frame recolectado en este proceso (modo MCP headless o motor aún sin frames)"),
-                    );
-                }
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
-            "glass_render_lighting_debug" => {
-                let snap = glass_core::lighting_stats::lighting_stats_snapshot();
-                let puntos: Vec<_> = (0..(snap.point_count as usize).min(8))
-                    .map(|i| {
-                        let p = snap.points[i];
-                        json!({
-                            "position": p.position,
-                            "range": p.range,
-                            "color": p.color,
-                            "intensity": p.intensity,
-                            "shadow_cube": p.shadow_cube,
-                        })
-                    })
-                    .collect();
-                let mut datos = json!({
-                    "directional": {
-                        "present": snap.has_directional,
-                        "direction": snap.directional_dir,
-                        "color": snap.directional_color,
-                    },
-                    "point_lights": puntos,
-                    "point_count": snap.point_count,
-                    "fog": {
-                        "enabled": snap.fog_enabled,
-                        "color": snap.fog_color,
-                        "near": snap.fog_near,
-                        "far": snap.fog_far,
-                    },
-                });
-                if !snap.has_directional && snap.point_count == 0 {
-                    datos.as_object_mut().unwrap().insert(
-                        "note".to_string(),
-                        json!("sin datos: ningún frame con iluminación recolectado en este proceso"),
-                    );
-                }
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
+
+
 
             // Texturas en VRAM (Fase 2): formato, tamaño y bytes de la
             // caché de assets global que registra la app al arrancar.
-            "glass_light_assignment" => {
-                let snap = glass_core::lighting_stats::light_assignments_snapshot();
-                let datos = match args.get("entity_id").and_then(|v| v.as_u64()) {
-                    Some(entidad) => match snap.objects.get(&entidad) {
-                        Some(a) => json!({
-                            "entity_id": entidad,
-                            "slot": a.slot,
-                            "lights": a.lights,
-                            "light_count": a.lights.len(),
-                            "global_mode": snap.global_mode,
-                        }),
-                        None => json!({
-                            "entity_id": entidad,
-                            "slot": 0,
-                            "lights": [],
-                            "light_count": 0,
-                            "global_mode": snap.global_mode,
-                            "note": "sin asignación propia: usa el UBO global (ranura 0)",
-                        }),
-                    },
-                    None => json!({
-                        "global_mode": snap.global_mode,
-                        "assigned_objects": snap.objects.len(),
-                    }),
-                };
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
+
             "glass_texture_info" => {
                 let filtro = args.get("model").and_then(|m| m.as_str()).map(|s| s.to_string());
                 let datos = match glass_renderer::global_asset_cache() {
@@ -2335,45 +2119,7 @@ impl McpServer {
                     }
                 }
             }
-            "glass_material_property_set" => {
-                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
-                    Some(v) => v,
-                    None => return McpResponse::invalid_params(id, "Field 'entity_id' is required"),
-                };
-                let property = match args.get("property").and_then(|v| v.as_str()) {
-                    Some(p) => p.to_string(),
-                    None => return McpResponse::invalid_params(id, "Field 'property' is required"),
-                };
-                let value = match args.get("value").cloned() {
-                    Some(v) => v,
-                    None => return McpResponse::invalid_params(id, "Field 'value' is required"),
-                };
-                let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
-                    return McpResponse::error(id, -32004, "Entity not found");
-                };
-                if ent.mesh.is_none() {
-                    return McpResponse::invalid_params(id, "La entidad no tiene MeshData");
-                }
-                ent.mesh
-                    .as_mut()
-                    .unwrap()
-                    .shader_properties
-                    .insert(property.clone(), value.clone());
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&json!({
-                                "ok": true,
-                                "entity_id": entity_id,
-                                "property": property,
-                                "value": value
-                            })).unwrap()
-                        }]
-                    }),
-                )
-            }
+
             "glass_shader_graph_validate" => {
                 let graph = match args.get("graph").and_then(|v| v.as_str()) {
                     Some(g) => g,
@@ -2648,35 +2394,7 @@ impl McpServer {
                     None => McpResponse::error(id, -32000, format!("No se pudo escribir {}", ruta)),
                 }
             }
-            "glass_render_pass_stats" => {
-                let stats = glass_core::render_stats::render_stats_snapshot();
-                let mut datos = json!({
-                    "forward_draw_calls": stats.game_draw_calls + stats.scene_draw_calls,
-                    "game_draw_calls": stats.game_draw_calls,
-                    "scene_draw_calls": stats.scene_draw_calls,
-                    "shadow_draw_calls": stats.shadow_draw_calls,
-                    "graph_shadow_draw_calls": stats.graph_shadow_draw_calls,
-                    "outline_draw_calls": stats.outline_draw_calls
-                });
-                if stats.game_draw_calls == 0
-                    && stats.scene_draw_calls == 0
-                    && stats.shadow_draw_calls == 0
-                    && stats.graph_shadow_draw_calls == 0
-                    && stats.outline_draw_calls == 0
-                {
-                    datos["note"] =
-                        json!("sin datos: ningún frame recolectado en este proceso");
-                }
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&datos).unwrap()
-                        }]
-                    }),
-                )
-            }
+
             "glass_shader_preset_apply" => {
                 let graph = match args.get("graph").and_then(|v| v.as_str()) {
                     Some(g) => g.to_string(),
@@ -2746,27 +2464,7 @@ impl McpServer {
                     }),
                 )
             }
-            "glass_render_draw_stats" => {
-                let stats = glass_core::render_stats::render_stats_snapshot();
-                let mut datos = json!({
-                    "pipeline_binds": stats.pipeline_binds,
-                    "descriptor_binds": stats.descriptor_binds,
-                    "forward_draw_calls": stats.game_draw_calls + stats.scene_draw_calls,
-                    "gpu_draw_calls": stats.gpu_draw_calls
-                });
-                if stats.pipeline_binds == 0 && stats.descriptor_binds == 0 {
-                    datos["note"] = json!("sin datos: ningún frame renderizado en este proceso");
-                }
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&datos).unwrap()
-                        }]
-                    }),
-                )
-            }
+
             "glass_character_state" => {
                 let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
                     Some(v) => v,
@@ -2885,62 +2583,7 @@ impl McpServer {
 
             // Movido al registro estático (P1).
 
-            "glass_capture_viewport" => {
-                // `is_real` distingue una captura publicada por el motor de un
-                // relleno generado aquí. La respuesta lo declara explícitamente
-                // para que un cliente MCP no confunda un degradado con el frame.
-                let (png_bytes, is_real) = match &scene.viewport_snapshot_png {
-                    Some(bytes) => (bytes.clone(), true),
-                    None => {
-                        let mut img = image::RgbaImage::new(1280, 720);
-                        for (x, y, pixel) in img.enumerate_pixels_mut() {
-                            let r = ((x as f32 / 1280.0) * 15.0) as u8;
-                            let g = 20 + ((y as f32 / 720.0) * 15.0) as u8;
-                            let b = 45;
-                            *pixel = image::Rgba([r, g, b, 255]);
-                        }
-                        let mut bytes = Vec::new();
-                        let mut cursor = std::io::Cursor::new(&mut bytes);
-                        let _ = img.write_to(&mut cursor, image::ImageFormat::Png);
-                        (bytes, false)
-                    }
-                };
 
-                let base64_data = STANDARD.encode(&png_bytes);
-                log::info!("MCP glass_capture_viewport: Snapshot codificado ({} bytes PNG, {} caracteres base64).", png_bytes.len(), base64_data.len());
-
-                let note = if is_real {
-                    format!(
-                        "Viewport 3D capturado: 1280x720 (PNG {} bytes). Snapshot real publicado por el motor.",
-                        png_bytes.len()
-                    )
-                } else {
-                    format!(
-                        "ADVERTENCIA - imagen sintética: no había snapshot en scene.viewport_snapshot_png, \
-                         así que se generó un degradado de 1280x720 (PNG {} bytes). No representa lo que \
-                         renderiza el motor; sólo sirve para validar el canal de transporte MCP.",
-                        png_bytes.len()
-                    )
-                };
-
-                McpResponse::success(
-                    id,
-                    json!({
-                        "synthetic": !is_real,
-                        "content": [
-                            {
-                                "type": "image",
-                                "data": base64_data,
-                                "mimeType": "image/png"
-                            },
-                            {
-                                "type": "text",
-                                "text": note
-                            }
-                        ]
-                    }),
-                )
-            }
 
             "glass_reload_shaders" => {
                 scene.shaders_reloaded_flag = true;
@@ -3605,130 +3248,8 @@ impl McpServer {
                 )
             }
 
-            "glass_material_set" => {
-                // M7 (frente MCP Materiales, P3): escritura de un asset
-                // .material.json existente. APP_EXEC: el trabajo real
-                // (lectura, fusión en dos pasos, validación, escritura
-                // atómica y refresco de caché) lo hace el ejecutor de la
-                // app; aquí solo se valida lo que no necesita estado de la
-                // app. Sin bucle vivo, -32008 (patrón glass_play_control /
-                // glass_scene_save / glass_scene_new).
-                let nombre_raw = match args.get("nombre").and_then(|v| v.as_str()) {
-                    Some(s) => s.to_string(),
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'nombre' is required")
-                    }
-                };
-                let nombre_base = nombre_raw
-                    .strip_suffix(".material.json")
-                    .unwrap_or(nombre_raw.as_str());
-                let nombre_ok = !nombre_base.is_empty()
-                    && nombre_base
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-                if !nombre_ok {
-                    return McpResponse::invalid_params(
-                        id,
-                        &format!(
-                            "Invalid nombre: '{nombre_raw}' (base [A-Za-z0-9_-]+, con o sin sufijo '.material.json')"
-                        ),
-                    );
-                }
-                match args.get("propiedades") {
-                    Some(serde_json::Value::Object(_)) => {}
-                    _ => {
-                        return McpResponse::invalid_params(
-                            id,
-                            "Field 'propiedades' must be an object",
-                        )
-                    }
-                }
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_material_set requiere el editor en marcha (modo --mcp-live)",
-                )
-            }
-            "glass_material_create" => {
-                // M7 (frente MCP Materiales): crea un asset .material.json.
 
-                // APP_EXEC: el trabajo real (disco + refresco de caché) lo
-                // hace el ejecutor de la app; aquí solo se valida lo que no
-                // necesita estado de la app. Sin bucle vivo, -32008 (patrón
-                // glass_play_control / glass_scene_save / glass_scene_new).
-                let nombre = match args.get("nombre").and_then(|v| v.as_str()) {
-                    Some(s) => s.to_string(),
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'nombre' is required")
-                    }
-                };
-                let nombre_ok = !nombre.is_empty()
-                    && nombre
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-                if !nombre_ok {
-                    return McpResponse::invalid_params(
-                        id,
-                        &format!("Invalid nombre: '{nombre}' (solo [A-Za-z0-9_-]+, sin extensión)"),
-                    );
-                }
-                let shader = match args.get("shader") {
-                    None => "pbr".to_string(),
-                    Some(v) if v.is_null() => "pbr".to_string(),
-                    Some(v) => match v.as_str() {
-                        Some(s) => s.to_string(),
-                        None => {
-                            return McpResponse::invalid_params(
-                                id,
-                                "Field 'shader' must be a string",
-                            )
-                        }
-                    },
-                };
-                if shader != "pbr" {
-                    let grafo = match shader.strip_prefix("graph:") {
-                        Some(g) if !g.is_empty() => g,
-                        Some(_) => {
-                            return McpResponse::invalid_params(
-                                id,
-                                "Invalid shader: 'graph:' (falta el nombre del grafo)",
-                            )
-                        }
-                        None => {
-                            return McpResponse::invalid_params(
-                                id,
-                                &format!("Invalid shader: '{shader}' (pbr o graph:<nombre>)"),
-                            )
-                        }
-                    };
-                    let existe = glass_core::shader_graph::graph_schema(grafo).is_some()
-                        || std::path::Path::new(&format!(
-                            "assets/shader_graphs/{grafo}.graph.json"
-                        ))
-                        .exists();
-                    if !existe {
-                        return McpResponse::invalid_params(
-                            id,
-                            &format!("Graph not found: '{grafo}'"),
-                        );
-                    }
-                }
-                match args.get("propiedades") {
-                    None | Some(serde_json::Value::Null) => {}
-                    Some(v) if v.is_object() => {}
-                    Some(_) => {
-                        return McpResponse::invalid_params(
-                            id,
-                            "Field 'propiedades' must be an object",
-                        )
-                    }
-                }
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_material_create requiere el editor en marcha (modo --mcp-live)",
-                )
-            }
+
             "glass_ui_create" => {
                 // M4 (frente MCP UI): crea un control de un preset.
                 // Mutante: pasa por la Command Queue. ATÓMICO: se valida
@@ -5157,70 +4678,7 @@ impl McpServer {
                     }),
                 )
             }
-            "glass_bake_lightmap" => {
-                let nombre = args
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("LiveScene")
-                    .to_string();
-                if nombre.is_empty()
-                    || nombre.chars().any(|c| c == '/' || c == '\\' || c == '.')
-                {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'name' must be a plain file stem",
-                    );
-                }
-                let densidad = args
-                    .get("density")
-                    .and_then(|d| d.as_f64())
-                    .unwrap_or(8.0) as f32;
-                if !matches!(densidad.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater))
-                    || densidad > 256.0
-                {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'density' must be in (0, 256]",
-                    );
-                }
-                let physics = self.get_physics();
-                match crate::bake::bake_scene_lightmap(&scene, &physics, densidad) {
-                    Ok(out) => {
-                        match crate::bake::write_lightmap_files(
-                            "assets/lightmaps",
-                            &nombre,
-                            &out,
-                        ) {
-                            Ok((png, json_path)) => McpResponse::success(
-                                id,
-                                json!({
-                                    "content": [{
-                                        "type": "text",
-                                        "text": format!(
-                                            "Lightmap horneado: {} entidades en {} (atlas {} px); saltados: {:?}. Metadatos: {}",
-                                            out.baked_entities.len(),
-                                            png,
-                                            out.size,
-                                            out.skipped_models,
-                                            json_path
-                                        )
-                                    }]
-                                }),
-                            ),
-                            Err(e) => McpResponse::error(
-                                id,
-                                -32000,
-                                format!("No se pudo escribir el lightmap: {e}"),
-                            ),
-                        }
-                    }
-                    Err(e) => McpResponse::error(
-                        id,
-                        -32000,
-                        format!("El horneado falló: {e}"),
-                    ),
-                }
-            }
+
 
             "glass_get_input_axes" => {
                 // Registro vivo primero (modo --mcp-live dentro del
@@ -5265,91 +4723,9 @@ impl McpServer {
                 )
             }
 
-            "glass_list_materials" => {
-                let mut lista: Vec<serde_json::Value> = Vec::new();
-                if let Ok(rd) = std::fs::read_dir("assets/materials") {
-                    for ent in rd.flatten() {
-                        let path = ent.path();
-                        let nombre = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        if !nombre.ends_with(".material.json") {
-                            continue;
-                        }
-                        if let Ok(texto) = std::fs::read_to_string(&path) {
-                            if let Ok(mat) =
-                                serde_json::from_str::<glass_core::MaterialData>(&texto)
-                            {
-                                lista.push(json!({
-                                    "name": nombre.replace(".material.json", ""),
-                                    "material": mat,
-                                }));
-                            }
-                        }
-                    }
-                }
-                lista.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Materiales en assets/materials/ ({}):\n{}",
-                                lista.len(),
-                                serde_json::to_string_pretty(&lista).unwrap_or_default()
-                            )
-                        }]
-                    }),
-                )
-            }
 
-            "glass_set_entity_material" => {
-                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
-                    Some(v) => v,
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'entity_id' is required")
-                    }
-                };
-                let material = match args.get("material").and_then(|n| n.as_str()) {
-                    Some(v) => v.to_string(),
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'material' is required")
-                    }
-                };
-                if material.chars().count() > MAX_ENTITY_NAME_CHARS {
-                    return McpResponse::invalid_params(id, "Field 'material' is too long");
-                }
-                let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
-                    return McpResponse::error(id, -32004, "Entity not found");
-                };
-                let Some(mesh) = ent.mesh.as_mut() else {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        "La entidad no tiene componente Mesh",
-                    );
-                };
-                mesh.material = material.clone();
-                log::info!(
-                    "MCP glass_set_entity_material: entidad #{} material='{}'",
-                    entity_id,
-                    material
-                );
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Material de la entidad #{} ahora es '{}'",
-                                entity_id, material
-                            )
-                        }]
-                    }),
-                )
-            }
+
+
 
             "glass_set_ui_text" => {
                 let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
@@ -5526,51 +4902,7 @@ impl McpServer {
                 )
             }
 
-            "glass_material_get" => {
-                let Some(nombre) = args.get("nombre").and_then(|v| v.as_str()) else {
-                    return McpResponse::error(
-                        id,
-                        -32602,
-                        "Falta el parámetro 'nombre' (string obligatorio)",
-                    );
-                };
-                let nombre_base = match material_get_nombre_base(nombre) {
-                    Ok(nombre_base) => nombre_base,
-                    Err((code, message)) => return McpResponse::error(id, code.into(), message),
-                };
-                let Some(lib_arc) = self.physmat_library() else {
-                    return McpResponse::error(
-                        id,
-                        -32008,
-                        "glass_material_get requiere el motor en marcha (modo --mcp-live): la librería de materiales se registra al arrancar el editor",
-                    );
-                };
-                let assets_root = {
-                    let lib = match lib_arc.lock() {
-                        Ok(guard) => guard,
-                        Err(_) => {
-                            return McpResponse::error(
-                                id,
-                                -32000,
-                                "La librería de materiales está bloqueada (mutex envenenado)",
-                            )
-                        }
-                    };
-                    lib.assets_root().to_path_buf()
-                };
-                match material_get_desde_raiz_base(&assets_root, &nombre_base) {
-                    Ok(value) => {
-                        let texto = serde_json::to_string_pretty(&value).unwrap_or_default();
-                        McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{ "type": "text", "text": texto }]
-                            }),
-                        )
-                    }
-                    Err((code, message)) => McpResponse::error(id, code.into(), message),
-                }
-            }
+
 
             "glass_physmat_set" => {
 
@@ -6130,16 +5462,7 @@ impl McpServer {
                 )
             }
 
-            "glass_lightprobes_info" => {
-                // LightProbes corre en el host de scripts de la app:
-                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
-                // Sin app no hay host.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_lightprobes_info necesita el editor en vivo (LightProbes corre en el host de scripts de la app)",
-                )
-            }
+
 
             "glass_destroy_immediate_probe" => {
                 // DestroyImmediate corre en el host de scripts de la
