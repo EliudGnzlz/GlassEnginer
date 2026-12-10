@@ -10,6 +10,7 @@ pub mod shader;
 pub mod ui;
 pub mod audio_anim;
 pub mod fisica;
+pub mod import_prefab;
 
 
 use crate::protocol::McpResponse;
@@ -63,7 +64,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 62] = {
+const REGISTRO_ARR: [ToolDef; 74] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -72,7 +73,7 @@ const REGISTRO_ARR: [ToolDef; 62] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 62];
+    let mut arr = [canario; 74];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -103,6 +104,11 @@ const REGISTRO_ARR: [ToolDef; 62] = {
         arr[i + 1 + j + k + l + m + n] = fisica::DEFS_FISICA[n];
         n += 1;
     }
+    let mut p = 0;
+    while p < import_prefab::DEFS_IMPORT_PREFAB.len() {
+        arr[i + 1 + j + k + l + m + n + p] = import_prefab::DEFS_IMPORT_PREFAB[p];
+        p += 1;
+    }
     arr
 };
 
@@ -123,17 +129,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
 
 
 
-    "glass_asset_validate",
-    "glass_asset_reload",
-    "glass_import_unitypackage",
-    "glass_import_inspect",
-    "glass_import_model",
-    "glass_prefab_list",
-    "glass_prefab_create",
-    "glass_prefab_create_variant",
-    "glass_prefab_instantiate",
-    "glass_prefab_revert",
-    "glass_prefab_overrides",
+
     "glass_queue_submit",
     "glass_queue_status",
     "glass_particle_emitter",
@@ -153,7 +149,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_instantiate",
     "glass_scripts_list",
     "glass_scripts_compile",
-    "glass_list_assets",
+
 
     "glass_mesh_enter_edit",
     "glass_mesh_apply_op",

@@ -188,7 +188,7 @@ fn tipo_asset(nombre: &str) -> &'static str {
 /// Recorre recursivamente `base/sub` y devuelve los assets como
 /// (ruta relativa con '/', tipo, bytes), ordenados por ruta. Se
 /// saltan los directorios ocultos. Tope de 2000 entradas.
-fn recolectar_assets(
+pub(crate) fn recolectar_assets(
     base: &std::path::Path,
     sub: &str,
 ) -> Vec<(String, &'static str, u64)> {
@@ -622,76 +622,13 @@ impl McpServer {
                             }
                         },
                         tools::definicion_por_orden(22),
-                        {
-                            "name": "glass_asset_validate",
-                            "description": "Valida un asset de modelo (Fase 6): conteos del GLB, objetos, instancias enlazadas (nodos que comparten malla), grupos LOD por sufijo _LOD<n>, colecciones/prefabs del sidecar del bridge y frescura (si la fuente .blend/.fbx cambió desde la exportación, por SHA-256). Acepta la ruta del .blend/.fbx o la del .glb bajo assets/.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_asset_reload",
-                            "description": "Re-exporta un .blend/.fbx con el bridge de Blender en el acto (Fase 6) y devuelve el resultado con el resumen del sidecar; la escritura del .glb dispara la recarga en caliente por el vigía. Para un .glb devuelve su validación. La ruta debe estar bajo assets/.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_import_unitypackage",
-                            "description": "Importa un .unitypackage de Unity al proyecto abierto (Ripper): convierte texturas a PNG, materiales a assets/materials, modelos FBX a GLB, prefabs y escenas al formato del motor y scripts C# contra la fachada, y devuelve el resumen con el informe completo. 'path' puede ser absoluto o relativo a la raíz del proyecto. No sobrescribe assets existentes salvo que 'overwrite' sea true.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" },
-                                    "overwrite": { "type": "boolean" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
+                        tools::definicion_por_orden(23),
+                        tools::definicion_por_orden(24),
+                        tools::definicion_por_orden(25),
                         tools::definicion_por_orden(26),
-                        {
-                            "name": "glass_prefab_list",
-                            "description": "Lista los assets *.prefab.json del proyecto (bajo Assets/ y assets/) con su ruta relativa, su nombre y su número de entidades. Es de consulta: no modifica la escena.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_prefab_create",
-                            "description": "Crea un asset de prefab (.prefab.json) a partir de una entidad de la escena y todos sus descendientes. La ruta debe empezar por Assets/ o assets/ y terminar en .prefab.json. Es mutante: pasa por la Command Queue como las demás tools de escritura.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "number" },
-                                    "path": { "type": "string" },
-                                    "overwrite": { "type": "boolean" }
-                                },
-                                "required": ["entity_id", "path"]
-                            }
-                        },
-                        {
-                            "name": "glass_prefab_create_variant",
-                            "description": "Crea una variante de un prefab del proyecto: un nuevo .prefab.json que hereda de la base (variant_of) con el diff vacío. Las rutas deben empezar por Assets/ o assets/ y terminar en .prefab.json. Es mutante: pasa por la Command Queue como las demás tools de escritura.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" },
-                                    "variant_path": { "type": "string" },
-                                    "name": { "type": "string" },
-                                    "overwrite": { "type": "boolean" }
-                                },
-                                "required": ["path", "variant_path"]
-                            }
-                        },
+                        tools::definicion_por_orden(27),
+                        tools::definicion_por_orden(28),
+                        tools::definicion_por_orden(29),
                         tools::definicion_por_orden(30),
                         tools::definicion_por_orden(31),
                         {
@@ -732,31 +669,8 @@ impl McpServer {
                         tools::definicion_por_orden(43),
 
                         tools::definicion_por_orden(44),
-                        {
-                            "name": "glass_import_inspect",
-                            "description": "Inspecciona un .unitypackage SIN importarlo: lista sus assets (ruta, GUID, carpeta o archivo, tamaño) y las rutas sueltas.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string", "description": "Ruta al .unitypackage (absoluta o relativa a la raíz del proyecto)" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_import_model",
-                            "description": "Importa un modelo al proyecto: lo copia a Assets (o a la subcarpeta dada); si es .fbx lo convierte además a .glb con el conversor del motor. Con instantiate=true crea una entidad con MeshRenderer al modelo en la escena.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string", "description": "Ruta al modelo .glb o .fbx (absoluta o relativa a la raíz del proyecto)" },
-                                    "folder": { "type": "string", "description": "Subcarpeta dentro de Assets (opcional)" },
-                                    "instantiate": { "type": "boolean", "description": "Crea una entidad con MeshRenderer apuntando al modelo (opcional)" },
-                                    "overwrite": { "type": "boolean", "description": "Sustituye el archivo si ya existe en el destino (opcional)" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
+                        tools::definicion_por_orden(45),
+                        tools::definicion_por_orden(46),
                         tools::definicion_por_orden(47),
                         tools::definicion_por_orden(48),
                         {
@@ -824,60 +738,12 @@ impl McpServer {
                             "description": "Compila de verdad la fachada y sus scripts con dotnet build y devuelve success y los errores CS extraídos. Es la compilación que luego carga el motor.",
                             "inputSchema": { "type": "object", "properties": {}, "required": [] }
                         },
-                        {
-                            "name": "glass_list_assets",
-                            "description": "Lista recursivamente los assets del proyecto con su tipo (scene, prefab, model, texture, material, physmat, animator, audio, script, shader, meta, other) y tamaño. 'path' limita a una subcarpeta y 'type' filtra por tipo.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string", "description": "Subcarpeta relativa a la raíz de assets (por defecto la raíz)" },
-                                    "type": { "type": "string", "description": "Filtro por tipo de asset" }
-                                },
-                                "required": []
-                            }
-                        },
+                        tools::definicion_por_orden(58),
                         tools::definicion_por_orden(59),
                         tools::definicion_por_orden(60),
-                        {
-                            "name": "glass_prefab_instantiate",
-                            "description": "Instancia un prefab del proyecto en la escena, con posición y padre opcionales, y deja escrito el vínculo vivo con su asset. Es mutante: pasa por la Command Queue como las demás tools de escritura.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" },
-                                    "position": {
-                                        "type": "array",
-                                        "items": { "type": "number" },
-                                        "minItems": 3,
-                                        "maxItems": 3
-                                    },
-                                    "parent_id": { "type": "number" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_prefab_revert",
-                            "description": "Revierte una instancia de prefab a su asset y descarta los cambios locales. Recibe el id de la raíz de la instancia. Es mutante: pasa por la Command Queue como las demás tools de escritura.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "number" }
-                                },
-                                "required": ["entity_id"]
-                            }
-                        },
-                        {
-                            "name": "glass_prefab_overrides",
-                            "description": "Devuelve el diff de overrides de una instancia de prefab (Fase D): propiedades modificadas con su valor, entidades añadidas y entidades quitadas frente a su asset. Recibe el id de la raíz de la instancia. Es de solo lectura.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "number" }
-                                },
-                                "required": ["entity_id"]
-                            }
-                        },
+                        tools::definicion_por_orden(61),
+                        tools::definicion_por_orden(62),
+                        tools::definicion_por_orden(63),
                         {
                             "name": "glass_queue_submit",
                             "description": "Encola un lote de comandos MUTANTES para que el bucle del motor los ejecute en orden (Fase 8), sin esperar: devuelve los command_ids asignados. Las tools de consulta, las de la propia cola y las desconocidas se rechazan sin encolar nada.",
@@ -1789,782 +1655,28 @@ impl McpServer {
 
             // Movido al registro estático (P1).
 
-            "glass_asset_validate" => {
-                let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                match validar_asset(path) {
-                    Ok(datos) => McpResponse::success(
-                        id,
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string_pretty(&datos).unwrap()
-                            }]
-                        }),
-                    ),
-                    Err(e) => McpResponse::error(id, -32005, e),
-                }
-            }
 
-            "glass_asset_reload" => {
-                let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                let ruta = std::path::Path::new(path);
-                let ext = ruta
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if !path.starts_with("assets/") || path.contains("..") {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        "La ruta debe estar bajo assets/ y sin '..'",
-                    );
-                }
-                if ext == "glb" {
-                    return match validar_asset(path) {
-                        Ok(datos) => McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string_pretty(&datos).unwrap()
-                                }]
-                            }),
-                        ),
-                        Err(e) => McpResponse::error(id, -32005, e),
-                    };
-                }
-                if ext != "blend" && ext != "fbx" {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        "Solo se re-exportan .blend/.fbx (o se valida un .glb)",
-                    );
-                }
-                let glb = ruta.with_extension("glb");
-                // Rutas ABSOLUTAS contra la raíz del proyecto: algún
-                // eslabón de la cadena (app → la cadena de conversión)
-                // resolvía las relativas contra el $PWD del lanzador
-                // y la recarga fallaba al abrir la app desde un
-                // acceso directo o un IDE (defecto de la Fase 10).
-                let raiz = raiz_proyecto();
-                let salida = glass_renderer::watcher::convertir_fuente(
-                    &raiz.join(path),
-                    &raiz.join(&glb),
-                );
-                match salida {
-                    Ok(informe) => {
-                        let via = match informe.via {
-                            glass_renderer::watcher::ViaConversion::Nativa => "nativa",
-                            glass_renderer::watcher::ViaConversion::Blender => "blender",
-                        };
-                        let resultado = json!({
-                            "ok": true,
-                            "via": via,
-                            "counts": informe.conteos,
-                            "avisos": informe.avisos,
-                            "note": "La escritura del .glb dispara la recarga en caliente por el vigía.",
-                        });
-                        McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string_pretty(&resultado).unwrap()
-                                }]
-                            }),
-                        )
-                    }
-                    Err(e) => McpResponse::error(id, -32005, e),
-                }
-            }
 
-            "glass_import_unitypackage" => {
-                let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                let sobrescribir = args
-                    .get("overwrite")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let paquete = {
-                    let p = std::path::PathBuf::from(path);
-                    if p.is_absolute() {
-                        p
-                    } else {
-                        raiz_proyecto().join(p)
-                    }
-                };
-                if !paquete.is_file() {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        format!("No existe el paquete: {}", paquete.display()),
-                    );
-                }
-                let raiz = raiz_proyecto();
-                let assets = ["assets", "Assets"]
-                    .iter()
-                    .map(|n| raiz.join(n))
-                    .find(|p| p.is_dir())
-                    .unwrap_or_else(|| raiz.join("assets"));
-                let verificador = glass_ripper::entorno::crear_verificador_lote();
-                match glass_ripper::importador::importar_paquete(
-                    &paquete,
-                    &assets,
-                    sobrescribir,
-                    verificador.as_deref(),
-                ) {
-                    Ok(informe) => {
-                        let resumen = glass_ripper::entorno::resumen_importacion(&informe);
-                        McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": format!(
-                                        "Importación de {}: {}\n\n{}",
-                                        paquete.display(),
-                                        resumen,
-                                        informe.a_texto()
-                                    )
-                                }]
-                            }),
-                        )
-                    }
-                    Err(e) => McpResponse::error(id, -32005, e.to_string()),
-                }
-            }
-            "glass_import_inspect" => {
-                let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                    return McpResponse::invalid_params(id, "Falta el parámetro 'path'");
-                };
-                let ruta = resolver_ruta_entrada(path);
-                if !ruta.is_file() {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        format!("No existe el paquete: {}", ruta.display()),
-                    );
-                }
-                match glass_ripper::paquete::leer_paquete(&ruta) {
-                    Err(e) => McpResponse::error(id, -32005, format!("{e}")),
-                    Ok(lectura) => {
-                        let carpetas = lectura.entradas.iter().filter(|e| e.es_carpeta).count();
-                        let total = lectura.entradas.len();
-                        let entradas: Vec<serde_json::Value> = lectura
-                            .entradas
-                            .iter()
-                            .map(|e| {
-                                json!({
-                                    "ruta": e.ruta,
-                                    "guid": e.guid,
-                                    "carpeta": e.es_carpeta,
-                                    "bytes": e.asset.as_ref().map_or(0, |a| a.len()),
-                                    "tiene_meta": e.meta_texto.is_some(),
-                                })
-                            })
-                            .collect();
-                        let informe = json!({
-                            "path": ruta.display().to_string(),
-                            "total": total,
-                            "carpetas": carpetas,
-                            "archivos": total - carpetas,
-                            "entradas": entradas,
-                            "sueltas": lectura.sueltas,
-                        });
-                        McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string_pretty(&informe).unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                }
-            }
 
-            "glass_import_model" => {
-                let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                    return McpResponse::invalid_params(id, "Falta el parámetro 'path'");
-                };
-                let origen = resolver_ruta_entrada(path);
-                if !origen.is_file() {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        format!("No existe el modelo: {}", origen.display()),
-                    );
-                }
 
-                let ext = origen
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                match ext.as_str() {
-                    "glb" | "fbx" => {}
-                    "blend" => {
-                        return McpResponse::error(
-                            id,
-                            -32005,
-                            "Los .blend se importan desde el editor (puente de Blender en segundo plano); convierte el modelo a .glb o .fbx, o impórtalo arrastrándolo al panel Proyecto",
-                        );
-                    }
-                    _ => {
-                        return McpResponse::error(
-                            id,
-                            -32005,
-                            format!("Formato no soportado para importar modelos: .{ext} (glb, fbx; blend va por el puente de Blender del editor)"),
-                        );
-                    }
-                }
 
-                // Carpeta destino: Assets + subcarpeta opcional (sin '..' ni rutas absolutas).
-                let assets = carpeta_assets();
-                let mut destino_dir = assets.clone();
-                if let Some(folder) = args.get("folder").and_then(|v| v.as_str()) {
-                    let folder = folder.trim();
-                    if !folder.is_empty() {
-                        let rel = std::path::Path::new(folder);
-                        let componentes_validos = rel.components().all(|c| {
-                            matches!(
-                                c,
-                                std::path::Component::Normal(_) | std::path::Component::CurDir
-                            )
-                        });
-                        if folder.contains("..") || !componentes_validos {
-                            return McpResponse::invalid_params(
-                                id,
-                                "'folder' debe ser una subcarpeta relativa dentro de Assets (sin '..')",
-                            );
-                        }
-                        destino_dir = destino_dir.join(rel);
-                    }
-                }
-                if let Err(e) = std::fs::create_dir_all(&destino_dir) {
-                    return McpResponse::error(
-                        id,
-                        -32000,
-                        format!("No se pudo crear la carpeta destino {}: {e}", destino_dir.display()),
-                    );
-                }
 
-                let Some(nombre_archivo) = origen.file_name() else {
-                    return McpResponse::invalid_params(id, "'path' no tiene nombre de archivo");
-                };
-                let copia = destino_dir.join(nombre_archivo);
-                let overwrite = args
-                    .get("overwrite")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
 
-                if copia.exists() && !overwrite {
-                    return McpResponse::error(
-                        id,
-                        -32005,
-                        format!(
-                            "Ya existe {} en el destino (usa overwrite=true para sustituirlo)",
-                            copia.display()
-                        ),
-                    );
-                }
-                // Para .fbx, el .glb gemelo también se escribirá: misma regla de sobrescritura.
-                let glb_gemelo = (ext == "fbx").then(|| copia.with_extension("glb"));
-                if let Some(glb) = &glb_gemelo {
-                    if glb.exists() && !overwrite {
-                        return McpResponse::error(
-                            id,
-                            -32005,
-                            format!(
-                                "Ya existe {} en el destino (usa overwrite=true para sustituirlo)",
-                                glb.display()
-                            ),
-                        );
-                    }
-                }
 
-                // Si origen y destino son el mismo archivo, no se copia (fs::copy lo truncaría).
-                let mismo_archivo = match (origen.canonicalize(), copia.canonicalize()) {
-                    (Ok(a), Ok(b)) => a == b,
-                    _ => false,
-                };
-                if !mismo_archivo {
-                    if let Err(e) = std::fs::copy(&origen, &copia) {
-                        return McpResponse::error(
-                            id,
-                            -32000,
-                            format!(
-                                "No se pudo copiar {} a {}: {e}",
-                                origen.display(),
-                                copia.display()
-                            ),
-                        );
-                    }
-                }
-
-                let mut avisos: Vec<String> = Vec::new();
-                let mut conversion = serde_json::Value::Null;
-                let glb_final = match glb_gemelo {
-                    Some(glb) => {
-                        match glass_ripper::modelos::convertir_modelo(&copia, &glb, None) {
-                            Err(e) => {
-                                return McpResponse::error(
-                                    id,
-                                    -32005,
-                                    format!(
-                                        "{}: el .fbx se copió pero la conversión falló: {e}",
-                                        copia.display()
-                                    ),
-                                );
-                            }
-                            Ok((informe, extra)) => {
-                                let c = &informe.conteos;
-                                conversion = json!({
-                                    "meshes": c.meshes,
-                                    "nodes": c.nodes,
-                                    "materials": c.materials,
-                                    "animations": c.animations,
-                                    "skins": c.skins,
-                                    "bytes": c.bytes,
-                                });
-                                avisos.extend(informe.avisos);
-                                avisos.extend(extra);
-                            }
-                        }
-                        glb
-                    }
-                    None => copia.clone(),
-                };
-
-                let imported = referencia_assets(&assets, &copia);
-                let referencia = referencia_assets(&assets, &glb_final);
-
-                let instantiate = args
-                    .get("instantiate")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let entity_id = if instantiate {
-                    let nombre = origen
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Modelo".to_string());
-                    let new_id = scene.create_entity(
-                        nombre,
-                        vec!["Transform".into(), "MeshRenderer".into()],
-                    );
-                    if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == new_id) {
-                        // MeshData.model es el NOMBRE del modelo en el
-                        // AssetCache (el nombre del .glb sin extensión).
-                        let modelo = std::path::Path::new(&referencia)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        ent.mesh = Some(glass_core::scene::MeshData {
-                            model: modelo,
-                            ..Default::default()
-                        });
-                    }
-                    Some(new_id)
-                } else {
-                    None
-                };
-
-                let resultado = json!({
-                    "imported": imported,
-                    "glb": referencia,
-                    "conversion": conversion,
-                    "avisos": avisos,
-                    "entity_id": entity_id,
-                });
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&resultado).unwrap_or_default()
-                        }]
-                    }),
-                )
-            }
 
             // Movido al registro estático (P1).
 
-            "glass_prefab_list" => {
-                let raiz = raiz_proyecto();
-                let mut pila: Vec<std::path::PathBuf> = Vec::new();
-                // Se usa read_dir sobre la raíz para que, en sistemas de archivos
-                // insensibles a mayúsculas, Assets/ y assets/ no se recorran dos veces.
-                if let Ok(entradas) = std::fs::read_dir(&raiz) {
-                    for entrada in entradas.flatten() {
-                        let nombre = entrada.file_name();
-                        let es_assets = nombre == "Assets" || nombre == "assets";
-                        let es_dir = entrada.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                        if es_assets && es_dir {
-                            pila.push(entrada.path());
-                        }
-                    }
-                }
 
-                let mut encontrados: Vec<(String, String, usize, Option<String>)> = Vec::new();
-                let mut ilegibles = 0usize;
-                while let Some(dir) = pila.pop() {
-                    let Ok(entradas) = std::fs::read_dir(&dir) else {
-                        continue;
-                    };
-                    for entrada in entradas.flatten() {
-                        let Ok(tipo) = entrada.file_type() else {
-                            continue;
-                        };
-                        let ruta = entrada.path();
-                        // file_type() no sigue symlinks: así no hay bucles en el recorrido.
-                        if tipo.is_dir() {
-                            pila.push(ruta);
-                            continue;
-                        }
-                        if !entrada.file_name().to_string_lossy().ends_with(".prefab.json") {
-                            continue;
-                        }
-                        match glass_core::prefab::Prefab::load_from_file(&ruta) {
-                            Ok(prefab) => {
-                                let relativa = ruta
-                                    .strip_prefix(&raiz)
-                                    .unwrap_or(&ruta)
-                                    .components()
-                                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                                    .collect::<Vec<_>>()
-                                    .join("/");
-                                let k = 1 + prefab.descendant_entities.len();
-                                let variante_de = prefab.variant_of.clone();
-                                encontrados.push((relativa, prefab.name, k, variante_de));
-                            }
-                            Err(_) => ilegibles += 1,
-                        }
-                    }
-                }
-                encontrados.sort_by(|a, b| a.0.cmp(&b.0));
 
-                let mut texto = format!("Prefabs en el proyecto ({}):", encontrados.len());
-                for (ruta, nombre, k, variante_de) in &encontrados {
-                    texto.push_str(&format!("\n- {ruta} · {nombre} · {k} entidades"));
-                    if let Some(base) = variante_de {
-                        texto.push_str(&format!(" · variante de {base}"));
-                    }
-                }
-                if ilegibles > 0 {
-                    texto.push_str(&format!(
-                        "\n({ilegibles} archivos .prefab.json ilegibles omitidos)"
-                    ));
-                }
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": texto
-                        }]
-                    }),
-                )
-            }
-            "glass_prefab_create" => {
-                let Some(entity_id) = args.get("entity_id").and_then(|n| n.as_u64()) else {
-                    return McpResponse::invalid_params(id, "Field 'entity_id' is required");
-                };
-                let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                let ruta_valida = (path.starts_with("Assets/") || path.starts_with("assets/"))
-                    && path.ends_with(".prefab.json")
-                    && !path.contains("..");
-                if !ruta_valida {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'path' must start with 'Assets/' or 'assets/', end with '.prefab.json' and not contain '..'",
-                    );
-                }
-                let overwrite = args
-                    .get("overwrite")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-
-                let destino = raiz_proyecto().join(path);
-                if destino.exists() && !overwrite {
-                    return McpResponse::error(
-                        id,
-                        -32009,
-                        format!("Ya existe un prefab en '{path}' (usa overwrite para reemplazarlo)"),
-                    );
-                }
-
-                let prefab = match glass_core::prefab::Prefab::from_entity(&scene, entity_id) {
-                    Ok(p) => p,
-                    Err(msg) => return McpResponse::error(id, -32004, msg),
-                };
-
-                if let Err(e) = prefab.save_to_file(&destino) {
-                    return McpResponse::error(id, -32002, e.to_string());
-                }
-
-                let k = 1 + prefab.descendant_entities.len();
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Prefab '{}' creado en {path} ({k} entidades) desde la entidad #{entity_id}",
-                                prefab.name
-                            )
-                        }]
-                    }),
-                )
-            }
             // Movido al registro estático (P1).
 
             // Movido al registro estático (P1).
 
-            "glass_prefab_create_variant" => {
-                let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                let Some(variant_path) = args.get("variant_path").and_then(|p| p.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'variant_path' is required");
-                };
-                let ruta_valida = |p: &str| {
-                    (p.starts_with("Assets/") || p.starts_with("assets/"))
-                        && p.ends_with(".prefab.json")
-                        && !p.contains("..")
-                };
-                if !ruta_valida(path) {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'path' must start with 'Assets/' or 'assets/', end with '.prefab.json' and not contain '..'",
-                    );
-                }
-                if !ruta_valida(variant_path) {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'variant_path' must start with 'Assets/' or 'assets/', end with '.prefab.json' and not contain '..'",
-                    );
-                }
-                let overwrite = args
-                    .get("overwrite")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let destino = raiz_proyecto().join(variant_path);
-                if destino.exists() && !overwrite {
-                    return McpResponse::error(
-                        id,
-                        -32009,
-                        format!("Ya existe un prefab en '{variant_path}' (usa overwrite para reemplazarlo)"),
-                    );
-                }
-                let Some(base) =
-                    glass_core::prefab::Prefab::cargar_desde_proyecto(&raiz_proyecto(), path)
-                else {
-                    return McpResponse::error(
-                        id,
-                        -32004,
-                        format!("No se encontró el prefab base '{path}'"),
-                    );
-                };
-                let nombre = args
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        variant_path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(variant_path)
-                            .trim_end_matches(".prefab.json")
-                            .to_string()
-                    });
-                let variante = glass_core::prefab::Prefab::variante_vacia(&nombre, path, &base);
-                if let Err(e) = variante.save_to_file(&destino) {
-                    return McpResponse::error(id, -32002, e.to_string());
-                }
-                let k = 1 + variante.descendant_entities.len();
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Variante '{nombre}' creada en {variant_path} desde {path} (diff vacío, {k} entidades)"
-                            )
-                        }]
-                    }),
-                )
-            }
-            "glass_prefab_instantiate" => {
-                let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
-                    return McpResponse::invalid_params(id, "Field 'path' is required");
-                };
-                let ruta_valida = (path.starts_with("Assets/") || path.starts_with("assets/"))
-                    && path.ends_with(".prefab.json")
-                    && !path.contains("..");
-                if !ruta_valida {
-                    return McpResponse::invalid_params(
-                        id,
-                        "Field 'path' must start with 'Assets/' or 'assets/', end with '.prefab.json' and not contain '..'",
-                    );
-                }
 
-                let world_pos = match args.get("position") {
-                    None | Some(serde_json::Value::Null) => None,
-                    Some(v) => {
-                        let comps: Option<Vec<f32>> = v.as_array().and_then(|a| {
-                            a.iter().map(|c| c.as_f64().map(|n| n as f32)).collect()
-                        });
-                        match comps {
-                            Some(c) if c.len() == 3 => Some([c[0], c[1], c[2]]),
-                            _ => {
-                                return McpResponse::invalid_params(
-                                    id,
-                                    "Field 'position' must be an array of 3 numbers",
-                                )
-                            }
-                        }
-                    }
-                };
 
-                let parent_id = match args.get("parent_id") {
-                    None | Some(serde_json::Value::Null) => None,
-                    Some(v) => match v.as_u64() {
-                        Some(n) => Some(n),
-                        None => {
-                            return McpResponse::invalid_params(
-                                id,
-                                "Field 'parent_id' must be a non-negative integer",
-                            )
-                        }
-                    },
-                };
 
-                let Some(prefab) =
-                    glass_core::prefab::Prefab::cargar_desde_proyecto(&raiz_proyecto(), path)
-                else {
-                    return McpResponse::error(
-                        id,
-                        -32010,
-                        format!("Prefab no encontrado: '{path}'"),
-                    );
-                };
 
-                let k = 1 + prefab.descendant_entities.len();
-                if scene.entities.len() + k > MAX_ENTITIES_PER_SCENE {
-                    return McpResponse::error(id, -32003, "Scene capacity reached (10000 entities)");
-                }
 
-                if let Some(p) = parent_id {
-                    if scene.get_entity(p).is_none() {
-                        return McpResponse::error(id, -32004, "Entity not found");
-                    }
-                }
-
-                let new_id = scene.instantiate_prefab(&prefab, parent_id, world_pos, Some(path));
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Prefab '{}' instanciado desde {path}: raíz #{new_id} ({k} entidades)",
-                                prefab.name
-                            )
-                        }]
-                    }),
-                )
-            }
-            "glass_prefab_revert" => {
-                let Some(entity_id) = args.get("entity_id").and_then(|n| n.as_u64()) else {
-                    return McpResponse::invalid_params(id, "Field 'entity_id' is required");
-                };
-
-                let fuente = match scene.get_entity(entity_id) {
-                    None => return McpResponse::error(id, -32004, "Entity not found"),
-                    Some(e) => match e.prefab_source.clone() {
-                        Some(f) => f,
-                        None => {
-                            return McpResponse::error(
-                                id,
-                                -32013,
-                                format!(
-                                    "La entidad #{entity_id} no es raíz de una instancia de prefab"
-                                ),
-                            )
-                        }
-                    },
-                };
-
-                let Some(prefab) =
-                    glass_core::prefab::Prefab::cargar_desde_proyecto(&raiz_proyecto(), &fuente)
-                else {
-                    return McpResponse::error(
-                        id,
-                        -32010,
-                        format!("Vínculo roto: el asset '{fuente}' no se encuentra en el proyecto"),
-                    );
-                };
-
-                match scene.revertir_instancia_prefab(entity_id, &prefab) {
-                    Ok(()) => McpResponse::success(
-                        id,
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": format!(
-                                    "Instancia #{entity_id} revertida a su prefab '{fuente}'"
-                                )
-                            }]
-                        }),
-                    ),
-                    Err(msg) => McpResponse::error(id, -32013, msg),
-                }
-            }
-
-            "glass_prefab_overrides" => {
-                let Some(entity_id) = args.get("entity_id").and_then(|n| n.as_u64()) else {
-                    return McpResponse::invalid_params(id, "Field 'entity_id' is required");
-                };
-
-                let (fuente, overrides) = match scene.get_entity(entity_id) {
-                    None => return McpResponse::error(id, -32004, "Entity not found"),
-                    Some(e) => match e.prefab_source.clone() {
-                        Some(f) => (f, e.prefab_overrides.clone()),
-                        None => {
-                            return McpResponse::error(
-                                id,
-                                -32013,
-                                format!(
-                                    "La entidad #{entity_id} no es raíz de una instancia de prefab"
-                                ),
-                            )
-                        }
-                    },
-                };
-
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&json!({
-                                "entity_id": entity_id,
-                                "source": fuente,
-                                "overrides": overrides
-                            })).unwrap_or_default()
-                        }]
-                    }),
-                )
-            }
 
             "glass_queue_submit" => {
                 let Some(lista) = args.get("commands").and_then(|v| v.as_array()) else {
@@ -3293,37 +2405,7 @@ impl McpServer {
                 }
             }
 
-            "glass_list_assets" => {
-                let sub = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                if sub.contains("..") {
-                    return McpResponse::invalid_params(id, "'path' no puede contener '..'");
-                }
-                let tipo_filtro = args.get("type").and_then(|v| v.as_str());
-                let base = carpeta_assets();
-                let todos = recolectar_assets(&base, sub);
-                let filtrados: Vec<_> = todos
-                    .iter()
-                    .filter(|(_, t, _)| tipo_filtro.is_none_or(|f| t == &f))
-                    .collect();
-                let payload = json!({
-                    "root": base.to_string_lossy(),
-                    "path": sub,
-                    "count": filtrados.len(),
-                    "assets": filtrados
-                        .iter()
-                        .map(|(rel, t, b)| json!({ "path": rel, "type": t, "size": b }))
-                        .collect::<Vec<_>>(),
-                });
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&payload).unwrap_or_default()
-                        }]
-                    }),
-                )
-            }
+
 
 
 
@@ -3436,14 +2518,14 @@ fn glb_json(path: &std::path::Path) -> Result<serde_json::Value, String> {
 /// cadena resolvía contra el `$PWD` del lanzador y la recarga en
 /// caliente fallaba al abrir la app desde otro directorio (defecto
 /// de la Fase 10, corregido aquí).
-fn raiz_proyecto() -> std::path::PathBuf {
+pub(crate) fn raiz_proyecto() -> std::path::PathBuf {
     glass_core::AssetVfs::locate()
         .map(|v| v.root().to_path_buf())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
 /// Carpeta de assets del proyecto: `assets` o `Assets` si existe; `assets` por defecto.
-fn carpeta_assets() -> std::path::PathBuf {
+pub(crate) fn carpeta_assets() -> std::path::PathBuf {
     let raiz = raiz_proyecto();
     ["assets", "Assets"]
         .iter()
@@ -3453,7 +2535,7 @@ fn carpeta_assets() -> std::path::PathBuf {
 }
 
 /// Ruta absoluta tal cual; relativa contra la raíz del proyecto.
-fn resolver_ruta_entrada(path: &str) -> std::path::PathBuf {
+pub(crate) fn resolver_ruta_entrada(path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(path);
     if p.is_absolute() {
         p.to_path_buf()
@@ -3463,7 +2545,7 @@ fn resolver_ruta_entrada(path: &str) -> std::path::PathBuf {
 }
 
 /// Ruta de `archivo` relativa a `assets`, con '/' como separador.
-fn referencia_assets(assets: &std::path::Path, archivo: &std::path::Path) -> String {
+pub(crate) fn referencia_assets(assets: &std::path::Path, archivo: &std::path::Path) -> String {
     archivo
         .strip_prefix(assets)
         .unwrap_or(archivo)
@@ -3481,7 +2563,7 @@ fn ruta_asset_abs(path: &str) -> std::path::PathBuf {
     raiz_proyecto().join(path)
 }
 
-fn validar_asset(path: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn validar_asset(path: &str) -> Result<serde_json::Value, String> {
     if !path.starts_with("assets/") || path.contains("..") {
         return Err("La ruta debe estar bajo assets/ y sin '..'".into());
     }
