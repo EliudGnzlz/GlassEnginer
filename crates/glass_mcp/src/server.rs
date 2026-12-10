@@ -51,7 +51,7 @@ pub struct McpServer {
 /// Queue cuando el bucle del motor está bombeando. Las de consulta
 /// responden directas, como siempre.
 /// Tools que solo puede ejecutar la app del editor (estado de Play, ruta de guardado).
-pub const APP_EXEC_TOOLS: [&str; 10] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set"];
+pub const APP_EXEC_TOOLS: [&str; 15] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -327,6 +327,11 @@ fn is_mutating_tool(name: &str) -> bool {
             | "glass_ui_create"
             | "glass_material_create"
             | "glass_material_set"
+            | "glass_resources_load"
+            | "glass_instance_id"
+            | "glass_instantiate"
+            | "glass_texture2d_probe"
+            | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
             | "glass_shader_node_add"
@@ -801,6 +806,61 @@ impl McpServer {
                                     "propiedades": { "type": "object", "description": "Parcial de MaterialData (claves snake_case del asset) fusionado sobre los valores por defecto y validado por rangos (clave desconocida o tipo incompatible se rechazan)" }
                                 },
                                 "required": ["nombre"]
+                            }
+                        },
+                        {
+                            "name": "glass_resources_load",
+                            "description": "Carga un activo de datos (ScriptableObject) por Resources.Load con la ruta de Resources (sin extensión, p. ej. \"Ajustes/Audio\") contra el proyecto abierto en el editor en vivo y devuelve un snapshot JSON de la instancia compartida: tipo, nombre y campos serializados ya poblados desde el asset (las referencias a otros activos salen como {\"$scriptable\": \"<Tipo>\"}). Si la ruta no existe o el activo no es cargable devuelve error. La carga usa la misma caché que el juego: lo cargado aquí es la misma instancia que verán los scripts. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string", "description": "Ruta del recurso relativa a una carpeta Resources, sin extensión (p. ej. \"FpsSettings_Audio\" o \"Ajustes/Audio\")" }
+                                },
+                                "required": ["path"]
+                            }
+                        },
+                        {
+                            "name": "glass_instance_id",
+                            "description": "Devuelve el GetInstanceID() real de UnityEngine.Object para la entidad dada (el ID entero único y estable de la sesión; la primera consulta lo asigna). Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad en la escena viva" }
+                                },
+                                "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_instantiate",
+                            "description": "Clona una entidad viva con todo su subárbol por el Object.Instantiate real de la fachada (la copia nace como hermana o bajo parent_id conservando el transform local del original respecto al padre) y devuelve la entidad copia y su instance ID. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad a clonar" },
+                                    "parent_id": { "type": "integer", "description": "Entidad padre de la copia; sin él, la copia nace como hermana del original" }
+                                },
+                                "required": ["entity_id"]
+                            }
+                        },
+                        {
+                            "name": "glass_texture2d_probe",
+                            "description": "Crea una Texture2D por la fachada real en el editor en vivo con un patrón determinista y devuelve formato, mipmap_count, tamaño y hash de los datos crudos y si el round-trip LoadRaw/GetRaw cierra. Un formato sin diseño devuelve ok=false con el error declarado. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "width": { "type": "integer", "description": "Ancho en píxeles (1..64), defecto 4" },
+                                    "height": { "type": "integer", "description": "Alto en píxeles (1..64), defecto 4" },
+                                    "format": { "type": "string", "description": "Nombre del TextureFormat de Unity, defecto RGBA32" },
+                                    "mip_chain": { "type": "boolean", "description": "Generar la cadena de mipmaps, defecto true" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "glass_lightprobes_info",
+                            "description": "Consulta el registro real de LightProbes del motor a través de la fachada en vivo: llama a LightProbes.Tetrahedralize() y devuelve count de registros y tetraedros de la estructura reconstruida. El registro está vacío por construcción (el formato de escena no tiene probes), así que el resultado honesto es count=0, tetrahedra=0 medidos, no un error. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
                             }
                         },
                         {
@@ -1492,6 +1552,16 @@ impl McpServer {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {}
+                            }
+                        },
+                        {
+                            "name": "glass_application_info",
+                            "description": "Devuelve la información del proyecto abierto (nombre, compañía, versión, rutas dataPath y raíz, escenas del build), el estado Play en vivo, si el anfitrión es el editor, la plataforma derivada (Windows/Linux/OSX × Editor/Player según SO del proceso y anfitrión), el targetFrameRate vigente y el ritmo efectivo que honra el bucle. Acepta el argumento opcional target_frame_rate (entero) para fijar el tope de fotogramas de los scripts (−1 = defecto del proyecto).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "target_frame_rate": {"type": "integer"}
+                                }
                             }
                         },
                         {
@@ -2364,6 +2434,81 @@ impl McpServer {
 
             // Memoria del proceso (RSS) y del allocator GPU (Fase 0):
             // lo que no se puede medir va como null, nunca inventado.
+                        // Información de la aplicación y del proyecto (PS-1): estado de UnityEngine.Application,
+            // plataforma derivada del anfitrión y del SO, y control del tope de fotogramas de scripts.
+            "glass_application_info" => {
+                if let Some(valor_bruto) = args.get("target_frame_rate") {
+                    match valor_bruto.as_i64() {
+                        Some(valor) => {
+                            glass_scripting::app_info::set_target_frame_rate(valor as i32);
+                        }
+                        None => {
+                            return McpResponse::error(
+                                id,
+                                -32602,
+                                "target_frame_rate debe ser un entero".to_string(),
+                            );
+                        }
+                    }
+                }
+
+                let info = glass_scripting::app_info::application_info();
+
+                let os = std::env::consts::OS;
+                let base_plataforma = match os {
+                    "macos" => "OSX",
+                    "windows" => "Windows",
+                    _ => "Linux",
+                };
+                let es_editor = glass_scripting::app_info::is_editor_host();
+                let plataforma = format!(
+                    "{}{}",
+                    base_plataforma,
+                    if es_editor { "Editor" } else { "Player" }
+                );
+
+                let (product_name, company_name, version, data_path, project_root, scenes_in_build, project_target_fps) =
+                    match &info {
+                        Some(i) => (
+                            json!(i.product_name),
+                            json!(i.company_name),
+                            json!(i.version),
+                            json!(i.data_path),
+                            json!(i.project_root),
+                            json!(i.scenes_in_build),
+                            json!(i.target_fps),
+                        ),
+                        None => (
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                            serde_json::Value::Null,
+                        ),
+                    };
+
+                let datos = json!({
+                    "proyecto": info.is_some(),
+                    "product_name": product_name,
+                    "company_name": company_name,
+                    "version": version,
+                    "data_path": data_path,
+                    "project_root": project_root,
+                    "scenes_in_build": scenes_in_build,
+                    "project_target_fps": project_target_fps,
+                    "is_playing": glass_scripting::app_info::is_playing(),
+                    "is_editor": es_editor,
+                    "platform": plataforma,
+                    "target_frame_rate": glass_scripting::app_info::target_frame_rate(),
+                    "effective_target_fps": glass_scripting::app_info::effective_target_fps(),
+                });
+
+                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
+                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
+            }
+
             "glass_memory_stats" => {
                 let pm = glass_core::profiling::process_memory_snapshot();
                 let gpu = glass_core::profiling::gpu_memory_snapshot();
@@ -6892,6 +7037,61 @@ impl McpServer {
                     id,
                     -32008,
                     "glass_console_log necesita el editor en vivo (la consola es del layout de la app)",
+                )
+            }
+
+            "glass_resources_load" => {
+                // Resources.Load corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app (servidor suelto o tests) no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_resources_load necesita el editor en vivo (Resources.Load corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_instance_id" => {
+                // GetInstanceID corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app (servidor suelto o tests) no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_instance_id necesita el editor en vivo (GetInstanceID corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_instantiate" => {
+                // Object.Instantiate corre en el host de scripts de la
+                // app: esta tool la sirve el ejecutor de app
+                // (APP_EXEC_TOOLS). Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_instantiate necesita el editor en vivo (Object.Instantiate corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_texture2d_probe" => {
+                // Texture2D corre en el host de scripts de la app: esta
+                // tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_texture2d_probe necesita el editor en vivo (Texture2D corre en el host de scripts de la app)",
+                )
+            }
+
+            "glass_lightprobes_info" => {
+                // LightProbes corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
+                // Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_lightprobes_info necesita el editor en vivo (LightProbes corre en el host de scripts de la app)",
                 )
             }
 

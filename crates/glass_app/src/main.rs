@@ -582,6 +582,27 @@ fn proyecto_de_una_escena(scene_path: &str) -> Option<std::path::PathBuf> {
     Some(proyecto_lock::raiz_canonica(&raiz).unwrap_or(raiz))
 }
 
+/// Registra en el puente de scripting la información del proyecto
+/// abierto, para que la fachada `UnityEngine.Application` (PS-1) la
+/// cachee: nombres y versión del `project.json`, la carpeta Assets
+/// como `dataPath` y las escenas del build. La fachada no inventa
+/// rutas: las recibe del anfitrión, que es quien abrió el proyecto.
+fn registrar_info_aplicacion(raiz: &std::path::Path) {
+    let ajustes = glass_core::ProjectSettings::load_or_default(raiz.join("project.json"));
+    let con_mayus = raiz.join("Assets");
+    let data_path = if con_mayus.is_dir() { con_mayus } else { raiz.join("assets") };
+    let info = glass_scripting::app_info::ApplicationInfo {
+        product_name: ajustes.name,
+        company_name: ajustes.company_name,
+        version: ajustes.version,
+        data_path: data_path.to_string_lossy().into_owned(),
+        project_root: raiz.to_string_lossy().into_owned(),
+        scenes_in_build: ajustes.scenes_in_build,
+        target_fps: ajustes.target_fps,
+    };
+    glass_scripting::app_info::set_application_info(info);
+}
+
 /// Librería de materiales físicos anclada a la carpeta Assets del
 /// proyecto vigente (C3). Sin proyecto abierto, la raíz es "." y las
 /// referencias simplemente no resuelven (caen al legado/defecto).
@@ -3234,6 +3255,66 @@ impl SceneBridge for EngineSceneBridge {
         };
         ent.dont_destroy_on_load = true;
         true
+    }
+
+    /// Clonación en tiempo de juego (PS-3, `Object.Instantiate`): la
+    /// entidad y todo su subárbol se duplican con
+    /// `SceneState::duplicate_entity` (la raíz copia nace como hermana
+    /// de la original); los cuerpos de las copias que traen física se
+    /// crean en esta misma llamada, como en `instantiate_prefab`, y
+    /// las clases de script de las copias se encolan en
+    /// `pending_script_spawns` para que la reconciliación del frame
+    /// cree sus instancias, como en `spawn_entity`.
+    fn clone_entity(&self, entity_id: u64) -> Option<u64> {
+        // Fase 1, candado de escena: duplicar y recoger los body_spec
+        // y las clases de script del subárbol nuevo.
+        let (root_id, body_specs, scripts) = {
+            let Ok(mut state) = self.scene_state.lock() else {
+                return None;
+            };
+            let root_id = state.duplicate_entity(entity_id)?;
+            let world_matrices = state.compute_world_matrices();
+            let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
+            let mut body_specs = Vec::new();
+            let mut scripts: Vec<(u64, String)> = Vec::new();
+            let mut stack = vec![root_id];
+            while let Some(id) = stack.pop() {
+                let Some(ent) = state.get_entity(id) else {
+                    continue;
+                };
+                stack.extend(ent.children.iter().copied());
+                if ent.physics.is_some() {
+                    if let Some(bs) = Self::body_spec_for(&world_matrices, ent, &mut lib) {
+                        body_specs.push(bs);
+                    }
+                }
+                // La clase sale de `script_data.class_name`; si está
+                // vacía, del campo `script` heredado.
+                let class = ent
+                    .script_data
+                    .as_ref()
+                    .map(|d| d.class_name.as_str())
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| ent.script.as_deref().filter(|s| !s.is_empty()));
+                if let Some(class) = class {
+                    scripts.push((id, class.to_owned()));
+                }
+            }
+            (root_id, body_specs, scripts)
+        };
+
+        // Fase 2, sin el candado de escena: cuerpos y scripts.
+        for body_spec in body_specs {
+            self.create_body(body_spec);
+        }
+        if !scripts.is_empty() {
+            let mut pending = self
+                .pending_script_spawns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.extend(scripts);
+        }
+        Some(root_id)
     }
 
     /// Activar/desactivar (la base física de los pools): la inactiva
@@ -8796,6 +8877,8 @@ fn lanzar_hub_al_salir() {
             ),
         }
         self.refrescar_physmat_lib();
+        // PS-1: la fachada `Application` pasa a ver el proyecto recién anclado.
+        registrar_info_aplicacion(&raiz);
     }
 
     /// Compila (si hace falta) y carga el ensamblado de scripts del
@@ -9351,6 +9434,174 @@ fn lanzar_hub_al_salir() {
                         Some(Err(format!("No se pudo serializar la respuesta: {e}")))
                     }
                 }
+            }
+            "glass_resources_load" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if path.is_empty() {
+                    return Some(Err(
+                        "Field 'path' is required (ruta de Resources sin extensión)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.resources_load(&path) {
+                    Some(json) => Ok(json),
+                    None => Err(format!(
+                        "Resources.Load('{path}') no devolvió activo: la ruta no existe, el activo no es cargable o la fachada no exporta ResourcesLoad"
+                    )),
+                };
+                Some(r.map(texto))
+            }
+            "glass_texture2d_probe" => {
+                let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(4);
+                let height = args.get("height").and_then(|v| v.as_u64()).unwrap_or(4);
+                let format = args
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("RGBA32")
+                    .to_string();
+                let mip_chain = args
+                    .get("mip_chain")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if width == 0 || width > 64 || height == 0 || height > 64 {
+                    return Some(Err(
+                        "Field 'width'/'height' fuera de rango (1..=64)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let args_json = serde_json::json!({
+                    "width": width,
+                    "height": height,
+                    "format": format,
+                    "mip_chain": mip_chain,
+                })
+                .to_string();
+                let r = match self.script_host.texture2d_probe(&args_json) {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "Texture2DProbe no devolvió resultado: la fachada no exporta Texture2DProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
+            "glass_lightprobes_info" => {
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.lightprobes_info() {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "LightProbesInfo no devolvió resultado: la fachada no exporta LightProbesInfo"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
+            "glass_instance_id" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                if entity_id == 0 {
+                    return Some(Err(
+                        "Field 'entity_id' is required (ID numérico de la entidad)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let existe = {
+                    let Ok(state) = self.scene_state.lock() else {
+                        return Some(Err("El candado de la escena no responde".to_string()));
+                    };
+                    state.get_entity(entity_id).is_some()
+                };
+                if !existe {
+                    return Some(Err(format!(
+                        "No existe ninguna entidad con entity_id {entity_id} en la escena viva"
+                    )));
+                }
+                let r = match self.script_host.get_instance_id_for_entity(entity_id) {
+                    Some(instance_id) => Ok(format!(
+                        "{{\"entity_id\":{entity_id},\"instance_id\":{instance_id}}}"
+                    )),
+                    None => Err(
+                        "GetInstanceID no devolvió resultado: el ensamblado managed no exporta GetInstanceIdForEntity"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
+            "glass_instantiate" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                if entity_id == 0 {
+                    return Some(Err(
+                        "Field 'entity_id' is required (ID numérico de la entidad)".to_string(),
+                    ));
+                }
+                let parent_id = args.get("parent_id").and_then(|v| v.as_u64());
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                {
+                    let Ok(state) = self.scene_state.lock() else {
+                        return Some(Err("El candado de la escena no responde".to_string()));
+                    };
+                    if state.get_entity(entity_id).is_none() {
+                        return Some(Err(format!(
+                            "No existe ninguna entidad con entity_id {entity_id} en la escena viva"
+                        )));
+                    }
+                    if let Some(pid) = parent_id {
+                        if state.get_entity(pid).is_none() {
+                            return Some(Err(format!(
+                                "No existe ninguna entidad padre con entity_id {pid} en la escena viva"
+                            )));
+                        }
+                    }
+                }
+                let r = match self
+                    .script_host
+                    .instantiate_entity(entity_id, parent_id.unwrap_or(0), parent_id.is_some())
+                {
+                    Some(clone_entity_id) => {
+                        match self.script_host.get_instance_id_for_entity(clone_entity_id) {
+                            Some(clone_instance_id) => Ok(format!(
+                                "{{\"entity_id\":{entity_id},\"clone_entity_id\":{clone_entity_id},\"clone_instance_id\":{clone_instance_id}}}"
+                            )),
+                            None => Err(
+                                "Object.Instantiate clonó la entidad pero GetInstanceID no devolvió resultado"
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                    None => Err(format!(
+                        "Object.Instantiate de la entidad {entity_id} no devolvió entidad copia: el clon falló o el ensamblado managed no exporta InstantiateEntity"
+                    )),
+                };
+                Some(r.map(texto))
             }
             "glass_play_control" => {
                 let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("");
@@ -12162,6 +12413,14 @@ let resueltos = if body.has_collider {
         let simulation_running = simulation_running
             || (self.editor_layout.viewport.play_state == glass_editor::PlayState::Paused
                 && std::mem::take(&mut self.editor_layout.viewport.step_once_requested));
+        // PS-1: `Application.isPlaying` en vivo. En pausa sigue siendo Play,
+        // como en Unity; solo el modo Edit cuenta como "no jugando".
+        #[cfg(feature = "editor")]
+        let jugando = self.is_standalone
+            || self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit;
+        #[cfg(not(feature = "editor"))]
+        let jugando = true;
+        glass_scripting::app_info::set_playing(jugando);
         // La foto de Play se toma AQUÍ, antes de que ningún script o
         // paso de física de este frame toque la escena: la transición
         // se detecta al final del frame (handle_play_transitions) y
@@ -16527,6 +16786,29 @@ impl ApplicationHandler for GlassEngineApp {
         }));
 
 
+        // PS-1: antes de inicializar el ScriptHost, el puente de scripting
+        // recibe quién es el anfitrión y la información del proyecto vigente,
+        // para que la fachada `UnityEngine.Application` la cachee. Al cambiar
+        // de proyecto, el reanclaje (`reanclar_al_proyecto`) la refresca.
+        glass_scripting::app_info::set_editor_host(cfg!(feature = "editor") && !self.is_standalone);
+        // `raiz_proyecto_actual` solo existe con la feature de editor; en el
+        // jugador la raíz vigente es la del gestor de escenas.
+        #[cfg(feature = "editor")]
+        let raiz_info = self.raiz_proyecto_actual.clone().or_else(|| {
+            self.scene_manager
+                .lock()
+                .ok()
+                .map(|m| m.vfs().root().to_path_buf())
+        });
+        #[cfg(not(feature = "editor"))]
+        let raiz_info = self
+            .scene_manager
+            .lock()
+            .ok()
+            .map(|m| m.vfs().root().to_path_buf());
+        if let Some(raiz) = raiz_info {
+            registrar_info_aplicacion(&raiz);
+        }
         let managed_dir = self
             .raiz_motor
             .join("managed/GlassEngine.Core/bin/Debug/net8.0");
@@ -17555,6 +17837,25 @@ impl ApplicationHandler for GlassEngineApp {
                     event_loop.exit();
                     return;
                 }
+                // Inicio del fotograma, para honrar `Application.targetFrameRate` al final.
+                let inicio_frame = std::time::Instant::now();
+                // PS-1: `Application.Quit()` desde script. En el editor detiene
+                // Play (como en Unity); en modo Edit o sin editor cierra el proceso.
+                if glass_scripting::app_info::take_quit_request() {
+                    #[cfg(feature = "editor")]
+                    {
+                        if self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit {
+                            self.editor_layout.viewport.play_state = glass_editor::PlayState::Edit;
+                            // Un redraw más para que la transición de Play se procese.
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                            return;
+                        }
+                    }
+                    event_loop.exit();
+                    return;
+                }
                 if let Err(e) = self.render_frame() {
                     // Un `VK_TIMEOUT` con la bandera levantada es la firma del
                     // syscall interrumpido por la señal, no un fallo del motor.
@@ -17569,6 +17870,17 @@ impl ApplicationHandler for GlassEngineApp {
                 if self.salir_del_proceso {
                     event_loop.exit();
                     return;
+                }
+                // Ritmo de fotogramas: el dueño del fotograma es este bucle; la
+                // fachada C# nunca duerme. Con vsync el present ya puede haber
+                // consumido el presupuesto y la espera queda en cero.
+                let fps = glass_scripting::app_info::effective_target_fps();
+                if fps > 0 {
+                    let presupuesto = std::time::Duration::from_secs_f64(1.0 / fps as f64);
+                    let transcurrido = inicio_frame.elapsed();
+                    if transcurrido < presupuesto {
+                        std::thread::sleep(presupuesto - transcurrido);
+                    }
                 }
                 if let Some(w) = &self.window {
                     w.request_redraw();

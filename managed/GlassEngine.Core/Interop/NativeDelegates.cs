@@ -55,6 +55,61 @@ public delegate int SceneCountDelegate();
 public delegate int SceneNameAtDelegate(int index, IntPtr buffer, UIntPtr capacity);
 
 // ---------------------------------------------------------------------------
+// Aplicación (UnityEngine.Application, PS-1): estado del anfitrión e
+// información del proyecto abierto.
+// ---------------------------------------------------------------------------
+
+/// <summary>1 si el motor está en Play (Application.isPlaying).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationIsPlayingDelegate();
+
+/// <summary>1 si el anfitrión es el editor (Application.isEditor).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationIsEditorDelegate();
+
+/// <summary>Escribe un campo de texto del proyecto por clave; con cap=0 solo informa el tamano.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationGetInfoDelegate(IntPtr keyUtf8, IntPtr buffer, UIntPtr capacity);
+
+/// <summary>Numero de escenas en scenes_in_build del proyecto abierto.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationSceneCountDelegate();
+
+/// <summary>Escribe la ruta de la escena del build en la posicion indicada.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationScenePathAtDelegate(int index, IntPtr buffer, UIntPtr capacity);
+
+/// <summary>Tope de fotogramas pedido por los scripts (-1 = defecto de la plataforma).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ApplicationGetTargetFrameRateDelegate();
+
+/// <summary>Fija el tope de fotogramas que el bucle principal honra.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate void ApplicationSetTargetFrameRateDelegate(int value);
+
+/// <summary>Levanta la petición de salida (Application.Quit).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate void ApplicationRequestQuitDelegate();
+
+// ---------------------------------------------------------------------------
+// LightProbes (UnityEngine.LightProbes, PS-5): registro real de probes del
+// motor. El registro está vacío por construcción: el motor no tiene tipo de
+// probe ni datos de probe en su formato de escena.
+// ---------------------------------------------------------------------------
+
+/// <summary>Número de registros del registro real de probes.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesCountDelegate();
+
+/// <summary>Reconstruye la estructura de interpolación y devuelve el número de tetraedros.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesTetrahedralizeDelegate();
+
+/// <summary>Tetraedros resultantes de la última reconstrucción.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int LightProbesTetrahedraCountDelegate();
+
+// ---------------------------------------------------------------------------
 // Animacion con piel (Animator.Play, bloque de skinning).
 // ---------------------------------------------------------------------------
 
@@ -202,6 +257,14 @@ public delegate int EntityDestroyDelegate(ulong entityId);
 /// </summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int EntityDontDestroyOnLoadDelegate(ulong entityId);
+
+/// <summary>
+/// Clona una entidad viva con todo su subárbol (PS-3, base de
+/// Object.Instantiate): devuelve el id de la entidad raíz copia,
+/// o 0 si la entidad no existe o el motor no soporta la clonación.
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate ulong EntityCloneDelegate(ulong entityId);
 
 /// <summary>
 /// Activa (1) o desactiva (0) una entidad: la inactiva no se dibuja y no

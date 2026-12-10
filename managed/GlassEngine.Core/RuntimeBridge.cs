@@ -1035,6 +1035,241 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return ReadNativeString((buf, cap) => _sceneNameAt(index, buf, cap));
     }
 
+    // ---------------------------------------------------------------------
+    // Puente de aplicación (UnityEngine.Application, PS-1)
+    // ---------------------------------------------------------------------
+
+    // Tabla de punteros que Rust rellena y entrega a InitApplicationBridge.
+    // El orden de los campos debe coincidir exactamente con la struct del lado Rust.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ApplicationBridgeCallbacks
+    {
+        public IntPtr IsPlaying;
+        public IntPtr IsEditor;
+        public IntPtr GetInfo;
+        public IntPtr SceneCount;
+        public IntPtr ScenePathAt;
+        public IntPtr GetTargetFrameRate;
+        public IntPtr SetTargetFrameRate;
+        public IntPtr RequestQuit;
+    }
+
+    private static Interop.ApplicationIsPlayingDelegate? _applicationIsPlaying;
+    private static Interop.ApplicationIsEditorDelegate? _applicationIsEditor;
+    private static Interop.ApplicationGetInfoDelegate? _applicationGetInfo;
+    private static Interop.ApplicationSceneCountDelegate? _applicationSceneCount;
+    private static Interop.ApplicationScenePathAtDelegate? _applicationScenePathAt;
+    private static Interop.ApplicationGetTargetFrameRateDelegate? _applicationGetTargetFrameRate;
+    private static Interop.ApplicationSetTargetFrameRateDelegate? _applicationSetTargetFrameRate;
+    private static Interop.ApplicationRequestQuitDelegate? _applicationRequestQuit;
+
+    // Se considera disponible el puente si al menos IsPlaying está vinculado.
+    public static bool ApplicationBridgeAvailable => _applicationIsPlaying != null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitApplicationBridge")]
+    public static unsafe void InitApplicationBridge(ApplicationBridgeCallbacks* callbacks)
+    {
+        if (callbacks == null)
+        {
+            return;
+        }
+
+        if (callbacks->IsPlaying != IntPtr.Zero)
+        {
+            _applicationIsPlaying = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationIsPlayingDelegate>(callbacks->IsPlaying);
+        }
+        if (callbacks->IsEditor != IntPtr.Zero)
+        {
+            _applicationIsEditor = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationIsEditorDelegate>(callbacks->IsEditor);
+        }
+        if (callbacks->GetInfo != IntPtr.Zero)
+        {
+            _applicationGetInfo = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationGetInfoDelegate>(callbacks->GetInfo);
+        }
+        if (callbacks->SceneCount != IntPtr.Zero)
+        {
+            _applicationSceneCount = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationSceneCountDelegate>(callbacks->SceneCount);
+        }
+        if (callbacks->ScenePathAt != IntPtr.Zero)
+        {
+            _applicationScenePathAt = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationScenePathAtDelegate>(callbacks->ScenePathAt);
+        }
+        if (callbacks->GetTargetFrameRate != IntPtr.Zero)
+        {
+            _applicationGetTargetFrameRate = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationGetTargetFrameRateDelegate>(callbacks->GetTargetFrameRate);
+        }
+        if (callbacks->SetTargetFrameRate != IntPtr.Zero)
+        {
+            _applicationSetTargetFrameRate = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationSetTargetFrameRateDelegate>(callbacks->SetTargetFrameRate);
+        }
+        if (callbacks->RequestQuit != IntPtr.Zero)
+        {
+            _applicationRequestQuit = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationRequestQuitDelegate>(callbacks->RequestQuit);
+        }
+
+        Log(2, "GlassEngine.Core ApplicationBridge inicializado exitosamente desde Rust.");
+    }
+
+    // Tabla de punteros que Rust rellena y entrega a InitLightProbesBridge.
+    // El orden de los campos debe coincidir exactamente con la struct del lado Rust.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LightProbesBridgeCallbacks
+    {
+        public IntPtr Count;
+        public IntPtr Tetrahedralize;
+        public IntPtr TetrahedraCount;
+    }
+
+    private static Interop.LightProbesCountDelegate? _lightProbesCount;
+    private static Interop.LightProbesTetrahedralizeDelegate? _lightProbesTetrahedralize;
+    private static Interop.LightProbesTetrahedraCountDelegate? _lightProbesTetrahedraCount;
+
+    // Se considera disponible el puente si al menos Count está vinculado.
+    public static bool LightProbesBridgeAvailable => _lightProbesCount != null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitLightProbesBridge")]
+    public static unsafe void InitLightProbesBridge(LightProbesBridgeCallbacks* callbacks)
+    {
+        if (callbacks == null)
+        {
+            return;
+        }
+
+        if (callbacks->Count != IntPtr.Zero)
+        {
+            _lightProbesCount = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesCountDelegate>(callbacks->Count);
+        }
+
+        if (callbacks->Tetrahedralize != IntPtr.Zero)
+        {
+            _lightProbesTetrahedralize = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesTetrahedralizeDelegate>(callbacks->Tetrahedralize);
+        }
+
+        if (callbacks->TetrahedraCount != IntPtr.Zero)
+        {
+            _lightProbesTetrahedraCount = Marshal.GetDelegateForFunctionPointer<Interop.LightProbesTetrahedraCountDelegate>(callbacks->TetrahedraCount);
+        }
+
+        Log(2, "GlassEngine.Core LightProbesBridge inicializado exitosamente desde Rust.");
+    }
+
+    // Devuelve 0 si el puente no está conectado (los exports nativos de
+    // LightProbes devuelven siempre el conteo real, nunca negativos; el
+    // clamp es defensivo como en AppSceneCount).
+    public static int LightProbesCountNative()
+    {
+        var fn = _lightProbesCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int count = fn();
+        return count < 0 ? 0 : count;
+    }
+
+    // Reconstruye la estructura derivada del registro y devuelve los
+    // tetraedros resultantes; 0 si el puente no está conectado.
+    public static int LightProbesTetrahedralizeNative()
+    {
+        var fn = _lightProbesTetrahedralize;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int tetrahedra = fn();
+        return tetrahedra < 0 ? 0 : tetrahedra;
+    }
+
+    // Tetraedros de la última reconstrucción; 0 si el puente no está
+    // conectado.
+    public static int LightProbesTetrahedraCountNative()
+    {
+        var fn = _lightProbesTetrahedraCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int tetrahedra = fn();
+        return tetrahedra < 0 ? 0 : tetrahedra;
+    }
+
+    public static bool AppIsPlaying()
+    {
+        var fn = _applicationIsPlaying;
+        return fn != null && fn() != 0;
+    }
+
+    public static bool AppIsEditor()
+    {
+        var fn = _applicationIsEditor;
+        return fn != null && fn() != 0;
+    }
+
+    // Claves admitidas por el anfitrión: productName, companyName, version, dataPath, projectRoot.
+    public static string? AppGetInfo(string key)
+    {
+        var fn = _applicationGetInfo;
+        if (fn == null || key == null)
+        {
+            return null;
+        }
+        return ReadNativeStringWithKey(key, (keyPtr, buffer, capacity) => fn(keyPtr, buffer, capacity));
+    }
+
+    // Devuelve 0 si el puente no está conectado o no hay proyecto abierto (−1 nativo).
+    public static int AppSceneCount()
+    {
+        var fn = _applicationSceneCount;
+        if (fn == null)
+        {
+            return 0;
+        }
+        int count = fn();
+        return count < 0 ? 0 : count;
+    }
+
+    public static string? AppScenePathAt(int index)
+    {
+        var fn = _applicationScenePathAt;
+        if (fn == null)
+        {
+            return null;
+        }
+        return ReadNativeString((buffer, capacity) => fn(index, buffer, capacity));
+    }
+
+    // −1 si el puente no está conectado (equivale a «defecto de la plataforma»).
+    public static int AppGetTargetFrameRate()
+    {
+        var fn = _applicationGetTargetFrameRate;
+        return fn != null ? fn() : -1;
+    }
+
+    public static void AppSetTargetFrameRate(int value)
+    {
+        _applicationSetTargetFrameRate?.Invoke(value);
+    }
+
+    public static void AppRequestQuit()
+    {
+        _applicationRequestQuit?.Invoke();
+    }
+
+    // Variante de ReadNativeString para funciones que reciben además una clave UTF-8.
+    // La clave se reserva en memoria nativa durante las dos llamadas y se libera siempre.
+    private static string? ReadNativeStringWithKey(string key, Func<IntPtr, IntPtr, UIntPtr, int> fetch)
+    {
+        IntPtr keyPtr = Marshal.StringToCoTaskMemUTF8(key);
+        try
+        {
+            return ReadNativeString((buffer, capacity) => fetch(keyPtr, buffer, capacity));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(keyPtr);
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Puente de animación (Animator.Play, bloque de skinning)
     // -----------------------------------------------------------------------
@@ -3077,6 +3312,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Puente de clonación de entidades (Object.Instantiate, PS-3)
+    // -----------------------------------------------------------------------
+    //
+    // Export NUEVO e independiente, como el de Prefabs: si Rust es un
+    // binario anterior a PS-3 y no expone InitCloneBridge, el delegado
+    // queda nulo y CloneEntity devuelve 0 con log.
+
+    private static EntityCloneDelegate? _entityClone;
+
+    /// <summary>True cuando Rust conectó el puente de clonación de entidades.</summary>
+    public static bool CloneBridgeAvailable => _entityClone is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitCloneBridge")]
+    public static void InitCloneBridge(IntPtr cloneFn)
+    {
+        if (cloneFn != IntPtr.Zero)
+            _entityClone = Marshal.GetDelegateForFunctionPointer<EntityCloneDelegate>(cloneFn);
+
+        Log(2, "GlassEngine.Core CloneBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Duplica una entidad viva con todo su subárbol (la raíz copia
+    /// nace como hermana de la original, con sus cuerpos físicos
+    /// creados y los scripts de las copias encolados para la
+    /// reconciliación del frame). Devuelve el id de la entidad raíz
+    /// copia, o 0 si el puente no está o la entidad no existe.
+    /// </summary>
+    public static ulong CloneEntity(ulong entityId)
+    {
+        if (_entityClone is null)
+        {
+            Log(0, "[CloneEntity] Puente de clonación no inicializado (falta InitCloneBridge).");
+            return 0;
+        }
+        return _entityClone(entityId);
+    }
+
 
     /// <summary>
     /// Crea una entidad REAL en la escena viva: malla por nombre
@@ -4822,6 +5096,414 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     /// <summary>
+    /// Carga un activo por Resources.Load (PS-1B) para la herramienta
+    /// MCP glass_resources_load y devuelve un snapshot JSON de la
+    /// instancia. Códigos como DescribeScriptClass: >0 = bytes del
+    /// JSON (escritos si el búfer cabía); -1 = no encontrado;
+    /// -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ResourcesLoad")]
+    public static int ResourcesLoad(IntPtr pathUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string? ruta = Marshal.PtrToStringUTF8(pathUtf8);
+            if (string.IsNullOrWhiteSpace(ruta))
+            {
+                return -3;
+            }
+            UnityEngine.Object? activo = UnityEngine.CargadorRecursos.Cargar(ruta, typeof(UnityEngine.ScriptableObject));
+            if (activo is null)
+            {
+                return -1;
+            }
+            return EscribirUtf8EnBufer(SnapshotRecurso(activo), bufer, capacidad);
+        }
+        catch
+        {
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_instance_id (PS-3): el
+    /// GetInstanceID() real de la fachada para la entidad dada (lo
+    /// asigna en esta primera consulta si aún no tenía). La app
+    /// valida antes que la entidad exista en la escena.
+    /// int.MinValue = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "GetInstanceIdForEntity")]
+    public static int GetInstanceIdForEntity(ulong entityId)
+    {
+        try
+        {
+            return UnityEngine.GameObject.GetOrCreateConNombreReal(entityId).GetInstanceID();
+        }
+        catch
+        {
+            return int.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_instantiate (PS-3):
+    /// clona la entidad por el Object.Instantiate real de la fachada
+    /// (con padre si useParent != 0; parentId 0 con useParent =
+    /// raíz). Devuelve el EntityId de la raíz copia, o 0 si el clon
+    /// falló o lanzó.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "InstantiateEntity")]
+    public static ulong InstantiateEntity(ulong entityId, ulong parentId, int useParent)
+    {
+        try
+        {
+            UnityEngine.GameObject go = UnityEngine.GameObject.GetOrCreateConNombreReal(entityId);
+            UnityEngine.Object clon;
+            if (useParent != 0)
+            {
+                UnityEngine.Transform? padre = parentId == 0
+                    ? null
+                    : UnityEngine.GameObject.GetOrCreateConNombreReal(parentId).transform;
+                clon = UnityEngine.Object.Instantiate(go, padre);
+            }
+            else
+            {
+                clon = UnityEngine.Object.Instantiate(go);
+            }
+            return (clon as UnityEngine.GameObject)?.EntityId ?? 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_lightprobes_info (PS-5):
+    /// reconstruye la estructura por la fachada real
+    /// (LightProbes.Tetrahedralize) y devuelve el estado medido del
+    /// registro en JSON ({count, tetrahedra}). Códigos como los
+    /// vecinos: &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "LightProbesInfo")]
+    public static int LightProbesInfo(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            // Reconstruye por la fachada real antes de medir el estado.
+            UnityEngine.LightProbes.Tetrahedralize();
+
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["count"] = UnityEngine.LightProbes.count,
+                ["tetrahedra"] = LightProbesTetrahedraCountNative()
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"LightProbesInfo falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_texture2d_probe (PS-4):
+    /// crea una Texture2D por la fachada real con un patrón
+    /// determinista y devuelve los hechos medidos en JSON (formato,
+    /// mipmap_count, tamaño y hash de los datos crudos, primer píxel
+    /// del nivel 1 y si el round-trip LoadRaw/GetRaw cierra). Un
+    /// formato sin diseño devuelve ok=false con su
+    /// NotSupportedException declarada: es un resultado válido de la
+    /// sonda, no un fallo de transporte. Códigos como los vecinos:
+    /// &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "Texture2DProbe")]
+    public static int Texture2DProbe(IntPtr argsUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string? argsTexto = Marshal.PtrToStringUTF8(argsUtf8);
+            int ancho = 4;
+            int alto = 4;
+            string nombreFormato = "RGBA32";
+            bool conMipmaps = true;
+
+            try
+            {
+                using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(argsTexto ?? "{}");
+                System.Text.Json.JsonElement raiz = doc.RootElement;
+                if (raiz.TryGetProperty("width", out System.Text.Json.JsonElement elWidth))
+                {
+                    ancho = elWidth.GetInt32();
+                }
+                if (raiz.TryGetProperty("height", out System.Text.Json.JsonElement elHeight))
+                {
+                    alto = elHeight.GetInt32();
+                }
+                if (raiz.TryGetProperty("format", out System.Text.Json.JsonElement elFormat))
+                {
+                    nombreFormato = elFormat.GetString() ?? nombreFormato;
+                }
+                if (raiz.TryGetProperty("mip_chain", out System.Text.Json.JsonElement elMip))
+                {
+                    conMipmaps = elMip.GetBoolean();
+                }
+            }
+            catch (Exception exParseo)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"argumentos inválidos: {exParseo.Message}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            if (ancho < 1 || ancho > 64 || alto < 1 || alto > 64)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"argumentos inválidos: width/height fuera de rango (1..=64), recibido width={ancho} height={alto}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            if (!Enum.TryParse<UnityEngine.TextureFormat>(nombreFormato, ignoreCase: true, out UnityEngine.TextureFormat formato))
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"formato desconocido: {nombreFormato}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            UnityEngine.Texture2D tex;
+            try
+            {
+                tex = new UnityEngine.Texture2D(ancho, alto, formato, conMipmaps);
+            }
+            catch (NotSupportedException exNoSoportado)
+            {
+                return EscribirUtf8EnBufer(
+                    System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["ok"] = false,
+                        ["error"] = $"NotSupportedException: {exNoSoportado.Message}",
+                    }),
+                    bufer,
+                    capacidad);
+            }
+
+            // Rellenamos el nivel 0 con el patrón determinista de la sonda.
+            UnityEngine.Color32[] texeles = new UnityEngine.Color32[ancho * alto];
+            for (int y = 0; y < alto; y++)
+            {
+                for (int x = 0; x < ancho; x++)
+                {
+                    byte r = (byte)((x * 37 + y * 11) % 256);
+                    byte g = (byte)((x * 13 + y * 53) % 256);
+                    byte b = (byte)((x * 71 + y * 7) % 256);
+                    byte a = (byte)(255 - ((x * 3 + y * 5) % 100));
+                    texeles[y * ancho + x] = new UnityEngine.Color32(r, g, b, a);
+                }
+            }
+            tex.SetPixels32(texeles);
+
+            byte[] crudos = tex.GetRawTextureData();
+
+            // Round-trip: reconstruimos otra textura idéntica desde los
+            // bytes crudos y comparamos dato a dato y píxel a píxel.
+            UnityEngine.Texture2D texReconstruida = new UnityEngine.Texture2D(ancho, alto, formato, conMipmaps);
+            texReconstruida.LoadRawTextureData(crudos);
+            byte[] crudosReconstruidos = texReconstruida.GetRawTextureData();
+
+            bool datosIguales = crudos.Length == crudosReconstruidos.Length;
+            if (datosIguales)
+            {
+                for (int i = 0; i < crudos.Length; i++)
+                {
+                    if (crudos[i] != crudosReconstruidos[i])
+                    {
+                        datosIguales = false;
+                        break;
+                    }
+                }
+            }
+
+            // El round-trip se juzga sobre los BYTES: en los formatos
+            // con pérdida (RGB565, RGBA4444, ARGB4444 y los sin alfa)
+            // el píxel leído tras cargar es el valor cuantizado por el
+            // propio formato, como en Unity, así que comparar píxeles
+            // contra el patrón previo a la cuantización no es un
+            // criterio válido. La decodificación por píxel de cada
+            // formato la afirma la sonda Ps4Probe (S1 inversa).
+            bool roundtrip = datosIguales;
+
+            int[]? mip1PrimerPixel = null;
+            if (tex.mipmapCount > 1)
+            {
+                UnityEngine.Color32 mip1 = tex.GetPixel(0, 0, 1);
+                mip1PrimerPixel = new int[] { mip1.r, mip1.g, mip1.b, mip1.a };
+            }
+
+            byte[] hashCrudos = System.Security.Cryptography.SHA256.HashData(crudos);
+            string hashHex = Convert.ToHexString(hashCrudos).ToLowerInvariant();
+
+            int bytesPrefijo = Math.Min(32, crudos.Length);
+            string prefijoHex = Convert.ToHexString(crudos, 0, bytesPrefijo).ToLowerInvariant();
+
+            var resultado = new Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["width"] = ancho,
+                ["height"] = alto,
+                ["format"] = formato.ToString(),
+                ["mipmap_count"] = tex.mipmapCount,
+                ["raw_length"] = crudos.Length,
+                ["raw_sha256"] = hashHex,
+                ["raw_first32_hex"] = prefijoHex,
+                ["mip1_first_pixel"] = mip1PrimerPixel,
+                ["roundtrip"] = roundtrip,
+            };
+
+            return EscribirUtf8EnBufer(System.Text.Json.JsonSerializer.Serialize(resultado), bufer, capacidad);
+        }
+        catch
+        {
+            return -3;
+        }
+    }
+
+    private static string SnapshotRecurso(UnityEngine.Object activo)
+    {
+        var campos = new System.Collections.Generic.Dictionary<string, object?>();
+        foreach (System.Reflection.FieldInfo campo in activo.GetType().GetFields(
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic))
+        {
+            if (campo.IsNotSerialized ||
+                campo.Name.StartsWith("<", System.StringComparison.Ordinal))
+            {
+                continue;
+            }
+            object? valor;
+            try
+            {
+                valor = campo.GetValue(activo);
+            }
+            catch
+            {
+                valor = null;
+            }
+            campos[campo.Name] = ValorSnapshot(valor, 0);
+        }
+        var raiz = new System.Collections.Generic.Dictionary<string, object?>
+        {
+            ["tipo"] = activo.GetType().FullName,
+            ["nombre"] = activo.name,
+            ["campos"] = campos,
+        };
+        return System.Text.Json.JsonSerializer.Serialize(raiz);
+    }
+
+    private static object? ValorSnapshot(object? valor, int profundidad)
+    {
+        if (valor is null)
+        {
+            return null;
+        }
+        System.Type tipo = valor.GetType();
+        if (valor is string || valor is bool)
+        {
+            return valor;
+        }
+        if (valor is char caracter)
+        {
+            return caracter.ToString();
+        }
+        if (tipo.IsPrimitive)
+        {
+            return valor;
+        }
+        if (tipo.IsEnum)
+        {
+            return valor.ToString();
+        }
+        // Solo los valores con estructura se truncan por profundidad:
+        // las hojas (arriba) siempre salen con su valor.
+        if (profundidad > 3)
+        {
+            return "<" + tipo.Name + ">";
+        }
+        if (valor is UnityEngine.ScriptableObject)
+        {
+            return new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["$scriptable"] = tipo.FullName,
+            };
+        }
+        if (tipo == typeof(UnityEngine.Vector2) || tipo == typeof(UnityEngine.Vector3) ||
+            tipo == typeof(UnityEngine.Vector4) || tipo == typeof(UnityEngine.Quaternion))
+        {
+            return ComponentesSnapshot(valor, tipo, new[] { "x", "y", "z", "w" });
+        }
+        if (tipo == typeof(UnityEngine.Color))
+        {
+            return ComponentesSnapshot(valor, tipo, new[] { "r", "g", "b", "a" });
+        }
+        if (valor is System.Array arreglo)
+        {
+            var lista = new System.Collections.Generic.List<object?>();
+            int n = System.Math.Min(arreglo.Length, 32);
+            for (int i = 0; i < n; i++)
+            {
+                lista.Add(ValorSnapshot(arreglo.GetValue(i), profundidad + 1));
+            }
+            return lista;
+        }
+        if (valor is System.Collections.IList listaOrigen)
+        {
+            var lista = new System.Collections.Generic.List<object?>();
+            int n = System.Math.Min(listaOrigen.Count, 32);
+            for (int i = 0; i < n; i++)
+            {
+                lista.Add(ValorSnapshot(listaOrigen[i], profundidad + 1));
+            }
+            return lista;
+        }
+        return "<" + tipo.Name + ">";
+    }
+
+    private static System.Collections.Generic.Dictionary<string, object?> ComponentesSnapshot(
+        object valor, System.Type tipo, string[] nombres)
+    {
+        var resultado = new System.Collections.Generic.Dictionary<string, object?>();
+        foreach (string nombre in nombres)
+        {
+            System.Reflection.FieldInfo? campo = tipo.GetField(
+                nombre,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+            if (campo is not null)
+            {
+                resultado[nombre] = campo.GetValue(valor);
+            }
+        }
+        return resultado;
+    }
+
+    /// <summary>
     /// Lista las clases de script alojables (proyecto + fachada) como
     /// JSON, para el menú «Añadir Componente» ([AddComponentMenu]).
     /// Misma convención de búfer que DescribeScriptClass.
@@ -5379,6 +6061,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, $"[{instance.GetType().Name}] Excepción en callback de contacto: {ex}");
         }
     }
+
+    /// <summary>Acceso interno al resolvedor de tipos para la fachada (Resources, PS-1B).</summary>
+    internal static Type? ResolveScriptType(string typeName) => ResolveType(typeName);
 
     private static Type? ResolveType(string typeName)
     {

@@ -5540,6 +5540,14 @@ impl SceneState {
     pub fn replace_entities(&mut self, entities: Vec<EntityData>) {
         self.entities = entities;
         self.next_entity_id = self.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+
+        // Registro de LightProbes (PS-5): el mundo se sustituye de
+        // golpe y el registro pasa a ser el de la escena entrante. El
+        // formato de escena no tiene sección de probes
+        // (`parsear_escena` no extrae ninguno), así que la escena
+        // entrante aporta el conjunto vacío: el registro queda vacío
+        // tras cualquier carga, de forma observable, no silenciosa.
+        crate::probes::register_scene_probes(Vec::new());
     }
 
     /// Carga entidades desde un archivo JSON reemplazando la escena actual

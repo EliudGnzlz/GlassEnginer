@@ -7,6 +7,7 @@
 //!
 //! Diseño: `~/workspace/glass-engine/diseno_importacion_unity.md`.
 
+pub mod activos;
 pub mod compilacion;
 pub mod compresor_texturas;
 pub mod convertidor;

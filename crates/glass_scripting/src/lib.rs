@@ -1,5 +1,6 @@
 //! glass_scripting: C# CoreCLR scripting host and FFI bindings.
 
+pub mod app_info;
 pub mod bindings;
 pub mod bridge;
 pub mod input_axes;

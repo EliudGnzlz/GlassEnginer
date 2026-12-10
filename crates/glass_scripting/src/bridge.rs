@@ -929,6 +929,16 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Clona una entidad viva con todo su subárbol (petición de
+    /// `Object.Instantiate` desde C#): la raíz copia nace como hermana
+    /// de la original, con los cuerpos físicos de las copias creados y
+    /// los scripts de las copias encolados para la reconciliación.
+    /// Devuelve el id de la raíz copia, o `None` si la entidad no
+    /// existe o el motor no soporta clonar. Por defecto no hace nada.
+    fn clone_entity(&self, _entity_id: u64) -> Option<u64> {
+        None
+    }
+
     /// Activa o desactiva una entidad (la base de los pools): una
     /// entidad inactiva no se dibuja, y su cuerpo sale del mundo físico
     /// al desactivarla y vuelve a crearse —desde su `PhysicsData` y la
@@ -2294,6 +2304,16 @@ pub(crate) fn dont_destroy_on_load(entity_id: u64) -> bool {
         cell.dont_destroy_on_load(entity_id)
     } else {
         false
+    }
+}
+
+/// Reenvía al motor un clon de entidad procedente de C#
+/// (`Object.Instantiate` sobre un GameObject con entidad).
+pub(crate) fn clone_entity(entity_id: u64) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.clone_entity(entity_id)
+    } else {
+        None
     }
 }
 
