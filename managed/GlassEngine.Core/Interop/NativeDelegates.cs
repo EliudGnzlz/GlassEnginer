@@ -448,3 +448,8 @@ public delegate ulong UiGetDraggedIdDelegate();
 
 /// <summary>Casilla que recibió la última suelta del Canvas (0 = en vacío).</summary>
 public delegate ulong UiGetDropTargetIdDelegate();
+
+/// <summary>Info del botón nativo de una entidad (F10): devuelve 1 y
+/// escribe 1/0 en <paramref name="interactable"/> si la entidad tiene
+/// componente ui_button en la escena; 0 si no tiene.</summary>
+public delegate int UiGetButtonInfoDelegate(ulong entityId, out int interactable);

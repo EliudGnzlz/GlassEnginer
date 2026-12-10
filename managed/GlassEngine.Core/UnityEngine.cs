@@ -2781,6 +2781,15 @@ namespace UnityEngine
                 AddComponentInternal(rb);
                 return rb;
             }
+            // Botón nativo de UI (F10): si la entidad tiene ui_button
+            // en la escena, su Button de UnityEngine.UI existe como en
+            // Unity aunque ningún script lo haya añadido; se
+            // materializa una vez (ver Button.MaterializarSiNativo).
+            if (type == typeof(UI.Button))
+            {
+                var boton = UI.Button.MaterializarSiNativo(this);
+                if (boton is not null) return boton;
+            }
             if ((type == typeof(CharacterController) || type == typeof(Collider))
                 && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))
             {

@@ -1,0 +1,533 @@
+// ====
+// Fachada de UI de GlassEnginer.
+// Este archivo agrupa los tipos de UnityEngine relacionados con la generación de texto
+// y los componentes base de UnityEngine.UI (Graphic, Selectable, InputField, etc.).
+// Es una pieza de estado/datos: guarda valores y expone la API de Unity sin puentes nativos.
+// ====
+
+using UnityEngine.Events;
+using UnityEngine.EventSystems;
+
+namespace UnityEngine
+{
+    public struct UILineInfo
+    {
+        public int startCharIdx;
+        public int endCharIdx;
+        public int height;
+        public float topY;
+        public float leading;
+    }
+
+    public struct UICharInfo
+    {
+        public Vector2 cursorPos;
+        public float charWidth;
+        public int index;
+    }
+
+    public enum FontStyle
+    {
+        Normal,
+        Bold,
+        Italic,
+        BoldAndItalic
+    }
+
+    public enum TextAnchor
+    {
+        UpperLeft,
+        UpperCenter,
+        UpperRight,
+        MiddleLeft,
+        MiddleCenter,
+        MiddleRight,
+        LowerLeft,
+        LowerCenter,
+        LowerRight
+    }
+
+    public enum HorizontalWrapMode
+    {
+        Wrap,
+        Overflow
+    }
+
+    public enum VerticalWrapMode
+    {
+        Truncate,
+        Overflow
+    }
+
+    public class Font : Object
+    {
+        public Font()
+        {
+        }
+    }
+
+    public struct TextGenerationSettings
+    {
+        public Font font;
+        public Color color;
+        public int fontSize;
+        public float lineSpacing;
+        public bool richText;
+        public float scaleFactor;
+        public FontStyle fontStyle;
+        public TextAnchor textAnchor;
+        public bool alignByGeometry;
+        public HorizontalWrapMode horizontalOverflow;
+        public VerticalWrapMode verticalOverflow;
+        public bool generateOutOfBounds;
+        public Vector2 generationExtents;
+        public TextAnchor pivot;
+        public bool updateBounds;
+    }
+
+    public class TextGenerator
+    {
+        private UILineInfo[] _lines = new UILineInfo[0];
+        private UICharInfo[] _characters = new UICharInfo[0];
+        private int _lineCount;
+        private int _characterCount;
+        private int _characterCountVisible;
+        private int _fontSizeUsedForBestFit;
+        private string _text = string.Empty;
+
+        public UILineInfo[] lines => _lines;
+
+        public UICharInfo[] characters => _characters;
+
+        public int lineCount => _lineCount;
+
+        public int characterCount => _characterCount;
+
+        public int characterCountVisible => _characterCountVisible;
+
+        public int fontSizeUsedForBestFit => _fontSizeUsedForBestFit;
+
+        public int vertexCount => _characters.Length * 4;
+
+        public float cachedPixelsPerUnit => 1f;
+
+        public bool Populate(string str, TextGenerationSettings settings)
+        {
+            if (str == null)
+            {
+                str = string.Empty;
+            }
+
+            _text = str;
+
+            float charWidth = settings.fontSize * 0.5f;
+            _characters = new UICharInfo[str.Length];
+
+            float x = 0f;
+            for (int i = 0; i < str.Length; i++)
+            {
+                _characters[i].index = i;
+                _characters[i].charWidth = charWidth;
+                _characters[i].cursorPos = new Vector2(x, 0f);
+                x += charWidth;
+            }
+
+            _lines = new UILineInfo[1];
+            _lines[0].startCharIdx = 0;
+            _lines[0].endCharIdx = str.Length;
+            _lines[0].height = settings.fontSize;
+            _lines[0].topY = 0f;
+            _lines[0].leading = 0f;
+
+            _lineCount = 1;
+            _characterCount = str.Length;
+            _characterCountVisible = str.Length;
+            _fontSizeUsedForBestFit = settings.fontSize;
+
+            return true;
+        }
+
+        public void Invalidate()
+        {
+            _text = string.Empty;
+            _lines = new UILineInfo[0];
+            _characters = new UICharInfo[0];
+            _lineCount = 0;
+            _characterCount = 0;
+            _characterCountVisible = 0;
+            _fontSizeUsedForBestFit = 0;
+        }
+    }
+}
+
+namespace UnityEngine.UI
+{
+    public enum CanvasUpdate
+    {
+        Prelayout = 0,
+        Layout = 1,
+        PostLayout = 2,
+        PreRender = 3,
+        LatePreRender = 4,
+        MaxUpdateValue = 5
+    }
+
+    public abstract class Graphic : Component
+    {
+        // El material gráfico por defecto lo proporciona el motor.
+        public static Material defaultGraphicMaterial => null;
+
+        protected Material m_Material;
+
+        public virtual Material material
+        {
+            get => m_Material;
+            set => m_Material = value;
+        }
+
+        private Color _color = Color.white;
+
+        public virtual Color color
+        {
+            get => _color;
+            set => _color = value;
+        }
+
+        public bool raycastTarget { get; set; } = true;
+
+        public Vector4 raycastPadding { get; set; }
+
+        public virtual int depth => -1;
+
+        public RectTransform rectTransform => transform as RectTransform;
+
+        // El Canvas se resuelve mediante el despachador de eventos en una pieza posterior.
+        public Canvas canvas => null;
+
+        public virtual Texture mainTexture => null;
+
+        private UnityAction m_OnDirtyLayoutCallback;
+        private UnityAction m_OnDirtyVerticesCallback;
+        private UnityAction m_OnDirtyMaterialCallback;
+
+        public void SetVerticesDirty()
+        {
+        }
+
+        public void SetMaterialDirty()
+        {
+        }
+
+        public void SetLayoutDirty()
+        {
+        }
+
+        public void SetRaycastDirty()
+        {
+        }
+
+        public void RegisterDirtyLayoutCallback(UnityAction action)
+        {
+            m_OnDirtyLayoutCallback += action;
+        }
+
+        public void RegisterDirtyVerticesCallback(UnityAction action)
+        {
+            m_OnDirtyVerticesCallback += action;
+        }
+
+        public void RegisterDirtyMaterialCallback(UnityAction action)
+        {
+            m_OnDirtyMaterialCallback += action;
+        }
+
+        public void UnregisterDirtyLayoutCallback(UnityAction action)
+        {
+            m_OnDirtyLayoutCallback -= action;
+        }
+
+        public void UnregisterDirtyVerticesCallback(UnityAction action)
+        {
+            m_OnDirtyVerticesCallback -= action;
+        }
+
+        public void UnregisterDirtyMaterialCallback(UnityAction action)
+        {
+            m_OnDirtyMaterialCallback -= action;
+        }
+
+        public virtual void Rebuild(CanvasUpdate update)
+        {
+        }
+
+        public virtual void SetNativeSize()
+        {
+        }
+    }
+
+    public abstract class MaskableGraphic : Graphic
+    {
+        public bool maskable { get; set; } = true;
+    }
+
+    public struct ColorBlock
+    {
+        public Color normalColor;
+        public Color highlightedColor;
+        public Color pressedColor;
+        public Color selectedColor;
+        public Color disabledColor;
+        public float colorMultiplier;
+        public float fadeDuration;
+
+        public static ColorBlock defaultColorBlock => new ColorBlock
+        {
+            normalColor = Color.white,
+            highlightedColor = new Color(245f / 255f, 245f / 255f, 245f / 255f, 1f),
+            pressedColor = new Color(200f / 255f, 200f / 255f, 200f / 255f, 1f),
+            selectedColor = new Color(245f / 255f, 245f / 255f, 245f / 255f, 1f),
+            disabledColor = new Color(200f / 255f, 200f / 255f, 200f / 255f, 128f / 255f),
+            colorMultiplier = 1f,
+            fadeDuration = 0.1f
+        };
+    }
+
+    public struct SpriteState
+    {
+        public Sprite highlightedSprite;
+        public Sprite pressedSprite;
+        public Sprite selectedSprite;
+        public Sprite disabledSprite;
+    }
+
+    public struct Navigation
+    {
+        public enum Mode
+        {
+            None,
+            Horizontal,
+            Vertical,
+            Automatic,
+            Explicit
+        }
+
+        public Mode mode;
+        public bool wrapAround;
+        public Selectable selectOnUp;
+        public Selectable selectOnDown;
+        public Selectable selectOnLeft;
+        public Selectable selectOnRight;
+
+        public static Navigation defaultNavigation => new Navigation
+        {
+            mode = Mode.Automatic
+        };
+    }
+
+    public abstract class Selectable : Behaviour,
+        ISelectHandler,
+        IDeselectHandler,
+        IMoveHandler,
+        IPointerEnterHandler,
+        IPointerExitHandler,
+        IPointerDownHandler,
+        IPointerUpHandler,
+        IPointerClickHandler,
+        ISubmitHandler,
+        ICancelHandler
+    {
+        public enum Transition
+        {
+            None,
+            ColorTint,
+            SpriteSwap,
+            Animation
+        }
+
+        private Navigation _navigation = Navigation.defaultNavigation;
+        private Transition _transition = Transition.ColorTint;
+        private ColorBlock _colors = ColorBlock.defaultColorBlock;
+        private SpriteState _spriteState;
+        private bool _interactable = true;
+        private Graphic _targetGraphic;
+
+        public Navigation navigation
+        {
+            get => _navigation;
+            set => _navigation = value;
+        }
+
+        public Transition transition
+        {
+            get => _transition;
+            set => _transition = value;
+        }
+
+        public ColorBlock colors
+        {
+            get => _colors;
+            set => _colors = value;
+        }
+
+        public SpriteState spriteState
+        {
+            get => _spriteState;
+            set => _spriteState = value;
+        }
+
+        public bool interactable
+        {
+            get => _interactable;
+            set => _interactable = value;
+        }
+
+        public Graphic targetGraphic
+        {
+            get => _targetGraphic;
+            set => _targetGraphic = value;
+        }
+
+        public bool IsInteractable() => _interactable;
+
+        public Selectable FindSelectableOnUp() => _navigation.selectOnUp;
+
+        public Selectable FindSelectableOnDown() => _navigation.selectOnDown;
+
+        public Selectable FindSelectableOnLeft() => _navigation.selectOnLeft;
+
+        public Selectable FindSelectableOnRight() => _navigation.selectOnRight;
+
+        public virtual void OnSelect(BaseEventData eventData)
+        {
+        }
+
+        public virtual void OnDeselect(BaseEventData eventData)
+        {
+        }
+
+        public virtual void OnMove(AxisEventData eventData)
+        {
+        }
+
+        public virtual void OnPointerEnter(PointerEventData eventData)
+        {
+        }
+
+        public virtual void OnPointerExit(PointerEventData eventData)
+        {
+        }
+
+        public virtual void OnPointerDown(PointerEventData eventData)
+        {
+        }
+
+        public virtual void OnPointerUp(PointerEventData eventData)
+        {
+        }
+
+        public virtual void OnPointerClick(PointerEventData eventData)
+        {
+        }
+
+        public virtual void OnSubmit(BaseEventData eventData)
+        {
+        }
+
+        public virtual void OnCancel(BaseEventData eventData)
+        {
+        }
+
+        public virtual void OnEnable()
+        {
+        }
+
+        public virtual void OnDisable()
+        {
+        }
+    }
+
+    public class RawImage : MaskableGraphic
+    {
+        private Texture _texture;
+
+        public Texture texture
+        {
+            get => _texture;
+            set => _texture = value;
+        }
+
+        public Rect uvRect { get; set; } = new Rect(0, 0, 1, 1);
+
+        public override Texture mainTexture => _texture;
+
+        public override void SetNativeSize()
+        {
+        }
+    }
+
+    public class InputField : Selectable
+    {
+        private string _text = string.Empty;
+
+        public string text
+        {
+            get => _text;
+            set => _text = value;
+        }
+
+        public UnityEvent<string> onEndEdit { get; } = new UnityEvent<string>();
+
+        public UnityEvent<string> onValueChanged { get; } = new UnityEvent<string>();
+
+        public Graphic placeholder { get; set; }
+
+        public bool isFocused { get; private set; }
+
+        public float caretBlinkRate { get; set; } = 0.85f;
+
+        public int characterLimit { get; set; }
+
+        public void ActivateInputField()
+        {
+            isFocused = true;
+        }
+
+        public void DeactivateInputField()
+        {
+            isFocused = false;
+            onEndEdit.Invoke(_text);
+        }
+
+        public override void OnPointerClick(PointerEventData eventData)
+        {
+            ActivateInputField();
+        }
+    }
+
+    public class ScrollRect : Component
+    {
+        public RectTransform content { get; set; }
+
+        public bool horizontal { get; set; } = true;
+
+        public bool vertical { get; set; } = true;
+
+        public float horizontalNormalizedPosition { get; set; }
+
+        public float verticalNormalizedPosition { get; set; } = 1f;
+
+        public Vector2 normalizedPosition
+        {
+            get => new Vector2(horizontalNormalizedPosition, verticalNormalizedPosition);
+            set
+            {
+                horizontalNormalizedPosition = value.x;
+                verticalNormalizedPosition = value.y;
+            }
+        }
+
+        public UnityEvent<Vector2> onValueChanged { get; } = new UnityEvent<Vector2>();
+
+        public RectTransform viewport { get; set; }
+    }
+}

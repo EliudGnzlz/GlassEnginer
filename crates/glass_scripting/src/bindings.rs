@@ -2553,6 +2553,26 @@ pub unsafe extern "C" fn ui_get_drop_target_id() -> u64 {
     crate::bridge::ui_drop_target_id()
 }
 
+/// Info del botón nativo de la entidad (F10, despachador): escribe
+/// en `interactable_out` 1/0 y devuelve 1 si la entidad tiene
+/// componente `ui_button` en la escena, 0 si no tiene.
+#[no_mangle]
+/// # Safety
+/// `interactable_out` debe ser un puntero válido y escribible, o
+/// nulo (en ese caso devuelve 0 sin escribir).
+pub unsafe extern "C" fn ui_get_button_info(entity_id: u64, interactable_out: *mut i32) -> i32 {
+    if interactable_out.is_null() {
+        return 0;
+    }
+    match crate::bridge::ui_button_info(entity_id) {
+        Some(interactable) => {
+            *interactable_out = interactable as i32;
+            1
+        }
+        None => 0,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Instanciación real de entidades (GameObject.Spawn / EntityPool desde C#)
 // ---------------------------------------------------------------------------

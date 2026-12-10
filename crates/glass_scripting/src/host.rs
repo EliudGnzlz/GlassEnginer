@@ -454,6 +454,10 @@ struct UiBridgeCallbacks {
     ui_set_scroll_rect_horizontal_scrollbar: *const c_void,
     ui_set_scroll_rect_vertical_scrollbar: *const c_void,
     ui_set_scroll_rect_normalized_position: *const c_void,
+    // AL FINAL, tras los paquetes de controles (F10, despachador):
+    // info del botón nativo
+    // de una entidad, para materializar su Button en la fachada.
+    ui_get_button_info: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -609,6 +613,33 @@ type DestroyScriptInstanceFn = unsafe extern "system" fn(i32);
 /// método nombrado se invocó; códigos negativos según el motivo (ver
 /// `RuntimeBridge.InvokeButtonClick` en el lado C#).
 type InvokeButtonClickFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
+/// Entrega un evento de puntero del despachador de UI (F10) al
+/// runtime C#. Los campos viajan en una struct por puntero: la
+/// firma con 9 argumentos sueltos supera la aridad que netcorehost
+/// resuelve como FnPtr (misma corrección que el FFI de contacto).
+/// Devuelve 0 si se despachó; códigos negativos según el motivo
+/// (ver `RuntimeBridge.DispatchPointerEvent` en el lado C#).
+type DispatchPointerEventFn = unsafe extern "system" fn(*const PointerEventFfi) -> i32;
+
+/// Evento de puntero en la frontera (espejo de `PointerEventNative`
+/// en RuntimeBridge.cs, mismo orden y tipos): entidad objetivo,
+/// código de evento (ver `glass_ui::eventos::EventoPuntero::codigo`),
+/// posición y posición de pulsación en píxeles del Canvas, botón
+/// (0 izq, 1 der, 2 medio), si el gesto arrastra y la entidad
+/// arrastrada (para Drop).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PointerEventFfi {
+    pub entity_id: u64,
+    pub kind: i32,
+    pub x: f32,
+    pub y: f32,
+    pub button: i32,
+    pub press_x: f32,
+    pub press_y: f32,
+    pub dragging: i32,
+    pub dragged_id: u64,
+}
 /// Tick gestionado por lotes (bloque «FFI por lotes»): una sola
 /// llamada por frame para todos los scripts; el gestionado itera
 /// sus instancias y trabaja sobre la caché de transforms del frame.
@@ -729,6 +760,9 @@ pub struct ScriptHost {
     update_instance_fn: Option<UpdateScriptInstanceFn>,
     destroy_instance_fn: Option<DestroyScriptInstanceFn>,
     invoke_click_fn: Option<InvokeButtonClickFn>,
+    /// Opcional (F10): las fachadas sin despachador de EventSystems
+    /// no lo exportan; sin él los eventos de puntero no llegan a C#.
+    dispatch_pointer_event_fn: Option<DispatchPointerEventFn>,
     /// Si existe, `update_all` hace UNA llamada gestionada por
     /// frame en lugar de una por instancia activa.
     tick_all_fn: Option<TickAllScriptsFn>,
@@ -773,6 +807,7 @@ impl ScriptHost {
             update_instance_fn: None,
             destroy_instance_fn: None,
             invoke_click_fn: None,
+            dispatch_pointer_event_fn: None,
             tick_all_fn: None,
             contact_event_fn: None,
             anim_event_fn: None,
@@ -1521,6 +1556,7 @@ impl ScriptHost {
                         crate::bindings::ui_set_scroll_rect_vertical_scrollbar as *const c_void,
                     ui_set_scroll_rect_normalized_position:
                         crate::bindings::ui_set_scroll_rect_normalized_position as *const c_void,
+                    ui_get_button_info: crate::bindings::ui_get_button_info as *const c_void,
                 });
             }
         } else {
@@ -2094,6 +2130,22 @@ impl ScriptHost {
         self.run_runtime_init_hooks_fn = run_runtime_init_hooks_fn.map(|f| *f);
         self.tick_all_fn = tick_all_fn.map(|f| *f);
         self.invoke_click_fn = invoke_click_fn.map(|f| *f);
+        // Despachador de EventSystems (F10): resolución tolerante,
+        // como InvokeButtonClick — un ensamblado anterior no lo
+        // exporta y el motor arranca igual, sin eventos de puntero.
+        let dispatch_pointer_event_fn = loader
+            .get_function_with_unmanaged_callers_only::<DispatchPointerEventFn>(
+                bridge_type,
+                pdcstr!("DispatchPointerEvent"),
+            )
+            .ok();
+        if dispatch_pointer_event_fn.is_none() {
+            log::warn!(
+                "Los eventos de puntero de EventSystems no llegaran a C#: el ensamblado \
+                 managed no exporta DispatchPointerEvent (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+        self.dispatch_pointer_event_fn = dispatch_pointer_event_fn.map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
         self.update_instance_fn = Some(*update_fn);
         self.destroy_instance_fn = Some(*destroy_fn);
@@ -2435,6 +2487,49 @@ impl ScriptHost {
             );
         }
         true
+    }
+
+    /// Entrega un evento de puntero del despachador de UI (F10) al
+    /// runtime C#, que lo reparte con `ExecuteEvents` sobre los
+    /// handlers de la entidad y su jerarquía (y sobre el `Button`
+    /// materializado, cuyo `onClick` se dispara en el Click).
+    /// Devuelve false si el ensamblado no exporta el despachador
+    /// (fachada anterior a F10) o si C# devolvió error (rc != 0; el
+    /// aviso con el rc ya quedó en el log) — el motor sigue sin eventos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_pointer_event(
+        &self,
+        entity_id: u64,
+        kind: i32,
+        x: f32,
+        y: f32,
+        button: i32,
+        press_x: f32,
+        press_y: f32,
+        dragging: bool,
+        dragged_id: u64,
+    ) -> bool {
+        let Some(dispatch_fn) = self.dispatch_pointer_event_fn else {
+            return false;
+        };
+        let ev = PointerEventFfi {
+            entity_id,
+            kind,
+            x,
+            y,
+            button,
+            press_x,
+            press_y,
+            dragging: dragging as i32,
+            dragged_id,
+        };
+        let rc = unsafe { dispatch_fn(&ev) };
+        if rc != 0 {
+            log::warn!(
+                "[EventSystems] DispatchPointerEvent(entidad {entity_id}, tipo {kind}) devolvió {rc}."
+            );
+        }
+        rc == 0
     }
 
     /// Destruye las instancias cuya entidad ya no está en `alive`

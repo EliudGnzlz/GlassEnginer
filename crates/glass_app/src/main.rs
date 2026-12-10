@@ -2917,6 +2917,14 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    /// Info del botón nativo (F10): la fachada materializa el
+    /// `UnityEngine.UI.Button` de la entidad si tiene `ui_button`.
+    fn ui_button_info(&self, entity_id: u64) -> Option<bool> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        ent.ui_button.as_ref().map(|b| b.interactable)
+    }
+
     /// `DragDrop.DraggedEntityId` de C#: la entidad del último
     /// arrastre del Canvas (0 si aún no hubo ninguno).
     fn ui_dragged_id(&self) -> u64 {
@@ -4444,6 +4452,16 @@ struct GlassEngineApp {
     mouse: mouse_input::MouseState,
     /// Gesto de clic sobre botones del Canvas en curso (solo standalone).
     rastreador_clic: glass_ui::api::RastreadorClic,
+    /// Despachador de eventos de puntero de EventSystems (F10): se
+    /// alimenta por frame con el hit-test del Canvas y sus eventos
+    /// se entregan al host de scripts (`DispatchPointerEvent`).
+    despachador_puntero: glass_ui::eventos::DespachadorPuntero,
+    /// Posición y objetivo de la pulsación en curso del despachador
+    /// (para rellenar el PointerEventData en C#).
+    press_puntero: Option<([f32; 2], u64)>,
+    /// Últimos eventos de puntero despachados (anillo para el MCP
+    /// `glass_eventsystem_info`): (tipo, entidad).
+    ultimos_eventos_ui: std::collections::VecDeque<(String, u64)>,
     /// Canvas (id) y modo con los que se pulsó el clic en curso (V7,
     /// P5): la suelta se prueba en ESE canvas; si cambió de modo o
     /// desapareció, el gesto se cancela.
@@ -6272,6 +6290,9 @@ impl GlassEngineApp {
             pad_state: PadState::default(),
             mouse: mouse_input::MouseState::new(),
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
+            despachador_puntero: glass_ui::eventos::DespachadorPuntero::new(),
+            press_puntero: None,
+            ultimos_eventos_ui: std::collections::VecDeque::new(),
             clic_canvas: None,
             ui_drag_session: None,
             ui_hover: None,
@@ -9735,6 +9756,69 @@ fn lanzar_hub_al_salir() {
                 };
                 Some(r.map(texto))
             }
+            "glass_eventsystem_info" => {
+                let eventos: Vec<serde_json::Value> = self
+                    .ultimos_eventos_ui
+                    .iter()
+                    .map(|(tipo, ent)| {
+                        serde_json::json!({ "tipo": tipo, "entidad": ent })
+                    })
+                    .collect();
+                let payload = serde_json::json!({
+                    "hover": self.despachador_puntero.hover(),
+                    "pulsado": self.despachador_puntero.pulsado(),
+                    "arrastrando": self.despachador_puntero.arrastrando(),
+                    "ultimos_eventos": eventos,
+                });
+                Some(Ok(texto(payload.to_string())))
+            }
+            "glass_pointer_event" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let codigo = match kind {
+                    "enter" => 0,
+                    "exit" => 1,
+                    "down" => 2,
+                    "up" => 3,
+                    "click" => 4,
+                    "begin_drag" => 5,
+                    "drag" => 6,
+                    "end_drag" => 7,
+                    "drop" => 8,
+                    _ => -1,
+                };
+                if entity_id == 0 || codigo < 0 {
+                    Some(Err(format!(
+                        "glass_pointer_event requiere entity_id y kind válido (enter|exit|down|up|click|begin_drag|drag|end_drag|drop); recibido kind='{kind}'."
+                    )))
+                } else if !self.script_host.is_initialized {
+                    Some(Err(
+                        "El host de scripts no está inicializado: el evento no puede llegar a C#."
+                            .to_string(),
+                    ))
+                } else {
+                    let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let ok = self.script_host.dispatch_pointer_event(
+                        entity_id, codigo, x, y, 0, x, y, false, entity_id,
+                    );
+                    self.ultimos_eventos_ui
+                        .push_back((format!("{kind} (MCP)"), entity_id));
+                    while self.ultimos_eventos_ui.len() > 32 {
+                        self.ultimos_eventos_ui.pop_front();
+                    }
+                    if ok {
+                        Some(Ok(texto(format!(
+                            "{{\"despachado\": true, \"entidad\": {entity_id}, \"kind\": \"{kind}\"}}"
+                        ))))
+                    } else {
+                        Some(Err(
+                            "El evento no se despachó: el ensamblado managed no exporta DispatchPointerEvent (fachada anterior a F10) o el handler devolvió error; el detalle quedó en el log del motor."
+                                .to_string(),
+                        ))
+                    }
+                }
+            }
             "glass_scene_save" => Some(self.mcp_guardar_escena(args).map(texto)),
             "glass_scene_new" => Some(self.mcp_escena_nueva(args).map(texto)),
             "glass_undo" | "glass_redo" => {
@@ -11674,6 +11758,97 @@ let resueltos = if body.has_collider {
         let selected_id = self.editor_layout.viewport.selected_camera_id;
         #[cfg(not(feature = "editor"))]
         let selected_id = None;
+
+        // Despachador de EventSystems (F10): por frame se resuelve
+        // el hover con el mismo picking ordenado de los clics y se
+        // alimenta la máquina de estados; los eventos salen del
+        // candado de escena y se entregan al host de scripts, que los
+        // reparte en C# con ExecuteEvents (el Click llega al Button
+        // materializado y dispara su onClick). Convive con la ruta
+        // heredada de la acción por nombre (rastreador_clic, abajo):
+        // aquella invoca el método nombrado en on_click_action; esta
+        // es el sistema de eventos de Unity propiamente dicho.
+        if ui_clicks_active {
+            let mut eventos: Vec<(glass_ui::eventos::EventoPuntero, [f32; 2])> = Vec::new();
+            if let Ok(scene) = self.scene_state.lock() {
+                let mut hover: Option<u64> = None;
+                let mut punto: [f32; 2] = [mouse_render_x, mouse_render_y];
+                for entrada in crate::ui_v2::picking_ordenado(
+                    &scene,
+                    &self.canvas_fallback,
+                    selected_id,
+                    (off_w, off_h),
+                    mouse_render_x,
+                    mouse_render_y,
+                ) {
+                    let Some((doc, colocado)) = crate::ui_v2::colocar_documento_canvas(
+                        &scene,
+                        entrada.canvas_id,
+                        &self.canvas_fallback,
+                        (off_w, off_h),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(ent) = glass_ui::api::hit_test(
+                        &doc,
+                        &colocado,
+                        entrada.punto_px[0],
+                        entrada.punto_px[1],
+                    ) {
+                        hover = Some(ent);
+                        punto = entrada.punto_px;
+                        break;
+                    }
+                }
+                for ev in self.despachador_puntero.alimentar(
+                    hover,
+                    mouse_down_edge,
+                    mouse_up_edge,
+                    punto,
+                ) {
+                    eventos.push((ev, punto));
+                }
+            }
+            if self.script_host.is_initialized {
+                for (ev, punto) in eventos {
+                    use glass_ui::eventos::EventoPuntero as EP;
+                    if let EP::Down { objetivo } = ev {
+                        self.press_puntero = Some((punto, objetivo));
+                    }
+                    let (press_pos, press_obj) = self
+                        .press_puntero
+                        .unwrap_or((punto, ev.objetivo()));
+                    let arrastrando = matches!(
+                        ev,
+                        EP::BeginDrag { .. } | EP::Drag { .. } | EP::EndDrag { .. } | EP::Drop { .. }
+                    );
+                    self.script_host.dispatch_pointer_event(
+                        ev.objetivo(),
+                        ev.codigo(),
+                        punto[0],
+                        punto[1],
+                        0,
+                        press_pos[0],
+                        press_pos[1],
+                        arrastrando,
+                        press_obj,
+                    );
+                    self.ultimos_eventos_ui
+                        .push_back((ev.nombre().to_string(), ev.objetivo()));
+                    while self.ultimos_eventos_ui.len() > 32 {
+                        self.ultimos_eventos_ui.pop_front();
+                    }
+                    if matches!(ev, EP::Click { .. } | EP::EndDrag { .. }) {
+                        self.press_puntero = None;
+                    }
+                }
+            }
+        } else if self.despachador_puntero.pulsado().is_some()
+            || self.despachador_puntero.hover().is_some()
+        {
+            self.despachador_puntero.cancelar();
+            self.press_puntero = None;
+        }
         if ui_clicks_active && (mouse_down_edge || mouse_up_edge) {
             // El gesto se resuelve bajo el candado de escena, pero la
             // INVOCACIÓN a C# ocurre fuera: un handler puede spawnear o

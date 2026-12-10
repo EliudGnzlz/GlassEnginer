@@ -105,21 +105,36 @@ pub fn convertir_script(ruta_relativa: &str, texto: &str) -> ResultadoScript {
 
     let mut marcas = pre.avisos;
     let mut enmascarador = Enmascarador::default();
+    let mut lineas_enmascaradas: Vec<(usize, &str, String)> = Vec::with_capacity(pre.lineas.len());
     for (num, linea) in &pre.lineas {
         let enmascarada = enmascarador.enmascarar(linea);
         detectar_linea(*num, &enmascarada, &mut marcas);
+        lineas_enmascaradas.push((*num, *linea, enmascarada));
     }
+
+    // Desambiguación UI: la fachada tiene `UnityEngine.Text/Image/Button`
+    // planos además de los reales `UnityEngine.UI.*`; un script que use
+    // `using UnityEngine.UI;` y nombre esos tipos a secas es ambiguo
+    // contra la fachada (medido CS0104 en NeoFPS). Se inyectan alias
+    // `using Nombre = UnityEngine.UI.Nombre;` tras ese using para que
+    // el tipo real de Unity gane, que es lo que el script significaba.
+    let inyeccion = calcular_inyeccion_ui(&lineas_enmascaradas);
+    marcas.extend(inyeccion.marcas);
     marcas.sort_by_key(|m| m.linea);
 
     let codigo = if marcas.iter().any(|m| m.bloqueante) {
         None
     } else {
-        let mut c = pre
-            .lineas
-            .iter()
-            .map(|(_, l)| *l)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut salida: Vec<String> = Vec::with_capacity(pre.lineas.len() + NOMBRES_AMBIGUOS_UI.len());
+        for (idx, (_, l)) in pre.lineas.iter().enumerate() {
+            salida.push(l.to_string());
+            if let Some(alias) = inyeccion.alias_tras.get(&idx) {
+                for linea_alias in alias {
+                    salida.push(linea_alias.clone());
+                }
+            }
+        }
+        let mut c = salida.join("\n");
         if salto_final {
             c.push('\n');
         }
@@ -710,6 +725,156 @@ fn buscar_using_editor(lineas: &[(usize, &str)]) -> Option<usize> {
     None
 }
 
+/// Resultado de calcular qué alias de desambiguación UI hay que
+/// inyectar y qué marcas no bloqueantes acompañan a cada uno.
+struct InyeccionUi {
+    /// Índice (en `pre.lineas`) tras el que van las líneas de alias.
+    alias_tras: std::collections::HashMap<usize, Vec<String>>,
+    marcas: Vec<MarcaScript>,
+}
+
+/// Nombres de la fachada con doble familia (plano / `UnityEngine.UI`),
+/// en el orden fijo en que se inyectan sus alias.
+const NOMBRES_AMBIGUOS_UI: &[&str] = &["Text", "Image", "Button"];
+
+/// Busca la línea efectiva (enmascarada) que es exactamente
+/// `using UnityEngine.UI;` (con espacios arbitrarios alrededor de los
+/// puntos y el punto y coma). Devuelve su índice en `lineas`.
+fn buscar_using_unityengine_ui(lineas: &[(usize, &str, String)]) -> Option<usize> {
+    for (idx, (_, _, enmascarada)) in lineas.iter().enumerate() {
+        let cs: Vec<char> = enmascarada.chars().collect();
+        let ids = identificadores(&cs);
+        let base = if ids.first().is_some_and(|id| id.0 == "global") {
+            1
+        } else {
+            0
+        };
+        if ids.len() == base + 3
+            && ids[base].0 == "using"
+            && ids[base + 1].0 == "UnityEngine"
+            && ids[base + 2].0 == "UI"
+        {
+            // Debe terminar en `;` (sin nada más relevante tras UI).
+            let fin_ui = ids[base + 2].2;
+            let resto: String = cs[fin_ui..].iter().collect();
+            if resto.trim_start().starts_with(';') {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+/// `true` si el identificador en `(ini, fin)` de `cs` es un uso
+/// «desnudo»: el carácter no-espacio inmediatamente anterior no es `.`.
+fn es_uso_desnudo(cs: &[char], ini: usize) -> bool {
+    let mut i = ini;
+    while i > 0 {
+        i -= 1;
+        if cs[i].is_whitespace() {
+            continue;
+        }
+        return cs[i] != '.';
+    }
+    true
+}
+
+/// `true` si la línea enmascarada declara un alias `using Nombre = ...;`.
+fn declara_alias(cs: &[char], ids: &[(String, usize, usize)], nombre: &str) -> bool {
+    ids.len() >= 3
+        && ids[0].0 == "using"
+        && ids[1].0 == nombre
+        && cs[ids[1].2..].contains(&'=')
+}
+
+/// `true` si la línea enmascarada declara un tipo propio llamado
+/// `nombre` (`class`, `struct`, `interface`, `enum` o `record`, con
+/// posibles modificadores antes).
+fn declara_tipo_propio(ids: &[(String, usize, usize)], nombre: &str) -> bool {
+    const PALABRAS_TIPO: &[&str] = &["class", "struct", "interface", "enum", "record"];
+    for (i, (palabra, _, _)) in ids.iter().enumerate() {
+        if PALABRAS_TIPO.contains(&palabra.as_str()) {
+            if let Some((siguiente, _, _)) = ids.get(i + 1) {
+                if siguiente == nombre {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Calcula, para las líneas efectivas ya enmascaradas, los alias UI a
+/// inyectar y sus marcas. Si no hay `using UnityEngine.UI;`, no hace nada.
+fn calcular_inyeccion_ui(lineas: &[(usize, &str, String)]) -> InyeccionUi {
+    let Some(idx_using_ui) = buscar_using_unityengine_ui(lineas) else {
+        return InyeccionUi {
+            alias_tras: std::collections::HashMap::new(),
+            marcas: Vec::new(),
+        };
+    };
+
+    let mut tiene_uso_desnudo: std::collections::HashMap<&str, bool> =
+        NOMBRES_AMBIGUOS_UI.iter().map(|n| (*n, false)).collect();
+    let mut tiene_guarda: std::collections::HashMap<&str, bool> =
+        NOMBRES_AMBIGUOS_UI.iter().map(|n| (*n, false)).collect();
+
+    for (_, _, enmascarada) in lineas {
+        let cs: Vec<char> = enmascarada.chars().collect();
+        let ids = identificadores(&cs);
+        let es_using = ids.first().map(|(p, _, _)| p == "using").unwrap_or(false);
+
+        for nombre in NOMBRES_AMBIGUOS_UI {
+            if declara_alias(&cs, &ids, nombre) || declara_tipo_propio(&ids, nombre) {
+                tiene_guarda.insert(nombre, true);
+            }
+        }
+
+        if es_using {
+            continue;
+        }
+
+        for (palabra, ini, _) in &ids {
+            for nombre in NOMBRES_AMBIGUOS_UI {
+                if palabra == nombre && es_uso_desnudo(&cs, *ini) {
+                    tiene_uso_desnudo.insert(nombre, true);
+                }
+            }
+        }
+    }
+
+    let (num_linea_using, texto_linea_using, _) = lineas[idx_using_ui];
+    let indentacion: String = texto_linea_using
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+
+    let mut alias_generados = Vec::new();
+    let mut marcas = Vec::new();
+    for nombre in NOMBRES_AMBIGUOS_UI {
+        if tiene_uso_desnudo[nombre] && !tiene_guarda[nombre] {
+            alias_generados.push(format!(
+                "{indentacion}using {nombre} = UnityEngine.UI.{nombre};"
+            ));
+            marcas.push(marca(
+                num_linea_using,
+                nombre,
+                &format!(
+                    "desambiguado a UnityEngine.UI.{nombre} (la fachada también tiene UnityEngine.{nombre} plano)"
+                ),
+                false,
+            ));
+        }
+    }
+
+    let mut alias_tras = std::collections::HashMap::new();
+    if !alias_generados.is_empty() {
+        alias_tras.insert(idx_using_ui, alias_generados);
+    }
+
+    InyeccionUi { alias_tras, marcas }
+}
+
 /// Busca los patrones bloqueantes en una línea ya enmascarada.
 fn detectar_linea(num: usize, linea: &str, marcas: &mut Vec<MarcaScript>) {
     let cs: Vec<char> = linea.chars().collect();
@@ -1004,4 +1169,69 @@ fn sintaxis_rota_no_resuelve() {
         assert!(r.codigo.is_none());
         assert_eq!(bloqueantes(&r)[0].linea, 3);
     }
+
+#[test]
+fn desambigua_text_image_button_desnudos() {
+    let texto = "using UnityEngine;\nusing UnityEngine.UI;\n\nclass A {\n    Text t;\n    Image i;\n    Button b;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert!(codigo.contains("using UnityEngine.UI;\nusing Text = UnityEngine.UI.Text;\nusing Image = UnityEngine.UI.Image;\nusing Button = UnityEngine.UI.Button;"));
+    let nombres: Vec<&str> = r.marcas.iter().map(|m| m.elemento.as_str()).collect();
+    assert_eq!(nombres, vec!["Text", "Image", "Button"]);
+    assert!(r.marcas.iter().all(|m| !m.bloqueante));
+}
+
+#[test]
+fn sin_using_ui_no_toca_nada() {
+    let texto = "using UnityEngine;\n\nclass A {\n    Text t;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert_eq!(codigo, texto);
+    assert!(r.marcas.is_empty());
+}
+
+#[test]
+fn using_ui_sin_usos_desnudos_no_inyecta() {
+    let texto = "using UnityEngine;\nusing UnityEngine.UI;\n\nclass A {\n    UI.Text t;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert_eq!(codigo, texto);
+    assert!(r.marcas.is_empty());
+}
+
+#[test]
+fn uso_en_comentario_y_cadena_no_cuenta() {
+    let texto = "using UnityEngine;\nusing UnityEngine.UI;\n\nclass A {\n    // Text aqui\n    string s = \"Text\";\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert_eq!(codigo, texto);
+    assert!(r.marcas.is_empty());
+}
+
+#[test]
+fn alias_ya_presente_no_se_duplica() {
+    let texto = "using UnityEngine;\nusing UnityEngine.UI;\nusing Text = UnityEngine.UI.Text;\n\nclass A {\n    Text t;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert_eq!(codigo, texto);
+    assert!(r.marcas.is_empty());
+}
+
+#[test]
+fn tipo_propio_declarado_evita_alias() {
+    let texto = "using UnityEngine;\nusing UnityEngine.UI;\n\npublic class Text {\n}\n\nclass A {\n    Text t;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert_eq!(codigo, texto);
+    assert!(r.marcas.is_empty());
+}
+
+#[test]
+fn using_ui_en_rama_editor_eliminada_no_dispara() {
+    let texto = "using UnityEngine;\n#if UNITY_EDITOR\nusing UnityEngine.UI;\n#endif\n\nclass A {\n    Text t;\n}\n";
+    let r = convertir_script("A.cs", texto);
+    let codigo = r.codigo.expect("debe convertir");
+    assert!(!codigo.contains("using Text = UnityEngine.UI.Text;"));
+    assert!(r.marcas.iter().all(|m| m.elemento != "Text"));
+}
 }
