@@ -11,6 +11,45 @@ use std::process::Command;
 use std::time::{Instant, SystemTime};
 
 const NOMBRE_ENSAMBLADO: &str = "GlassProjectScripts";
+
+/// Nombre único por compilación (PS-7): el ensamblado del proyecto se
+/// carga en el contexto por defecto (identidad única para la
+/// resolución por nombre de BinaryFormatter/Type.GetType, como en
+/// Unity), donde una identidad ya cargada no se puede sustituir. Cada
+/// compilación nueva lleva un sufijo único y carga como ensamblado
+/// nuevo; el anterior queda cargado sin uso.
+fn nombre_ensamblado_unico() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{NOMBRE_ENSAMBLADO}_{nanos:x}_{}", std::process::id())
+}
+
+/// DLL de scripts ya compilado en `bin` (nombre exacto o con sufijo
+/// único), el más reciente si hay varios.
+fn dll_existente(dir_bin: &Path) -> Option<PathBuf> {
+    let mut mejor: Option<(SystemTime, PathBuf)> = None;
+    for entrada in fs::read_dir(dir_bin).ok()?.flatten() {
+        let ruta = entrada.path();
+        let es_dll_scripts = ruta
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| {
+                n == format!("{NOMBRE_ENSAMBLADO}.dll")
+                    || (n.starts_with(&format!("{NOMBRE_ENSAMBLADO}_")) && n.ends_with(".dll"))
+            });
+        if !es_dll_scripts {
+            continue;
+        }
+        if let Some(m) = mtime(&ruta) {
+            if mejor.as_ref().is_none_or(|(actual, _)| m > *actual) {
+                mejor = Some((m, ruta));
+            }
+        }
+    }
+    mejor.map(|(_, ruta)| ruta)
+}
 const DIRECTORIOS_EXCLUIDOS: [&str; 3] = ["Editor", "bin", "obj"];
 const MAX_LINEAS_ERROR: usize = 15;
 
@@ -28,7 +67,7 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     }
 
     let dir_build = raiz_proyecto.join(".glass").join("scripts_build");
-    let dll = dir_build.join("bin").join(format!("{NOMBRE_ENSAMBLADO}.dll"));
+    let dir_bin = dir_build.join("bin");
     let fachada_dll = raiz_motor
         .join("managed")
         .join("GlassEngine.Core")
@@ -37,9 +76,13 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
         .join("net8.0")
         .join("GlassEngine.Core.dll");
 
-    if esta_fresco(&dll, &scripts, &fachada_dll) {
-        return Some(dll);
+    if let Some(dll) = dll_existente(&dir_bin) {
+        if esta_fresco(&dll, &scripts, &fachada_dll) {
+            return Some(dll);
+        }
     }
+    let nombre = nombre_ensamblado_unico();
+    let dll = dir_bin.join(format!("{nombre}.dll"));
 
     let fachada_csproj = raiz_motor
         .join("managed")
@@ -62,7 +105,7 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     }
 
     let csproj = dir_build.join(format!("{NOMBRE_ENSAMBLADO}.csproj"));
-    if let Err(e) = fs::write(&csproj, texto_csproj(&raices, &fachada_csproj)) {
+    if let Err(e) = fs::write(&csproj, texto_csproj(&raices, &fachada_csproj, &nombre)) {
         log::error!("No se pudo escribir {}: {e}", csproj.display());
         return None;
     }
@@ -95,6 +138,23 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     let duracion = inicio.elapsed();
 
     if salida.status.success() && dll.is_file() {
+        // Solo queda el DLL vigente: los de compilaciones anteriores
+        // no deben resucitar por la vía de frescura.
+        if let Ok(entradas) = fs::read_dir(&dir_bin) {
+            for entrada in entradas.flatten() {
+                let ruta = entrada.path();
+                if ruta != dll
+                    && ruta
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| {
+                            n.starts_with(NOMBRE_ENSAMBLADO) && n.ends_with(".dll")
+                        })
+                {
+                    let _ = fs::remove_file(&ruta);
+                }
+            }
+        }
         log::info!(
             "Scripts del proyecto compilados: {} archivos .cs en {:.1} s -> {}",
             scripts.len(),
@@ -147,7 +207,7 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
 }
 
 /// Contenido del .csproj que compila los scripts del proyecto contra la fachada.
-fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path) -> String {
+fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path, nombre: &str) -> String {
     let mut compile = String::new();
     for raiz in raices_assets {
         let r = escapar_xml(&escapar_msbuild(&ruta_msbuild(raiz)));
@@ -168,7 +228,7 @@ fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path) -> String {
     <!-- PS-6: BinaryFormatter de los scripts de guardado Unity (SYSLIB0011). -->
     <NoWarn>$(NoWarn);SYSLIB0011</NoWarn>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <AssemblyName>{NOMBRE_ENSAMBLADO}</AssemblyName>
+    <AssemblyName>{nombre}</AssemblyName>
     <OutputPath>bin\</OutputPath>
     <!-- Sin esto el SDK añade net8.0\ a OutputPath y el DLL no queda en bin\. -->
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -350,7 +410,7 @@ mod tests {
             PathBuf::from("/proyecto/assets"),
         ];
         let fachada = PathBuf::from("/motor/managed/GlassEngine.Core/GlassEngine.Core.csproj");
-        let texto = texto_csproj(&raices, &fachada);
+        let texto = texto_csproj(&raices, &fachada, "GlassProjectScripts_abc_1");
 
         for raiz in &raices {
             let r = raiz.display().to_string();
@@ -365,7 +425,7 @@ mod tests {
             fachada.display()
         )));
         assert!(texto.contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>"));
-        assert!(texto.contains("<AssemblyName>GlassProjectScripts</AssemblyName>"));
+        assert!(texto.contains("<AssemblyName>GlassProjectScripts_abc_1</AssemblyName>"));
     }
 
     #[test]
@@ -373,6 +433,7 @@ mod tests {
         let texto = texto_csproj(
             &[PathBuf::from("/a&b/Assets")],
             Path::new("/motor/<x>/GlassEngine.Core.csproj"),
+            "GlassProjectScripts_abc_1",
         );
         assert!(texto.contains("/a&amp;b/Assets/**/*.cs"));
         assert!(texto.contains("/motor/&lt;x&gt;/GlassEngine.Core.csproj"));
@@ -412,6 +473,28 @@ mod tests {
 
         // DLL inexistente: nunca fresco.
         assert!(!esta_fresco(&dir.join("falta.dll"), &[cs_viejo], &fachada));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nombre_unico_y_dll_existente() {
+        let nombre = nombre_ensamblado_unico();
+        assert!(nombre.starts_with("GlassProjectScripts_"));
+
+        let dir = dir_temporal("dll_existente");
+        let bin = dir.join("bin");
+        let base = SystemTime::now() - Duration::from_secs(1000);
+        crear_con_mtime(&bin.join("GlassProjectScripts.dll"), base);
+        crear_con_mtime(
+            &bin.join("GlassProjectScripts_abc_1.dll"),
+            base + Duration::from_secs(10),
+        );
+        crear_con_mtime(&bin.join("Otro.dll"), base + Duration::from_secs(20));
+        assert_eq!(
+            dll_existente(&bin),
+            Some(bin.join("GlassProjectScripts_abc_1.dll"))
+        );
+        assert_eq!(dll_existente(&dir.join("no_existe")), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

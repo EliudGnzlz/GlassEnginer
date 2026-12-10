@@ -60,6 +60,33 @@ internal static class RuntimeInitHooks
     /// </summary>
     public static int Ejecutar(RuntimeInitializeLoadType tipo, Action<int, string> log)
     {
+        // Anfitrión standalone/consola (PS-7): nadie recogió los ganchos
+        // al cargar el proyecto desde el motor nativo. Si aún no hay
+        // ninguno, se recogen de los ensamblados ya cargados (s_vistos
+        // mantiene la idempotencia).
+        if (s_ganchos.Count == 0)
+        {
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                string nombre = asm.GetName().Name ?? string.Empty;
+                if (nombre.StartsWith("System", StringComparison.Ordinal) ||
+                    nombre.StartsWith("Microsoft", StringComparison.Ordinal) ||
+                    nombre.StartsWith("netstandard", StringComparison.Ordinal) ||
+                    nombre.StartsWith("mscorlib", StringComparison.Ordinal) ||
+                    nombre.StartsWith("WindowsBase", StringComparison.Ordinal) ||
+                    nombre.StartsWith("PresentationCore", StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    Recolectar(asm);
+                }
+                catch (Exception ex)
+                {
+                    log(4, $"[RuntimeInitializeOnLoadMethod] error recolectando '{nombre}': {ex.Message}");
+                }
+            }
+        }
+
         int corridos = 0;
         foreach ((RuntimeInitializeLoadType t, MethodInfo metodo) in s_ganchos)
         {

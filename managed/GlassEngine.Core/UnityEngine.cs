@@ -1342,8 +1342,20 @@ namespace UnityEngine
         /// </summary>
         public static Object Instantiate(Object original)
         {
-            var clon = InstanciarNucleo(original, out _);
+            var clon = InstanciarNucleo(original, out var clonRaiz);
+            DespertarClon(clonRaiz);
             return clon!;
+        }
+
+        /// <summary>
+        /// Awake/OnEnable de los MonoBehaviour de código del clon, antes
+        /// de devolverlo y ya parentado/colocado, como en Unity (PS-7).
+        /// Los scripts de escena del clon despiertan por su huésped.
+        /// </summary>
+        private static void DespertarClon(GameObject? clonRaiz)
+        {
+            if (clonRaiz is not null)
+                GlassEngine.Core.Hosting.CicloVidaCodigo.AlInstanciar(clonRaiz);
         }
 
         /// <summary>
@@ -1358,6 +1370,7 @@ namespace UnityEngine
         {
             var clon = InstanciarNucleo(original, out var clonRaiz);
             AplicarPadreConservandoLocal(clonRaiz, original, parent);
+            DespertarClon(clonRaiz);
             return clon!;
         }
 
@@ -1381,6 +1394,7 @@ namespace UnityEngine
         {
             var clon = InstanciarNucleo(original, out var clonRaiz);
             AplicarPosicionRotacionMundo(clonRaiz, position, rotation);
+            DespertarClon(clonRaiz);
             return clon!;
         }
 
@@ -1395,6 +1409,7 @@ namespace UnityEngine
             AplicarPosicionRotacionMundo(clonRaiz, position, rotation);
             if (clonRaiz is not null)
                 clonRaiz.transform.SetParent(parent, true);
+            DespertarClon(clonRaiz);
             return clon!;
         }
 
@@ -1442,42 +1457,57 @@ namespace UnityEngine
                 if (go.EntityId != 0)
                 {
                     clonRaiz = ClonarGameObject(go);
+                    // El clon nativo trae lo de escena; los MonoBehaviour
+                    // añadidos por código se clonan encima (PS-7).
+                    if (clonRaiz is not null)
+                        ClonadorDatos.ClonarComponentesDeCodigo(go, clonRaiz);
                     return clonRaiz;
                 }
 
-                // Hueco (ii), declarado en el diseño: GameObject creado
-                // por código, sin entidad nativa — clon gestionado
-                // histórico mínimo (wrapper + transform local).
-                // Con el paquete 4, el `new GameObject()` ya crea una
-                // entidad vacía real, así que este clon nace también
-                // con entidad nativa (EntityId != 0) y transform
-                // copiada; sigue sin componentes del original.
-                var clonGo = new GameObject(go.name + " (Clone)");
-                clonGo.transform.position = go.transform.position;
-                clonGo.transform.rotation = go.transform.rotation;
-                clonGo.transform.localScale = go.transform.localScale;
-                clonRaiz = clonGo;
-                return clonGo;
+                // Sin entidad nativa (consola sin puente): clon profundo
+                // de la jerarquía gestionada, con componentes e hijos y
+                // referencias internas remapeadas (PS-7). Antes era un
+                // clon desnudo sin componentes.
+                clonRaiz = ClonadorDatos.ClonarJerarquiaLocal(go);
+                return clonRaiz;
             }
 
             if (original is Component comp)
             {
-                if (comp.gameObject is null || comp.gameObject.EntityId == 0)
+                if (comp.gameObject is null)
                 {
-                    Debug.LogError($"[Instantiate] No se puede instanciar el Component '{comp.GetType().Name}': no vive en un GameObject con entidad.");
+                    Debug.LogError($"[Instantiate] El Component '{comp.GetType().Name}' no tiene GameObject.");
                     return null;
+                }
+
+                if (comp.gameObject.EntityId == 0)
+                {
+                    // Como Unity: se clona la jerarquía entera y se
+                    // devuelve el componente correspondiente del clon.
+                    clonRaiz = ClonadorDatos.ClonarJerarquiaLocal(comp.gameObject, out var mapaLocal);
+                    if (mapaLocal.TryGetValue(comp, out Component? clonLocal))
+                        return clonLocal;
+                    if (original is Transform)
+                        return clonRaiz.transform;
+                    return clonRaiz.GetComponent(comp.GetType());
                 }
 
                 clonRaiz = ClonarGameObject(comp.gameObject);
                 if (clonRaiz is null)
                     return null;
 
+                var mapaCodigo = ClonadorDatos.ClonarComponentesDeCodigo(comp.gameObject, clonRaiz);
+
                 if (original is Transform)
                     return clonRaiz.transform;
 
-                // Puede ser null para scripts cuyo huésped aún no nace;
-                // la reconciliación del motor lo crea antes del
-                // siguiente Update, el mismo contrato que GameObject.Spawn.
+                // Un MonoBehaviour de código se devuelve recién clonado;
+                // uno de escena puede ser null hasta que la
+                // reconciliación cree su huésped, el mismo contrato que
+                // GameObject.Spawn.
+                if (comp is MonoBehaviour mono && mono.Host is null
+                    && mapaCodigo.TryGetValue(comp, out Component? clonCodigo))
+                    return clonCodigo;
                 return clonRaiz.GetComponent(comp.GetType());
             }
 
@@ -1748,6 +1778,12 @@ namespace UnityEngine
                     RecogerSubarbolPostOrden(go.EntityId, ids, new System.Collections.Generic.HashSet<ulong>(), 0);
                 }
 
+                // OnDisable/OnDestroy de los MonoBehaviour de código del
+                // subárbol (PS-7), ANTES de destruir la entidad nativa:
+                // el código del usuario aún puede leer su transform. Los
+                // huéspedes se finalizan abajo como hasta ahora.
+                var subarbol = GlassEngine.Core.Hosting.CicloVidaCodigo.AlDestruirSubarbol(go);
+
                 bool existia = go.EntityId != 0 && RuntimeBridge.DestroyEntity(go.EntityId);
 
                 // Finaliza síncronamente las instancias de script del subárbol:
@@ -1772,8 +1808,16 @@ namespace UnityEngine
                     }
                 }
                 // El propio 'go' puede no estar en 'ids' si su EntityId era 0
-                // (objeto solo-gestionado): márcalo de todos modos.
-                go.MarcarDestruidoDeEscena();
+                // (objeto solo-gestionado): márcalo de todos modos. Y los
+                // descendientes solo locales del subárbol, que tampoco
+                // están en 'ids' (PS-7).
+                foreach (var nodo in subarbol)
+                {
+                    if (!nodo.Destruido)
+                        nodo.MarcarDestruidoDeEscena();
+                }
+                if (!go.Destruido)
+                    go.MarcarDestruidoDeEscena();
 
                 if (existia)
                     Debug.Log($"{prefijo} Entidad destruida: '{go.name}' (EntityId: {entidadOriginal})");
@@ -1802,14 +1846,9 @@ namespace UnityEngine
                 {
                     if (comp is MonoBehaviour mbSinHost)
                     {
-                        try
-                        {
-                            mbSinHost.OnDestroy();
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.LogError($"Error en OnDestroy de '{comp.GetType().Name}': {ex.Message}");
-                        }
+                        // OnDisable/OnDestroy mágicos una sola vez, con
+                        // contención (PS-7): antes solo corría el virtual.
+                        GlassEngine.Core.Hosting.CicloVidaCodigo.AlDestruirComponente(mbSinHost);
                     }
                     comp.gameObject?.RemoveComponentInternal(comp);
                 }
@@ -2580,6 +2619,13 @@ namespace UnityEngine
         public bool activeInHierarchy => activeSelf;
 
         private readonly List<Component> _components = new();
+
+        /// <summary>
+        /// Lista viva de componentes (incluye el Transform) para el
+        /// despacho de ciclo de vida y el clonado; quien la recorra
+        /// llamando a código de usuario debe sacar foto antes.
+        /// </summary>
+        internal System.Collections.Generic.IReadOnlyList<Component> ComponentesInternos => _components;
         private static readonly Dictionary<ulong, GameObject> _entityMap = new();
 
         // --- Búsqueda de GameObjects (C2) ---
@@ -2892,6 +2938,11 @@ namespace UnityEngine
                 if (changed)
                     GlassEngine.Core.Hosting.MonoBehaviourRegistry.NotifyActiveChanged(EntityId, active);
             }
+            // Los MonoBehaviour de código sin huésped no pasan por el
+            // registro de entidades: su ciclo lo despacha CicloVidaCodigo
+            // también en objetos solo locales (PS-7).
+            if (changed)
+                GlassEngine.Core.Hosting.CicloVidaCodigo.AlCambiarActivo(this, active);
         }
 
         // Sin constraint new(): Unity no la impone, y un script con un
@@ -2913,6 +2964,10 @@ namespace UnityEngine
             comp.gameObject = this;
             comp.name = typeof(T).Name;
             _components.Add(comp);
+            // Un MonoBehaviour añadido por código recibe Awake/OnEnable
+            // en el acto si se juega y el objeto está activo (PS-7).
+            if (comp is MonoBehaviour mb)
+                GlassEngine.Core.Hosting.CicloVidaCodigo.AlAnadir(mb);
             return comp;
         }
 
@@ -3135,7 +3190,21 @@ namespace UnityEngine
             /// <summary>Huésped que ticka a este script (null si no está alojado).</summary>
             internal GlassEngine.Core.Hosting.MonoBehaviourHost? Host { get; set; }
 
-            internal override void OnEnabledChanged(bool value) => Host?.NotifyEnabledChanged(value);
+            // Estado del ciclo de vida de un MonoBehaviour añadido por
+            // código y sin huésped (CicloVidaCodigo); el huésped lleva el
+            // suyo propio y no toca estos campos.
+            internal bool _cicloAwake;
+            internal bool _cicloEnableEntregado;
+            internal bool _cicloStart;
+            internal bool _cicloDestruido;
+
+            internal override void OnEnabledChanged(bool value)
+            {
+                if (Host is not null)
+                    Host.NotifyEnabledChanged(value);
+                else
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.AlCambiarEnabled(this, value);
+            }
 
             // ------------------------------------------
             // Corrutinas (§4). enabled = false no las detiene, como en Unity;

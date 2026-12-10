@@ -26,15 +26,28 @@ namespace UnityEngine
         }
 
         private static void CopiarCampos(object origen, object destino, Dictionary<object, object> mapa)
+            => CopiarCampos(origen, destino, mapa, tipoParada: null);
+
+        /// <summary>
+        /// Variante con tipo de parada exclusivo (PS-7): no copia los
+        /// campos declarados en <paramref name="tipoParada"/> ni en sus
+        /// bases. Al clonar componentes se para en Behaviour/Component
+        /// para no arrastrar gameObject, Host, _enabled ni el estado de
+        /// ciclo de vida del original.
+        /// </summary>
+        private static void CopiarCampos(object origen, object destino, Dictionary<object, object> mapa, Type? tipoParada)
         {
             Type? tipo = origen.GetType();
             bool esUnityObject = typeof(UnityEngine.Object).IsAssignableFrom(tipo);
 
             while (tipo is not null && tipo != typeof(object))
             {
+                if (tipoParada is not null && tipo == tipoParada)
+                    break;
+
                 CopiarCamposDeclarados(tipo, origen, destino, mapa);
 
-                if (esUnityObject && tipo == typeof(UnityEngine.Object))
+                if (tipoParada is null && esUnityObject && tipo == typeof(UnityEngine.Object))
                     break;
 
                 tipo = tipo.BaseType;
@@ -61,8 +74,11 @@ namespace UnityEngine
 
             Type tipoReal = valor.GetType();
 
-            if (typeof(UnityEngine.Object).IsAssignableFrom(tipoReal))
-                return valor;
+            // Referencia a un Object de la jerarquía clonada: apunta al
+            // clon (mapa). Fuera de ella se comparte, como en Unity; con
+            // el mapa vacío de ClonarDatosSerializados nada cambia.
+            if (valor is UnityEngine.Object objetoUnity)
+                return mapa.TryGetValue(objetoUnity, out object? clonMapeado) ? clonMapeado : valor;
 
             if (valor is string)
                 return valor;
@@ -227,6 +243,220 @@ namespace UnityEngine
             return campo.IsInitOnly ||
                    campo.IsDefined(typeof(NonSerializedAttribute), inherit: false) ||
                    typeof(Delegate).IsAssignableFrom(campo.FieldType);
+        }
+
+        // ---------------------------------------------------------------
+        // Clonado de jerarquías (PS-7)
+        // ---------------------------------------------------------------
+
+        private const int MaxProfundidadClonado = 64;
+
+        /// <summary>
+        /// Clon profundo de una jerarquía sin entidad nativa, semántica
+        /// Unity: dos pasadas (cascarones con mapa original→clon y luego
+        /// copia de campos) para que las referencias internas apunten a
+        /// los clones y las externas se compartan. La raíz lleva el
+        /// sufijo «(Clone)»; tag, activeSelf y transform local se copian
+        /// por nodo. El despacho de ciclo de vida lo hace el llamante
+        /// (Instantiate) tras parentar/colocar la raíz.
+        /// </summary>
+        internal static GameObject ClonarJerarquiaLocal(GameObject original)
+            => ClonarJerarquiaLocal(original, out _);
+
+        internal static GameObject ClonarJerarquiaLocal(
+            GameObject original, out Dictionary<Component, Component> mapaComponentes)
+        {
+            var mapa = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
+            mapaComponentes = new Dictionary<Component, Component>(ReferenceEqualityComparer.Instance);
+            var pares = new List<KeyValuePair<Component, Component>>();
+            var visitados = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            GameObject raiz = CrearCascaronLocal(
+                original, esRaiz: true, padreClon: null, mapa, mapaComponentes, pares, visitados, 0)
+                ?? throw new InvalidOperationException(
+                    $"[Clonado] No se pudo clonar la jerarquía local de '{original.name}'.");
+
+            CopiarCamposDePares(pares, mapa);
+            return raiz;
+        }
+
+        private static GameObject? CrearCascaronLocal(
+            GameObject original, bool esRaiz, Transform? padreClon,
+            Dictionary<object, object> mapa,
+            Dictionary<Component, Component> mapaComponentes,
+            List<KeyValuePair<Component, Component>> pares,
+            HashSet<object> visitados, int profundidad)
+        {
+            if (profundidad > MaxProfundidadClonado)
+            {
+                Debug.LogError($"[Clonado] Profundidad máxima ({MaxProfundidadClonado}) excedida al clonar '{original.name}'.");
+                return null;
+            }
+            if (!visitados.Add(original))
+            {
+                Debug.LogError($"[Clonado] Nodo repetido o ciclo al clonar '{original.name}'.");
+                return null;
+            }
+
+            // Con puente nativo el ctor crea una entidad vacía real: el
+            // clon nace con entidad aunque el original no la tuviera
+            // (límite declarado; sin puente queda solo local).
+            var clon = new GameObject(esRaiz ? original.name + " (Clone)" : original.name);
+            clon.tag = original.tag;
+            // activeSelf antes de añadir componentes: ningún despacho a medias.
+            if (clon.activeSelf != original.activeSelf)
+                clon.SetActive(original.activeSelf);
+            if (padreClon is not null)
+                clon.transform.SetParent(padreClon, false);
+            clon.transform.localPosition = original.transform.localPosition;
+            clon.transform.localRotation = original.transform.localRotation;
+            clon.transform.localScale = original.transform.localScale;
+
+            mapa[original] = clon;
+            mapa[original.transform] = clon.transform;
+            mapaComponentes[original.transform] = clon.transform;
+
+            foreach (Component componente in original.ComponentesInternos)
+            {
+                if (componente is Transform)
+                    continue;
+                CrearComponenteClon(componente, clon, mapa, mapaComponentes, pares);
+            }
+
+            int totalHijos = original.transform.childCount;
+            for (int i = 0; i < totalHijos; i++)
+            {
+                Transform? hijo = original.transform.GetChild(i);
+                if (hijo is null)
+                {
+                    Debug.LogError($"[Clonado] Hijo {i} nulo en '{original.name}'.");
+                    continue;
+                }
+                CrearCascaronLocal(
+                    hijo.gameObject, esRaiz: false, clon.transform,
+                    mapa, mapaComponentes, pares, visitados, profundidad + 1);
+            }
+            return clon;
+        }
+
+        /// <summary>
+        /// Clona los MonoBehaviour añadidos por código (sin huésped) del
+        /// subárbol original sobre el clon nativo ya creado, nodo a nodo
+        /// por índice de hijo. Los de escena ya vienen en el clon nativo
+        /// y otros Component de código no se clonan en esta vía (límite
+        /// declarado). Devuelve el mapa componente→clon.
+        /// </summary>
+        internal static Dictionary<Component, Component> ClonarComponentesDeCodigo(
+            GameObject original, GameObject clonRaiz)
+        {
+            var mapa = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
+            var mapaComponentes = new Dictionary<Component, Component>(ReferenceEqualityComparer.Instance);
+            var pares = new List<KeyValuePair<Component, Component>>();
+            var visitados = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            ClonarComponentesDeCodigoNodo(
+                original, clonRaiz, mapa, mapaComponentes, pares, visitados, 0);
+            CopiarCamposDePares(pares, mapa);
+            return mapaComponentes;
+        }
+
+        private static void ClonarComponentesDeCodigoNodo(
+            GameObject original, GameObject clon,
+            Dictionary<object, object> mapa,
+            Dictionary<Component, Component> mapaComponentes,
+            List<KeyValuePair<Component, Component>> pares,
+            HashSet<object> visitados, int profundidad)
+        {
+            if (profundidad > MaxProfundidadClonado)
+            {
+                Debug.LogError($"[Clonado] Profundidad máxima ({MaxProfundidadClonado}) excedida al clonar componentes de '{original.name}'.");
+                return;
+            }
+            if (!visitados.Add(original))
+            {
+                Debug.LogError($"[Clonado] Nodo repetido o ciclo al clonar componentes de '{original.name}'.");
+                return;
+            }
+
+            mapa[original] = clon;
+            mapa[original.transform] = clon.transform;
+
+            foreach (Component componente in original.ComponentesInternos)
+            {
+                if (componente is MonoBehaviour mono && mono.Host is null && !mapa.ContainsKey(mono))
+                    CrearComponenteClon(mono, clon, mapa, mapaComponentes, pares);
+            }
+
+            int hijosOriginal = original.transform.childCount;
+            int hijosClon = clon.transform.childCount;
+            if (hijosOriginal != hijosClon)
+            {
+                Debug.LogError(
+                    $"[Clonado] La estructura de '{original.name}' no coincide con el clon nativo " +
+                    $"(hijos {hijosOriginal} vs {hijosClon}); se omite el subárbol.");
+                return;
+            }
+            for (int i = 0; i < hijosOriginal; i++)
+            {
+                Transform? hijoOriginal = original.transform.GetChild(i);
+                Transform? hijoClon = clon.transform.GetChild(i);
+                if (hijoOriginal is null || hijoClon is null)
+                {
+                    Debug.LogError($"[Clonado] No se pudo emparejar el hijo {i} de '{original.name}'.");
+                    continue;
+                }
+                ClonarComponentesDeCodigoNodo(
+                    hijoOriginal.gameObject, hijoClon.gameObject,
+                    mapa, mapaComponentes, pares, visitados, profundidad + 1);
+            }
+        }
+
+        private static void CrearComponenteClon(
+            Component original, GameObject clonGo,
+            Dictionary<object, object> mapa,
+            Dictionary<Component, Component> mapaComponentes,
+            List<KeyValuePair<Component, Component>> pares)
+        {
+            Component? clonComp;
+            try
+            {
+                clonComp = Activator.CreateInstance(original.GetType(), nonPublic: true) as Component;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[Clonado] No se pudo crear el componente '{original.GetType().Name}': {ex.Message}");
+                return;
+            }
+            if (clonComp is null)
+                return;
+
+            clonGo.AddComponentInternal(clonComp);
+            clonComp.name = original.name;
+            clonComp.ReiniciarIdParaClon();
+            mapa[original] = clonComp;
+            mapaComponentes[original] = clonComp;
+            pares.Add(new KeyValuePair<Component, Component>(original, clonComp));
+        }
+
+        private static void CopiarCamposDePares(
+            List<KeyValuePair<Component, Component>> pares, Dictionary<object, object> mapa)
+        {
+            foreach (KeyValuePair<Component, Component> par in pares)
+            {
+                // Parada en MonoBehaviour/Behaviour/Component: no se
+                // arrastran gameObject, Host ni el estado de ciclo
+                // (_cicloAwake del original haría nacer al clon «ya
+                // despierto» sin despacho); enabled se copia después,
+                // como propiedad.
+                Type tipoParada = typeof(MonoBehaviour).IsAssignableFrom(par.Key.GetType())
+                    ? typeof(MonoBehaviour)
+                    : typeof(Behaviour).IsAssignableFrom(par.Key.GetType())
+                        ? typeof(Behaviour)
+                        : typeof(Component);
+                CopiarCampos(par.Key, par.Value, mapa, tipoParada);
+                if (par.Key is Behaviour origen && par.Value is Behaviour clon)
+                    clon.enabled = origen.enabled;
+            }
         }
     }
 

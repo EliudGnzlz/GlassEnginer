@@ -763,6 +763,10 @@ type DestroyImmediateProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// JSON de hechos medidos; -3 = error interno. Sin frame publicado
 /// escribe un JSON con `ok:false`, que no es un error.
 type ScreenshotProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// LifecycleProbe(búfer, capacidad) -> i32 (PS-7): ejercita el ciclo
+/// de vida de MonoBehaviour añadidos por código y el clonado de
+/// Instantiate, y escribe el JSON de hechos medidos; -3 = error interno.
+type LifecycleProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -812,6 +816,8 @@ pub struct ScriptHost {
     destroy_immediate_probe_fn: Option<DestroyImmediateProbeFn>,
     /// Opcional (PS-6): las fachadas sin PS-6 no lo exportan.
     screenshot_probe_fn: Option<ScreenshotProbeFn>,
+    /// Opcional (PS-7): las fachadas sin PS-7 no lo exportan.
+    lifecycle_probe_fn: Option<LifecycleProbeFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -851,6 +857,7 @@ impl ScriptHost {
             lightprobes_info_fn: None,
             destroy_immediate_probe_fn: None,
             screenshot_probe_fn: None,
+            lifecycle_probe_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -2190,6 +2197,21 @@ impl ScriptHost {
             );
         }
         self.screenshot_probe_fn = screenshot_probe_fn.map(|f| *f);
+        // Sonda de ciclo de vida PS-7: opcional; sin el export, la
+        // herramienta MCP glass_lifecycle_probe devuelve error y nada
+        // más se rompe.
+        let lifecycle_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<LifecycleProbeFn>(
+                bridge_type,
+                pdcstr!("LifecycleProbe"),
+            )
+            .ok();
+        if lifecycle_probe_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta LifecycleProbe: la herramienta MCP glass_lifecycle_probe no podrá ejercitar el ciclo de vida."
+            );
+        }
+        self.lifecycle_probe_fn = lifecycle_probe_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -2363,6 +2385,16 @@ impl ScriptHost {
     /// la de la segunda.
     pub fn screenshot_probe(&mut self) -> Option<String> {
         let f = self.screenshot_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// Ejecuta la sonda de ciclo de vida de la fachada (PS-7): añade
+    /// MonoBehaviour por código, alterna enabled/SetActive, clona con
+    /// Instantiate y destruye el subárbol, devolviendo el JSON de
+    /// hechos medidos. `None` si la fachada no exporta LifecycleProbe
+    /// o si el export devolvió su código de error.
+    pub fn lifecycle_probe(&mut self) -> Option<String> {
+        let f = self.lifecycle_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 

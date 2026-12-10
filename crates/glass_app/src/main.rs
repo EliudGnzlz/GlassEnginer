@@ -9669,6 +9669,22 @@ fn lanzar_hub_al_salir() {
                 };
                 Some(r.map(texto))
             }
+            "glass_lifecycle_probe" => {
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.lifecycle_probe() {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "LifecycleProbe no devolvió resultado: la fachada no exporta LifecycleProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
             "glass_instance_id" => {
                 let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 if entity_id == 0 {
