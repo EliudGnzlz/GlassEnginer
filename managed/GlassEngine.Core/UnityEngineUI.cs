@@ -7,9 +7,6 @@
 
 using UnityEngine.Events;
 using UnityEngine.EventSystems;
-// En esta rama (base .86) Material vive en GlassEngine.Core; P-A lo mueve a
-// UnityEngine en la .87. Al integrar F10 sobre P-A, este alias se elimina.
-using Material = GlassEngine.Core.Material;
 
 namespace UnityEngine
 {
