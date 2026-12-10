@@ -6,6 +6,7 @@
 
 pub mod escena;
 pub mod render;
+pub mod shader;
 
 
 use crate::protocol::McpResponse;
@@ -59,7 +60,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 30] = {
+const REGISTRO_ARR: [ToolDef; 39] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -68,7 +69,7 @@ const REGISTRO_ARR: [ToolDef; 30] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 30];
+    let mut arr = [canario; 39];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -78,6 +79,11 @@ const REGISTRO_ARR: [ToolDef; 30] = {
     while j < render::DEFS_RENDER.len() {
         arr[i + 1 + j] = render::DEFS_RENDER[j];
         j += 1;
+    }
+    let mut k = 0;
+    while k < shader::DEFS_SHADER.len() {
+        arr[i + 1 + j + k] = shader::DEFS_SHADER[k];
+        k += 1;
     }
     arr
 };
@@ -96,21 +102,10 @@ pub const LEGACY_TOOLS: &[&str] = &[
 
 
 
-    "glass_texture_info",
-    "glass_shader_schema_get",
-
-    "glass_shader_graph_validate",
-    "glass_shader_node_add",
-    "glass_shader_compile_check",
-    "glass_shader_pass_configure",
-
-    "glass_shader_preset_apply",
-
     "glass_character_state",
     "glass_physics_cast",
     "glass_list_contact_events",
 
-    "glass_reload_shaders",
     "glass_play_audio",
     "glass_audio_buses",
     "glass_animator_state",
@@ -157,8 +152,6 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_resources_load",
     "glass_instance_id",
     "glass_instantiate",
-    "glass_texture2d_probe",
-
     "glass_scripts_list",
     "glass_scripts_compile",
     "glass_list_assets",
