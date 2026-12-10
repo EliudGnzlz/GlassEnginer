@@ -431,6 +431,13 @@ impl McpServer {
             .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Sesión de edición de malla compartida (tools mesh del registro).
+    pub(crate) fn mesh_session(
+        &self,
+    ) -> &Arc<Mutex<Option<glass_mesh_edit::MeshSession>>> {
+        &self.mesh_session
+    }
+
     /// Indica si las tools de malla están disponibles.
     pub fn mesh_tools_enabled(&self) -> bool {
         self.mesh_tools_enabled
@@ -593,39 +600,15 @@ impl McpServer {
                         tools::definicion_por_orden(29),
                         tools::definicion_por_orden(30),
                         tools::definicion_por_orden(31),
-                        {
-                            "name": "glass_play_control",
-                            "description": "Controla la reproducción del editor: play, pause, stop o step (un frame de simulación estando en pausa). La ejecuta la app; requiere el editor en marcha.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "type": "string", "enum": ["play", "pause", "stop", "step"] }
-                                },
-                                "required": ["action"]
-                            }
-                        },
+                        tools::definicion_por_orden(233),
                         tools::definicion_por_orden(33),
                         tools::definicion_por_orden(34),
                         tools::definicion_por_orden(35),
                         tools::definicion_por_orden(36),
                         tools::definicion_por_orden(37),
                         tools::definicion_por_orden(38),
-                        {
-                            "name": "glass_undo",
-                            "description": "Deshace el último paso del historial del editor (el mismo Ctrl+Z: instantáneas del estado autoral).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_redo",
-                            "description": "Rehace el último paso deshecho del historial del editor (el mismo Ctrl+Y).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(240),
+                        tools::definicion_por_orden(241),
                         tools::definicion_por_orden(41),
                         tools::definicion_por_orden(42),
                         tools::definicion_por_orden(43),
@@ -640,34 +623,8 @@ impl McpServer {
                         tools::definicion_por_orden(51),
                         tools::definicion_por_orden(52),
                         tools::definicion_por_orden(53),
-                        {
-                            "name": "glass_editor_selection",
-                            "description": "Lee o fija la selección del editor: action get devuelve la entidad seleccionada; set con entity_id la selecciona (null la limpia). La sirve la app en vivo.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "type": "string", "enum": ["get", "set"] },
-                                    "entity_id": { "type": ["integer", "null"], "description": "Entidad a seleccionar con set; null limpia la selección" }
-                                },
-                                "required": []
-                            }
-                        },
-                        {
-                            "name": "glass_editor_camera",
-                            "description": "Cámara orbital de la vista de escena: get la lee, set ajusta yaw/pitch/distance/center y frame centra la vista en una entidad. La sirve la app en vivo.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "action": { "type": "string", "enum": ["get", "set", "frame"] },
-                                    "yaw": { "type": "number" },
-                                    "pitch": { "type": "number", "description": "Se limita a ±89°" },
-                                    "distance": { "type": "number", "description": "Distancia al centro (> 0)" },
-                                    "center": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-                                    "entity_id": { "type": "integer", "description": "Entidad a centrar con frame" }
-                                },
-                                "required": []
-                            }
-                        },
+                        tools::definicion_por_orden(255),
+                        tools::definicion_por_orden(256),
                         tools::definicion_por_orden(56),
                         tools::definicion_por_orden(57),
                         tools::definicion_por_orden(58),
@@ -690,89 +647,20 @@ impl McpServer {
                         tools::definicion_por_orden(75),
                         tools::definicion_por_orden(76),
                         tools::definicion_por_orden(77),
-                        {
-                            "name": "glass_profiler_snapshot",
-                            "description": "Devuelve una foto de los contadores medibles en este servidor (entidades, componentes de datos presentes, siguiente id, flag de shaders y tamaño de los sets físicos). Los tiempos de frame y la memoria viven en glass_frame_timing y glass_memory_stats.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(279),
                         tools::definicion_por_orden(79),
                         tools::definicion_por_orden(80),
                         tools::definicion_por_orden(81),
                         tools::definicion_por_orden(83),
                         tools::definicion_por_orden(84),
                         tools::definicion_por_orden(85),
-                        {
-                            "name": "glass_mesh_enter_edit",
-                            "description": "Entra en edición de malla (MeshForge): carga un .glb bajo assets/ en una sesión en proceso y la deja lista para aplicar operadores.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": {"type": "string", "description": "Ruta bajo assets/, p. ej. assets/models/cubo.glb"}
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_apply_op",
-                            "description": "Aplica un operador a la sesión de malla activa: el comando va como JSON de MeshCommand (move_verts, set_vert, scale_selection, mirror, subdivide, array, weld, delete_verts, boolean).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "command": {"type": "object", "description": "MeshCommand serializado en JSON."}
-                                },
-                                "required": ["command"]
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_undo",
-                            "description": "Deshace el último operador de la sesión de malla activa.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_redo",
-                            "description": "Rehace el último operador deshecho de la sesión de malla activa.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_set_dimension",
-                            "description": "Dimensionado numérico exacto: escala la malla de la sesión activa para que su caja envolvente sea exactamente `size` [x, y, z] (metros).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "size": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Tamaño final [x, y, z] en metros."}
-                                },
-                                "required": ["size"]
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_get_stats",
-                            "description": "Estadísticas de la sesión de malla activa: conteos, bbox, área y validación manifold.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_mesh_bake",
-                            "description": "Hornea la sesión de malla activa: escribe el .glb resultante y el sidecar de receta (.mesh.json) bajo assets/.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "glb_path": {"type": "string", "description": "Ruta del .glb de salida bajo assets/."},
-                                    "recipe_path": {"type": "string", "description": "Ruta del sidecar .mesh.json bajo assets/."}
-                                },
-                                "required": ["glb_path", "recipe_path"]
-                            }
-                        },
+                        tools::definicion_por_orden(286),
+                        tools::definicion_por_orden(287),
+                        tools::definicion_por_orden(288),
+                        tools::definicion_por_orden(289),
+                        tools::definicion_por_orden(290),
+                        tools::definicion_por_orden(291),
+                        tools::definicion_por_orden(292),
                         tools::definicion_por_orden(93),
                         tools::definicion_por_orden(94),
                         tools::definicion_por_orden(95),
@@ -929,7 +817,7 @@ impl McpServer {
     /// ocupado (el bucle principal está en un frame), devuelve el error
     /// -32003 al instante en vez de esperar: la tool nunca puede colgar
     /// el editor, ni siquiera llamada en alta frecuencia durante Play.
-    fn profiler_snapshot(&self, id: Option<serde_json::Value>) -> McpResponse {
+    pub(crate) fn profiler_snapshot(&self, id: Option<serde_json::Value>) -> McpResponse {
         let scene = match self.scene.try_lock() {
             Ok(s) => s,
             Err(std::sync::TryLockError::WouldBlock) => {
@@ -1021,9 +909,8 @@ impl McpServer {
             Err(e) => return McpResponse::error(id, -32000, format!("Mutex poison error: {}", e)),
         };
 
-        // Registro estático (P0): con el candado de escena tomado, las
-        // tools movidas se buscan aquí. Si no está, se cae al match
-        // transitorio, que ya recibe la escena prestada y no toma candados.
+        // Registro estático único: con el candado de escena tomado se
+        // busca la tool por nombre (P9 borró el match legacy).
         if let Some(def) = tools::REGISTRO.iter().find(|d| d.nombre == name) {
             let mut ctx = tools::ToolCtx {
                 scene: &mut *scene,
@@ -1036,342 +923,9 @@ impl McpServer {
             return resp;
         }
 
-        let mut resp = self.execute_tool_legacy(&mut *scene, name, args);
-        resp.id = id;
-        resp
-    }
-
-    /// Match transitorio de las tools aún no movidas al registro (P0).
-    /// Recibe la escena ya bloqueada por `execute_tool`; no toma candados.
-    fn execute_tool_legacy(
-        &self,
-        scene: &mut SceneState,
-        name: &str,
-        args: serde_json::Value,
-    ) -> McpResponse {
-        // El id real lo reinyecta el despachador; aquí los brazos siguen
-        // construyendo la respuesta como antes, sin cambiar su contenido.
-        let id: Option<serde_json::Value> = None;
-
-        match name {
-            // Movido al registro estático (P1).
-
-            // Movido al registro estático (P1).
-
-            // Crea N entidades en una sola llamada: valida todo
-            // primero y crea después (un lote inválido no crea nada).
-            // Movido al registro estático (P1).
-
-            // Entidades cercanas a un punto, ordenadas por distancia ascendente.
-
-
-            // Foto honesta de los contadores medibles en este crate
-            // (sin VRAM ni tiempos de frame: no viven aquí).
-            // Portales de la escena (bloque Portales): inventario de
-            // superficies con su pareja declarada.
-
-
-            // Tiempos por fase de frame (Fase 0): estadísticas sobre las
-            // últimas 240 muestras registradas por el motor en ESTE proceso.
-
-
-            // Memoria del proceso (RSS) y del allocator GPU (Fase 0):
-            // lo que no se puede medir va como null, nunca inventado.
-                        // Información de la aplicación y del proyecto (PS-1): estado de UnityEngine.Application,
-            // plataforma derivada del anfitrión y del SO, y control del tope de fotogramas de scripts.
-
-
-            // glass_memory_stats se movió al registro estático (tools/mod.rs).
-
-            // Estadísticas de render del último frame (Fase 2): culling
-            // por frustum y draw calls por vista, del registro global
-            // que alimenta la app al recolectar los draws.
-
-
-
-            // Texturas en VRAM (Fase 2): formato, tamaño y bytes de la
-            // caché de assets global que registra la app al arrancar.
-
-
-
-
-
-
-
-
-
-
-            "glass_shader_preset_apply" => {
-                let graph = match args.get("graph").and_then(|v| v.as_str()) {
-                    Some(g) => g.to_string(),
-                    None => return McpResponse::invalid_params(id, "Field 'graph' is required"),
-                };
-                let preset = match args.get("preset").and_then(|v| v.as_str()) {
-                    Some(p) => p.to_string(),
-                    None => return McpResponse::invalid_params(id, "Field 'preset' is required"),
-                };
-                if graph.contains('/') || graph.contains('\\') || graph.contains("..")
-                    || preset.contains('/') || preset.contains('\\') || preset.contains("..")
-                {
-                    return McpResponse::invalid_params(id, "graph/preset no pueden contener '/', '\\' ni '..'");
-                }
-                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
-                    Some(v) => v,
-                    None => return McpResponse::invalid_params(id, "Field 'entity_id' is required"),
-                };
-                let ruta = format!("assets/shader_graphs/{}.{}.preset.json", graph, preset);
-                let doc: serde_json::Value = match std::fs::read_to_string(&ruta)
-                    .ok()
-                    .and_then(|t| serde_json::from_str(&t).ok())
-                {
-                    Some(d) => d,
-                    None => {
-                        return McpResponse::error(
-                            id,
-                            -32000,
-                            format!("No se pudo leer o parsear {}", ruta),
-                        )
-                    }
-                };
-                let Some(props) = doc.get("properties").and_then(|p| p.as_object()) else {
-                    return McpResponse::invalid_params(id, "El preset no trae un objeto 'properties'");
-                };
-                let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
-                    return McpResponse::error(id, -32004, "Entity not found");
-                };
-                let Some(mesh) = ent.mesh.as_mut() else {
-                    return McpResponse::invalid_params(id, "La entidad no tiene MeshData");
-                };
-                if mesh.shader != format!("graph:{}", graph) {
-                    return McpResponse::error(
-                        id,
-                        -32004,
-                        format!("La entidad no usa el grafo '{}' (usa '{}')", graph, mesh.shader),
-                    );
-                }
-                let mut aplicadas: Vec<String> = Vec::new();
-                for (k, v) in props {
-                    mesh.shader_properties.insert(k.clone(), v.clone());
-                    aplicadas.push(k.clone());
-                }
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&json!({
-                                "ok": true,
-                                "graph": graph,
-                                "preset": preset,
-                                "entity_id": entity_id,
-                                "applied": aplicadas
-                            })).unwrap()
-                        }]
-                    }),
-                )
-            }
-
-            "glass_character_state" => {
-                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
-                    Some(v) => v,
-                    None => return McpResponse::invalid_params(id, "Field 'entity_id' is required"),
-                };
-                let info = glass_physics::get_global_physics_world().and_then(|sys| {
-                    sys.lock().ok().and_then(|w| w.character_info(entity_id))
-                });
-                let datos = match info {
-                    Some((pos, grounded, sliding)) => json!({
-                        "entity_id": entity_id, "exists": true,
-                        "position": [pos[0], pos[1], pos[2]],
-                        "grounded": grounded, "sliding": sliding
-                    }),
-                    None => json!({"entity_id": entity_id, "exists": false}),
-                };
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
-
-
-
-
-            // Movido al registro estático (P1).
-
-
-
-
-
-            // Movido al registro estático (P1).
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            // Movido al registro estático (P1).
-
-
-
-
-
-
-
-
-
-
-            // Movido al registro estático (P1).
-
-
-
-            // Movido al registro estático (P1).
-
-            // Movido al registro estático (P1).
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            tool @ ("glass_mesh_enter_edit"
-            | "glass_mesh_apply_op"
-            | "glass_mesh_undo"
-            | "glass_mesh_redo"
-            | "glass_mesh_set_dimension"
-            | "glass_mesh_get_stats"
-            | "glass_mesh_bake") => {
-                // Puerta del complemento: sin él, las tools de malla no se ejecutan.
-                if !self.mesh_tools_enabled() {
-                    McpResponse::error(
-                        id,
-                        -32005,
-                        "MeshForge está desactivada: instala o activa el complemento «MeshForge» en el Launcher.",
-                    )
-                } else {
-                match mesh_tool(&self.mesh_session, tool, &|k: &str| args.get(k).cloned()) {
-                    Ok(out) => McpResponse::success(
-                        id,
-                        serde_json::json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string_pretty(&out).unwrap_or_default()
-                            }]
-                        }),
-                    ),
-                    Err(MeshToolError::InvalidParams(m)) => McpResponse::invalid_params(id, &m),
-                    Err(MeshToolError::Domain(m)) => McpResponse::error(id, -32005, &m),
-                    Err(MeshToolError::Internal(m)) => McpResponse::error(id, -32000, &m),
-                }
-                }
-            }
-            // Movido al registro estático (P1).
-
-            // Movido al registro estático (P1).
-
-            "glass_play_control" | "glass_undo" | "glass_redo" | "glass_eventsystem_info" | "glass_pointer_event" => {
-                McpResponse::error(
-                    id,
-                    -32008,
-                    format!("{name} requiere el editor en marcha (modo --mcp-live)"),
-                )
-            }
-
-
-
-
-
-
-
-
-
-    // Movido al registro estático (P1).
-
-    // Movido al registro estático (P1).
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "glass_editor_selection" | "glass_editor_camera" => {
-                // La selección y la cámara de escena viven en el
-                // layout del editor (app): las sirve el ejecutor de
-                // app (APP_EXEC_TOOLS). Sin app, -32008.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    format!("{name} necesita el editor en vivo (selección/cámara son del layout de la app)"),
-                )
-            }
-
-
-
-
-
-
-
-
-
-
-
-            _ => McpResponse::method_not_found(id, name),
-        }
+        // Sin registro no hay tool: mismo method_not_found que el
+        // brazo por defecto del antiguo match legacy (borrado en P9).
+        McpResponse::method_not_found(id, name)
     }
 
     /// Ejecuta el bucle de transporte stdio JSON-RPC (usado cuando GlassEngine corre como servidor MCP)
@@ -1604,7 +1158,7 @@ pub(crate) fn validar_asset(path: &str) -> Result<serde_json::Value, String> {
 // ---------------------------------------------------------------------------
 
 /// Error de una tool de malla antes de convertirlo en respuesta MCP.
-enum MeshToolError {
+pub(crate) enum MeshToolError {
     InvalidParams(String),
     Domain(String),
     Internal(String),
@@ -1671,7 +1225,7 @@ fn mesh_command_name(cmd: &glass_mesh_edit::commands::MeshCommand) -> &'static s
 }
 
 /// Ejecuta una tool `glass_mesh_*`; `arg` extrae un argumento por nombre.
-fn mesh_tool(
+pub(crate) fn mesh_tool(
     slot: &MeshSessionSlot,
     tool: &str,
     arg: &dyn Fn(&str) -> Option<serde_json::Value>,

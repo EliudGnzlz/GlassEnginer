@@ -1,8 +1,7 @@
-//! Registro estático de tools MCP (P0 del refactor).
+//! Registro estático único de tools MCP (refactor P0–P9).
 //!
-//! En este primer paquete solo vive la herramienta canario
-//! `glass_memory_stats`; el resto sigue en el match transitorio
-//! `execute_tool_legacy` de `server.rs`.
+//! Cada familia vive en su módulo y aporta su `DEFS_*`; `REGISTRO`
+//! las concatena y es la única fuente de despacho y de `tools/list`.
 
 pub mod escena;
 pub mod render;
@@ -12,6 +11,7 @@ pub mod audio_anim;
 pub mod fisica;
 pub mod import_prefab;
 pub mod resto;
+pub mod cierre;
 
 
 use crate::protocol::McpResponse;
@@ -65,7 +65,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 95] = {
+const REGISTRO_ARR: [ToolDef; 108] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -74,7 +74,7 @@ const REGISTRO_ARR: [ToolDef; 95] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 95];
+    let mut arr = [canario; 108];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -115,56 +115,15 @@ const REGISTRO_ARR: [ToolDef; 95] = {
         arr[i + 1 + j + k + l + m + n + p + q] = resto::DEFS_RESTO[q];
         q += 1;
     }
+    let mut r = 0;
+    while r < cierre::DEFS_CIERRE.len() {
+        arr[i + 1 + j + k + l + m + n + p + q + r] = cierre::DEFS_CIERRE[r];
+        r += 1;
+    }
     arr
 };
 
 pub static REGISTRO: &[ToolDef] = &REGISTRO_ARR;
-
-/// Nombres que siguen en el match transitorio `execute_tool_legacy`
-/// (96 brazos; lista generada por el inventario de P0, encoge en cada
-/// paquete de familia y se borra en P9).
-pub const LEGACY_TOOLS: &[&str] = &[
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    "glass_mesh_enter_edit",
-    "glass_mesh_apply_op",
-    "glass_mesh_undo",
-    "glass_mesh_redo",
-    "glass_mesh_set_dimension",
-    "glass_mesh_get_stats",
-    "glass_mesh_bake",
-];
 
 /// Serializa una definición con el MISMO orden de campos que el JSON en
 /// línea histórico: `name`, `description`, `inputSchema`.
@@ -218,37 +177,9 @@ mod tests {
     }
 
     #[test]
-    fn registro_sin_solape_con_legacy() {
-        for def in REGISTRO {
-            assert!(
-                !LEGACY_TOOLS.contains(&def.nombre),
-                "{} está en REGISTRO y en LEGACY_TOOLS",
-                def.nombre
-            );
-        }
-    }
-
-    #[test]
-    fn union_registro_legacy_especiales_da_108() {
-        const ESPECIALES: &[&str] = &[
-            "glass_profiler_snapshot",
-            "glass_editor_camera",
-            "glass_editor_selection",
-            "glass_play_control",
-            "glass_redo",
-            "glass_undo",
-        ];
-        let mut nombres = HashSet::new();
-        for def in REGISTRO {
-            nombres.insert(def.nombre);
-        }
-        for nombre in LEGACY_TOOLS {
-            nombres.insert(*nombre);
-        }
-        for nombre in ESPECIALES {
-            nombres.insert(*nombre);
-        }
-        assert_eq!(nombres.len(), 108);
+    fn registro_cubre_las_108_tools() {
+        // P9: sin legacy ni especiales, el registro es todo el MCP.
+        assert_eq!(REGISTRO.len(), 108);
     }
 
     #[test]
