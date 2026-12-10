@@ -5549,6 +5549,57 @@ public static class DragDrop
                 RuntimeBridge.UiSetPivot(EntityId, value.x, value.y);
             }
         }
+
+        /// <summary>
+        /// Esquina inferior izquierda del rect como desplazamiento
+        /// respecto al ancla inferior izquierda (anchorMin), como en
+        /// Unity. La fórmula es exacta para cualquier ancla: sizeDelta
+        /// ya es el tamaño menos el tramo de anclas, así que el tamaño
+        /// del padre se cancela y no hace falta conocerlo. Al asignar,
+        /// la esquina opuesta (offsetMax) queda fija y se recalculan
+        /// sizeDelta y anchoredPosition, escribiendo al motor por el
+        /// puente a través de esas propiedades.
+        /// </summary>
+        public Vector2 offsetMin
+        {
+            get => new Vector2(
+                anchoredPosition.x - pivot.x * sizeDelta.x,
+                anchoredPosition.y - pivot.y * sizeDelta.y);
+            set
+            {
+                Vector2 esquinaFija = offsetMax;
+                var nuevoSizeDelta = new Vector2(
+                    esquinaFija.x - value.x,
+                    esquinaFija.y - value.y);
+                sizeDelta = nuevoSizeDelta;
+                anchoredPosition = new Vector2(
+                    value.x + pivot.x * nuevoSizeDelta.x,
+                    value.y + pivot.y * nuevoSizeDelta.y);
+            }
+        }
+
+        /// <summary>
+        /// Esquina superior derecha del rect como desplazamiento
+        /// respecto al ancla superior derecha (anchorMax), como en
+        /// Unity. Al asignar, offsetMin queda fijo (ver offsetMin).
+        /// </summary>
+        public Vector2 offsetMax
+        {
+            get => new Vector2(
+                anchoredPosition.x + (1f - pivot.x) * sizeDelta.x,
+                anchoredPosition.y + (1f - pivot.y) * sizeDelta.y);
+            set
+            {
+                Vector2 esquinaFija = offsetMin;
+                var nuevoSizeDelta = new Vector2(
+                    value.x - esquinaFija.x,
+                    value.y - esquinaFija.y);
+                sizeDelta = nuevoSizeDelta;
+                anchoredPosition = new Vector2(
+                    esquinaFija.x + pivot.x * nuevoSizeDelta.x,
+                    esquinaFija.y + pivot.y * nuevoSizeDelta.y);
+            }
+        }
     }
 
     public class Canvas : Component

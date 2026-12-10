@@ -15,10 +15,11 @@
 // (queda declarado en el inventario del frente).
 // ============================================================
 using System.Collections.Generic;
+using UnityEngine.EventSystems;
 
 namespace UnityEngine
 {
-    public class CanvasGroup : Component
+    public class CanvasGroup : UIBehaviour
     {
         private float _alpha = 1f;
         private bool _interactable = true;
