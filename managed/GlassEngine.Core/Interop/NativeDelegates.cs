@@ -266,6 +266,14 @@ public delegate int EntityDontDestroyOnLoadDelegate(ulong entityId);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate ulong EntityCloneDelegate(ulong entityId);
 
+/// Crea una entidad VACÍA en la escena viva (paquete 4): como el
+/// `new GameObject()` de Unity — solo Transform, sin malla, sin física
+/// y sin script. Recibe el nombre en UTF-8 sin NUL con su longitud.
+/// Devuelve el id de la entidad creada, o 0 si el motor la rechazó.
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate ulong CreateEmptyEntityDelegate(IntPtr nameUtf8, UIntPtr nameLen);
+
 /// <summary>
 /// Lee el `.so.json` del ScriptableObject con este guid (paquete 2).
 /// Protocolo de cadena de la casa: con `cap == 0` devuelve la longitud del

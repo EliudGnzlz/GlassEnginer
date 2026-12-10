@@ -1422,6 +1422,10 @@ namespace UnityEngine
                 // Hueco (ii), declarado en el diseño: GameObject creado
                 // por código, sin entidad nativa — clon gestionado
                 // histórico mínimo (wrapper + transform local).
+                // Con el paquete 4, el `new GameObject()` ya crea una
+                // entidad vacía real, así que este clon nace también
+                // con entidad nativa (EntityId != 0) y transform
+                // copiada; sigue sin componentes del original.
                 var clonGo = new GameObject(go.name + " (Clone)");
                 clonGo.transform.position = go.transform.position;
                 clonGo.transform.rotation = go.transform.rotation;
@@ -2495,6 +2499,19 @@ namespace UnityEngine
             return go;
         }
 
+        /// <summary>
+        /// Crea un GameObject. Con entidad dada (el camino de escena:
+        /// GetOrCreate, MaterializarDeEscena, el huésped) la envuelve.
+        /// Sin entidad (el `new GameObject()` de Unity, paquete 4),
+        /// crea una entidad VACÍA real en la escena viva por el puente
+        /// (solo Transform, sin malla, sin física y sin script) y se
+        /// registra en el mapa, así que aparece en la jerarquía, la
+        /// encuentran Find/FindWithTag y su transform, SetActive,
+        /// Destroy y DontDestroyOnLoad actúan sobre el motor. Si el
+        /// puente no está (motor anterior o pruebas sin nativo), queda
+        /// sin entidad (EntityId 0, el comportamiento anterior: solo
+        /// el almacén local del transform) y avisa en el log.
+        /// </summary>
         public GameObject(string name = "GameObject", ulong entityId = 0)
         {
             this.name = name;
@@ -2504,6 +2521,21 @@ namespace UnityEngine
             if (entityId != 0)
             {
                 _entityMap[entityId] = this;
+            }
+            else
+            {
+                // Paquete 4: el GameObject creado por código nace con
+                // entidad nativa real, como en Unity.
+                ulong creada = RuntimeBridge.CreateEmptyEntity(name);
+                if (creada != 0)
+                {
+                    this.EntityId = creada;
+                    _entityMap[creada] = this;
+                }
+                else
+                {
+                    Debug.Log($"[GameObject] '{name}' creado sin entidad nativa (puente de entidad vacía no disponible): EntityId 0, solo local.");
+                }
             }
         }
 

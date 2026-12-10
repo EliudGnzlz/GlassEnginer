@@ -2723,6 +2723,28 @@ pub unsafe extern "C" fn entity_clone(entity_id: u64) -> u64 {
     std::panic::catch_unwind(|| crate::bridge::clone_entity(entity_id).unwrap_or(0)).unwrap_or(0)
 }
 
+/// Callback invocado por C# (`RuntimeBridge.CreateEmptyEntity`) para
+/// crear una entidad vacía en la escena viva (paquete 4): como el
+/// `new GameObject()` de Unity — solo Transform, sin malla, sin física
+/// y sin script. `name` es UTF-8 sin NUL, con su longitud (como el
+/// resto de cadenas de entrada de este puente). Devuelve el id de la
+/// entidad creada, o 0 si no hay puente, el nombre es nulo o no es
+/// UTF-8 válido, o el motor la rechazó.
+/// # Safety
+/// Lee `name_len` bytes de `name_ptr` (que debe apuntar a memoria
+/// válida); no escribe en ningún puntero.
+pub unsafe extern "C" fn create_empty_entity(name_ptr: *const c_char, name_len: usize) -> u64 {
+    if name_ptr.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(name_ptr as *const u8, name_len) };
+    let name = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    crate::bridge::create_empty_entity(name).unwrap_or(0)
+}
+
 /// Callback invocado por C# (`RuntimeBridge.ScriptableObjectJson`) para
 /// leer el `.so.json` del ScriptableObject con este guid (paquete 2).
 ///
@@ -3299,6 +3321,32 @@ mod tests {
             true
         }
 
+        fn create_empty_entity(&self, name: &str) -> Option<u64> {
+            let mut next = self.next_spawn_id.lock().unwrap_or_else(|e| e.into_inner());
+            let id = *next;
+            *next += 1;
+            // Entidad vacía (paquete 4): sin modelo ni script, para que
+            // `destroy_entity` y `dont_destroy_on_load` la traten como
+            // una entidad viva más del falso.
+            let spec = crate::bridge::SpawnSpec {
+                name: if name.is_empty() { "Entity".to_string() } else { name.to_string() },
+                model: String::new(),
+                script: String::new(),
+                parent_id: 0,
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+                color: [0.0, 0.0, 0.0],
+                has_color: false,
+                physics: crate::bridge::SPAWN_PHYSICS_NONE,
+            };
+            self.spawns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, spec);
+            Some(id)
+        }
+
         fn scriptable_object_json(&self, guid: &str) -> Option<String> {
             self.so_json
                 .lock()
@@ -3620,6 +3668,32 @@ mod tests {
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(999) }, BRIDGE_ERR_NOT_FOUND);
+
+        restore();
+    }
+
+    /// Entidad vacía por el FFI (paquete 4): el nombre crea una
+    /// entidad viva (destruible y marcable), el puntero nulo y el
+    /// UTF-8 inválido se rechazan con 0.
+    #[test]
+    fn create_empty_entity_crea_y_rechaza() {
+        let _g = install_fake();
+
+        let nombre = "HijoDeCodigo";
+        let id = unsafe {
+            create_empty_entity(nombre.as_ptr() as *const c_char, nombre.len())
+        };
+        assert_ne!(id, 0, "la entidad vacía debe crearse con id");
+        assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
+        assert_eq!(unsafe { entity_destroy(id) }, BRIDGE_OK);
+        assert_eq!(unsafe { entity_destroy(id) }, BRIDGE_ERR_NOT_FOUND);
+
+        assert_eq!(unsafe { create_empty_entity(std::ptr::null(), 0) }, 0);
+        let invalido: [u8; 2] = [0xC3, 0x28];
+        assert_eq!(
+            unsafe { create_empty_entity(invalido.as_ptr() as *const c_char, invalido.len()) },
+            0
+        );
 
         restore();
     }

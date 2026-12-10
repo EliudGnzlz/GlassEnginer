@@ -939,6 +939,14 @@ pub trait SceneBridge: Send + Sync + 'static {
         None
     }
 
+    /// Crea una entidad VACÍA en la escena viva (paquete 4): como el
+    /// `new GameObject()` de Unity — solo Transform, sin malla, sin
+    /// física y sin script. Devuelve su id, o `None` si no se pudo
+    /// crear. Por defecto sin puente.
+    fn create_empty_entity(&self, _name: &str) -> Option<u64> {
+        None
+    }
+
     /// Contenido del `.so.json` del ScriptableObject con este guid
     /// (paquete 2): el runtime lo usa para resolver un campo
     /// ScriptableObject al asset compartido. `None` si el guid no está
@@ -2331,6 +2339,15 @@ pub(crate) fn dont_destroy_on_load(entity_id: u64) -> bool {
 pub(crate) fn clone_entity(entity_id: u64) -> Option<u64> {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.clone_entity(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Reenvía al motor la creación de una entidad vacía procedente de C#.
+pub(crate) fn create_empty_entity(name: &str) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.create_empty_entity(name)
     } else {
         None
     }
