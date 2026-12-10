@@ -60,11 +60,11 @@ pub static REGISTRO: &[ToolDef] = &[ToolDef {
     input_schema: schema_glass_memory_stats,
     handler: handler_glass_memory_stats,
     mutante: false,
-    orden: 82,
+    orden: 83,
 }];
 
 /// Nombres que siguen en el match transitorio `execute_tool_legacy`
-/// (95 brazos; lista generada por el inventario de P0, encoge en cada
+/// (96 brazos; lista generada por el inventario de P0, encoge en cada
 /// paquete de familia y se borra en P9).
 pub const LEGACY_TOOLS: &[&str] = &[
     "glass_get_scene_hierarchy",
@@ -74,6 +74,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_list_portals",
     "glass_frame_timing",
     "glass_application_info",
+    "glass_destroy_immediate_probe",
     "glass_render_stats",
     "glass_render_lighting_debug",
     "glass_light_assignment",
@@ -227,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn union_registro_legacy_especiales_da_106() {
+    fn union_registro_legacy_especiales_da_107() {
         const ESPECIALES: &[&str] = &[
             "glass_profiler_snapshot",
             "glass_editor_camera",
@@ -250,7 +251,7 @@ mod tests {
         for nombre in ESPECIALES {
             nombres.insert(*nombre);
         }
-        assert_eq!(nombres.len(), 106);
+        assert_eq!(nombres.len(), 107);
     }
 
     #[test]
@@ -298,13 +299,13 @@ mod tests {
             .iter()
             .position(|t| t["name"] == "glass_memory_stats")
             .expect("canario listada");
-        assert_eq!(idx, 82);
-        assert_eq!(tools[idx], definicion_por_orden(82));
+        assert_eq!(idx, 83);
+        assert_eq!(tools[idx], definicion_por_orden(83));
     }
 
     // Dorada generada desde main a10475d (antes del refactor): hash FNV-1a
     // de la secuencia nombre+descripción de tools/list, en orden.
-    const TOOLS_LIST_GOLDEN_HASH: u64 = 17896051421533840241;
+    const TOOLS_LIST_GOLDEN_HASH: u64 = 5245935908362064450;
 
     #[test]
     fn snapshot_tools_list_contra_dorada() {

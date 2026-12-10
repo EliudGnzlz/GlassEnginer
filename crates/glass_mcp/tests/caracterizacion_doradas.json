@@ -139,6 +139,14 @@
     "id": "<N>",
     "jsonrpc": "2.0"
   },
+  "glass_destroy_immediate_probe": {
+    "error": {
+      "code": -32008,
+      "message": "glass_destroy_immediate_probe necesita el editor en vivo (Object.DestroyImmediate corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
   "glass_editor_camera": {
     "error": {
       "code": -32008,

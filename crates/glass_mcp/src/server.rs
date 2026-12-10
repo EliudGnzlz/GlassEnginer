@@ -1605,7 +1605,7 @@ impl McpServer {
                                 }
                             }
                         },
-                        tools::definicion_por_orden(82),
+                        tools::definicion_por_orden(83),
                         {
                             "name": "glass_physics_cast",
                             "description": "Lanza una consulta física contra el mundo vivo (Fase 1): rayo, barrido de esfera o de cápsula con máscara de capas, u overlap de esfera/caja. Devuelve el primer impacto o las entidades solapadas.",
