@@ -11,6 +11,7 @@ pub mod ui;
 pub mod audio_anim;
 pub mod fisica;
 pub mod import_prefab;
+pub mod resto;
 
 
 use crate::protocol::McpResponse;
@@ -64,7 +65,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 74] = {
+const REGISTRO_ARR: [ToolDef; 95] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -73,7 +74,7 @@ const REGISTRO_ARR: [ToolDef; 74] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 74];
+    let mut arr = [canario; 95];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -109,6 +110,11 @@ const REGISTRO_ARR: [ToolDef; 74] = {
         arr[i + 1 + j + k + l + m + n + p] = import_prefab::DEFS_IMPORT_PREFAB[p];
         p += 1;
     }
+    let mut q = 0;
+    while q < resto::DEFS_RESTO.len() {
+        arr[i + 1 + j + k + l + m + n + p + q] = resto::DEFS_RESTO[q];
+        q += 1;
+    }
     arr
 };
 
@@ -118,37 +124,37 @@ pub static REGISTRO: &[ToolDef] = &REGISTRO_ARR;
 /// (96 brazos; lista generada por el inventario de P0, encoge en cada
 /// paquete de familia y se borra en P9).
 pub const LEGACY_TOOLS: &[&str] = &[
-    "glass_inspect_spatial",
-    "glass_list_portals",
-    "glass_frame_timing",
-    "glass_application_info",
-    "glass_destroy_immediate_probe",
-    "glass_screenshot_probe",
 
 
 
 
 
 
-    "glass_queue_submit",
-    "glass_queue_status",
-    "glass_particle_emitter",
-    "glass_particle_emit",
-    "glass_particle_stats",
-    "glass_simulate_player",
-
-    "glass_get_input_axes",
 
 
-    "glass_set_ui_text",
 
-    "glass_find_entities",
-    "glass_console_log",
-    "glass_resources_load",
-    "glass_instance_id",
-    "glass_instantiate",
-    "glass_scripts_list",
-    "glass_scripts_compile",
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
     "glass_mesh_enter_edit",

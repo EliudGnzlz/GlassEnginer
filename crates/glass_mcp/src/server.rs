@@ -12,7 +12,7 @@ pub mod tools;
 // Cotas de entrada del servidor MCP: la superficie la conduce un agente y
 // ninguna petición puede colgar el proceso ni agotar la memoria. Los
 // excesos devuelven un error JSON-RPC claro; nunca se truncan en silencio.
-const MAX_SIMULATION_STEPS: u64 = 3600; // 60 s de simulación a 60 Hz
+pub(crate) const MAX_SIMULATION_STEPS: u64 = 3600; // 60 s de simulación a 60 Hz
 pub(crate) const MAX_ENTITY_NAME_CHARS: usize = 256;
 pub(crate) const MAX_COMPONENTS_PER_CALL: usize = 64;
 pub(crate) const MAX_ENTITIES_PER_SCENE: usize = 10_000;
@@ -74,14 +74,14 @@ pub(crate) fn cargar_controlador_animator(
 
 /// Localiza el .csproj de la fachada (donde viven los scripts C#
 /// del motor) con la búsqueda canónica del Ripper.
-fn fachada_csproj() -> Option<std::path::PathBuf> {
+pub(crate) fn fachada_csproj() -> Option<std::path::PathBuf> {
     glass_ripper::entorno::buscar_fachada()
 }
 
 /// Recorre los .cs bajo `dir` (sin bin/obj) y extrae, por archivo,
 /// las clases declaradas con su namespace. Devuelve
 /// (ruta relativa, clases (nombre completo, es_script)).
-fn listar_clases_cs(
+pub(crate) fn listar_clases_cs(
     dir: &std::path::Path,
 ) -> Vec<(String, Vec<(String, bool)>)> {
     let mut salida: Vec<(String, Vec<(String, bool)>)> = Vec::new();
@@ -577,50 +577,12 @@ impl McpServer {
                         // listado queda anotada para el buzón.
                         tools::definicion_por_orden(15),
                         tools::definicion_por_orden(16),
-                        {
-                            "name": "glass_resources_load",
-                            "description": "Carga un activo de datos (ScriptableObject) por Resources.Load con la ruta de Resources (sin extensión, p. ej. \"Ajustes/Audio\") contra el proyecto abierto en el editor en vivo y devuelve un snapshot JSON de la instancia compartida: tipo, nombre y campos serializados ya poblados desde el asset (las referencias a otros activos salen como {\"$scriptable\": \"<Tipo>\"}). Si la ruta no existe o el activo no es cargable devuelve error. La carga usa la misma caché que el juego: lo cargado aquí es la misma instancia que verán los scripts. Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string", "description": "Ruta del recurso relativa a una carpeta Resources, sin extensión (p. ej. \"FpsSettings_Audio\" o \"Ajustes/Audio\")" }
-                                },
-                                "required": ["path"]
-                            }
-                        },
-                        {
-                            "name": "glass_instance_id",
-                            "description": "Devuelve el GetInstanceID() real de UnityEngine.Object para la entidad dada (el ID entero único y estable de la sesión; la primera consulta lo asigna). Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad en la escena viva" }
-                                },
-                                "required": ["entity_id"]
-                            }
-                        },
-                        {
-                            "name": "glass_instantiate",
-                            "description": "Clona una entidad viva con todo su subárbol por el Object.Instantiate real de la fachada (la copia nace como hermana o bajo parent_id conservando el transform local del original respecto al padre) y devuelve la entidad copia y su instance ID. Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "integer", "description": "ID numérico de la entidad a clonar" },
-                                    "parent_id": { "type": "integer", "description": "Entidad padre de la copia; sin él, la copia nace como hermana del original" }
-                                },
-                                "required": ["entity_id"]
-                            }
-                        },
+                        tools::definicion_por_orden(17),
+                        tools::definicion_por_orden(18),
+                        tools::definicion_por_orden(19),
                         tools::definicion_por_orden(20),
                         tools::definicion_por_orden(21),
-                        {
-                            "name": "glass_destroy_immediate_probe",
-                            "description": "Ejercita Object.DestroyImmediate real a través de la fachada en vivo: destruye en el acto un GameObject, un Component y un ScriptableObject, comprueba que GameObject.Find y GetComponent ya no los encuentran, que la conversión a bool da false (fake-null), que una segunda destrucción es no-op, y que destruir el Transform de un GameObject se rechaza con log de error sin afectar al resto del objeto. Devuelve los hechos medidos en JSON. Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(82),
                         tools::definicion_por_orden(22),
                         tools::definicion_por_orden(23),
                         tools::definicion_por_orden(24),
@@ -673,33 +635,11 @@ impl McpServer {
                         tools::definicion_por_orden(46),
                         tools::definicion_por_orden(47),
                         tools::definicion_por_orden(48),
-                        {
-                            "name": "glass_find_entities",
-                            "description": "Busca entidades por nombre (subcadena, insensible a mayúsculas) o por componente.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "name": { "type": "string", "description": "Subcadena del nombre" },
-                                    "component": { "type": "string", "description": "Nombre canónico de componente (p. ej. Transform)" }
-                                }
-                            }
-                        },
+                        tools::definicion_por_orden(49),
                         tools::definicion_por_orden(50),
                         tools::definicion_por_orden(51),
                         tools::definicion_por_orden(52),
-                        {
-                            "name": "glass_console_log",
-                            "description": "Lee las últimas entradas de la consola del editor (la del panel inferior), con filtros opcionales por nivel y por texto. La sirve la app en vivo.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "limit": { "type": "integer", "description": "Máximo de entradas (por defecto 50, tope 300)" },
-                                    "level": { "type": "string", "description": "Nivel exacto: INFO, WARN o ERROR" },
-                                    "contains": { "type": "string", "description": "Subcadena a buscar en el texto (insensible a mayúsculas)" }
-                                },
-                                "required": []
-                            }
-                        },
+                        tools::definicion_por_orden(53),
                         {
                             "name": "glass_editor_selection",
                             "description": "Lee o fija la selección del editor: action get devuelve la entidad seleccionada; set con entity_id la selecciona (null la limpia). La sirve la app en vivo.",
@@ -728,159 +668,28 @@ impl McpServer {
                                 "required": []
                             }
                         },
-                        {
-                            "name": "glass_scripts_list",
-                            "description": "Lista las clases C# de la fachada (managed/GlassEngine.Core) con su archivo, marcando cuáles son scripts (derivan de GlassBehaviour/MonoBehaviour) asignables al componente Script.",
-                            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-                        },
-                        {
-                            "name": "glass_scripts_compile",
-                            "description": "Compila de verdad la fachada y sus scripts con dotnet build y devuelve success y los errores CS extraídos. Es la compilación que luego carga el motor.",
-                            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-                        },
+                        tools::definicion_por_orden(56),
+                        tools::definicion_por_orden(57),
                         tools::definicion_por_orden(58),
                         tools::definicion_por_orden(59),
                         tools::definicion_por_orden(60),
                         tools::definicion_por_orden(61),
                         tools::definicion_por_orden(62),
                         tools::definicion_por_orden(63),
-                        {
-                            "name": "glass_queue_submit",
-                            "description": "Encola un lote de comandos MUTANTES para que el bucle del motor los ejecute en orden (Fase 8), sin esperar: devuelve los command_ids asignados. Las tools de consulta, las de la propia cola y las desconocidas se rechazan sin encolar nada.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "commands": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "object",
-                                            "properties": {
-                                                "tool": { "type": "string" },
-                                                "args": { "type": "object" }
-                                            },
-                                            "required": ["tool"]
-                                        }
-                                    }
-                                },
-                                "required": ["commands"]
-                            }
-                        },
-                        {
-                            "name": "glass_queue_status",
-                            "description": "Estado de la Command Queue (Fase 8): con command_id, el registro completo de ese comando (estado, pasada de ejecución, resultado o error); sin él, el resumen y los últimos 10 comandos.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "command_id": { "type": "number" }
-                                }
-                            }
-                        },
-                        {
-                            "name": "glass_particle_emitter",
-                            "description": "Crea o configura el emisor de partículas de una entidad (Fase 8P): sin campos de configuración devuelve el actual; con ellos, los aplica sobre el dato de escena (la app reinicia el pool con la configuración nueva). Campos: rate, max_particles, lifetime [min,max], start_speed, start_size, gravity [x,y,z], drag, shape (point|sphere|box|cone), shape_radius, shape_extents, cone_angle, local_space, color_start, color_end, size_end_factor, rotation_speed, stretched, stretch_factor, seed, playing.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "number" },
-                                    "rate": { "type": "number" },
-                                    "max_particles": { "type": "number" },
-                                    "shape": { "type": "string" },
-                                    "playing": { "type": "boolean" }
-                                },
-                                "required": ["entity_id"]
-                            }
-                        },
-                        {
-                            "name": "glass_particle_emit",
-                            "description": "Control de un emisor de partículas en runtime (Fase 8P): action play|stop|burst (burst emite 'count' partículas al momento). El comando viaja a la app por la cola de comandos del sistema y se aplica en el siguiente frame.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "number" },
-                                    "action": { "type": "string" },
-                                    "count": { "type": "number" }
-                                },
-                                "required": ["entity_id", "action"]
-                            }
-                        },
-                        {
-                            "name": "glass_particle_stats",
-                            "description": "Presupuestos del sistema de partículas (Fase 8P): partículas vivas, emisores activos, draws del último frame, coste de simulación en microsegundos y overdraw estimado.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(64),
+                        tools::definicion_por_orden(65),
+                        tools::definicion_por_orden(66),
+                        tools::definicion_por_orden(67),
+                        tools::definicion_por_orden(68),
                         tools::definicion_por_orden(69),
-                        {
-                            "name": "glass_simulate_player",
-                            "description": "Simula acciones físicas del cubo jugador 3D: desplazarse ('move_forward'), saltar ('jump'), escalar obstáculos ('step_climb') o consultar estado ('query').",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "action": {
-                                        "type": "string",
-                                        "enum": ["move_forward", "jump", "step_climb", "query"],
-                                        "description": "Acción física a ordenar al jugador"
-                                    },
-                                    "steps": {
-                                        "type": "integer",
-                                        "description": "Número de pasos de simulación física a 60Hz a ejecutar (default 30)"
-                                    }
-                                },
-                                "required": ["action"]
-                            }
-                        },
+                        tools::definicion_por_orden(70),
                         tools::definicion_por_orden(71),
-                        {
-                            "name": "glass_get_input_axes",
-                            "description": "Devuelve los ejes de entrada configurados (Input Manager): nombre, teclas, gravity, dead, sensitivity, snap e invert.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(72),
                         tools::definicion_por_orden(73),
                         tools::definicion_por_orden(74),
-                        {
-                            "name": "glass_set_ui_text",
-                            "description": "Pone el texto del componente UIText de una entidad del Canvas (lo crea con valores por defecto si la entidad no lo tiene).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "entity_id": { "type": "integer", "description": "Id de la entidad" },
-                                    "text": { "type": "string", "description": "Texto a mostrar" }
-                                },
-                                "required": ["entity_id", "text"]
-                            }
-                        },
+                        tools::definicion_por_orden(75),
                         tools::definicion_por_orden(76),
-                        {
-                            "name": "glass_inspect_spatial",
-                            "description": "Lista las entidades cuyo transform está dentro de un radio alrededor de un punto, ordenadas por distancia ascendente y truncadas al límite indicado.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "center": {
-                                        "type": "array",
-                                        "items": { "type": "number" },
-                                        "minItems": 3,
-                                        "maxItems": 3,
-                                        "description": "Centro de la consulta [x, y, z] con valores finitos."
-                                    },
-                                    "radius": {
-                                        "type": "number",
-                                        "description": "Radio de búsqueda; finito y mayor que cero."
-                                    },
-                                    "limit": {
-                                        "type": "integer",
-                                        "description": "Número máximo de resultados; por defecto 50 y tope 500.",
-                                        "minimum": 1
-                                    }
-                                },
-                                "required": ["center", "radius"]
-                            }
-                        },
+                        tools::definicion_por_orden(77),
                         {
                             "name": "glass_profiler_snapshot",
                             "description": "Devuelve una foto de los contadores medibles en este servidor (entidades, componentes de datos presentes, siguiente id, flag de shaders y tamaño de los sets físicos). Los tiempos de frame y la memoria viven en glass_frame_timing y glass_memory_stats.",
@@ -889,32 +698,9 @@ impl McpServer {
                                 "properties": {}
                             }
                         },
-                        {
-                            "name": "glass_list_portals",
-                            "description": "Lista las entidades con componente Portal de la escena: su id, nombre, pareja (pair), tamaño y posición, y el id de la entidad pareja con el mismo pair (o null si no tiene pareja en la escena).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_frame_timing",
-                            "description": "Devuelve las estadísticas de tiempo por fase de frame (update, física, render, present y GPU del pase principal) sobre las últimas 240 muestras registradas por el motor en este proceso: media, p95 y máximo por fase. En modo MCP headless, sin motor gráfico en el proceso, no hay muestras y la respuesta lo declara.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
-                        {
-                            "name": "glass_application_info",
-                            "description": "Devuelve la información del proyecto abierto (nombre, compañía, versión, rutas dataPath y raíz, escenas del build), el estado Play en vivo, si el anfitrión es el editor, la plataforma derivada (Windows/Linux/OSX × Editor/Player según SO del proceso y anfitrión), el targetFrameRate vigente y el ritmo efectivo que honra el bucle. Acepta el argumento opcional target_frame_rate (entero) para fijar el tope de fotogramas de los scripts (−1 = defecto del proyecto).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "target_frame_rate": {"type": "integer"}
-                                }
-                            }
-                        },
+                        tools::definicion_por_orden(79),
+                        tools::definicion_por_orden(80),
+                        tools::definicion_por_orden(81),
                         tools::definicion_por_orden(83),
                         tools::definicion_por_orden(84),
                         tools::definicion_por_orden(85),
@@ -1002,14 +788,7 @@ impl McpServer {
                         tools::definicion_por_orden(104),
                         tools::definicion_por_orden(105),
                         tools::definicion_por_orden(106),
-                        {
-                            "name": "glass_screenshot_probe",
-                            "description": "Ejercita la captura de pantalla real a través de la fachada en vivo (PS-6): ScreenCapture.CaptureScreenshotAsTexture sobre el último frame de juego publicado por el motor, escalado a miniatura 256x256 con RenderTexture + Graphics.SetRenderTarget + GL.LoadPixelMatrix/Clear + Graphics.DrawTexture + ReadPixels + Compress (la receta de guardado de NeoFPS), y devuelve dimensiones, secuencia del frame, muestras de color y hash de la miniatura en JSON. Sin frame publicado (editor sin Play) devuelve ok=false con el motivo, nunca una imagen sintética. Mutante: pasa por la cola de la app (APP_EXEC).",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        }
+                        tools::definicion_por_orden(108),
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.
@@ -1284,233 +1063,23 @@ impl McpServer {
             // Movido al registro estático (P1).
 
             // Entidades cercanas a un punto, ordenadas por distancia ascendente.
-            "glass_inspect_spatial" => {
-                let center = match args.get("center").and_then(|v| v.as_array()) {
-                    Some(a) if a.len() == 3 => {
-                        let mut c = [0.0f64; 3];
-                        for (k, comp) in a.iter().enumerate() {
-                            match comp.as_f64() {
-                                Some(x) if x.is_finite() => c[k] = x,
-                                _ => {
-                                    return McpResponse::invalid_params(
-                                        id,
-                                        &format!("center[{}] debe ser un número finito", k),
-                                    )
-                                }
-                            }
-                        }
-                        c
-                    }
-                    _ => {
-                        return McpResponse::invalid_params(
-                            id,
-                            "glass_inspect_spatial requiere 'center' como [x, y, z] finito",
-                        )
-                    }
-                };
 
-                let radius = match args.get("radius").and_then(|v| v.as_f64()) {
-                    Some(r) if r.is_finite() && r > 0.0 => r,
-                    _ => {
-                        return McpResponse::invalid_params(
-                            id,
-                            "'radius' debe ser un número finito mayor que cero",
-                        )
-                    }
-                };
-
-                let limit = match args.get("limit") {
-                    None => 50usize,
-                    Some(v) => {
-                        let n = match v.as_i64() {
-                            Some(n) => n,
-                            None => {
-                                return McpResponse::invalid_params(
-                                    id,
-                                    "'limit' debe ser un entero",
-                                )
-                            }
-                        };
-                        if n <= 0 {
-                            return McpResponse::invalid_params(
-                                id,
-                                "'limit' debe ser un entero positivo",
-                            );
-                        }
-                        (n as usize).min(500)
-                    }
-                };
-
-                let radio2 = radius * radius;
-                let mut halladas: Vec<(f64, u64, String, [f32; 3])> = Vec::new();
-                for e in &scene.entities {
-                    let p = e.transform.position;
-                    let dx = p[0] as f64 - center[0];
-                    let dy = p[1] as f64 - center[1];
-                    let dz = p[2] as f64 - center[2];
-                    let d2 = dx * dx + dy * dy + dz * dz;
-                    if d2 <= radio2 {
-                        halladas.push((d2.sqrt(), e.id, e.name.clone(), p));
-                    }
-                }
-                let total = halladas.len();
-                halladas.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                halladas.truncate(limit);
-
-                let items: Vec<serde_json::Value> = halladas
-                    .iter()
-                    .map(|(d, eid, nombre, p)| {
-                        json!({
-                            "id": eid,
-                            "name": nombre,
-                            "position": [p[0], p[1], p[2]],
-                            // Distancia con tres decimales: redondeo a milésimas en f64.
-                            "distance": (d * 1000.0).round() / 1000.0,
-                        })
-                    })
-                    .collect();
-                let pretty = serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string());
-                let texto = format!(
-                    "Centro: [{}, {}, {}] | Radio: {} | Encontradas: {}\n{}",
-                    center[0], center[1], center[2], radius, total, pretty
-                );
-                McpResponse::success(id, json!({"content":[{"type":"text","text": texto}]}))
-            }
 
             // Foto honesta de los contadores medibles en este crate
             // (sin VRAM ni tiempos de frame: no viven aquí).
             // Portales de la escena (bloque Portales): inventario de
             // superficies con su pareja declarada.
-            "glass_list_portals" => {
-                let mut portals = Vec::new();
-                for entity in scene.entities.iter() {
-                    if let Some(portal) = &entity.portal {
-                        let partner_id = scene
-                            .entities
-                            .iter()
-                            .find(|other| {
-                                other.id != entity.id
-                                    && other
-                                        .portal
-                                        .as_ref()
-                                        .map(|p| p.pair == portal.pair)
-                                        .unwrap_or(false)
-                            })
-                            .map(|other| other.id);
-                        let position = entity.transform.position;
-                        portals.push(json!({
-                            "entity_id": entity.id,
-                            "name": entity.name,
-                            "pair": portal.pair,
-                            "width": portal.width,
-                            "height": portal.height,
-                            "position": [position[0], position[1], position[2]],
-                            "partner_id": partner_id
-                        }));
-                    }
-                }
-                let count = portals.len();
-                let payload = json!({"portals": portals, "count": count});
-                let pretty = serde_json::to_string_pretty(&payload)
-                    .unwrap_or_else(|_| payload.to_string());
-                McpResponse::success(id, json!({"content":[{"type":"text","text": pretty}]}))
-            }
+
 
             // Tiempos por fase de frame (Fase 0): estadísticas sobre las
             // últimas 240 muestras registradas por el motor en ESTE proceso.
-            "glass_frame_timing" => {
-                let snap = glass_core::profiling::frame_timing_snapshot();
-                let mut datos = serde_json::to_value(snap).unwrap_or(json!({}));
-                if snap.samples == 0 {
-                    // Sin motor gráfico en el proceso no hay muestras: se
-                    // declara en vez de devolver una tabla de ceros.
-                    if let serde_json::Value::Object(ref mut mapa) = datos {
-                        mapa.insert(
-                            "note".to_string(),
-                            json!("sin muestras: ningún frame registrado en este proceso (modo MCP headless o motor aún sin frames)"),
-                        );
-                    }
-                }
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
+
 
             // Memoria del proceso (RSS) y del allocator GPU (Fase 0):
             // lo que no se puede medir va como null, nunca inventado.
                         // Información de la aplicación y del proyecto (PS-1): estado de UnityEngine.Application,
             // plataforma derivada del anfitrión y del SO, y control del tope de fotogramas de scripts.
-            "glass_application_info" => {
-                if let Some(valor_bruto) = args.get("target_frame_rate") {
-                    match valor_bruto.as_i64() {
-                        Some(valor) => {
-                            glass_scripting::app_info::set_target_frame_rate(valor as i32);
-                        }
-                        None => {
-                            return McpResponse::error(
-                                id,
-                                -32602,
-                                "target_frame_rate debe ser un entero".to_string(),
-                            );
-                        }
-                    }
-                }
 
-                let info = glass_scripting::app_info::application_info();
-
-                let os = std::env::consts::OS;
-                let base_plataforma = match os {
-                    "macos" => "OSX",
-                    "windows" => "Windows",
-                    _ => "Linux",
-                };
-                let es_editor = glass_scripting::app_info::is_editor_host();
-                let plataforma = format!(
-                    "{}{}",
-                    base_plataforma,
-                    if es_editor { "Editor" } else { "Player" }
-                );
-
-                let (product_name, company_name, version, data_path, project_root, scenes_in_build, project_target_fps) =
-                    match &info {
-                        Some(i) => (
-                            json!(i.product_name),
-                            json!(i.company_name),
-                            json!(i.version),
-                            json!(i.data_path),
-                            json!(i.project_root),
-                            json!(i.scenes_in_build),
-                            json!(i.target_fps),
-                        ),
-                        None => (
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                        ),
-                    };
-
-                let datos = json!({
-                    "proyecto": info.is_some(),
-                    "product_name": product_name,
-                    "company_name": company_name,
-                    "version": version,
-                    "data_path": data_path,
-                    "project_root": project_root,
-                    "scenes_in_build": scenes_in_build,
-                    "project_target_fps": project_target_fps,
-                    "is_playing": glass_scripting::app_info::is_playing(),
-                    "is_editor": es_editor,
-                    "platform": plataforma,
-                    "target_frame_rate": glass_scripting::app_info::target_frame_rate(),
-                    "effective_target_fps": glass_scripting::app_info::effective_target_fps(),
-                });
-
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
 
             // glass_memory_stats se movió al registro estático (tools/mod.rs).
 
@@ -1678,430 +1247,28 @@ impl McpServer {
 
 
 
-            "glass_queue_submit" => {
-                let Some(lista) = args.get("commands").and_then(|v| v.as_array()) else {
-                    return McpResponse::invalid_params(id, "Field 'commands' is required");
-                };
-                if lista.is_empty() {
-                    return McpResponse::invalid_params(id, "Field 'commands' must not be empty");
-                }
-                // Validación completa ANTES de encolar nada.
-                let mut preparados: Vec<(String, serde_json::Value)> = Vec::new();
-                for c in lista {
-                    let Some(tool) = c.get("tool").and_then(|v| v.as_str()) else {
-                        return McpResponse::invalid_params(
-                            id,
-                            "Cada comando necesita su 'tool'",
-                        );
-                    };
-                    if !is_mutating_tool(tool) {
-                        return McpResponse::error(
-                            id,
-                            -32008,
-                            format!("'{tool}' no es una tool mutante encolable"),
-                        );
-                    }
-                    preparados.push((
-                        tool.to_string(),
-                        c.get("args").cloned().unwrap_or(json!({})),
-                    ));
-                }
-                let ids: Vec<u64> = preparados
-                    .iter()
-                    .map(|(tool, a)| self.queue.submit(tool, a.clone()))
-                    .collect();
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&json!({
-                                "command_ids": ids,
-                                "note": "Encolados en orden; el bucle los ejecuta en la siguiente pasada. Estado con glass_queue_status."
-                            }))
-                            .unwrap()
-                        }]
-                    }),
-                )
-            }
-
-            "glass_queue_status" => {
-                if let Some(cid) = args.get("command_id").and_then(|v| v.as_u64()) {
-                    match self.queue.status(cid) {
-                        Some(c) => {
-                            let datos = crate::queue::command_json(&c);
-                            McpResponse::success(
-                                id,
-                                json!({
-                                    "content": [{
-                                        "type": "text",
-                                        "text": serde_json::to_string_pretty(&datos).unwrap()
-                                    }]
-                                }),
-                            )
-                        }
-                        None => McpResponse::error(id, -32004, "Command not found"),
-                    }
-                } else {
-                    let (pendientes, hechos, errores, total, pasada) = self.queue.summary();
-                    let recientes: Vec<serde_json::Value> = self
-                        .queue
-                        .recent(10)
-                        .iter()
-                        .map(crate::queue::command_json)
-                        .collect();
-                    let datos = json!({
-                        "pending": pendientes,
-                        "done": hechos,
-                        "errors": errores,
-                        "total": total,
-                        "current_pass": pasada,
-                        "pump_alive": self.queue.pump_alive(),
-                        "recent": recientes,
-                    });
-                    McpResponse::success(
-                        id,
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string_pretty(&datos).unwrap()
-                            }]
-                        }),
-                    )
-                }
-            }
-
-            "glass_particle_emitter" => {
-                let Some(entity_id) = args.get("entity_id").and_then(|n| n.as_u64()) else {
-                    return McpResponse::invalid_params(id, "Field 'entity_id' is required");
-                };
-                let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
-                    return McpResponse::error(id, -32004, "Entity not found");
-                };
-                if ent.particles.is_none() {
-                    ent.particles = Some(crate::scene::ParticleEmitterData::default());
-                    if !ent.components.iter().any(|c| c == "ParticleEmitter") {
-                        ent.components.push("ParticleEmitter".to_string());
-                    }
-                }
-                let d = ent.particles.as_mut().unwrap();
-                // Aplicar los campos presentes (los demás quedan).
-                let num = |args: &serde_json::Value, k: &str| args.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
-                let arr3 = |args: &serde_json::Value, k: &str| -> Option<[f32; 3]> {
-                    args.get(k).and_then(|v| v.as_array()).and_then(|a| {
-                        if a.len() == 3 {
-                            Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32])
-                        } else { None }
-                    })
-                };
-                let arr2 = |args: &serde_json::Value, k: &str| -> Option<[f32; 2]> {
-                    args.get(k).and_then(|v| v.as_array()).and_then(|a| {
-                        if a.len() == 2 {
-                            Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
-                        } else { None }
-                    })
-                };
-                let arr4 = |args: &serde_json::Value, k: &str| -> Option<[f32; 4]> {
-                    args.get(k).and_then(|v| v.as_array()).and_then(|a| {
-                        if a.len() == 4 {
-                            Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32, a[3].as_f64()? as f32])
-                        } else { None }
-                    })
-                };
-                if let Some(v) = num(&args, "rate") { d.rate = v.max(0.0); }
-                if let Some(v) = args.get("max_particles").and_then(|v| v.as_u64()) { d.max_particles = (v as usize).max(1); }
-                if let Some(v) = arr2(&args, "lifetime") { d.lifetime = v; }
-                if let Some(v) = arr2(&args, "start_speed") { d.start_speed = v; }
-                if let Some(v) = arr2(&args, "start_size") { d.start_size = v; }
-                if let Some(v) = arr3(&args, "gravity") { d.gravity = v; }
-                if let Some(v) = num(&args, "drag") { d.drag = v.max(0.0); }
-                if let Some(v) = args.get("shape").and_then(|v| v.as_str()) { d.shape = v.to_string(); }
-                if let Some(v) = num(&args, "shape_radius") { d.shape_radius = v.max(0.0); }
-                if let Some(v) = arr3(&args, "shape_extents") { d.shape_extents = v; }
-                if let Some(v) = num(&args, "cone_angle") { d.cone_angle = v.clamp(0.0, 180.0); }
-                if let Some(v) = args.get("local_space").and_then(|v| v.as_bool()) { d.local_space = v; }
-                if let Some(v) = arr4(&args, "color_start") { d.color_start = v; }
-                if let Some(v) = arr4(&args, "color_end") { d.color_end = v; }
-                if let Some(v) = num(&args, "size_end_factor") { d.size_end_factor = v.max(0.0); }
-                if let Some(v) = arr2(&args, "rotation_speed") { d.rotation_speed = v; }
-                if let Some(v) = args.get("stretched").and_then(|v| v.as_bool()) { d.stretched = v; }
-                if let Some(v) = num(&args, "stretch_factor") { d.stretch_factor = v.max(0.0); }
-                if let Some(v) = args.get("seed").and_then(|v| v.as_u64()) { d.seed = v as u32; }
-                if let Some(v) = args.get("playing").and_then(|v| v.as_bool()) { d.playing = v; }
-                let datos = serde_json::to_value(&*d).unwrap_or(json!({}));
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&datos).unwrap()
-                        }]
-                    }),
-                )
-            }
-
-            "glass_particle_emit" => {
-                let Some(entity_id) = args.get("entity_id").and_then(|n| n.as_u64()) else {
-                    return McpResponse::invalid_params(id, "Field 'entity_id' is required");
-                };
-                if !scene.entities.iter().any(|e| e.id == entity_id && e.particles.is_some()) {
-                    return McpResponse::error(id, -32004, "Entity not found or has no particle emitter");
-                }
-                let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
-                let cmd = match action {
-                    "play" => glass_particles::ParticleCommand::Play(entity_id),
-                    "stop" => glass_particles::ParticleCommand::Stop(entity_id),
-                    "burst" => {
-                        let n = args.get("count").and_then(|v| v.as_u64()).unwrap_or(50) as u32;
-                        glass_particles::ParticleCommand::Burst(entity_id, n)
-                    }
-                    _ => return McpResponse::invalid_params(id, "Field 'action' must be play|stop|burst"),
-                };
-                glass_particles::push_command(cmd);
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("Comando {action} encolado para la entidad {entity_id}; se aplica en el siguiente frame")
-                        }]
-                    }),
-                )
-            }
-
-            "glass_particle_stats" => {
-                let s = glass_core::particle_stats::snapshot();
-                let datos = json!({
-                    "alive": s.alive,
-                    "emitters": s.emitters,
-                    "draws": s.draws,
-                    "sim_micros": s.sim_micros,
-                    "overdraw": s.overdraw,
-                });
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&datos).unwrap()
-                        }]
-                    }),
-                )
-            }
-
-
-
-            "glass_simulate_player" => {
-                let action = match args.get("action").and_then(|a| a.as_str()) {
-                    Some(a) => a,
-                    None => return McpResponse::invalid_params(id, "Field 'action' is required ('move_forward', 'jump', 'step_climb', 'query')"),
-                };
-
-                let steps = args.get("steps").and_then(|s| s.as_u64()).unwrap_or(30);
-                if steps > MAX_SIMULATION_STEPS {
-                    return McpResponse::invalid_params(id, "Field 'steps' exceeds the maximum of 3600 (60 s at 60 Hz)");
-                }
-                let steps = steps as usize;
-
-                let player_body_opt = *self.player_body.lock().unwrap();
-                let phys_arc = self.get_physics();
-                let audio_sys = self.get_audio();
-
-                let mut triggered_sounds = Vec::new();
-
-                let (initial_pos, final_pos, climbed_step1, climbed_step2) = {
-                    let mut phys = phys_arc.lock().unwrap();
-
-                    let body = match player_body_opt {
-                        Some(b) => b,
-                        None => {
-                            return McpResponse::error(id, -32002, "No hay ningún cuerpo de jugador activo en la física. Ejecute 'glass_setup_platformer_scene' primero.");
-                        }
-                    };
-
-                    let start_tf = phys.get_transform(body).unwrap_or_default();
-
-                    match action {
-                        "jump" => {
-                            phys.apply_impulse(body, [0.0, 7.2, 0.0]);
-                            audio_sys.play_3d("beep_880", start_tf.position, 1.0, 1.2, false);
-                            triggered_sounds.push("beep_880 (Salto)");
-                        }
-                        "move_forward" => {
-                            phys.apply_force(body, [45.0, 0.0, 0.0]);
-                        }
-                        "step_climb" => {
-                            // Impulso coordinado hacia adelante y arriba para salvar el obstáculo
-                            phys.apply_impulse(body, [3.2, 7.5, 0.0]);
-                            audio_sys.play_3d("beep_880", start_tf.position, 1.0, 1.3, false);
-                            triggered_sounds.push("beep_880 (Salto de escalada)");
-                        }
-                        "query" => {}
-                        _ => {
-                            return McpResponse::invalid_params(id, &format!("Acción desconocida '{}'", action));
-                        }
-                    }
-
-                    // Ejecutar los pasos físicos solicitados
-                    for _ in 0..steps {
-                        phys.step(0.016667);
-                    }
-
-                    let end_tf = phys.get_transform(body).unwrap_or_default();
-
-                    // Detectar si aterrizó sobre un obstáculo
-                    let climbed1 = end_tf.position[0] >= 2.0 && end_tf.position[0] <= 4.0 && end_tf.position[1] >= 1.4;
-                    let climbed2 = end_tf.position[0] >= 5.0 && end_tf.position[0] <= 7.0 && end_tf.position[1] >= 2.4;
-
-                    if (climbed1 || climbed2) && action != "query" {
-                        audio_sys.play_3d("beep_440", end_tf.position, 1.0, 1.0, false);
-                        triggered_sounds.push("beep_440 (Aterrizaje en plataforma)");
-                    }
-
-                    (start_tf.position, end_tf.position, climbed1, climbed2)
-                };
-
-                // Sincronizar posición del jugador de vuelta a SceneState
-                for ent in &mut scene.entities {
-                    if ent.name.contains("Player") {
-                        ent.transform.position = final_pos;
-                    }
-                }
-
-                let mut obstacle_status = "En el suelo plano (Y ~ 0.5 - 1.0m)";
-                if climbed_step2 {
-                    obstacle_status = "¡SUBIDO A LA PLATAFORMA ELEVADA STEP 2! (Y >= 2.4m, Escalada Completa)";
-                } else if climbed_step1 {
-                    obstacle_status = "¡SUBIDO A LA PLATAFORMA STEP 1! (Y >= 1.4m, Escalón 1 Superado)";
-                }
-
-                let result_text = format!(
-                    "Simulación de Acción MCP '{}' ({} pasos físicos):\n\
-                    - Posición Inicial: [X:{:.2}, Y:{:.2}, Z:{:.2}]\n\
-                    - Posición Final:   [X:{:.2}, Y:{:.2}, Z:{:.2}]\n\
-                    - Estado de Escalada / Obstáculos: {}\n\
-                    - Sonidos Disparados: {:?}",
-                    action, steps,
-                    initial_pos[0], initial_pos[1], initial_pos[2],
-                    final_pos[0], final_pos[1], final_pos[2],
-                    obstacle_status, triggered_sounds
-                );
-
-                log::info!("MCP glass_simulate_player: {}", result_text);
-
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": result_text
-                            }
-                        ],
-                        "position": final_pos,
-                        "climbed_step1": climbed_step1,
-                        "climbed_step2": climbed_step2,
-                        "audio_triggered": triggered_sounds
-                    }),
-                )
-            }
-
-
-            "glass_get_input_axes" => {
-                // Registro vivo primero (modo --mcp-live dentro del
-                // editor); en stdio puro el registro está vacío y
-                // se lee el archivo del proyecto, con los ejes por
-                // defecto como último recurso.
-                let mut defs = glass_scripting::input_axes::axis_defs();
-                let mut fuente = "registro del motor en vivo";
-                if defs.is_empty() {
-                    if let Ok(texto) = std::fs::read_to_string("assets/input_axes.json") {
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&texto) {
-                            if let Some(arr) = v.get("axes") {
-                                if let Ok(d) = serde_json::from_value::<
-                                    Vec<glass_scripting::input_axes::InputAxisDef>,
-                                >(arr.clone())
-                                {
-                                    defs = d;
-                                    fuente = "assets/input_axes.json";
-                                }
-                            }
-                        }
-                    }
-                }
-                if defs.is_empty() {
-                    defs = glass_scripting::input_axes::default_input_axes();
-                    fuente = "valores por defecto (sin archivo ni registro)";
-                }
-                let texto = serde_json::to_string_pretty(&defs).unwrap_or_default();
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!(
-                                "Ejes de entrada configurados ({}; fuente: {}):\n{}",
-                                defs.len(),
-                                fuente,
-                                texto
-                            )
-                        }]
-                    }),
-                )
-            }
 
 
 
 
 
-            "glass_set_ui_text" => {
-                let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
-                    Some(v) => v,
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'entity_id' is required")
-                    }
-                };
-                let texto = match args.get("text").and_then(|n| n.as_str()) {
-                    Some(v) => v.to_string(),
-                    None => {
-                        return McpResponse::invalid_params(id, "Field 'text' is required")
-                    }
-                };
-                if texto.chars().count() > 4096 {
-                    return McpResponse::invalid_params(id, "Field 'text' is too long");
-                }
-                let Some(ent) = scene.entities.iter_mut().find(|e| e.id == entity_id) else {
-                    return McpResponse::error(id, -32004, "Entity not found");
-                };
-                match ent.ui_text.as_mut() {
-                    Some(t) => {
-                        t.text = texto.clone();
-                    }
-                    None => {
-                        let t = glass_core::UITextData {
-                            text: texto.clone(),
-                            ..Default::default()
-                        };
-                        ent.ui_text = Some(t);
-                        if !ent.components.iter().any(|c| c == "Text") {
-                            ent.components.push("Text".to_string());
-                        }
-                    }
-                }
-                log::info!(
-                    "MCP glass_set_ui_text: entidad #{} texto actualizado",
-                    entity_id
-                );
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("Texto UI de la entidad #{}: '{}'", entity_id, texto)
-                        }]
-                    }),
-                )
-            }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
             tool @ ("glass_mesh_enter_edit"
             | "glass_mesh_apply_op"
@@ -2158,65 +1325,6 @@ impl McpServer {
 
     // Movido al registro estático (P1).
 
-    "glass_find_entities" => {
-        let filtro_nombre: Option<String> = match args.get("name") {
-            Some(v) => match v.as_str() {
-                Some(s) => Some(s.to_lowercase()),
-                None => {
-                    return McpResponse::invalid_params(id, "El campo 'name' debe ser string")
-                }
-            },
-            None => None,
-        };
-        let filtro_componente: Option<String> = match args.get("component") {
-            Some(v) => match v.as_str() {
-                Some(s) => Some(s.to_string()),
-                None => {
-                    return McpResponse::invalid_params(id, "El campo 'component' debe ser string")
-                }
-            },
-            None => None,
-        };
-
-        let mut coincidencias: Vec<_> = scene
-            .entities
-            .iter()
-            .filter(|e| {
-                let ok_nombre = match &filtro_nombre {
-                    Some(f) => e.name.to_lowercase().contains(f.as_str()),
-                    None => true,
-                };
-                let ok_componente = match &filtro_componente {
-                    Some(f) => e.components.iter().any(|c| c == f),
-                    None => true,
-                };
-                ok_nombre && ok_componente
-            })
-            .collect();
-        coincidencias.sort_by_key(|e| e.id);
-
-        let entidades: Vec<_> = coincidencias
-            .iter()
-            .map(|e| {
-                json!({
-                    "id": e.id,
-                    "name": e.name.clone(),
-                    "active": e.active,
-                    "parent": e.parent,
-                    "components": e.components.clone(),
-                })
-            })
-            .collect();
-        let payload = json!({
-            "count": entidades.len(),
-            "entities": entidades,
-        });
-        let texto = serde_json::to_string_pretty(&payload)
-            .unwrap_or_else(|_| payload.to_string());
-        McpResponse::success(id, json!({
-            "content": [{ "type": "text", "text": texto }]
-        }))
-    }
 
 
 
@@ -2224,75 +1332,22 @@ impl McpServer {
 
 
 
-            "glass_console_log" => {
-                // La consola vive en el layout del editor (app): esta
-                // tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
-                // Sin app (servidor suelto o tests) no hay consola.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_console_log necesita el editor en vivo (la consola es del layout de la app)",
-                )
-            }
-
-            "glass_resources_load" => {
-                // Resources.Load corre en el host de scripts de la app:
-                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
-                // Sin app (servidor suelto o tests) no hay host.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_resources_load necesita el editor en vivo (Resources.Load corre en el host de scripts de la app)",
-                )
-            }
-
-            "glass_instance_id" => {
-                // GetInstanceID corre en el host de scripts de la app:
-                // esta tool la sirve el ejecutor de app (APP_EXEC_TOOLS).
-                // Sin app (servidor suelto o tests) no hay host.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_instance_id necesita el editor en vivo (GetInstanceID corre en el host de scripts de la app)",
-                )
-            }
-
-            "glass_instantiate" => {
-                // Object.Instantiate corre en el host de scripts de la
-                // app: esta tool la sirve el ejecutor de app
-                // (APP_EXEC_TOOLS). Sin app no hay host.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_instantiate necesita el editor en vivo (Object.Instantiate corre en el host de scripts de la app)",
-                )
-            }
 
 
 
 
 
-            "glass_destroy_immediate_probe" => {
-                // DestroyImmediate corre en el host de scripts de la
-                // app: esta tool la sirve el ejecutor de app
-                // (APP_EXEC_TOOLS). Sin app no hay host.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_destroy_immediate_probe necesita el editor en vivo (Object.DestroyImmediate corre en el host de scripts de la app)",
-                )
-            }
 
-            "glass_screenshot_probe" => {
-                // La captura corre en el host de scripts de la app:
-                // esta tool la sirve el ejecutor de app
-                // (APP_EXEC_TOOLS). Sin app no hay host ni frame.
-                McpResponse::error(
-                    id,
-                    -32008,
-                    "glass_screenshot_probe necesita el editor en vivo (ScreenCapture corre en el host de scripts de la app)",
-                )
-            }
+
+
+
+
+
+
+
+
+
+
 
             "glass_editor_selection" | "glass_editor_camera" => {
                 // La selección y la cámara de escena viven en el
@@ -2305,105 +1360,9 @@ impl McpServer {
                 )
             }
 
-            "glass_scripts_list" => {
-                let Some(csproj) = fachada_csproj() else {
-                    return McpResponse::error(
-                        id,
-                        -32004,
-                        "No se encontró la fachada GlassEngine.Core.csproj (GLASS_FACADE_CSPROJ o junto al ejecutable)",
-                    );
-                };
-                let dir = csproj.parent().unwrap_or(std::path::Path::new("."));
-                let archivos = listar_clases_cs(dir);
-                let total_clases: usize =
-                    archivos.iter().map(|(_, c)| c.len()).sum();
-                let total_scripts: usize = archivos
-                    .iter()
-                    .flat_map(|(_, c)| c.iter())
-                    .filter(|(_, es)| *es)
-                    .count();
-                let payload = json!({
-                    "project": csproj.to_string_lossy(),
-                    "files": archivos
-                        .iter()
-                        .map(|(rel, clases)| {
-                            json!({
-                                "file": rel,
-                                "classes": clases
-                                    .iter()
-                                    .map(|(n, es)| json!({ "name": n, "is_script": es }))
-                                    .collect::<Vec<_>>(),
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                    "total_classes": total_clases,
-                    "total_scripts": total_scripts,
-                });
-                McpResponse::success(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&payload).unwrap_or_default()
-                        }]
-                    }),
-                )
-            }
 
-            "glass_scripts_compile" => {
-                let Some(csproj) = fachada_csproj() else {
-                    return McpResponse::error(
-                        id,
-                        -32004,
-                        "No se encontró la fachada GlassEngine.Core.csproj (GLASS_FACADE_CSPROJ o junto al ejecutable)",
-                    );
-                };
-                let dotnet = std::env::var("GLASS_DOTNET")
-                    .unwrap_or_else(|_| "dotnet".to_string());
-                let t0 = std::time::Instant::now();
-                let salida = std::process::Command::new(&dotnet)
-                    .args(["build", "--nologo", "-v", "q"])
-                    .arg(&csproj)
-                    .env("DOTNET_NOLOGO", "1")
-                    .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-                    .output();
-                match salida {
-                    Ok(out) => {
-                        let texto = format!(
-                            "{}\n{}",
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr)
-                        );
-                        let mut errores: Vec<String> = texto
-                            .lines()
-                            .filter(|l| l.contains("error CS"))
-                            .map(|l| l.trim().to_string())
-                            .collect();
-                        errores.dedup();
-                        errores.truncate(50);
-                        let payload = json!({
-                            "success": out.status.success(),
-                            "duration_ms": t0.elapsed().as_millis(),
-                            "errors": errores,
-                        });
-                        McpResponse::success(
-                            id,
-                            json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string_pretty(&payload)
-                                        .unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                    Err(e) => McpResponse::error(
-                        id,
-                        -32004,
-                        format!("No se pudo ejecutar dotnet ({dotnet}): {e}"),
-                    ),
-                }
-            }
+
+
 
 
 
