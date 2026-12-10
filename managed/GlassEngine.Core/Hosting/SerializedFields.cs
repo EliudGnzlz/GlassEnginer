@@ -165,6 +165,11 @@ internal static class SerializedFields
             return RazonElemento(elemento);
         if (tipo.IsPointer || tipo.IsByRef)
             return "puntero o referencia";
+        // Paquete 2: un campo ScriptableObject (o arreglo/lista de ellos)
+        // se resuelve al activo compartido por fileID/guid; el resto de
+        // referencias a objetos de Unity sigue rechazado.
+        if (typeof(ScriptableObject).IsAssignableFrom(tipo))
+            return null;
         if (EsReferenciaUnity(tipo))
             return "referencia a objeto de Unity (no soportada en v1)";
         if (EsDeSystemOUnity(tipo))
@@ -241,6 +246,18 @@ internal static class SerializedFields
     {
         if (valor.ValueKind == JsonValueKind.Null && !tipo.IsValueType)
             return null;
+
+        // Paquete 2: una referencia `{fileID, guid}` solo se resuelve para
+        // campos ScriptableObject; para cualquier otro tipo es un error de
+        // conversión (el campo se ignora con aviso, como antes de que las
+        // referencias viajaran en script_data).
+        if (valor.ValueKind == JsonValueKind.Object
+            && valor.TryGetProperty("$unityRef", out JsonElement referencia))
+        {
+            if (typeof(ScriptableObject).IsAssignableFrom(tipo))
+                return ScriptableObject.ResolverReferencia(referencia, warnOnce);
+            throw new FormatException("referencia a objeto de Unity sin resolver para este tipo de campo");
+        }
 
         if (tipo.IsEnum)
         {

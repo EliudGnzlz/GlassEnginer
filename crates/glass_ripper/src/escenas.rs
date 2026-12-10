@@ -194,10 +194,102 @@ fn guid_ref(v: &Value, clave: &str) -> Option<String> {
     campo(v, clave).and_then(referencia).and_then(|r| r.guid)
 }
 
+/// Un objeto ScriptableObject dentro de un `.asset` convertido
+/// (paquete 2): su fileID local, la clase C# y sus campos serializados
+/// (con las referencias como etiqueta `$unityRef`, igual que en
+/// `script_data.campos`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ObjetoScriptable {
+    #[serde(rename = "fileID")]
+    pub file_id: i64,
+    pub class: String,
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Un `.asset` convertido a JSON (paquete 2): el guid del archivo y sus
+/// objetos (un .asset puede traer varios sub-assets, cada uno con su
+/// fileID). Se escribe como `{stem}.so.json`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AssetScriptable {
+    pub guid: String,
+    pub objects: Vec<ObjetoScriptable>,
+}
+
+/// Convierte un `.asset` de Unity (YAML con documentos MonoBehaviour,
+/// clase 114) al JSON de paquete 2. Cada documento necesita su
+/// `m_Script` resoluble a clase C# (`clase_de_script`); sin él, el
+/// objeto se omite con aviso. Sin ningún objeto resoluble, error.
+pub(crate) fn convertir_scriptableobject(
+    guid: &str,
+    texto: &str,
+    clase_de_script: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AssetScriptable, Vec<String>), String> {
+    let docs = partir_documentos(texto);
+    let mut avisos = Vec::new();
+    let mut objects = Vec::new();
+    for doc in &docs {
+        if doc.clase != 114 {
+            continue;
+        }
+        let Some(script_guid) = guid_ref(&doc.valor, "m_Script") else {
+            avisos.push(format!(
+                "objeto fileID {} sin m_Script: se omite",
+                doc.file_id
+            ));
+            continue;
+        };
+        let Some(clase) = clase_de_script(&script_guid) else {
+            avisos.push(format!(
+                "script no convertido (guid {script_guid}): el objeto fileID {} se omite",
+                doc.file_id
+            ));
+            continue;
+        };
+        let mut fields = std::collections::BTreeMap::new();
+        if let Some(m) = doc.valor.as_mapping() {
+            for (k, valor) in m {
+                let Some(k) = k.as_str() else { continue };
+                if CLAVES_ESTANDAR.contains(&k) || k == "serializedVersion" {
+                    continue;
+                }
+                match valor_json(valor) {
+                    Some(j) => {
+                        fields.insert(k.to_string(), j);
+                    }
+                    None => avisos.push(format!(
+                        "campo no convertible a JSON en {clase}: {k}"
+                    )),
+                }
+            }
+        }
+        objects.push(ObjetoScriptable {
+            file_id: doc.file_id,
+            class: clase,
+            fields,
+        });
+    }
+    if objects.is_empty() {
+        return Err(
+            "el .asset no trae ningún ScriptableObject con script resoluble".to_string(),
+        );
+    }
+    Ok((
+        AssetScriptable {
+            guid: guid.to_string(),
+            objects,
+        },
+        avisos,
+    ))
+}
+
 /// Convierte un valor YAML de Unity a JSON (C0b, campos serializados).
-/// Devuelve `None` si el valor es o contiene una referencia a un objeto
-/// de Unity (`{fileID: ...}`): es un puntero a otro objeto, no un valor,
-/// y v1 no lo transporta (el llamador avisa por campo).
+/// Una referencia a un objeto de Unity (`{fileID: ...}`) NO se descarta:
+/// viaja como objeto etiquetado `{"$unityRef": {"guid", "fileID", "type"}}`
+/// (paquete 2, ScriptableObject por fileID/guid). El lado C# resuelve la
+/// etiqueta solo para campos ScriptableObject; para cualquier otro tipo
+/// la rechaza con aviso. Una referencia nula (`fileID: 0`) viaja como
+/// null. Devuelve `None` solo si el valor no es convertible a JSON
+/// (p. ej. una clave de mapping no textual).
 fn valor_json(v: &Value) -> Option<serde_json::Value> {
     match v {
         Value::Null => Some(serde_json::Value::Null),
@@ -221,7 +313,22 @@ fn valor_json(v: &Value) -> Option<serde_json::Value> {
         }
         Value::Mapping(m) => {
             if m.keys().any(|k| k.as_str() == Some("fileID")) {
-                return None;
+                let r = referencia(v)?;
+                if r.file_id == 0 {
+                    return Some(serde_json::Value::Null);
+                }
+                let mut ref_json = serde_json::Map::new();
+                ref_json.insert(
+                    "guid".to_string(),
+                    r.guid
+                        .map(serde_json::Value::String)
+                        .unwrap_or(serde_json::Value::Null),
+                );
+                ref_json.insert("fileID".to_string(), serde_json::json!(r.file_id));
+                ref_json.insert("type".to_string(), serde_json::json!(r.tipo));
+                let mut salida = serde_json::Map::new();
+                salida.insert("$unityRef".to_string(), serde_json::Value::Object(ref_json));
+                return Some(serde_json::Value::Object(salida));
             }
             let mut salida = serde_json::Map::new();
             for (k, val) in m {
@@ -847,8 +954,9 @@ impl<'c, 'a> Estado<'c, 'a> {
         }
         // C0b: los campos serializados del script ya tienen hueco
         // (ScriptComponentData.campos) y viajan a la escena convertida.
-        // Solo quedan fuera las referencias a objetos de Unity
-        // ({fileID: ...}), que v1 no transporta: un aviso por campo.
+        // Las referencias a objetos de Unity ({fileID: ...}) viajan como
+        // etiqueta `$unityRef` (paquete 2): el runtime las resuelve para
+        // campos ScriptableObject y avisa en C# para el resto.
         let mut campos = std::collections::BTreeMap::new();
         if let Some(m) = v.as_mapping() {
             for (k, valor) in m {
@@ -864,7 +972,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                     }
                     None => {
                         self.avisos.sumar(format!(
-                            "campo serializado con referencia a objeto (fuera de C0b v1): {k}"
+                            "campo serializado no convertible a JSON: {k}"
                         ));
                     }
                 }
@@ -2396,6 +2504,142 @@ MonoBehaviour:
         assert!(ents[1].script.is_none());
         assert!(!ents[1].components.iter().any(|c| c == "Script"));
         assert!(avisos.iter().any(|a| a.contains("script no convertido")));
+    }
+
+    /// Paquete 2: un `.asset` con un MonoBehaviour y su script resoluble
+    /// convierte a `AssetScriptable` con clase, campos y la referencia
+    /// anidada como `$unityRef`; un segundo objeto sin script resoluble
+    /// se omite con aviso.
+    #[test]
+    fn convertir_scriptableobject_basico() {
+        let texto = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &123
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Script: {fileID: 11500000, guid: aaaabbbbccccddddeeeeffff00001111, type: 3}
+  m_Name: Datos
+  m_EditorClassIdentifier:
+  puntos: 42
+  etiqueta: compartido
+  otro: {fileID: 456, guid: 22223333444455556666777788889999, type: 2}
+--- !u!114 &124
+MonoBehaviour:
+  m_Script: {fileID: 11500000, guid: 00001111222233334444555566667777, type: 3}
+  puntos: 1
+"#;
+        let clase = |g: &str| match g {
+            "aaaabbbbccccddddeeeeffff00001111" => Some("DatosPrueba".to_string()),
+            _ => None,
+        };
+        let (asset, avisos) =
+            convertir_scriptableobject("11112222333344445555666677778888", texto, &clase)
+                .expect("el .asset debe convertir");
+        assert_eq!(asset.guid, "11112222333344445555666677778888");
+        assert_eq!(asset.objects.len(), 1);
+        let obj = &asset.objects[0];
+        assert_eq!(obj.file_id, 123);
+        assert_eq!(obj.class, "DatosPrueba");
+        assert_eq!(obj.fields.get("puntos"), Some(&serde_json::json!(42)));
+        assert_eq!(
+            obj.fields.get("etiqueta"),
+            Some(&serde_json::json!("compartido"))
+        );
+        assert_eq!(
+            obj.fields.get("otro"),
+            Some(&serde_json::json!({"$unityRef": {"guid": "22223333444455556666777788889999", "fileID": 456, "type": 2}}))
+        );
+        assert!(!obj.fields.contains_key("m_Script"));
+        assert!(!obj.fields.contains_key("m_Name"));
+        assert!(avisos.iter().any(|a| a.contains("script no convertido")));
+    }
+
+    /// Paquete 2: un `.asset` sin ningún objeto con script resoluble no
+    /// convierte (error, no un JSON vacío).
+    #[test]
+    fn convertir_scriptableobject_sin_script_resoluble() {
+        let texto = r#"--- !u!114 &1
+MonoBehaviour:
+  m_Script: {fileID: 11500000, guid: 00001111222233334444555566667777, type: 3}
+  puntos: 1
+"#;
+        let clase = |_: &str| None;
+        assert!(convertir_scriptableobject("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", texto, &clase)
+            .is_err());
+    }
+
+    /// Paquete 2: una referencia `{fileID, guid, type}` viaja como etiqueta
+    /// `$unityRef` en vez de descartarse; la nula (`fileID: 0`) viaja como
+    /// null; y una referencia anidada dentro de un struct no se lleva por
+    /// delante el resto de sus campos.
+    #[test]
+    fn valor_json_transporta_referencia_unity() {
+        let v: Value = serde_yaml::from_str(
+            "datos: {fileID: 123, guid: aaaabbbbccccddddeeeeffff00001111, type: 2}",
+        )
+        .unwrap();
+        let j = valor_json(&v["datos"]).unwrap();
+        assert_eq!(
+            j,
+            serde_json::json!({"$unityRef": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 123, "type": 2}})
+        );
+
+        let nulo: Value = serde_yaml::from_str("datos: {fileID: 0}").unwrap();
+        assert_eq!(valor_json(&nulo["datos"]).unwrap(), serde_json::Value::Null);
+
+        let anidado: Value = serde_yaml::from_str(
+            "ajustes: {puntos: 7, datos: {fileID: 9, guid: \"11112222333344445555666677778888\", type: 2}}",
+        )
+        .unwrap();
+        assert_eq!(
+            valor_json(&anidado["ajustes"]).unwrap(),
+            serde_json::json!({"puntos": 7, "datos": {"$unityRef": {"guid": "11112222333344445555666677778888", "fileID": 9, "type": 2}}})
+        );
+
+        let lista: Value = serde_yaml::from_str(
+            "lista: [{fileID: 1, guid: aaaabbbbccccddddeeeeffff00001111, type: 2}, {fileID: 0}]",
+        )
+        .unwrap();
+        assert_eq!(
+            valor_json(&lista["lista"]).unwrap(),
+            serde_json::json!([
+                {"$unityRef": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 1, "type": 2}},
+                null
+            ])
+        );
+    }
+
+    /// Paquete 2: el campo ScriptableObject de un MonoBehaviour llega a
+    /// `script_data.campos` como etiqueta `$unityRef` (antes se descartaba
+    /// con «fuera de C0b v1»).
+    #[test]
+    fn monobehaviour_transporta_campo_scriptableobject() {
+        let texto = r#"--- !u!1 &1
+GameObject:
+  m_Component:
+  - component: {fileID: 2}
+  m_Layer: 0
+  m_Name: UsaDatos
+  m_IsActive: 1
+--- !u!114 &2
+MonoBehaviour:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: aaaabbbbccccddddeeeeffff00001111, type: 3}
+  datos: {fileID: 123, guid: 11112222333344445555666677778888, type: 2}
+  puntos: 5
+"#;
+        let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        let datos = ents[0].script_data.as_ref().unwrap();
+        assert_eq!(
+            datos.campos.get("datos"),
+            Some(&serde_json::json!({"$unityRef": {"guid": "11112222333344445555666677778888", "fileID": 123, "type": 2}}))
+        );
+        assert_eq!(datos.campos.get("puntos"), Some(&serde_json::json!(5)));
+        assert!(!avisos.iter().any(|a| a.contains("fuera de C0b")));
     }
 
     #[test]

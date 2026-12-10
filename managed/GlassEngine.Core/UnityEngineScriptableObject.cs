@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Text.Json;
 
 namespace UnityEngine
 {
@@ -13,14 +15,110 @@ namespace UnityEngine
     //
     // Alcance v1 (declarado): la clase, CreateInstance y el ciclo
     // OnEnable/OnDisable/OnDestroy funcionan de verdad en C# puro.
-    // Lo que aún no hace el motor: resolver un campo cuyo tipo es
-    // un ScriptableObject a un activo compartido — SerializedFields
-    // lo sigue rechazando como «referencia a objeto de Unity»,
-    // porque las escenas de Unity lo guardan como referencia
-    // (fileID/guid) y el motor aún no tiene ese índice de activos.
+    // Paquete 2: un campo cuyo tipo es un ScriptableObject se resuelve
+    // al activo compartido por fileID/guid (ver ResolverReferencia):
+    // SerializedFields transporta la referencia como etiqueta
+    // `$unityRef`, el puente nativo devuelve el `.so.json` del asset y
+    // aquí se instancia UNA vez por (guid, fileID), con sus campos
+    // aplicados antes de su OnEnable — como en Unity al cargar.
 
     public class ScriptableObject : Object
     {
+        // Activos compartidos (paquete 2): un (guid, fileID) resuelve
+        // siempre a LA MISMA instancia, como en Unity. La instancia se
+        // mete en la caché ANTES de aplicar sus campos, para que una
+        // referencia cíclica (un nodo que apunta a su padre) encuentre
+        // la instancia a medio construir en vez de recursar.
+        private static readonly Dictionary<(string Guid, long FileId), ScriptableObject> s_compartidos = new();
+        private static readonly object s_bloqueoCompartidos = new();
+
+        /// <summary>
+        /// Resuelve una referencia `{fileID, guid}` de un `.so.json` al
+        /// activo compartido (paquete 2). Null si la referencia es nula,
+        /// el guid no está en el índice, el fileID no existe en el asset
+        /// o la clase no se puede cargar. Los fallos se avisan por
+        /// <paramref name="warnOnce"/> (clave, mensaje) y no detienen el
+        /// resto de campos.
+        /// </summary>
+        internal static ScriptableObject? ResolverReferencia(JsonElement referencia, Action<string, string> warnOnce)
+        {
+            lock (s_bloqueoCompartidos)
+            {
+                long fileId = referencia.TryGetProperty("fileID", out JsonElement f) && f.TryGetInt64(out long v) ? v : 0;
+                if (fileId == 0)
+                    return null;
+                string? guid = referencia.TryGetProperty("guid", out JsonElement g) && g.ValueKind == JsonValueKind.String
+                    ? g.GetString()
+                    : null;
+                if (string.IsNullOrEmpty(guid))
+                {
+                    warnOnce($"so|{fileId}|sin-guid",
+                        "referencia a ScriptableObject sin guid (local a la escena): se deja en null");
+                    return null;
+                }
+                var clave = (guid, fileId);
+                if (s_compartidos.TryGetValue(clave, out ScriptableObject? compartido))
+                    return compartido;
+
+                string? json = GlassEngine.Core.RuntimeBridge.ScriptableObjectJson(guid);
+                if (json is null)
+                {
+                    warnOnce($"so|{guid}|sin-asset",
+                        $"ScriptableObject con guid {guid} no está en el índice de assets (.glass/guids.json) o su .so.json no se puede leer: se deja en null");
+                    return null;
+                }
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(json);
+                    JsonElement raiz = doc.RootElement;
+                    JsonElement? objeto = null;
+                    if (raiz.TryGetProperty("objects", out JsonElement objetos) && objetos.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement o in objetos.EnumerateArray())
+                        {
+                            if (o.TryGetProperty("fileID", out JsonElement of) && of.TryGetInt64(out long ofv) && ofv == fileId)
+                            {
+                                objeto = o;
+                                break;
+                            }
+                        }
+                    }
+                    if (objeto is null)
+                    {
+                        warnOnce($"so|{guid}|{fileId}|sin-objeto",
+                            $"el asset {guid} no trae ningún objeto con fileID {fileId}: se deja en null");
+                        return null;
+                    }
+                    string? clase = objeto.Value.TryGetProperty("class", out JsonElement c) && c.ValueKind == JsonValueKind.String
+                        ? c.GetString()
+                        : null;
+                    Type? tipo = string.IsNullOrEmpty(clase)
+                        ? null
+                        : GlassEngine.Core.RuntimeBridge.ResolveTypeForAsset(clase);
+                    if (tipo is null || !typeof(ScriptableObject).IsAssignableFrom(tipo))
+                    {
+                        warnOnce($"so|{guid}|{fileId}|sin-clase",
+                            $"la clase '{clase}' del ScriptableObject {guid}:{fileId} no se puede cargar: se deja en null");
+                        return null;
+                    }
+                    // Sin OnEnable todavía: primero los campos, como en
+                    // Unity al cargar (deserializar → OnEnable).
+                    var instancia = (ScriptableObject)Activator.CreateInstance(tipo, nonPublic: true)!;
+                    s_compartidos[clave] = instancia;
+                    if (objeto.Value.TryGetProperty("fields", out JsonElement campos) && campos.ValueKind == JsonValueKind.Object)
+                        GlassEngine.Core.Hosting.SerializedFields.Apply(instancia, campos, warnOnce);
+                    instancia.OnEnable();
+                    return instancia;
+                }
+                catch (JsonException ex)
+                {
+                    warnOnce($"so|{guid}|json",
+                        $"el .so.json del asset {guid} no parsea: {ex.Message}; se deja en null");
+                    return null;
+                }
+            }
+        }
+
         public ScriptableObject()
         {
             name = GetType().Name;

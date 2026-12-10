@@ -13,7 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::escenas::{convertir_escena, convertir_prefab, ContextoEscena, PrefabConvertido};
+use crate::escenas::{
+    convertir_escena, convertir_prefab, convertir_scriptableobject, ContextoEscena,
+    PrefabConvertido,
+};
 use crate::escritor::{escribir_asset, ResultadoEscritura};
 use crate::fisico::convertir_material_fisico;
 use crate::informe::InformeImportacion;
@@ -65,6 +68,7 @@ pub fn importar_paquete(
     imp.fase_materiales();
     imp.fase_modelos();
     imp.fase_scripts();
+    imp.fase_scriptableobjects();
     imp.fase_prefabs();
     imp.fase_escenas();
     imp.fase_activos();
@@ -90,6 +94,7 @@ enum Tipo {
     Prefab,
     Escena,
     Script,
+    ScriptableObject,
     AudioWav,
     AudioOtro,
     ActivoDatos,
@@ -282,6 +287,7 @@ impl<'v> Importador<'v> {
                 Tipo::Prefab => con_extension(esp, "prefab.json"),
                 Tipo::Escena => con_extension(esp, "scene.json"),
                 Tipo::ActivoDatos => con_extension(esp, "asset.json"),
+                Tipo::ScriptableObject => con_extension(esp, "so.json"),
                 Tipo::Script | Tipo::AudioWav | Tipo::Copia => esp.to_string(),
                 _ => continue,
             };
@@ -587,6 +593,47 @@ impl<'v> Importador<'v> {
         }
     }
 
+    /// Fase de ScriptableObjects (paquete 2): cada `.asset` convierte a
+    /// `{stem}.so.json` con sus objetos (clase + campos). Corre después
+    /// de `fase_scripts` porque necesita `clases` (script-guid → clase).
+    fn fase_scriptableobjects(&mut self) {
+        let clases = &self.clases;
+        let clase = |g: &str| clases.get(g).cloned();
+        for i in self.indices(Tipo::ScriptableObject) {
+            let e = &self.lectura.entradas[i];
+            let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
+                continue;
+            };
+            let texto = match texto_de(e) {
+                Ok(t) => t,
+                Err(m) => {
+                    self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
+                    continue;
+                }
+            };
+            match convertir_scriptableobject(&e.guid, texto, &clase) {
+                Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
+                    Ok(json) => {
+                        self.salida
+                            .escribir(&e.guid, ruta, destino, json.as_bytes(), None, &avisos);
+                    }
+                    Err(err) => self.salida.linea(
+                        &e.guid,
+                        Some(ruta),
+                        EstadoInforme::NoConvertido,
+                        &format!("no se pudo serializar: {err}"),
+                    ),
+                },
+                Err(err) => self.salida.linea(
+                    &e.guid,
+                    Some(ruta),
+                    EstadoInforme::NoConvertido,
+                    &err,
+                ),
+            }
+        }
+    }
+
     /// Fase g: prefabs en orden de dependencias. Los ciclos se saltan.
     fn fase_prefabs(&mut self) {
         let indices = self.indices(Tipo::Prefab);
@@ -758,10 +805,29 @@ impl<'v> Importador<'v> {
     /// Fase i: assets de datos (`.asset` YAML con un MonoBehaviour de
     /// ScriptableObject) a `.asset.json`. Necesita `self.clases`, que
     /// puebla `fase_scripts`.
+    ///
+    /// Merge P-S + paquete 2: los `.asset` clasifican como
+    /// `ScriptableObject` (su fase escribe el `.so.json` desde el
+    /// plan), pero esta fase también los convierte a `.asset.json`
+    /// para que `Resources.Load` (PS-1B) siga encontrándolos; el
+    /// destino `.asset.json` se calcula aquí porque el plan guarda un
+    /// solo destino por guid. La unificación en un solo formato y un
+    /// solo registro es un paquete posterior, no este merge.
     fn fase_activos(&mut self) {
-        for i in self.indices(Tipo::ActivoDatos) {
+        let mut indices = self.indices(Tipo::ActivoDatos);
+        indices.extend(self.indices(Tipo::ScriptableObject));
+        for i in indices {
             let e = &self.lectura.entradas[i];
-            let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
+            let Some(ruta) = e.ruta.as_deref() else {
+                continue;
+            };
+            // ActivoDatos usa el destino del plan; ScriptableObject
+            // calcula el suyo (el plan guarda el `.so.json`).
+            let destino = match self.tipos[i] {
+                Tipo::ActivoDatos => self.plan.get(&e.guid).cloned(),
+                _ => Some(con_extension(espejo(ruta), "asset.json")),
+            };
+            let Some(destino) = destino else {
                 continue;
             };
             let texto = match texto_de(e) {
@@ -778,7 +844,7 @@ impl<'v> Importador<'v> {
                 Ok((activo, avisos)) => match serde_json::to_string_pretty(&activo) {
                     Ok(json) => {
                         self.salida
-                            .escribir(&e.guid, ruta, destino, json.as_bytes(), None, &avisos);
+                            .escribir(&e.guid, ruta, &destino, json.as_bytes(), None, &avisos);
                     }
                     Err(err) => self.salida.linea(
                         &e.guid,
@@ -941,6 +1007,7 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
         "prefab" => Tipo::Prefab,
         "unity" => Tipo::Escena,
         "cs" => Tipo::Script,
+        "asset" => Tipo::ScriptableObject,
         "wav" => Tipo::AudioWav,
         "mp3" | "ogg" | "flac" | "aif" | "aiff" => Tipo::AudioOtro,
         _ => {

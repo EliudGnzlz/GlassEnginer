@@ -3493,6 +3493,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     // -----------------------------------------------------------------------
+    // Puente de ScriptableObject (paquete 2)
+    // -----------------------------------------------------------------------
+    // Export NUEVO e independiente (InitScriptableObjectBridge): si el
+    // motor es un binario anterior a este bloque, el delegado queda nulo
+    // y los campos ScriptableObject quedan en null.
+    private static ScriptableObjectJsonDelegate? _scriptableObjectJson;
+
+    /// <summary>True cuando Rust conectó el puente de ScriptableObject.</summary>
+    public static bool ScriptableObjectBridgeAvailable => _scriptableObjectJson is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitScriptableObjectBridge")]
+    public static void InitScriptableObjectBridge(IntPtr scriptableObjectJsonFn)
+    {
+        if (scriptableObjectJsonFn != IntPtr.Zero)
+            _scriptableObjectJson = Marshal.GetDelegateForFunctionPointer<ScriptableObjectJsonDelegate>(scriptableObjectJsonFn);
+        Log(2, "GlassEngine.Core ScriptableObjectBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// JSON del `.so.json` del ScriptableObject con este guid, o null si el
+    /// guid no está en el índice (`assets/.glass/guids.json`) o el archivo
+    /// no se puede leer.
+    /// </summary>
+    public static string? ScriptableObjectJson(string guid)
+    {
+        if (_scriptableObjectJson is null) return null;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(guid);
+        try
+        {
+            int byteCount = System.Text.Encoding.UTF8.GetByteCount(guid);
+            return ReadNativeString((buf, cap) => _scriptableObjectJson(utf8, (UIntPtr)byteCount, buf, cap));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Puente de FOV de cámara (RuntimeBridge.SetCameraFov, Fase 10)
     // -----------------------------------------------------------------------
     // Export NUEVO e independiente (InitCameraFovBridge): si el motor
@@ -6083,6 +6122,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
         return resolved;
     }
+
+    /// <summary>
+    /// Resuelve un nombre de clase a su Type (proyecto antes que fachada),
+    /// para uso interno del motor (p. ej. la resolución de ScriptableObject
+    /// por fileID/guid, paquete 2).
+    /// </summary>
+    internal static Type? ResolveTypeForAsset(string typeName) => ResolveType(typeName);
 
     private static Type? ResolveTypeUncached(string typeName)
     {

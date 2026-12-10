@@ -267,6 +267,15 @@ public delegate int EntityDontDestroyOnLoadDelegate(ulong entityId);
 public delegate ulong EntityCloneDelegate(ulong entityId);
 
 /// <summary>
+/// Lee el `.so.json` del ScriptableObject con este guid (paquete 2).
+/// Protocolo de cadena de la casa: con `cap == 0` devuelve la longitud del
+/// JSON sin escribir (la sonda de `ReadNativeString`); si no, copia el JSON
+/// con NUL final y devuelve su longitud; negativo si el guid no resuelve.
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ScriptableObjectJsonDelegate(IntPtr guidUtf8, UIntPtr guidLen, IntPtr outBuffer, UIntPtr capacity);
+
+/// <summary>
 /// Activa (1) o desactiva (0) una entidad: la inactiva no se dibuja y no
 /// tiene cuerpo; al reactivarla el cuerpo se recrea. Devuelve 0 si la
 /// entidad existe, -1 si no.

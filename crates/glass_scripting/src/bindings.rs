@@ -2723,6 +2723,40 @@ pub unsafe extern "C" fn entity_clone(entity_id: u64) -> u64 {
     std::panic::catch_unwind(|| crate::bridge::clone_entity(entity_id).unwrap_or(0)).unwrap_or(0)
 }
 
+/// Callback invocado por C# (`RuntimeBridge.ScriptableObjectJson`) para
+/// leer el `.so.json` del ScriptableObject con este guid (paquete 2).
+///
+/// `guid` es UTF-8 sin NUL, con su longitud (como el resto de cadenas de
+/// entrada de este puente). `out`/`cap` siguen el protocolo de
+/// `copy_str_to_buf`: con `cap == 0` devuelve la longitud del JSON sin
+/// escribir (la sonda de `ReadNativeString`); con buffer, copia el JSON
+/// con NUL final y devuelve su longitud. Devuelve
+/// `BRIDGE_ERR_NOT_FOUND` si el guid no está en el índice o el archivo
+/// no se puede leer, y `BRIDGE_ERR_NULL_PTR` si `guid` es nulo.
+/// # Safety
+/// `guid` debe apuntar a `guid_len` bytes válidos (o ser nulo con
+/// longitud 0); `out` debe apuntar a `cap` bytes escribibles (o ser
+/// nulo con `cap == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn scriptable_object_json(
+    guid_ptr: *const c_char,
+    guid_len: usize,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    if guid_ptr.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let guid = match unsafe { leer_str_entrada(guid_ptr, guid_len) } {
+        Ok(g) => g,
+        Err(_) => return BRIDGE_ERR_NULL_PTR,
+    };
+    match crate::bridge::scriptable_object_json(&guid) {
+        Some(json) => unsafe { copy_str_to_buf(&json, out, cap) },
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
 /// Callback invocado por C# (`GameObject.InstantiatePrefab`) para crear
 /// una instancia de un Prefab (`.prefab.json`) en la escena viva.
 ///
@@ -3174,6 +3208,8 @@ mod tests {
         inactivas: Mutex<std::collections::HashSet<u64>>,
         /// Entidades marcadas con DontDestroyOnLoad.
         marcadas: Mutex<std::collections::HashSet<u64>>,
+        /// `.so.json` por guid (paquete 2): el falso conoce un asset.
+        so_json: Mutex<std::collections::HashMap<String, String>>,
     }
 
     impl crate::bridge::SceneBridge for FakeBridge {
@@ -3263,6 +3299,14 @@ mod tests {
             true
         }
 
+        fn scriptable_object_json(&self, guid: &str) -> Option<String> {
+            self.so_json
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(guid)
+                .cloned()
+        }
+
         fn set_entity_active(&self, entity_id: u64, active: bool) -> bool {
             if !self.spawns.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&entity_id) {
                 return false;
@@ -3288,6 +3332,11 @@ mod tests {
 
     fn install_fake() -> MutexGuard<'static, ()> {
         let guard = FFI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut so = std::collections::HashMap::new();
+        so.insert(
+            "11112222333344445555666677778888".to_string(),
+            "{\"guid\":\"11112222333344445555666677778888\",\"objects\":[{\"fileID\":123,\"class\":\"DatosPrueba\",\"fields\":{\"puntos\":42}}]}".to_string(),
+        );
         crate::bridge::register_scene_bridge(Box::new(FakeBridge {
             acepta: "Nivel1",
             almacen: Mutex::new(None),
@@ -3296,6 +3345,7 @@ mod tests {
             next_spawn_id: Mutex::new(100),
             inactivas: Mutex::new(std::collections::HashSet::new()),
             marcadas: Mutex::new(std::collections::HashSet::new()),
+            so_json: Mutex::new(so),
         }));
         guard
     }
@@ -3570,6 +3620,55 @@ mod tests {
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(999) }, BRIDGE_ERR_NOT_FOUND);
+
+        restore();
+    }
+
+    /// ScriptableObject por el FFI (paquete 2): el guid conocido devuelve
+    /// su `.so.json` con el protocolo de sonda de tamaño, y el
+    /// desconocido se rechaza con el código de la casa.
+    #[test]
+    fn scriptable_object_json_devuelve_y_rechaza() {
+        let _g = install_fake();
+
+        let guid = "11112222333344445555666677778888";
+        let esperado = "{\"guid\":\"11112222333344445555666677778888\",\"objects\":[{\"fileID\":123,\"class\":\"DatosPrueba\",\"fields\":{\"puntos\":42}}]}";
+        let n = unsafe {
+            scriptable_object_json(
+                guid.as_ptr() as *const c_char,
+                guid.len(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(n, esperado.len() as i32);
+        let mut exacto = vec![0 as c_char; esperado.len() + 1];
+        let r = unsafe {
+            scriptable_object_json(
+                guid.as_ptr() as *const c_char,
+                guid.len(),
+                exacto.as_mut_ptr(),
+                exacto.len(),
+            )
+        };
+        assert_eq!(r, esperado.len() as i32);
+        let s = unsafe { CStr::from_ptr(exacto.as_ptr()) }.to_str().unwrap();
+        assert_eq!(s, esperado);
+
+        let otro = "00000000000000000000000000000000";
+        let r = unsafe {
+            scriptable_object_json(
+                otro.as_ptr() as *const c_char,
+                otro.len(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(r, BRIDGE_ERR_NOT_FOUND);
+        assert_eq!(
+            unsafe { scriptable_object_json(std::ptr::null(), 0, std::ptr::null_mut(), 0) },
+            BRIDGE_ERR_NULL_PTR
+        );
 
         restore();
     }

@@ -939,6 +939,15 @@ pub trait SceneBridge: Send + Sync + 'static {
         None
     }
 
+    /// Contenido del `.so.json` del ScriptableObject con este guid
+    /// (paquete 2): el runtime lo usa para resolver un campo
+    /// ScriptableObject al asset compartido. `None` si el guid no está
+    /// en el índice (`assets/.glass/guids.json`) o el archivo no se
+    /// puede leer. Por defecto sin índice.
+    fn scriptable_object_json(&self, _guid: &str) -> Option<String> {
+        None
+    }
+
     /// Activa o desactiva una entidad (la base de los pools): una
     /// entidad inactiva no se dibuja, y su cuerpo sale del mundo físico
     /// al desactivarla y vuelve a crearse —desde su `PhysicsData` y la
@@ -1316,6 +1325,16 @@ pub(crate) fn request_scene_load(name: &str) -> Result<(), SceneLoadRejection> {
         Err(SceneLoadRejection::Unavailable(
             "puente de escena bloqueado por un hilo en pánico".to_string(),
         ))
+    }
+}
+
+/// Contenido del `.so.json` del ScriptableObject con este guid (paquete
+/// 2), o `None` si no hay índice o no se puede leer.
+pub(crate) fn scriptable_object_json(guid: &str) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.scriptable_object_json(guid)
+    } else {
+        None
     }
 }
 
