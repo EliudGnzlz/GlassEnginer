@@ -6145,9 +6145,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
-    /// <summary>Acceso interno al resolvedor de tipos para la fachada (Resources, PS-1B).</summary>
-    internal static Type? ResolveScriptType(string typeName) => ResolveType(typeName);
-
     private static Type? ResolveType(string typeName)
     {
         lock (_sync)

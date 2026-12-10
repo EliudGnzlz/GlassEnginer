@@ -71,7 +71,6 @@ pub fn importar_paquete(
     imp.fase_scriptableobjects();
     imp.fase_prefabs();
     imp.fase_escenas();
-    imp.fase_activos();
     imp.fase_resto();
 
     // Mejor esfuerzo: si `.glass` no se puede crear, `guardar` falla a
@@ -97,7 +96,6 @@ enum Tipo {
     ScriptableObject,
     AudioWav,
     AudioOtro,
-    ActivoDatos,
     YamlSinConversor,
     Copia,
     SinBytes,
@@ -286,7 +284,6 @@ impl<'v> Importador<'v> {
                 Tipo::Modelo => con_extension(esp, "glb"),
                 Tipo::Prefab => con_extension(esp, "prefab.json"),
                 Tipo::Escena => con_extension(esp, "scene.json"),
-                Tipo::ActivoDatos => con_extension(esp, "asset.json"),
                 Tipo::ScriptableObject => con_extension(esp, "so.json"),
                 Tipo::Script | Tipo::AudioWav | Tipo::Copia => esp.to_string(),
                 _ => continue,
@@ -802,66 +799,7 @@ impl<'v> Importador<'v> {
         }
     }
 
-    /// Fase i: assets de datos (`.asset` YAML con un MonoBehaviour de
-    /// ScriptableObject) a `.asset.json`. Necesita `self.clases`, que
-    /// puebla `fase_scripts`.
-    ///
-    /// Merge P-S + paquete 2: los `.asset` clasifican como
-    /// `ScriptableObject` (su fase escribe el `.so.json` desde el
-    /// plan), pero esta fase también los convierte a `.asset.json`
-    /// para que `Resources.Load` (PS-1B) siga encontrándolos; el
-    /// destino `.asset.json` se calcula aquí porque el plan guarda un
-    /// solo destino por guid. La unificación en un solo formato y un
-    /// solo registro es un paquete posterior, no este merge.
-    fn fase_activos(&mut self) {
-        let mut indices = self.indices(Tipo::ActivoDatos);
-        indices.extend(self.indices(Tipo::ScriptableObject));
-        for i in indices {
-            let e = &self.lectura.entradas[i];
-            let Some(ruta) = e.ruta.as_deref() else {
-                continue;
-            };
-            // ActivoDatos usa el destino del plan; ScriptableObject
-            // calcula el suyo (el plan guarda el `.so.json`).
-            let destino = match self.tipos[i] {
-                Tipo::ActivoDatos => self.plan.get(&e.guid).cloned(),
-                _ => Some(con_extension(espejo(ruta), "asset.json")),
-            };
-            let Some(destino) = destino else {
-                continue;
-            };
-            let texto = match texto_de(e) {
-                Ok(t) => t,
-                Err(m) => {
-                    self.salida
-                        .linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
-                    continue;
-                }
-            };
-            let clases = &self.clases;
-            let clase = |g: &str| clases.get(g).cloned();
-            match crate::activos::convertir_activo_datos(&e.guid, ruta, texto, &clase) {
-                Ok((activo, avisos)) => match serde_json::to_string_pretty(&activo) {
-                    Ok(json) => {
-                        self.salida
-                            .escribir(&e.guid, ruta, &destino, json.as_bytes(), None, &avisos);
-                    }
-                    Err(err) => self.salida.linea(
-                        &e.guid,
-                        Some(ruta),
-                        EstadoInforme::NoConvertido,
-                        &format!("no se pudo serializar: {err}"),
-                    ),
-                },
-                Err(msg) => {
-                    self.salida
-                        .linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &msg);
-                }
-            }
-        }
-    }
-
-    /// Fase j: audio, copias, YAML sin conversor, modelos no FBX,
+    /// Fase i: audio, copias, YAML sin conversor, modelos no FBX,
     /// entradas sin bytes, rechazadas y sueltas.
     fn fase_resto(&mut self) {
         for (i, e) in self.lectura.entradas.iter().enumerate() {
@@ -1013,13 +951,7 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
         _ => {
             let sin_bom = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
             if sin_bom.starts_with(b"%YAML") {
-                // Un `.asset` YAML es un asset de datos (MonoBehaviour
-                // de un ScriptableObject): tiene conversor propio.
-                if extension(ruta) == "asset" {
-                    Tipo::ActivoDatos
-                } else {
-                    Tipo::YamlSinConversor
-                }
+                Tipo::YamlSinConversor
             } else {
                 Tipo::Copia
             }

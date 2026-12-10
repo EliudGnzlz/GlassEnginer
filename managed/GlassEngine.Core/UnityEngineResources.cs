@@ -12,8 +12,9 @@ namespace UnityEngine
     // FACHADA PS-1B — Resources
     // ==========================================
     // Resources.Load<T> para activos de datos ScriptableObject convertidos
-    // (<dataPath>/<ruta espejo>.asset.json). Resuelve contra cualquier carpeta
-    // Resources bajo Application.dataPath y devuelve la instancia compartida.
+    // (<dataPath>/<ruta espejo>.so.json). Resuelve contra cualquier carpeta
+    // Resources bajo Application.dataPath y devuelve la instancia compartida
+    // del registro único (guid, fileID) de ScriptableObject.
     public static class Resources
     {
         /// <summary>
@@ -35,20 +36,17 @@ namespace UnityEngine
         }
     }
 
-    /// <summary>Índice de carpetas Resources, caché de instancias por GUID y carga de assets de datos.</summary>
+    /// <summary>Índice de carpetas Resources y carga de assets de datos por el registro único de ScriptableObject.</summary>
     internal static class CargadorRecursos
     {
-        private const string ExtensionAsset = ".asset.json";
+        private const string ExtensionAsset = ".so.json";
         private const string CarpetaResources = "Resources";
-        private const long FileIdObjetoPrincipal = 11400000;
 
-        // Un único candado para índice, caché y carga (lock de C# es reentrante en el mismo hilo).
+        // Un único candado para índice y carga (lock de C# es reentrante en el mismo hilo).
         private static readonly object s_candado = new();
 
         private static string? s_dataPath;
         private static Dictionary<string, string> s_indice = new(StringComparer.Ordinal);
-        private static readonly Dictionary<string, ScriptableObject> s_instancias = new(StringComparer.Ordinal);
-        private static Dictionary<string, string>? s_registro;
 
         internal static Object? Cargar(string? path, Type esperado)
         {
@@ -84,15 +82,21 @@ namespace UnityEngine
             return ruta.Length == 0 ? null : ruta;
         }
 
-        // Si cambia dataPath: índice nuevo, caché de instancias y registro vacíos.
+        // Si cambia dataPath: índice nuevo y registro único vacío (las
+        // instancias del proyecto anterior no sirven). La PRIMERA
+        // sincronización (sin dataPath previo) NO limpia: el registro
+        // puede traer ya instancias creadas por campos de la escena
+        // cargada, del mismo proyecto (convergencia: el primer Load
+        // borraba el registro y creaba una segunda instancia).
         private static void Sincronizar(string dataPath)
         {
             if (s_dataPath is not null && string.Equals(s_dataPath, dataPath, StringComparison.Ordinal))
                 return;
+            bool cambioProyecto = s_dataPath is not null;
             s_dataPath = dataPath;
             s_indice = ConstruirIndice(dataPath);
-            s_instancias.Clear();
-            s_registro = null;
+            if (cambioProyecto)
+                ScriptableObject.LimpiarCompartidos();
         }
 
         // ---------- Índice de carpetas Resources ----------
@@ -151,6 +155,11 @@ namespace UnityEngine
 
         // ---------- Carga de un asset ----------
 
+        // Convergencia: un `.asset` convierte a UN solo `.so.json`
+        // (multi-objeto); Load lee ese archivo y crea o devuelve la
+        // instancia del registro ÚNICO (guid, fileID) de ScriptableObject.
+        // El objeto principal es objects[0]; su tipo se comprueba ANTES
+        // de crear la instancia (un T incompatible no crea nada).
         private static ScriptableObject? CargarArchivo(string archivo, Type esperado, SesionCarga sesion, bool avisarIncompatible)
         {
             JsonDocument documento;
@@ -167,70 +176,63 @@ namespace UnityEngine
             using (documento)
             {
                 JsonElement raiz = documento.RootElement;
-                string? script = LeerCadena(raiz, "script");
-                if (string.IsNullOrWhiteSpace(script))
+                string? guid = LeerCadena(raiz, "guid");
+                if (string.IsNullOrWhiteSpace(guid))
                 {
-                    Debug.LogWarning($"Resources: el asset {archivo} no declara 'script'; se ignora");
+                    Debug.LogWarning($"Resources: el asset {archivo} no declara 'guid'; se ignora");
                     return null;
                 }
-                string? guid = LeerCadena(raiz, "guid");
-                string claveCache = ClaveCache(guid, archivo);
-
-                if (s_instancias.TryGetValue(claveCache, out ScriptableObject? existente))
-                    return Compatible(existente, esperado, archivo, sesion, avisarIncompatible);
-
-                ScriptableObject? instancia = null;
+                guid = guid.Trim();
+                if (!raiz.TryGetProperty("objects", out JsonElement objetos)
+                    || objetos.ValueKind != JsonValueKind.Array
+                    || objetos.GetArrayLength() == 0)
+                {
+                    Debug.LogWarning($"Resources: el asset {archivo} no trae objetos; se ignora");
+                    return null;
+                }
+                JsonElement principal = objetos[0];
+                long fileIdPrincipal = principal.TryGetProperty("fileID", out JsonElement f) && f.TryGetInt64(out long v) ? v : 0;
+                if (fileIdPrincipal == 0)
+                {
+                    Debug.LogWarning($"Resources: el objeto principal de {archivo} no trae fileID; se ignora");
+                    return null;
+                }
+                string? clase = LeerCadena(principal, "class");
+                if (string.IsNullOrWhiteSpace(clase))
+                {
+                    Debug.LogWarning($"Resources: el asset {archivo} no declara 'class'; se ignora");
+                    return null;
+                }
+                Type? tipo = RuntimeBridge.ResolveTypeForAsset(clase);
+                if (tipo is null || !typeof(ScriptableObject).IsAssignableFrom(tipo))
+                {
+                    Debug.LogWarning($"Resources: el tipo '{clase}' de {archivo} no se puede cargar como ScriptableObject");
+                    return null;
+                }
+                if (!esperado.IsAssignableFrom(tipo))
+                {
+                    if (avisarIncompatible)
+                        AvisarIncompatible(tipo, esperado, archivo, sesion);
+                    return null;
+                }
                 try
                 {
-                    Type? tipo = RuntimeBridge.ResolveScriptType(script);
-                    if (tipo is null)
-                    {
-                        Debug.LogWarning($"Resources: no se encuentra el tipo de script '{script}' ({archivo})");
+                    Func<JsonElement, Type, object?> resolverLocal =
+                        CrearResolverLocal(guid, raiz, archivo, sesion);
+                    ScriptableObject? instancia = ScriptableObject.ResolverDesdeJson(
+                        guid, fileIdPrincipal, raiz, resolverLocal, sesion.Avisar);
+                    if (instancia is null)
                         return null;
-                    }
-                    if (!typeof(ScriptableObject).IsAssignableFrom(tipo))
-                    {
-                        Debug.LogWarning($"Resources: el tipo {tipo.FullName} de {archivo} no deriva de ScriptableObject");
-                        return null;
-                    }
-                    if (!esperado.IsAssignableFrom(tipo))
-                    {
-                        if (avisarIncompatible)
-                            AvisarIncompatible(tipo, esperado, archivo, sesion);
-                        return null;
-                    }
-
-                    // Sin OnEnable todavía; se registra antes de poblar (referencias mutuas y autorreferencias).
-                    instancia = (ScriptableObject)Activator.CreateInstance(tipo, nonPublic: true)!;
-                    s_instancias[claveCache] = instancia;
-                    string? nombre = LeerCadena(raiz, "name");
-                    if (nombre is not null)
-                        instancia.name = nombre;
-
-                    if (raiz.TryGetProperty("fields", out JsonElement campos))
-                        SerializedFields.Apply(instancia, campos, sesion.Avisar, CrearResolver(guid, instancia, archivo, sesion));
-
-                    instancia.OnEnable();
-                    return instancia;
+                    return Compatible(instancia, esperado, archivo, sesion, avisarIncompatible);
                 }
                 catch (Exception ex)
                 {
-                    // No se cachea un fracaso.
-                    if (instancia is not null
-                        && s_instancias.TryGetValue(claveCache, out ScriptableObject? cacheada)
-                        && ReferenceEquals(cacheada, instancia))
-                        s_instancias.Remove(claveCache);
                     Exception causa = ex is TargetInvocationException { InnerException: { } interna } ? interna : ex;
                     Debug.LogWarning($"Resources: fallo cargando {archivo}: {causa.Message}");
                     return null;
                 }
             }
         }
-
-        private static string ClaveCache(string? guid, string archivo) =>
-            string.IsNullOrWhiteSpace(guid)
-                ? "ruta:" + Path.GetFullPath(archivo)
-                : "guid:" + guid.Trim().ToLowerInvariant();
 
         private static ScriptableObject? Compatible(ScriptableObject instancia, Type esperado, string archivo, SesionCarga sesion, bool avisar)
         {
@@ -247,9 +249,15 @@ namespace UnityEngine
 
         // ---------- Resolución de referencias {"$ref": …} ----------
 
-        private static Func<JsonElement, Type, object?> CrearResolver(string? guidActual, ScriptableObject actual, string archivo, SesionCarga sesion)
+        // Resolver con el contexto del asset que se está cargando: una
+        // $ref sin guid (o con el guid de este asset) es un objeto del
+        // MISMO asset (el principal es la instancia que se está
+        // poblando, ya registrada; un sub-objeto se crea desde el mismo
+        // JSON); una $ref con otro guid va al registro compartido.
+        private static Func<JsonElement, Type, object?> CrearResolverLocal(string guidActual, JsonElement raizActual, string archivo, SesionCarga sesion)
         {
-            return (valor, tipoCampo) =>
+            Func<JsonElement, Type, object?>? resolver = null;
+            resolver = (valor, tipoCampo) =>
             {
                 if (valor.ValueKind != JsonValueKind.Object
                     || !valor.TryGetProperty("$ref", out JsonElement referencia)
@@ -263,107 +271,28 @@ namespace UnityEngine
                 long fileId = LeerEntero(referencia, "fileID");
                 string? guid = LeerCadena(referencia, "guid");
                 // $ref.type no se usa en esta versión.
-
-                if (string.IsNullOrWhiteSpace(guid))
-                {
-                    if (fileId == 0)
-                        return null;
-                    if (fileId == FileIdObjetoPrincipal)
-                        return Compatible(actual, tipoCampo, archivo, sesion, avisar: true);
-                    sesion.Avisar($"resources|ref|local|{archivo}|{fileId}",
-                        $"Resources: {archivo}: referencia local a subobjeto (fileID {fileId}) no soportada; queda null");
+                if (fileId == 0)
                     return null;
-                }
 
-                string guidRef = guid.Trim();
-                if (guidActual is not null && string.Equals(guidRef, guidActual.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return Compatible(actual, tipoCampo, archivo, sesion, avisar: true);
-
-                return ResolverPorGuid(guidRef, tipoCampo, archivo, sesion);
-            };
-        }
-
-        private static object? ResolverPorGuid(string guid, Type tipoCampo, string origen, SesionCarga sesion)
-        {
-            if (s_instancias.TryGetValue("guid:" + guid.ToLowerInvariant(), out ScriptableObject? ya))
-                return Compatible(ya, tipoCampo, origen, sesion, avisar: true);
-
-            Dictionary<string, string>? registro = ObtenerRegistro(sesion);
-            if (registro is null)
-                return null;
-            if (!registro.TryGetValue(guid, out string? rutaUnity))
-            {
-                sesion.Avisar($"resources|ref|guid|{guid}",
-                    $"Resources: {origen}: el GUID {guid} no está en el registro de activos; queda null");
-                return null;
-            }
-
-            string? candidato = Candidato(sesion.DataPath, rutaUnity);
-            if (candidato is null || !File.Exists(candidato))
-            {
-                sesion.Avisar($"resources|ref|no-resoluble|{guid}",
-                    $"Resources: referencia a activo no resoluble por GUID en esta versión (ruta del registro: {rutaUnity})");
-                return null;
-            }
-            return CargarArchivo(candidato, tipoCampo, sesion, avisarIncompatible: true);
-        }
-
-        // "Assets/x/y.asset" → <dataPath>/x/y.asset.json (null si sale de dataPath).
-        private static string? Candidato(string dataPath, string rutaUnity)
-        {
-            string espejo = rutaUnity.Trim().Replace('\\', '/');
-            if (espejo.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
-                espejo = espejo.Substring("Assets/".Length);
-            else if (espejo.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
-                espejo = espejo.Substring("Packages/".Length);
-            int barra = espejo.LastIndexOf('/');
-            int punto = espejo.LastIndexOf('.');
-            if (punto > barra)
-                espejo = espejo.Substring(0, punto);
-            if (espejo.Length == 0 || dataPath.Length == 0)
-                return null;
-
-            string raiz = Path.GetFullPath(dataPath);
-            string candidato = Path.GetFullPath(Path.Combine(raiz, espejo + ExtensionAsset));
-            string prefijo = Path.EndsInDirectorySeparator(raiz) ? raiz : raiz + Path.DirectorySeparatorChar;
-            return candidato.StartsWith(prefijo, StringComparison.OrdinalIgnoreCase) ? candidato : null;
-        }
-
-        // <dataPath>/.glass/guids.json, perezoso; el éxito se cachea por dataPath.
-        private static Dictionary<string, string>? ObtenerRegistro(SesionCarga sesion)
-        {
-            if (s_registro is not null)
-                return s_registro;
-            if (sesion.RegistroFallido)
-                return null;
-
-            string archivo = Path.Combine(sesion.DataPath, ".glass", "guids.json");
-            try
-            {
-                using JsonDocument documento = JsonDocument.Parse(File.ReadAllText(archivo));
-                JsonElement raiz = documento.RootElement;
-                if (raiz.ValueKind != JsonValueKind.Object
-                    || !raiz.TryGetProperty("entradas", out JsonElement entradas)
-                    || entradas.ValueKind != JsonValueKind.Object)
-                    throw new JsonException("falta el objeto 'entradas'");
-
-                var registro = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (JsonProperty entrada in entradas.EnumerateObject())
+                ScriptableObject? resuelto;
+                if (string.IsNullOrWhiteSpace(guid)
+                    || string.Equals(guid.Trim(), guidActual, StringComparison.OrdinalIgnoreCase))
                 {
-                    string? ruta = LeerCadena(entrada.Value, "ruta");
-                    if (!string.IsNullOrWhiteSpace(ruta))
-                        registro.TryAdd(entrada.Name, ruta);
+                    // Mismo asset: se resuelve desde el JSON que ya se
+                    // está cargando.
+                    resuelto = ScriptableObject.ResolverDesdeJson(
+                        guidActual, fileId, raizActual, resolver, sesion.Avisar);
                 }
-                s_registro = registro;
-                return registro;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                sesion.RegistroFallido = true;
-                sesion.Avisar("resources|registro",
-                    $"Resources: registro de activos {archivo} ausente o ilegible ({ex.Message}); las referencias por GUID quedan null");
-                return null;
-            }
+                else
+                {
+                    // Otro asset: el registro compartido (puente nativo).
+                    resuelto = ScriptableObject.ResolverReferencia(referencia, sesion.Avisar);
+                }
+                if (resuelto is null)
+                    return null;
+                return Compatible(resuelto, tipoCampo, archivo, sesion, avisar: true);
+            };
+            return resolver;
         }
 
         // ---------- Ayudantes ----------
@@ -394,7 +323,6 @@ namespace UnityEngine
             public SesionCarga(string dataPath) => DataPath = dataPath;
 
             public string DataPath { get; }
-            public bool RegistroFallido { get; set; }
 
             public void Avisar(string clave, string mensaje)
             {
