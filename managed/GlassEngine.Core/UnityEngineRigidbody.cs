@@ -1306,7 +1306,15 @@ namespace UnityEngine
             _collisionFlags = ConvertFlags(flags);
             int count = Math.Min(total, _hitBuffer.Length);
             for (int i = 0; i < count; i++)
-                RuntimeBridge.DispatchControllerHit(EntityId, GlassEngine.Core.Physics.ControllerColliderHit.FromFfi(in _hitBuffer[i]));
+            {
+                var hit = GlassEngine.Core.Physics.ControllerColliderHit.FromFfi(in _hitBuffer[i]);
+                // Paquete 3: el controlador que golpeó el collider es este
+                // mismo (el que se movía); como el componente de fachada no
+                // es un Physics.CharacterController, se adjunta un
+                // envoltorio sobre el personaje nativo ya creado.
+                hit.controller = GlassEngine.Core.Physics.CharacterController.ParaExistente(EntityId);
+                RuntimeBridge.DispatchControllerHit(EntityId, hit);
+            }
         }
 
         /// <summary>El motor numera Below=1, Sides=2, Above=4; Unity,

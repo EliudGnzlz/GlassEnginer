@@ -288,6 +288,39 @@ namespace GlassEngine.Core.Physics
             return IsCreated;
         }
 
+        /// <summary>
+        /// Envoltorio sobre un personaje nativo YA creado (p. ej. por el
+        /// componente de fachada): no llama a CharacterCreate, solo enlaza
+        /// la entidad y lee su estado actual del motor, para que el hit de
+        /// un Move de fachada también lleve su `controller` (paquete 3).
+        /// Un envoltorio nuevo por hit, como el de fachada que crea el
+        /// huésped en cada entrega; los getters que fallan dejan el
+        /// defecto local sin romper nada.
+        /// </summary>
+        internal static CharacterController ParaExistente(ulong entityId)
+        {
+            var cc = new CharacterController { EntityId = entityId, IsCreated = true };
+            cc.RefreshInfo();
+            if (RuntimeBridge.CharacterGetShape(entityId, out float r, out float h, out float s))
+            {
+                // Radius/Height/SkinWidth son auto-propiedades (sin
+                // lógica en el setter); el resto se escribe por el campo
+                // para no re-llamar al puente con el valor que se acaba
+                // de leer del nativo.
+                cc.Radius = r;
+                cc.Height = h;
+                cc.SkinWidth = s;
+            }
+            if (RuntimeBridge.CharacterGetCenter(entityId, out Vector3 c)) cc._center = c;
+            if (RuntimeBridge.CharacterGetSlopeLimit(entityId, out float sl)) cc._slopeLimit = sl;
+            if (RuntimeBridge.CharacterGetStepOffset(entityId, out float so)) cc._stepOffset = so;
+            if (RuntimeBridge.CharacterGetMinMoveDistance(entityId, out float mm)) cc._minMoveDistance = mm;
+            if (RuntimeBridge.CharacterGetDetectCollisions(entityId, out bool dc)) cc._detectCollisions = dc;
+            if (RuntimeBridge.CharacterGetOverlapRecovery(entityId, out bool orc)) cc._enableOverlapRecovery = orc;
+            if (RuntimeBridge.CharacterGetEnabled(entityId, out bool en)) cc._enabled = en;
+            return cc;
+        }
+
         // Mueve el personaje y devuelve el desplazamiento aplicado.
         private const int MaxHits = 16;
     private readonly CharacterHitFfi[] _hitBuffer = new CharacterHitFfi[MaxHits];
@@ -339,7 +372,14 @@ namespace GlassEngine.Core.Physics
         LastFlags = (CollisionFlags)flags;
         int count = Math.Min(total, _hitBuffer.Length);
         for (int i = 0; i < count; i++)
-            RuntimeBridge.DispatchControllerHit(EntityId, ControllerColliderHit.FromFfi(in _hitBuffer[i]));
+        {
+            var hit = ControllerColliderHit.FromFfi(in _hitBuffer[i]);
+            // Paquete 3: el controlador que golpeó el collider es este
+            // mismo (el que se movía); el script que lo tiene en su
+            // campo recibe LA MISMA instancia en hit.controller.
+            hit.controller = this;
+            RuntimeBridge.DispatchControllerHit(EntityId, hit);
+        }
     }
 
     private Vector3 MoveCore(Vector3 motion, float dt)

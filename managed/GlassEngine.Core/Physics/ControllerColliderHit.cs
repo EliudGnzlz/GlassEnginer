@@ -20,6 +20,14 @@ namespace GlassEngine.Core.Physics
         public Vector3 moveDirection;
         public float moveLength;
 
+        /// <summary>
+        /// El controlador que golpeó el collider (el que se movía, en Unity:
+        /// "The controller that hit the collider"). Lo rellena quien
+        /// ejecuta el Move al despachar el hit; null si el hit no viene
+        /// de un Move.
+        /// </summary>
+        public CharacterController? controller;
+
         internal static ControllerColliderHit FromFfi(in GlassEngine.Core.Interop.CharacterHitFfi h)
         {
             return new ControllerColliderHit
