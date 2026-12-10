@@ -29,7 +29,7 @@ use crate::paquete::leer_paquete;
 use crate::{EntradaPaquete, LecturaPaquete};
 use crate::registro::RegistroGuids;
 use crate::scripts::{
-    menciona_clase, procesar_scripts_lote, ruta_cuarentena, DestinoScript,
+    menciona_clase, procesar_scripts_lote_con_estadisticas, ruta_cuarentena, DestinoScript,
     VerificadorCompilacionLote,
 };
 use crate::texturas::convertir_textura;
@@ -500,7 +500,17 @@ impl<'v> Importador<'v> {
             .iter()
             .map(|(_, _, destino, texto)| (destino.clone(), texto.clone()))
             .collect();
-        let procesados = procesar_scripts_lote(&lote, self.verificador);
+        let (procesados, estadisticas) =
+            procesar_scripts_lote_con_estadisticas(&lote, self.verificador);
+        if !estadisticas.convergio {
+            // Tope de seguridad de la cascada: visible, nunca un
+            // corte silencioso (los supervivientes sin probar ya
+            // van a cuarentena con su marca).
+            eprintln!(
+                "ERROR: la cascada de dependencias de scripts no convergió en {} rondas; los supervivientes sin probar quedan en cuarentena",
+                estadisticas.rondas
+            );
+        }
         // Segunda pasada: emitir cada resultado.
         for ((guid, ruta, destino, texto), p) in items.iter().zip(procesados.iter()) {
             let guid = guid.as_str();

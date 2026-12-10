@@ -10,7 +10,7 @@
 
 use glass_ripper::entorno::crear_verificador_lote;
 use glass_ripper::paquete::leer_paquete;
-use glass_ripper::scripts::{procesar_scripts_lote, DestinoScript};
+use glass_ripper::scripts::{procesar_scripts_lote_con_estadisticas, DestinoScript};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -44,7 +44,8 @@ fn main() {
     }
     let verificador = crear_verificador_lote();
     println!("verificador en lote: {}", verificador.is_some());
-    let resultados = procesar_scripts_lote(&items, verificador.as_deref());
+    let (resultados, estadisticas) =
+        procesar_scripts_lote_con_estadisticas(&items, verificador.as_deref());
 
     let mut n_editor = 0usize;
     let mut n_convertido = 0usize;
@@ -81,7 +82,26 @@ fn main() {
     }
     println!("scripts: {}", resultados.len());
     println!("editor: {n_editor}");
+    // Cifra titular: punto fijo (cascada completa). Ronda 0 y
+    // ronda 8 quedan como diagnóstico/continuidad histórica.
     println!("convertidos: {n_convertido}");
+    println!(
+        "supervivientes ronda 0: {}",
+        estadisticas.supervivientes_ronda_0
+    );
+    println!(
+        "convertidos ronda 8 (histórico): {}",
+        estadisticas.convertidos_ronda_8
+    );
+    println!(
+        "convertidos punto fijo: {}",
+        estadisticas.convertidos_punto_fijo
+    );
+    println!(
+        "rondas de cascada: {} (convergió: {})",
+        estadisticas.rondas,
+        if estadisticas.convergio { "sí" } else { "NO" }
+    );
     println!("cuarentena: {n_cuarentena}");
     println!("cuarentena con explicación de sistema ausente: {n_explicados}");
     let mut vec: Vec<_> = grupos.iter().collect();
@@ -89,5 +109,9 @@ fn main() {
     println!("\n== causas de cuarentena (código + símbolo) ==");
     for (k, v) in vec.iter().take(30) {
         println!("{}\t{}", v, k);
+    }
+    if !estadisticas.convergio {
+        eprintln!("ERROR: la cascada no convergió; la cifra de punto fijo no es válida");
+        std::process::exit(1);
     }
 }
