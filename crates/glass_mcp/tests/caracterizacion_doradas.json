@@ -723,14 +723,6 @@
     "id": "<N>",
     "jsonrpc": "2.0"
   },
-  "glass_scripts_list": {
-    "error": {
-      "code": -32004,
-      "message": "No se encontró la fachada GlassEngine.Core.csproj (GLASS_FACADE_CSPROJ o junto al ejecutable)"
-    },
-    "id": "<N>",
-    "jsonrpc": "2.0"
-  },
   "glass_set_entity_material": {
     "error": {
       "code": -32602,

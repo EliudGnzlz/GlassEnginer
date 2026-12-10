@@ -37,6 +37,10 @@ pub const ESTRUCTURALES: &[&str] = &[
     "glass_frame_timing",
     "glass_memory_stats",
     "glass_render_stats",
+    // Depende de si el entorno localiza la fachada C# (GLASS_FACADE_CSPROJ
+    // o junto al ejecutable): en CI la encuentra y lista 272 clases; en la
+    // VM no y devuelve -32004. Cazado en el CI de P4 (#1270).
+    "glass_scripts_list",
 ];
 
 const DORADAS_JSON: &str = include_str!("../../tests/caracterizacion_doradas.json");
