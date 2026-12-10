@@ -212,12 +212,22 @@ impl PhysicsWorld {
         include_mask: u32,
         exclude_mask: u32,
     ) -> QueryFilter<'static> {
+        // Un collider deshabilitado (Collider.enabled=false) no frena
+        // al personaje, como en Unity. Función libre para que el
+        // predicado sea 'static como el resto del filtro.
+        fn solo_habilitados(
+            _handle: ColliderHandle,
+            collider: &rapier3d::geometry::Collider,
+        ) -> bool {
+            collider.is_enabled()
+        }
         QueryFilter::new()
             .exclude_collider(rapier_collider)
             .groups(InteractionGroups::new(
                 Group::all(),
                 Group::from_bits_truncate(include_mask & !exclude_mask),
             ))
+            .predicate(&solo_habilitados)
     }
 
     /// Pasada de despenetración (paquete C, overlap_recovery): hasta 4

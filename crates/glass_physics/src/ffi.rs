@@ -848,6 +848,464 @@ pub unsafe extern "C" fn glass_physics_overlap_box(
     0
 }
 
+// ── Fachada de física (Physics.gravity, capas, enabled, NonAlloc) ──
+// Espejo de los delegates nuevos de RuntimeBridge.cs. Las formas de
+// barrido viajan con un tag: 0 = esfera (a = centro, radio),
+// 1 = cápsula (a = punto1, b = punto2, radio),
+// 2 = caja (a = centro, b = mitades, cuaternión de orientación).
+
+/// Impacto de consulta tal como viaja al lado gestionado: entidad,
+/// punto, normal y distancia (40 bytes con padding; espejo C#
+/// `PhysicsHitFfi` con StructLayout Sequential).
+#[repr(C)]
+pub struct PhysicsHitFfi {
+    pub entity_id: u64,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub distance: f32,
+}
+
+fn forma_desde_ffi(
+    kind: i32,
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+    quat: [f32; 4],
+) -> Option<crate::world::FormaBarrido> {
+    use crate::world::FormaBarrido;
+    match kind {
+        0 => Some(FormaBarrido::Esfera {
+            centro: a,
+            radio: radius,
+        }),
+        1 => Some(FormaBarrido::Capsula {
+            p0: a,
+            p1: b,
+            radio: radius,
+        }),
+        2 => Some(FormaBarrido::Caja {
+            centro: a,
+            mitades: b,
+            rotacion: quat,
+        }),
+        _ => None,
+    }
+}
+
+/// # Safety
+/// Los punteros de salida deben ser null o apuntar a memoria válida y
+/// escribible para un f32 durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_get_gravity(
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_z: *mut f32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            let g = world.gravity();
+            unsafe {
+                if !out_x.is_null() {
+                    *out_x = g[0];
+                }
+                if !out_y.is_null() {
+                    *out_y = g[1];
+                }
+                if !out_z.is_null() {
+                    *out_z = g[2];
+                }
+            }
+            return 1;
+        }
+    }
+    0
+}
+
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_set_gravity(x: f32, y: f32, z: f32) -> i32 {
+    if !all_finite(&[x, y, z]) {
+        log::error!("glass_physics_set_gravity: valores no finitos; gravedad sin cambiar");
+        return 0;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return world.set_gravity([x, y, z]) as i32;
+        }
+    }
+    0
+}
+
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_get_ignore_layer_collision(a: u32, b: u32) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            return world.get_ignore_layer_collision(a, b) as i32;
+        }
+    }
+    0
+}
+
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_set_ignore_layer_collision(
+    a: u32,
+    b: u32,
+    ignore: i32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return world.set_ignore_layer_collision(a, b, ignore != 0) as i32;
+        }
+    }
+    0
+}
+
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_set_colliders_enabled(
+    entity_id: u64,
+    enabled: i32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return world.set_colliders_enabled(entity_id, enabled != 0) as i32;
+        }
+    }
+    0
+}
+
+/// 1 = todos habilitados, 0 = alguno deshabilitado, -1 = la entidad
+/// no tiene cuerpo o colliders.
+///
+/// # Safety
+/// No recibe punteros; es segura de llamar con cualquier valor.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_get_colliders_enabled(entity_id: u64) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            return match world.colliders_enabled(entity_id) {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            };
+        }
+    }
+    -1
+}
+
+/// Todos los impactos de un rayo con máscara de capas
+/// (RaycastAll/RaycastNonAlloc), ordenados por distancia. Escribe
+/// hasta `capacity` impactos y devuelve cuántos escribió (-1 si los
+/// argumentos no son válidos).
+///
+/// # Safety
+/// `out_hits` debe ser null o apuntar a memoria válida y escribible
+/// para al menos `capacity` valores `PhysicsHitFfi` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_cast_ray_all(
+    origin_x: f32,
+    origin_y: f32,
+    origin_z: f32,
+    dir_x: f32,
+    dir_y: f32,
+    dir_z: f32,
+    max_dist: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_hits: *mut PhysicsHitFfi,
+    capacity: u32,
+) -> i32 {
+    if !all_finite(&[origin_x, origin_y, origin_z, dir_x, dir_y, dir_z, max_dist])
+        || out_hits.is_null()
+    {
+        log::error!("glass_physics_cast_ray_all: argumentos no válidos");
+        return -1;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            let hits = world.cast_ray_all(
+                [origin_x, origin_y, origin_z],
+                [dir_x, dir_y, dir_z],
+                max_dist,
+                mask,
+                exclude_entity,
+            );
+            let n = hits.len().min(capacity as usize);
+            unsafe {
+                for (i, hit) in hits.iter().take(n).enumerate() {
+                    *out_hits.add(i) = PhysicsHitFfi {
+                        entity_id: hit.entity_id,
+                        point: hit.point,
+                        normal: hit.normal,
+                        distance: hit.distance,
+                    };
+                }
+            }
+            return n as i32;
+        }
+    }
+    0
+}
+
+/// Barrido de forma con máscara de capas (SphereCast/CapsuleCast/
+/// BoxCast): primer impacto, mismas salidas que cast_ray.
+///
+/// # Safety
+/// Cada puntero de salida debe ser null o apuntar a memoria válida y
+/// escribible para un valor de su tipo durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_cast_shape(
+    kind: i32,
+    a_x: f32,
+    a_y: f32,
+    a_z: f32,
+    b_x: f32,
+    b_y: f32,
+    b_z: f32,
+    radius: f32,
+    quat_x: f32,
+    quat_y: f32,
+    quat_z: f32,
+    quat_w: f32,
+    dir_x: f32,
+    dir_y: f32,
+    dir_z: f32,
+    max_dist: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_entity: *mut u64,
+    out_point_x: *mut f32,
+    out_point_y: *mut f32,
+    out_point_z: *mut f32,
+    out_normal_x: *mut f32,
+    out_normal_y: *mut f32,
+    out_normal_z: *mut f32,
+    out_distance: *mut f32,
+) -> bool {
+    if !all_finite(&[
+        a_x, a_y, a_z, b_x, b_y, b_z, radius, quat_x, quat_y, quat_z, quat_w, dir_x, dir_y, dir_z,
+        max_dist,
+    ]) {
+        log::error!("glass_physics_cast_shape: valores no finitos; sin impacto");
+        return false;
+    }
+    let Some(forma) = forma_desde_ffi(
+        kind,
+        [a_x, a_y, a_z],
+        [b_x, b_y, b_z],
+        radius,
+        [quat_x, quat_y, quat_z, quat_w],
+    ) else {
+        log::error!("glass_physics_cast_shape: tipo de forma desconocido ({kind})");
+        return false;
+    };
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            if let Some(hit) = world.cast_forma(
+                &forma,
+                [dir_x, dir_y, dir_z],
+                max_dist,
+                mask,
+                exclude_entity,
+            ) {
+                unsafe {
+                    if !out_entity.is_null() {
+                        *out_entity = hit.entity_id;
+                    }
+                    if !out_point_x.is_null() {
+                        *out_point_x = hit.point[0];
+                    }
+                    if !out_point_y.is_null() {
+                        *out_point_y = hit.point[1];
+                    }
+                    if !out_point_z.is_null() {
+                        *out_point_z = hit.point[2];
+                    }
+                    if !out_normal_x.is_null() {
+                        *out_normal_x = hit.normal[0];
+                    }
+                    if !out_normal_y.is_null() {
+                        *out_normal_y = hit.normal[1];
+                    }
+                    if !out_normal_z.is_null() {
+                        *out_normal_z = hit.normal[2];
+                    }
+                    if !out_distance.is_null() {
+                        *out_distance = hit.distance;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Como `glass_physics_cast_shape`, pero TODOS los impactos
+/// (…CastAll/…CastNonAlloc), ordenados por distancia.
+///
+/// # Safety
+/// `out_hits` debe ser null o apuntar a memoria válida y escribible
+/// para al menos `capacity` valores `PhysicsHitFfi` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_cast_shape_all(
+    kind: i32,
+    a_x: f32,
+    a_y: f32,
+    a_z: f32,
+    b_x: f32,
+    b_y: f32,
+    b_z: f32,
+    radius: f32,
+    quat_x: f32,
+    quat_y: f32,
+    quat_z: f32,
+    quat_w: f32,
+    dir_x: f32,
+    dir_y: f32,
+    dir_z: f32,
+    max_dist: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_hits: *mut PhysicsHitFfi,
+    capacity: u32,
+) -> i32 {
+    if !all_finite(&[
+        a_x, a_y, a_z, b_x, b_y, b_z, radius, quat_x, quat_y, quat_z, quat_w, dir_x, dir_y, dir_z,
+        max_dist,
+    ]) || out_hits.is_null()
+    {
+        log::error!("glass_physics_cast_shape_all: argumentos no válidos");
+        return -1;
+    }
+    let Some(forma) = forma_desde_ffi(
+        kind,
+        [a_x, a_y, a_z],
+        [b_x, b_y, b_z],
+        radius,
+        [quat_x, quat_y, quat_z, quat_w],
+    ) else {
+        log::error!("glass_physics_cast_shape_all: tipo de forma desconocido ({kind})");
+        return -1;
+    };
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            let hits = world.cast_forma_todas(
+                &forma,
+                [dir_x, dir_y, dir_z],
+                max_dist,
+                mask,
+                exclude_entity,
+            );
+            let n = hits.len().min(capacity as usize);
+            unsafe {
+                for (i, hit) in hits.iter().take(n).enumerate() {
+                    *out_hits.add(i) = PhysicsHitFfi {
+                        entity_id: hit.entity_id,
+                        point: hit.point,
+                        normal: hit.normal,
+                        distance: hit.distance,
+                    };
+                }
+            }
+            return n as i32;
+        }
+    }
+    0
+}
+
+/// Solape de esfera con máscara de capas (la forma de Unity; el
+/// overlap_sphere histórico no lleva máscara).
+///
+/// # Safety
+/// `out_entities` debe ser null o apuntar a memoria válida y
+/// escribible para al menos `capacity` valores `u64` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_overlap_sphere_masked(
+    center_x: f32,
+    center_y: f32,
+    center_z: f32,
+    radius: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_entities: *mut u64,
+    capacity: u32,
+) -> i32 {
+    if !all_finite(&[center_x, center_y, center_z, radius]) || out_entities.is_null() {
+        log::error!("glass_physics_overlap_sphere_masked: argumentos no válidos");
+        return -1;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            let found = world.overlap_sphere(
+                [center_x, center_y, center_z],
+                radius,
+                mask,
+                exclude_entity,
+            );
+            let n = found.len().min(capacity as usize);
+            unsafe {
+                for (i, id) in found.iter().take(n).enumerate() {
+                    *out_entities.add(i) = *id;
+                }
+            }
+            return n as i32;
+        }
+    }
+    0
+}
+
+/// Solape de cápsula entre dos puntos con máscara de capas
+/// (OverlapCapsule de Unity).
+///
+/// # Safety
+/// `out_entities` debe ser null o apuntar a memoria válida y
+/// escribible para al menos `capacity` valores `u64` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_overlap_capsule(
+    p0_x: f32,
+    p0_y: f32,
+    p0_z: f32,
+    p1_x: f32,
+    p1_y: f32,
+    p1_z: f32,
+    radius: f32,
+    mask: u32,
+    exclude_entity: u64,
+    out_entities: *mut u64,
+    capacity: u32,
+) -> i32 {
+    if !all_finite(&[p0_x, p0_y, p0_z, p1_x, p1_y, p1_z, radius]) || out_entities.is_null() {
+        log::error!("glass_physics_overlap_capsule: argumentos no válidos");
+        return -1;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            let found = world.overlap_capsule(
+                [p0_x, p0_y, p0_z],
+                [p1_x, p1_y, p1_z],
+                radius,
+                mask,
+                exclude_entity,
+            );
+            let n = found.len().min(capacity as usize);
+            unsafe {
+                for (i, id) in found.iter().take(n).enumerate() {
+                    *out_entities.add(i) = *id;
+                }
+            }
+            return n as i32;
+        }
+    }
+    0
+}
+
 // ── CharacterController (bloque CC): personajes kinemáticos ─────────
 // Espejo de los delegates de PhysicsDelegates.cs (Character*Delegate).
 

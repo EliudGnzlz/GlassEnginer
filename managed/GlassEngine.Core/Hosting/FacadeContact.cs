@@ -13,12 +13,19 @@ internal static class FacadeContact
     /// reutiliza tal cual: en ambos tipos es la OTRA entidad del par.
     /// impulse = normal × impulso escalar, también por punto.
     /// </summary>
-    internal static UnityEngine.Collision ToFacade(GlassEngine.Core.Collision collision)
+    internal static UnityEngine.Collision ToFacade(GlassEngine.Core.Collision collision, ulong ownEntityId)
     {
         GlassEngine.Core.ContactPoint[] source = collision.contacts ?? Array.Empty<GlassEngine.Core.ContactPoint>();
         UnityEngine.ContactPoint[] contacts = source.Length == 0
             ? Array.Empty<UnityEngine.ContactPoint>()
             : new UnityEngine.ContactPoint[source.Length];
+
+        UnityEngine.Collider? propio = ownEntityId == 0
+            ? null
+            : UnityEngine.Physics.EnvolverCollider(ownEntityId);
+        UnityEngine.Collider? ajeno = collision.gameObject is null
+            ? null
+            : UnityEngine.Physics.EnvolverCollider(collision.gameObject.EntityId);
 
         for (int i = 0; i < source.Length; i++)
         {
@@ -29,7 +36,8 @@ internal static class FacadeContact
                 normal = c.normal,
                 separation = c.separation,
                 impulse = c.normal * c.impulse,
-                // thisCollider/otherCollider: null en v1.
+                thisCollider = propio,
+                otherCollider = ajeno,
             };
         }
 
@@ -37,16 +45,21 @@ internal static class FacadeContact
             collision.gameObject,
             contacts,
             collision.normal * collision.impulse,
-            collision.relativeVelocity);
+            collision.relativeVelocity)
+        {
+            OwnEntityId = ownEntityId,
+        };
     }
 
     /// <summary>
-    /// Vista mínima del collider de la otra entidad para OnTrigger*(Collider).
-    /// No se registra en los componentes del wrapper: solo sirve para
-    /// <c>other.gameObject</c> y <c>other.transform</c>.
+    /// Collider real de la otra entidad para OnTrigger*(Collider): el
+    /// componente de fachada si existe (con su gameObject y transform
+    /// reales) o una envoltura mínima.
     /// </summary>
     internal static UnityEngine.Collider ColliderOf(ulong otherEntityId, string? otherName)
     {
+        if (otherEntityId != 0)
+            return UnityEngine.Physics.EnvolverCollider(otherEntityId);
         UnityEngine.GameObject go = UnityEngine.GameObject.GetOrCreate(otherEntityId, otherName ?? "Entity");
         return new UnityEngine.Collider { gameObject = go };
     }

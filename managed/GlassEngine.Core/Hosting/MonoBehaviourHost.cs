@@ -511,7 +511,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         switch (m.Param)
         {
             case ContactParam.Collision:
-                args = new object?[] { FacadeContact.ToFacade(collision) };
+                args = new object?[] { FacadeContact.ToFacade(collision, Wrapped.gameObject.EntityId) };
                 break;
             case ContactParam.Collider:
             {

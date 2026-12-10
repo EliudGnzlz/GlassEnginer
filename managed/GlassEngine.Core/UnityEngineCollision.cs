@@ -95,6 +95,45 @@ namespace UnityEngine;
         /// <summary>Si es true, el collider solo detecta solapes (trigger).</summary>
         public bool isTrigger { get; set; }
 
+        private bool _enabledLocal = true;
+
+        /// <summary>
+        /// Si el collider participa en la física (Collider.enabled de
+        /// Unity): deshabilitado no colisiona, no frena al personaje y
+        /// las consultas (raycast/overlap) lo ignoran. Envuelve todos
+        /// los colliders nativos de la entidad (la fachada no distingue
+        /// colliders individuales de una misma entidad). Sin cuerpo
+        /// nativo manda el valor local, como en el resto de la fachada.
+        /// </summary>
+        public bool enabled
+        {
+            get => GlassEngine.Core.RuntimeBridge.GetCollidersEnabled(EntityId) ?? _enabledLocal;
+            set
+            {
+                _enabledLocal = value;
+                GlassEngine.Core.RuntimeBridge.SetCollidersEnabled(EntityId, value);
+            }
+        }
+
+        /// <summary>
+        /// El Rigidbody al que pertenece este collider: el primero que se
+        /// encuentra subiendo la jerarquía (compound colliders incluidos),
+        /// o null si ninguno. Como en Unity.
+        /// </summary>
+        public Rigidbody? attachedRigidbody
+        {
+            get
+            {
+                for (Transform? t = transform; t is not null; t = t.parent)
+                {
+                    var rb = Physics.EnvolverRigidbody(t.gameObject.EntityId);
+                    if (rb is not null)
+                        return rb;
+                }
+                return null;
+            }
+        }
+
         /// <summary>
         /// La caja de mundo del collider. La base no tiene forma:
         /// tamaño cero en la posición. Cada forma la calcula de su
@@ -182,11 +221,11 @@ namespace UnityEngine;
         /// <summary>Distancia recorrida por el controlador hasta el choque.</summary>
         public float moveLength { get; }
 
-        /// <summary>Collider golpeado: null en v1.</summary>
-        public Collider? collider => null;
+        /// <summary>Collider golpeado (el objeto real de la entidad).</summary>
+        public Collider? collider => Physics.EnvolverCollider(gameObject.EntityId);
 
-        /// <summary>Collider propio: null en v1.</summary>
-        public Collider? otherCollider => null;
+        /// <summary>Collider propio: la cápsula del CharacterController.</summary>
+        public Collider? otherCollider => controller;
 
         /// <summary>El CharacterController que se movía (lo rellena el
         /// huésped al entregar el impacto; null si no se conoce).</summary>
@@ -225,10 +264,10 @@ public struct ContactPoint
     /// <summary>Impulso del solver en este punto (normal × impulso escalar).</summary>
     public Vector3 impulse;
 
-    /// <summary>null en v1.</summary>
+    /// <summary>Collider propio (el de la entidad que recibe el mensaje).</summary>
     public Collider? thisCollider;
 
-    /// <summary>null en v1.</summary>
+    /// <summary>Collider de la otra entidad.</summary>
     public Collider? otherCollider;
 }
 
@@ -246,16 +285,19 @@ public class Collision
         this.relativeVelocity = relativeVelocity;
     }
 
+    /// <summary>Entidad que recibe el mensaje (la rellena el huésped).</summary>
+    internal ulong OwnEntityId;
+
     /// <summary>La otra entidad del contacto.</summary>
     public GameObject gameObject { get; }
 
     public Transform transform => gameObject.transform;
 
-    /// <summary>null en v1.</summary>
-    public Collider? collider => null;
+    /// <summary>El collider golpeado (el de la otra entidad).</summary>
+    public Collider? collider => Physics.EnvolverCollider(gameObject.EntityId);
 
-    /// <summary>null en v1.</summary>
-    public Collider? otherCollider => null;
+    /// <summary>El collider propio (el de la entidad que recibe el mensaje).</summary>
+    public Collider? otherCollider => OwnEntityId == 0 ? null : Physics.EnvolverCollider(OwnEntityId);
 
     /// <summary>Puntos de contacto (nunca null).</summary>
     public ContactPoint[] contacts { get; }

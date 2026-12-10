@@ -68,8 +68,14 @@ pub struct PhysicsWorld {
     /// excludeLayers por cuerpo (estilo Unity). Sin entrada = 0 (ninguna).
     rb_exclude_layers: std::collections::HashMap<u64, u32>,
     /// Máscara base de cada collider (su cfg.mask), clave = índice raw del
-    /// ColliderHandle. Filter efectivo = base & include & !exclude del cuerpo.
+    /// ColliderHandle. Filter efectivo = base & include & !exclude del cuerpo
+    /// & !ignore_layer_matrix[capa propia] (ver `recompute_collider_filter`).
     layer_base_masks: std::collections::HashMap<u64, u32>,
+    /// Matriz global de colisión entre capas (IgnoreLayerCollision de
+    /// Unity): `ignore_layer_matrix[a]` es la máscara de capas con las que
+    /// la capa `a` NO colisiona. Simétrica por construcción (set escribe
+    /// ambos sentidos). Cero = todo colisiona con todo.
+    ignore_layer_matrix: [u32; 32],
     material_table: MaterialTable,
     collider_material_ids: std::collections::HashMap<ColliderHandle, MaterialId>,
     /// (entity_id) → colliders autorados en orden de `colliders` + Mesh Collider.
@@ -232,6 +238,7 @@ impl PhysicsWorld {
             rb_include_layers: HashMap::new(),
             rb_exclude_layers: HashMap::new(),
             layer_base_masks: HashMap::new(),
+            ignore_layer_matrix: [0; 32],
             material_table: MaterialTable::default(),
             collider_material_ids: HashMap::new(),
             slots_colliders: HashMap::new(),
@@ -2051,10 +2058,20 @@ pub fn registrar_slots_colliders(
             }
             self.detect_disabled.insert(body_handle, saved);
         } else if let Some(saved) = self.detect_disabled.remove(&body_handle) {
+            // Restaurar primero los grupos guardados (si un collider no
+            // tenía base registrada, su filter restaurado pasa a ser la
+            // base) y recalcular después: la matriz de capas ignoradas o
+            // el include/exclude pueden haber cambiado mientras la
+            // detección estaba desactivada.
+            let handles: Vec<rapier3d::geometry::ColliderHandle> =
+                saved.iter().map(|(h, _)| *h).collect();
             for (handle, original_groups) in saved {
                 if let Some(collider) = self.collider_set.get_mut(handle) {
                     collider.set_collision_groups(original_groups);
                 }
+            }
+            for handle in handles {
+                self.recompute_collider_filter(handle);
             }
         }
 
@@ -2662,7 +2679,7 @@ pub fn registrar_slots_colliders(
         self.query_pipeline.update(&self.collider_set);
 
         let pred = move |_h: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            collider.parent() != Some(rapier)
+            collider.is_enabled() && collider.parent() != Some(rapier)
         };
         let filter = QueryFilter::default().predicate(&pred).exclude_sensors();
         let options = ShapeCastOptions::with_max_time_of_impact(max_dist);
@@ -2746,10 +2763,11 @@ pub fn registrar_slots_colliders(
                 let shape = co.shape();
                 let pose = *co.position();
                 let pred = |_h: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-                    match collider.parent() {
-                        Some(p) => p != rapier && !excluidos.contains(&p),
-                        None => true,
-                    }
+                    collider.is_enabled()
+                        && match collider.parent() {
+                            Some(p) => p != rapier && !excluidos.contains(&p),
+                            None => true,
+                        }
                 };
                 let filter = QueryFilter::default().predicate(&pred).exclude_sensors();
                 if let Some((hit_handle, hit)) = self.query_pipeline.cast_shape(
@@ -2945,9 +2963,60 @@ pub fn registrar_slots_colliders(
         include & !exclude
     }
 
-    /// Reescribe el filter de todos los colliders del cuerpo. Si un collider no
-    /// tiene base registrada (cápsula del CC, ragdoll), su filter actual pasa a
-    /// ser su base y se registra, para no estrechar sobre lo ya estrechado.
+    /// Máscara de capas ignoradas por las capas de una membresía: la
+    /// unión de `ignore_layer_matrix[capa]` para cada bit activo.
+    fn ignore_mask_for(&self, memberships: u32) -> u32 {
+        let mut mascara = 0u32;
+        let mut bits = memberships;
+        while bits != 0 {
+            let capa = bits.trailing_zeros() as usize;
+            mascara |= self.ignore_layer_matrix[capa];
+            bits &= bits - 1;
+        }
+        mascara
+    }
+
+    /// Recalcula el filter de UN collider desde sus ingredientes:
+    /// base (cfg.mask registrada; si no hay registro, el filter actual
+    /// pasa a ser la base, para no estrechar sobre lo ya estrechado)
+    /// & include/exclude de su cuerpo & !matriz de capas ignoradas de
+    /// su capa propia. Si el cuerpo tiene detectCollisions desactivado,
+    /// el filter queda a NONE (nadie resucita colisiones reescribiendo
+    /// capas: la restauración de detect vuelve a pasar por aquí).
+    fn recompute_collider_filter(&mut self, ch: rapier3d::geometry::ColliderHandle) {
+        let Some((groups, parent)) = self
+            .collider_set
+            .get(ch)
+            .map(|c| (c.collision_groups(), c.parent()))
+        else {
+            return;
+        };
+        let key = ch.into_raw_parts().0 as u64;
+        let base = *self
+            .layer_base_masks
+            .entry(key)
+            .or_insert(groups.filter.bits());
+        let body_handle = parent.and_then(|p| self.handle_lookup.get(&p).copied());
+        let detect_off = body_handle
+            .map(|h| self.detect_disabled.contains_key(&h))
+            .unwrap_or(false);
+        let filter = if detect_off {
+            0
+        } else {
+            let body_filter = body_handle
+                .map(|h| self.body_layer_filter(h))
+                .unwrap_or(u32::MAX);
+            base & body_filter & !self.ignore_mask_for(groups.memberships.bits())
+        };
+        if let Some(collider) = self.collider_set.get_mut(ch) {
+            collider.set_collision_groups(InteractionGroups::new(
+                groups.memberships,
+                Group::from_bits_truncate(filter),
+            ));
+        }
+    }
+
+    /// Reescribe el filter de todos los colliders del cuerpo.
     fn apply_layer_filter(&mut self, handle: BodyHandle) -> bool {
         let Some((rapier, _)) = self.get_rapier_handle(handle) else {
             return false;
@@ -2956,55 +3025,119 @@ pub fn registrar_slots_colliders(
             return false;
         };
         let colliders = rb.colliders().to_vec();
-        let filter = self.body_layer_filter(handle);
         for ch in colliders {
-            let Some(collider) = self.collider_set.get_mut(ch) else {
-                continue;
-            };
-            let groups = collider.collision_groups();
-            let key = ch.into_raw_parts().0 as u64;
-            let base = *self
-                .layer_base_masks
-                .entry(key)
-                .or_insert(groups.filter.bits());
-            collider.set_collision_groups(InteractionGroups::new(
-                groups.memberships,
-                Group::from_bits_truncate(base & filter),
-            ));
+            self.recompute_collider_filter(ch);
         }
         true
     }
 
-    /// Registra la base de un collider recién insertado (su filter actual, que
-    /// es el cfg.mask aplicado) y le aplica el filtro include/exclude vigente
-    /// de su cuerpo padre. Devuelve el raw u64 del handle.
+    /// Registra la base de un collider recién insertado (su filter actual,
+    /// que es el cfg.mask aplicado) y le aplica el filtro vigente (capas
+    /// include/exclude de su cuerpo + matriz global). Devuelve el raw u64
+    /// del handle.
     fn register_collider_layers(&mut self, collider_handle: rapier3d::prelude::ColliderHandle) -> u64 {
         let key = collider_handle.into_raw_parts().0 as u64;
-        let Some((groups, parent)) = self
+        if let Some(groups) = self
             .collider_set
             .get(collider_handle)
-            .map(|c| (c.collision_groups(), c.parent()))
-        else {
-            return key;
-        };
-        let base = groups.filter.bits();
-        self.layer_base_masks.insert(key, base);
-        let body_filter = self
-            .rb_include_layers
-            .keys()
-            .chain(self.rb_exclude_layers.keys())
-            .find(|&&h| parent.is_some() && self.get_rapier_handle(h).map(|(r, _)| r) == parent)
-            .map_or(u32::MAX, |&h| self.body_layer_filter(h));
-        if body_filter == u32::MAX {
-            return key;
+            .map(|c| c.collision_groups())
+        {
+            self.layer_base_masks.insert(key, groups.filter.bits());
         }
-        if let Some(c) = self.collider_set.get_mut(collider_handle) {
-            c.set_collision_groups(InteractionGroups::new(
-                groups.memberships,
-                Group::from_bits_truncate(base & body_filter),
-            ));
-        }
+        self.recompute_collider_filter(collider_handle);
         key
+    }
+
+    /// Gravedad del mundo (Physics.gravity de Unity).
+    pub fn gravity(&self) -> [f32; 3] {
+        [self.gravity.x, self.gravity.y, self.gravity.z]
+    }
+
+    /// Fija la gravedad del mundo. No finita = se ignora (false).
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) -> bool {
+        if !gravity.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        self.gravity = vector![gravity[0], gravity[1], gravity[2]];
+        true
+    }
+
+    /// GetIgnoreLayerCollision de Unity: ¿las capas `a` y `b` se
+    /// ignoran entre sí? Capas fuera de 0..=31 devuelven false.
+    pub fn get_ignore_layer_collision(&self, a: u32, b: u32) -> bool {
+        if a > 31 || b > 31 {
+            return false;
+        }
+        self.ignore_layer_matrix[a as usize] & (1u32 << b) != 0
+    }
+
+    /// IgnoreLayerCollision de Unity: marca (o desmarca) el par de
+    /// capas como ignorado, en ambos sentidos, y re-aplica el filter
+    /// de TODOS los colliders del mundo. Capas fuera de 0..=31 = false.
+    pub fn set_ignore_layer_collision(&mut self, a: u32, b: u32, ignore: bool) -> bool {
+        if a > 31 || b > 31 {
+            return false;
+        }
+        if ignore {
+            self.ignore_layer_matrix[a as usize] |= 1u32 << b;
+            self.ignore_layer_matrix[b as usize] |= 1u32 << a;
+        } else {
+            self.ignore_layer_matrix[a as usize] &= !(1u32 << b);
+            self.ignore_layer_matrix[b as usize] &= !(1u32 << a);
+        }
+        let handles: Vec<rapier3d::geometry::ColliderHandle> =
+            self.collider_set.iter().map(|(h, _)| h).collect();
+        for ch in handles {
+            self.recompute_collider_filter(ch);
+        }
+        true
+    }
+
+    /// Collider.enabled de Unity, a nivel de entidad: activa o
+    /// desactiva TODOS los colliders nativos de la entidad (la fachada
+    /// no distingue colliders individuales de una misma entidad).
+    /// false si la entidad no tiene cuerpo o no tiene colliders.
+    pub fn set_colliders_enabled(&mut self, entity_id: u64, enabled: bool) -> bool {
+        let Some(handle) = self.get_body_by_entity(entity_id) else {
+            return false;
+        };
+        let Some((rapier, _)) = self.get_rapier_handle(handle) else {
+            return false;
+        };
+        let colliders: Vec<rapier3d::geometry::ColliderHandle> = match self
+            .rigid_body_set
+            .get(rapier)
+        {
+            Some(rb) => rb.colliders().to_vec(),
+            None => return false,
+        };
+        if colliders.is_empty() {
+            return false;
+        }
+        for ch in colliders {
+            if let Some(collider) = self.collider_set.get_mut(ch) {
+                collider.set_enabled(enabled);
+            }
+        }
+        true
+    }
+
+    /// None si la entidad no tiene cuerpo o colliders; Some(true) solo
+    /// si TODOS sus colliders están habilitados.
+    pub fn colliders_enabled(&self, entity_id: u64) -> Option<bool> {
+        let handle = self.get_body_by_entity(entity_id)?;
+        let (rapier, _) = self.get_rapier_handle(handle)?;
+        let rb = self.rigid_body_set.get(rapier)?;
+        let colliders = rb.colliders();
+        if colliders.is_empty() {
+            return None;
+        }
+        Some(colliders.iter().all(|ch| {
+            self.collider_set
+                .get(*ch)
+                .map(|c| c.is_enabled())
+                .unwrap_or(false)
+        }))
     }
 
     pub fn set_gravity_scale(&mut self, handle: BodyHandle, scale: f32) -> bool {
@@ -3377,10 +3510,11 @@ pub fn registrar_slots_colliders(
         };
         // Ojo: el handle aquí es el de Rapier, no el alias propio del crate.
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3467,10 +3601,11 @@ pub fn registrar_slots_colliders(
             None
         };
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3539,10 +3674,11 @@ pub fn registrar_slots_colliders(
             None
         };
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3598,10 +3734,11 @@ pub fn registrar_slots_colliders(
             None
         };
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3658,10 +3795,11 @@ pub fn registrar_slots_colliders(
             None
         };
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3728,10 +3866,11 @@ pub fn registrar_slots_colliders(
             None
         };
         let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
-            match (excluded_rb, collider.parent()) {
-                (Some(ex), Some(parent)) => parent != ex,
-                _ => true,
-            }
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
         };
         let filter = QueryFilter::default()
             .groups(InteractionGroups::new(
@@ -3777,6 +3916,365 @@ pub fn registrar_slots_colliders(
         entities
     }
 
+    /// Como `cast_ray_masked`, pero devuelve TODOS los impactos del
+    /// rayo (RaycastAll/RaycastNonAlloc de Unity), ordenados por
+    /// distancia ascendente. Un impacto por collider: una entidad con
+    /// dos colliders en el camino aparece dos veces, como en Unity.
+    pub fn cast_ray_all(
+        &mut self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_dist: f32,
+        mask: u32,
+        exclude_entity: u64,
+    ) -> Vec<RayHit> {
+        if !origin.iter().chain(dir.iter()).all(|v| v.is_finite())
+            || !max_dist.is_finite()
+            || max_dist <= 0.0
+        {
+            return Vec::new();
+        }
+        let dir_v = vector![dir[0], dir[1], dir[2]];
+        let len = dir_v.magnitude();
+        if !len.is_finite() || len < 1e-8 {
+            return Vec::new();
+        }
+        let ray = Ray::new(point![origin[0], origin[1], origin[2]], dir_v / len);
+        self.query_pipeline.update(&self.collider_set);
+        let excluded_rb = if exclude_entity != 0 {
+            self.get_body_by_entity(exclude_entity)
+                .and_then(|bh| self.get_rapier_handle(bh))
+                .map(|(rh, _)| rh)
+        } else {
+            None
+        };
+        let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
+        };
+        let filter = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::all(),
+                Group::from_bits_truncate(mask),
+            ))
+            .predicate(&pred)
+            .exclude_sensors();
+        let mut hits: Vec<RayHit> = Vec::new();
+        self.query_pipeline.intersections_with_ray(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &ray,
+            max_dist,
+            true,
+            filter,
+            |handle, intersection| {
+                if let Some(entity_id) = self.entity_of_collider(handle) {
+                    let point = ray.point_at(intersection.time_of_impact);
+                    hits.push(RayHit {
+                        entity_id,
+                        point: [point.x, point.y, point.z],
+                        normal: [
+                            intersection.normal.x,
+                            intersection.normal.y,
+                            intersection.normal.z,
+                        ],
+                        distance: intersection.time_of_impact,
+                    });
+                }
+                true
+            },
+        );
+        hits.sort_by(|a, b| {
+            a.distance
+                .partial_cmp(&b.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits
+    }
+
+    /// Prepara la forma de un barrido (pose + shape de Rapier) o None
+    /// si los parámetros no son válidos.
+    fn preparar_forma(
+        forma: &FormaBarrido,
+    ) -> Option<(Isometry<f32>, Box<dyn rapier3d::geometry::Shape>)> {
+        use rapier3d::na::{Quaternion, Translation3};
+        match *forma {
+            FormaBarrido::Esfera { centro, radio } => {
+                if !centro.iter().all(|v| v.is_finite()) || !radio.is_finite() || radio <= 0.0 {
+                    return None;
+                }
+                Some((
+                    Isometry::translation(centro[0], centro[1], centro[2]),
+                    Box::new(Ball::new(radio)),
+                ))
+            }
+            FormaBarrido::Capsula { p0, p1, radio } => {
+                if !p0.iter().chain(p1.iter()).all(|v| v.is_finite())
+                    || !radio.is_finite()
+                    || radio <= 0.0
+                {
+                    return None;
+                }
+                Some((
+                    Isometry::identity(),
+                    Box::new(Capsule::new(
+                        point![p0[0], p0[1], p0[2]],
+                        point![p1[0], p1[1], p1[2]],
+                        radio,
+                    )),
+                ))
+            }
+            FormaBarrido::Caja {
+                centro,
+                mitades,
+                rotacion,
+            } => {
+                if !centro.iter().all(|v| v.is_finite())
+                    || !mitades.iter().all(|v| v.is_finite() && *v > 0.0)
+                    || !rotacion.iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                let norma2 = rotacion.iter().map(|v| v * v).sum::<f32>();
+                let rot = if norma2 >= 1e-12 {
+                    UnitQuaternion::from_quaternion(Quaternion::new(
+                        rotacion[3], rotacion[0], rotacion[1], rotacion[2],
+                    ))
+                } else {
+                    UnitQuaternion::identity()
+                };
+                Some((
+                    Isometry::from_parts(
+                        Translation3::new(centro[0], centro[1], centro[2]),
+                        rot,
+                    ),
+                    Box::new(Cuboid::new(Vector::new(mitades[0], mitades[1], mitades[2]))),
+                ))
+            }
+        }
+    }
+
+    /// Barrido de forma genérico (SphereCast/CapsuleCast/BoxCast de
+    /// Unity): primer impacto de la forma moviéndose en `dir`.
+    pub fn cast_forma(
+        &mut self,
+        forma: &FormaBarrido,
+        dir: [f32; 3],
+        max_dist: f32,
+        mask: u32,
+        exclude_entity: u64,
+    ) -> Option<ShapeHit> {
+        let (pose, shape) = Self::preparar_forma(forma)?;
+        if !dir.iter().all(|v| v.is_finite()) || !max_dist.is_finite() || max_dist <= 0.0 {
+            return None;
+        }
+        let dir_vec = Vector::new(dir[0], dir[1], dir[2]);
+        if dir_vec.norm_squared() < f32::EPSILON {
+            return None;
+        }
+        let dir_vec = dir_vec.normalize();
+        self.query_pipeline.update(&self.collider_set);
+        let excluded_rb = if exclude_entity != 0 {
+            self.get_body_by_entity(exclude_entity)
+                .and_then(|bh| self.get_rapier_handle(bh))
+                .map(|(rh, _)| rh)
+        } else {
+            None
+        };
+        let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
+        };
+        let filter = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::all(),
+                Group::from_bits_truncate(mask),
+            ))
+            .predicate(&pred)
+            .exclude_sensors();
+        let options = ShapeCastOptions::with_max_time_of_impact(max_dist);
+        self.query_pipeline
+            .cast_shape(
+                &self.rigid_body_set,
+                &self.collider_set,
+                &pose,
+                &dir_vec,
+                &*shape,
+                options,
+                filter,
+            )
+            .and_then(|(handle, hit)| {
+                self.entity_of_collider(handle).map(|entity_id| ShapeHit {
+                    entity_id,
+                    point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
+                    normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
+                    distance: hit.time_of_impact,
+                })
+            })
+    }
+
+    /// Como `cast_forma`, pero TODOS los impactos (…CastAll/…CastNonAlloc
+    /// de Unity), ordenados por distancia. `cast_shape` devuelve solo
+    /// el primero, así que se itera excluyendo los colliders ya
+    /// golpeados (tope 1024 impactos).
+    pub fn cast_forma_todas(
+        &mut self,
+        forma: &FormaBarrido,
+        dir: [f32; 3],
+        max_dist: f32,
+        mask: u32,
+        exclude_entity: u64,
+    ) -> Vec<ShapeHit> {
+        let Some((pose, shape)) = Self::preparar_forma(forma) else {
+            return Vec::new();
+        };
+        if !dir.iter().all(|v| v.is_finite()) || !max_dist.is_finite() || max_dist <= 0.0 {
+            return Vec::new();
+        }
+        let dir_vec = Vector::new(dir[0], dir[1], dir[2]);
+        if dir_vec.norm_squared() < f32::EPSILON {
+            return Vec::new();
+        }
+        let dir_vec = dir_vec.normalize();
+        self.query_pipeline.update(&self.collider_set);
+        let excluded_rb = if exclude_entity != 0 {
+            self.get_body_by_entity(exclude_entity)
+                .and_then(|bh| self.get_rapier_handle(bh))
+                .map(|(rh, _)| rh)
+        } else {
+            None
+        };
+        let options = ShapeCastOptions::with_max_time_of_impact(max_dist);
+        let mut resultado: Vec<ShapeHit> = Vec::new();
+        let mut excluidos: std::collections::HashSet<rapier3d::geometry::ColliderHandle> =
+            std::collections::HashSet::new();
+        for _ in 0..1024 {
+            let pred = |handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
+                collider.is_enabled()
+                    && !excluidos.contains(&handle)
+                    && match (excluded_rb, collider.parent()) {
+                        (Some(ex), Some(parent)) => parent != ex,
+                        _ => true,
+                    }
+            };
+            let filter = QueryFilter::default()
+                .groups(InteractionGroups::new(
+                    Group::all(),
+                    Group::from_bits_truncate(mask),
+                ))
+                .predicate(&pred)
+                .exclude_sensors();
+            let Some((handle, hit)) = self.query_pipeline.cast_shape(
+                &self.rigid_body_set,
+                &self.collider_set,
+                &pose,
+                &dir_vec,
+                &*shape,
+                options,
+                filter,
+            ) else {
+                break;
+            };
+            excluidos.insert(handle);
+            if let Some(entity_id) = self.entity_of_collider(handle) {
+                resultado.push(ShapeHit {
+                    entity_id,
+                    point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
+                    normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
+                    distance: hit.time_of_impact,
+                });
+            }
+        }
+        resultado.sort_by(|a, b| {
+            a.distance
+                .partial_cmp(&b.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        resultado
+    }
+
+    /// Ids de las entidades cuyos colliders intersectan la cápsula
+    /// entre `p0` y `p1` (OverlapCapsule de Unity). Sin duplicados.
+    pub fn overlap_capsule(
+        &mut self,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        radius: f32,
+        mask: u32,
+        exclude_entity: u64,
+    ) -> Vec<u64> {
+        if !p0.iter().chain(p1.iter()).all(|v| v.is_finite())
+            || !radius.is_finite()
+            || radius <= 0.0
+        {
+            return Vec::new();
+        }
+        self.query_pipeline.update(&self.collider_set);
+        let excluded_rb = if exclude_entity != 0 {
+            self.get_body_by_entity(exclude_entity)
+                .and_then(|bh| self.get_rapier_handle(bh))
+                .map(|(rh, _)| rh)
+        } else {
+            None
+        };
+        let pred = |_handle: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
+            collider.is_enabled()
+                && match (excluded_rb, collider.parent()) {
+                    (Some(ex), Some(parent)) => parent != ex,
+                    _ => true,
+                }
+        };
+        let filter = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::all(),
+                Group::from_bits_truncate(mask),
+            ))
+            .predicate(&pred)
+            .exclude_sensors();
+        let capsule = Capsule::new(
+            point![p0[0], p0[1], p0[2]],
+            point![p1[0], p1[1], p1[2]],
+            radius,
+        );
+        let mut entities = Vec::new();
+        self.query_pipeline.intersections_with_shape(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &Isometry::identity(),
+            &capsule,
+            filter,
+            |handle| {
+                if let Some(entity_id) = self.entity_of_collider(handle) {
+                    entities.push(entity_id);
+                }
+                true
+            },
+        );
+        entities.sort_unstable();
+        entities.dedup();
+        entities
+    }
+}
+
+/// Forma de un barrido genérico (`cast_forma` / `cast_forma_todas`):
+/// esfera, cápsula entre dos puntos o caja orientada, en espacio de
+/// mundo (las formas de SphereCast/CapsuleCast/BoxCast de Unity).
+#[derive(Debug, Clone, Copy)]
+pub enum FormaBarrido {
+    Esfera { centro: [f32; 3], radio: f32 },
+    Capsula { p0: [f32; 3], p1: [f32; 3], radio: f32 },
+    Caja {
+        centro: [f32; 3],
+        mitades: [f32; 3],
+        /// Cuaternión de orientación en orden x, y, z, w.
+        rotacion: [f32; 4],
+    },
 }
 
 /// Parámetros de un barrido de cápsula (eje Y) en `cast_capsule`:
@@ -4637,7 +5135,7 @@ fn capas_cruzadas_no_colisionan_entre_si() {
     world.attach_sphere_collider_with_config(bh2, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 1, mask: !(1u32 << 2), is_trigger: false }, );
 
     let bh3 = world.create_rigid_body(3, BodyType::Dynamic, [0.0, 3.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_sphere_collider_with_config(bh3, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 2, mask: !(1u32 << 1), is_trigger: false }, );
+    world.attach_sphere_collider_with_config(bh3, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 2u8, mask: !(1u32 << 1), is_trigger: false }, );
 
     // Dejar caer ambas hasta que reposen.
     for _ in 0..240 {
@@ -5766,6 +6264,244 @@ fn convex_hull_sostiene_como_caja() {
             None,
             "el personaje 9999 no existe y su material debe ser None"
         );
+    }
+
+    // ── Fachada de física: gravedad, matriz de capas, enabled, consultas ──
+
+    fn caja_en_capa(
+        world: &mut PhysicsWorld,
+        entidad: u64,
+        dinamico: bool,
+        pos: [f32; 3],
+        capa: u32,
+    ) -> BodyHandle {
+        let body = crear_cuerpo(world, entidad, dinamico, pos);
+        world
+            .attach_box_collider_with_config(
+                body,
+                [0.5, 0.5, 0.5],
+                &PhysicsMaterial::PROJECT_DEFAULT,
+                "",
+                ColliderConfig {
+                    layer: capa as u8,
+                    mask: u32::MAX,
+                    is_trigger: false,
+                },
+            )
+            .expect("collider caja");
+        body
+    }
+
+    #[test]
+    fn gravedad_round_trip_y_rechaza_no_finitos() {
+        let mut world = PhysicsWorld::new();
+        assert_eq!(world.gravity(), [0.0, -9.81, 0.0]);
+        assert!(world.set_gravity([1.0, -3.7, 0.5]));
+        assert_eq!(world.gravity(), [1.0, -3.7, 0.5]);
+        assert!(!world.set_gravity([f32::NAN, 0.0, 0.0]));
+        assert_eq!(world.gravity(), [1.0, -3.7, 0.5], "un NaN no toca la gravedad");
+    }
+
+    #[test]
+    fn gravedad_cero_no_hace_caer_y_la_inversa_sube() {
+        let mut world = PhysicsWorld::new();
+        assert!(world.set_gravity([0.0, 0.0, 0.0]));
+        let quieta = caja_en_capa(&mut world, 1, true, [0.0, 5.0, 0.0], 0);
+        asentar(&mut world, 60);
+        let t = world.get_transform(quieta).expect("transform");
+        assert!((t.position[1] - 5.0).abs() < 0.01, "sin gravedad no cae: {}", t.position[1]);
+
+        assert!(world.set_gravity([0.0, 9.81, 0.0]));
+        asentar(&mut world, 60);
+        let t = world.get_transform(quieta).expect("transform");
+        assert!(t.position[1] > 6.0, "con gravedad inversa sube: {}", t.position[1]);
+    }
+
+    #[test]
+    fn matriz_ignore_layer_es_simetrica_y_valida_capas() {
+        let mut world = PhysicsWorld::new();
+        assert!(!world.get_ignore_layer_collision(1, 2));
+        assert!(world.set_ignore_layer_collision(1, 2, true));
+        assert!(world.get_ignore_layer_collision(1, 2));
+        assert!(world.get_ignore_layer_collision(2, 1), "simétrica");
+        assert!(!world.get_ignore_layer_collision(1, 3));
+        assert!(world.set_ignore_layer_collision(2, 1, false));
+        assert!(!world.get_ignore_layer_collision(1, 2));
+        assert!(!world.set_ignore_layer_collision(32, 1, true), "capa fuera de rango");
+        assert!(!world.get_ignore_layer_collision(32, 1));
+        assert!(world.set_ignore_layer_collision(5, 5, true), "una capa consigo misma");
+        assert!(world.get_ignore_layer_collision(5, 5));
+    }
+
+    #[test]
+    fn capas_ignoradas_se_atraviesan_y_al_designorar_vuelven_a_chocar() {
+        // Suelo en capa 2, caja dinámica en capa 1: con la matriz
+        // ignorando 1↔2 la caja atraviesa el suelo; sin ignorar, descansa.
+        let mut world = PhysicsWorld::new();
+        let suelo = crear_cuerpo(&mut world, 10, false, [0.0, -0.5, 0.0]);
+        world
+            .attach_box_collider_with_config(
+                suelo,
+                [10.0, 0.5, 10.0],
+                &PhysicsMaterial::PROJECT_DEFAULT,
+                "",
+                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false },
+            )
+            .expect("collider suelo");
+        let caja = caja_en_capa(&mut world, 20, true, [0.0, 2.0, 0.0], 1);
+
+        assert!(world.set_ignore_layer_collision(1, 2, true));
+        asentar(&mut world, 120);
+        let t = world.get_transform(caja).expect("transform caja");
+        assert!(t.position[1] < -1.0, "debía atravesar el suelo ignorado: {}", t.position[1]);
+
+        // Mundo nuevo sin ignorar: descansa sobre el suelo (centro a 0,5).
+        let mut world2 = PhysicsWorld::new();
+        let suelo2 = crear_cuerpo(&mut world2, 10, false, [0.0, -0.5, 0.0]);
+        world2
+            .attach_box_collider_with_config(
+                suelo2,
+                [10.0, 0.5, 10.0],
+                &PhysicsMaterial::PROJECT_DEFAULT,
+                "",
+                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false },
+            )
+            .expect("collider suelo");
+        let caja2 = caja_en_capa(&mut world2, 20, true, [0.0, 2.0, 0.0], 1);
+        asentar(&mut world2, 180);
+        let t2 = world2.get_transform(caja2).expect("transform caja2");
+        assert!((t2.position[1] - 0.5).abs() < 0.05, "debía descansar a 0,5: {}", t2.position[1]);
+    }
+
+    #[test]
+    fn collider_deshabilitado_no_se_ve_ni_sostiene() {
+        let mut world = PhysicsWorld::new();
+        let suelo = crear_cuerpo(&mut world, 10, false, [0.0, -0.5, 0.0]);
+        world
+            .attach_box_collider(suelo, [10.0, 0.5, 10.0], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .expect("collider suelo");
+
+        assert_eq!(world.colliders_enabled(10), Some(true));
+        assert_eq!(world.colliders_enabled(999), None, "sin cuerpo: None");
+        assert!(rayo_entidad(&mut world, [0.0, 5.0, 0.0], [0.0, -1.0, 0.0], 20.0) == Some(10));
+
+        assert!(world.set_colliders_enabled(10, false));
+        assert_eq!(world.colliders_enabled(10), Some(false));
+        assert_eq!(
+            rayo_entidad(&mut world, [0.0, 5.0, 0.0], [0.0, -1.0, 0.0], 20.0),
+            None,
+            "el rayo atraviesa el suelo deshabilitado"
+        );
+        assert!(
+            world.overlap_sphere([0.0, 0.0, 0.0], 2.0, u32::MAX, 0).is_empty(),
+            "el solape ignora el suelo deshabilitado"
+        );
+
+        // Una caja cae a través del suelo deshabilitado.
+        let caja = caja_en_capa(&mut world, 20, true, [0.0, 2.0, 0.0], 0);
+        asentar(&mut world, 120);
+        let t = world.get_transform(caja).expect("transform caja");
+        assert!(t.position[1] < -1.0, "debía caer a través: {}", t.position[1]);
+
+        // Rehabilitar devuelve la visibilidad a las consultas.
+        assert!(world.set_colliders_enabled(10, true));
+        assert_eq!(world.colliders_enabled(10), Some(true));
+        assert!(rayo_entidad(&mut world, [0.0, 5.0, 0.0], [0.0, -1.0, 0.0], 20.0) == Some(10));
+        assert!(!world.set_colliders_enabled(999, true), "entidad sin cuerpo: false");
+    }
+
+    #[test]
+    fn cast_ray_all_ordenado_y_respeta_mascara() {
+        let mut world = PhysicsWorld::new();
+        caja_en_capa(&mut world, 1, false, [0.0, 0.0, 5.0], 0);
+        caja_en_capa(&mut world, 2, false, [0.0, 0.0, 10.0], 1);
+        caja_en_capa(&mut world, 3, false, [0.0, 0.0, 15.0], 0);
+
+        let hits = world.cast_ray_all([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 100.0, u32::MAX, 0);
+        let ids: Vec<u64> = hits.iter().map(|h| h.entity_id).collect();
+        assert_eq!(ids, vec![1, 2, 3], "tres impactos ordenados por distancia");
+        assert!(hits[0].distance < hits[1].distance && hits[1].distance < hits[2].distance);
+        assert!((hits[0].distance - 4.5).abs() < 0.01, "cara a 4,5: {}", hits[0].distance);
+
+        // Máscara solo capa 0: la caja de capa 1 desaparece.
+        let hits = world.cast_ray_all([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 100.0, 1, 0);
+        let ids: Vec<u64> = hits.iter().map(|h| h.entity_id).collect();
+        assert_eq!(ids, vec![1, 3]);
+
+        // Distancia máxima corta el alcance.
+        let hits = world.cast_ray_all([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 6.0, u32::MAX, 0);
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn cast_forma_esfera_capsula_caja_y_todas() {
+        let mut world = PhysicsWorld::new();
+        caja_en_capa(&mut world, 1, false, [0.0, 0.0, 5.0], 0);
+        caja_en_capa(&mut world, 2, false, [0.0, 0.0, 10.0], 0);
+
+        // Esfera r=0,5 desde el origen hacia +Z: toca la primera caja
+        // (cara a 4,5) cuando su centro avanza 4,0.
+        let esfera = FormaBarrido::Esfera { centro: [0.0, 0.0, 0.0], radio: 0.5 };
+        let hit = world
+            .cast_forma(&esfera, [0.0, 0.0, 1.0], 100.0, u32::MAX, 0)
+            .expect("impacto esfera");
+        assert_eq!(hit.entity_id, 1);
+        assert!((hit.distance - 4.0).abs() < 0.05, "distancia esfera: {}", hit.distance);
+
+        let todas = world.cast_forma_todas(&esfera, [0.0, 0.0, 1.0], 100.0, u32::MAX, 0);
+        let ids: Vec<u64> = todas.iter().map(|h| h.entity_id).collect();
+        assert_eq!(ids, vec![1, 2], "SphereCastAll ordenado");
+
+        // Cápsula vertical r=0,4 entre y=-0,5..0,5.
+        let capsula = FormaBarrido::Capsula { p0: [0.0, -0.5, 0.0], p1: [0.0, 0.5, 0.0], radio: 0.4 };
+        let hit = world
+            .cast_forma(&capsula, [0.0, 0.0, 1.0], 100.0, u32::MAX, 0)
+            .expect("impacto cápsula");
+        assert_eq!(hit.entity_id, 1);
+        assert!((hit.distance - 4.1).abs() < 0.05, "distancia cápsula: {}", hit.distance);
+
+        // Caja mitades 0,25 sin rotación: cara a 4,5, avanza 4,25.
+        let caja = FormaBarrido::Caja {
+            centro: [0.0, 0.0, 0.0],
+            mitades: [0.25, 0.25, 0.25],
+            rotacion: [0.0, 0.0, 0.0, 1.0],
+        };
+        let hit = world
+            .cast_forma(&caja, [0.0, 0.0, 1.0], 100.0, u32::MAX, 0)
+            .expect("impacto caja");
+        assert_eq!(hit.entity_id, 1);
+        assert!((hit.distance - 4.25).abs() < 0.05, "distancia caja: {}", hit.distance);
+
+        // Cuaternión cero = identidad (defecto de BoxCast en Unity).
+        let caja_cero = FormaBarrido::Caja {
+            centro: [0.0, 0.0, 0.0],
+            mitades: [0.25, 0.25, 0.25],
+            rotacion: [0.0, 0.0, 0.0, 0.0],
+        };
+        assert!(world.cast_forma(&caja_cero, [0.0, 0.0, 1.0], 100.0, u32::MAX, 0).is_some());
+
+        // Dirección contraria: sin impactos.
+        assert!(world.cast_forma(&esfera, [0.0, 0.0, -1.0], 100.0, u32::MAX, 0).is_none());
+        assert!(world.cast_forma_todas(&esfera, [0.0, 0.0, -1.0], 100.0, u32::MAX, 0).is_empty());
+    }
+
+    #[test]
+    fn overlap_capsule_encuentra_sin_duplicados_y_respeta_mascara() {
+        let mut world = PhysicsWorld::new();
+        caja_en_capa(&mut world, 1, false, [0.0, 0.0, 0.0], 0);
+        caja_en_capa(&mut world, 2, false, [0.0, 3.0, 0.0], 1);
+        caja_en_capa(&mut world, 3, false, [10.0, 0.0, 0.0], 0);
+
+        // Cápsula vertical de y=-1 a y=4, r=0,6: toca 1 y 2, no 3.
+        let ids = world.overlap_capsule([0.0, -1.0, 0.0], [0.0, 4.0, 0.0], 0.6, u32::MAX, 0);
+        assert_eq!(ids, vec![1, 2]);
+
+        // Máscara solo capa 1: solo la 2.
+        let ids = world.overlap_capsule([0.0, -1.0, 0.0], [0.0, 4.0, 0.0], 0.6, 0b10, 0);
+        assert_eq!(ids, vec![2]);
+
+        // Radio inválido: vacío.
+        assert!(world.overlap_capsule([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0, u32::MAX, 0).is_empty());
     }
 
 }
