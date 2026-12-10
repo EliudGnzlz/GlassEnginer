@@ -119,6 +119,7 @@ Sistemas implementados hoy, verificados en el código:
 
 - MCP nativo con 48 tools.
 - Cola de comandos determinista.
+- Refactor del servidor MCP en curso (P0): registro estático de herramientas con canario, despachador con fallback al camino legacy y red de caracterización de las 107 herramientas, sin cambio de comportamiento.
 
 ### Assets y editor
 
