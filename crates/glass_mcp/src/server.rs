@@ -8,6 +8,9 @@ use serde_json::json;
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Mutex};
 
+#[path = "tools/mod.rs"]
+pub mod tools;
+
 // Cotas de entrada del servidor MCP: la superficie la conduce un agente y
 // ninguna petición puede colgar el proceso ni agotar la memoria. Los
 // excesos devuelven un error JSON-RPC claro; nunca se truncan en silencio.
@@ -296,7 +299,7 @@ fn material_get_desde_raiz_base(
 }
 
 
-fn is_mutating_tool(name: &str) -> bool {
+pub(crate) fn is_mutating_tool(name: &str) -> bool {
     matches!(
         name,
         "glass_create_entity"
@@ -1593,14 +1596,7 @@ impl McpServer {
                                 }
                             }
                         },
-                        {
-                            "name": "glass_memory_stats",
-                            "description": "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {}
-                            }
-                        },
+                        tools::definicion_por_orden(82),
                         {
                             "name": "glass_physics_cast",
                             "description": "Lanza una consulta física contra el mundo vivo (Fase 1): rayo, barrido de esfera o de cápsula con máscara de capas, u overlap de esfera/caja. Devuelve el primer impacto o las entidades solapadas.",
@@ -2078,6 +2074,38 @@ impl McpServer {
             Err(e) => return McpResponse::error(id, -32000, format!("Mutex poison error: {}", e)),
         };
 
+        // Registro estático (P0): con el candado de escena tomado, las
+        // tools movidas se buscan aquí. Si no está, se cae al match
+        // transitorio, que ya recibe la escena prestada y no toma candados.
+        if let Some(def) = tools::REGISTRO.iter().find(|d| d.nombre == name) {
+            let mut ctx = tools::ToolCtx {
+                scene: &mut *scene,
+                server: self,
+                args: &args,
+            };
+            let mut resp = (def.handler)(&mut ctx);
+            // El id JSON-RPC se reinyecta aquí: ToolCtx no lo lleva.
+            resp.id = id;
+            return resp;
+        }
+
+        let mut resp = self.execute_tool_legacy(&mut *scene, name, args);
+        resp.id = id;
+        resp
+    }
+
+    /// Match transitorio de las tools aún no movidas al registro (P0).
+    /// Recibe la escena ya bloqueada por `execute_tool`; no toma candados.
+    fn execute_tool_legacy(
+        &self,
+        scene: &mut SceneState,
+        name: &str,
+        args: serde_json::Value,
+    ) -> McpResponse {
+        // El id real lo reinyecta el despachador; aquí los brazos siguen
+        // construyendo la respuesta como antes, sin cambiar su contenido.
+        let id: Option<serde_json::Value> = None;
+
         match name {
             "glass_get_scene_hierarchy" => {
                 let json_data = serde_json::to_string_pretty(&scene.entities).unwrap_or_default();
@@ -2538,16 +2566,7 @@ impl McpServer {
                 McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
             }
 
-            "glass_memory_stats" => {
-                let pm = glass_core::profiling::process_memory_snapshot();
-                let gpu = glass_core::profiling::gpu_memory_snapshot();
-                let datos = json!({
-                    "process": serde_json::to_value(pm).unwrap_or(json!({})),
-                    "gpu": serde_json::to_value(gpu).unwrap_or(serde_json::Value::Null)
-                });
-                let texto = serde_json::to_string_pretty(&datos).unwrap_or_default();
-                McpResponse::success(id, json!({"content": [{"type": "text", "text": texto}]}))
-            }
+            // glass_memory_stats se movió al registro estático (tools/mod.rs).
 
             // Estadísticas de render del último frame (Fase 2): culling
             // por frustum y draw calls por vista, del registro global

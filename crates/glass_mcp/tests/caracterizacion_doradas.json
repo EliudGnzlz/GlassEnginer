@@ -1,0 +1,905 @@
+{
+  "glass_animator_info": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: entity_id requerido"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_animator_play": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: entity_id requerido"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_animator_set_param": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_animator_state": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_application_info": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"company_name\": null,\n  \"data_path\": null,\n  \"effective_target_fps\": 0,\n  \"is_editor\": false,\n  \"is_playing\": false,\n  \"platform\": \"LinuxPlayer\",\n  \"product_name\": null,\n  \"project_root\": null,\n  \"project_target_fps\": null,\n  \"proyecto\": false,\n  \"scenes_in_build\": null,\n  \"target_frame_rate\": -1,\n  \"version\": null\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_asset_reload": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'path' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_asset_validate": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'path' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_audio_buses": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"backend\": \"null\",\n  \"buses\": [\n    {\n      \"duck_factor\": 1.0,\n      \"ducking\": false,\n      \"effective_volume\": 1.0,\n      \"name\": \"master\",\n      \"volume\": 1.0\n    },\n    {\n      \"duck_factor\": 1.0,\n      \"ducking\": false,\n      \"effective_volume\": 1.0,\n      \"name\": \"music\",\n      \"volume\": 1.0\n    },\n    {\n      \"duck_factor\": 1.0,\n      \"ducking\": false,\n      \"effective_volume\": 1.0,\n      \"name\": \"sfx\",\n      \"volume\": 1.0\n    }\n  ],\n  \"sources\": []\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_audio_source_control": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'entity_id' (integer)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_bake_lightmap": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Lightmap horneado: 0 entidades en assets/lightmaps/LiveScene.lm.png (atlas 1024 px); saltados: []. Metadatos: assets/lightmaps/LiveScene.lm.json",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_batch_spawn_entities": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: glass_batch_spawn_entities requiere 'entities' como array"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_character_state": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_component_get": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_component_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_create_entity": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'name' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_destroy_entity": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_editor_camera": {
+    "error": {
+      "code": -32008,
+      "message": "glass_editor_camera necesita el editor en vivo (selección/cámara son del layout de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_editor_selection": {
+    "error": {
+      "code": -32008,
+      "message": "glass_editor_selection necesita el editor en vivo (selección/cámara son del layout de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_entity_duplicate": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'entity_id' (integer)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_entity_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'entity_id' (integer)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_eventsystem_info": {
+    "error": {
+      "code": -32008,
+      "message": "glass_eventsystem_info requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_find_entities": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"count\": 4,\n  \"entities\": [\n    {\n      \"active\": true,\n      \"components\": [\n        \"Transform\",\n        \"Camera\"\n      ],\n      \"id\": 1,\n      \"name\": \"Main Camera\",\n      \"parent\": null\n    },\n    {\n      \"active\": true,\n      \"components\": [\n        \"Transform\",\n        \"Light\"\n      ],\n      \"id\": 2,\n      \"name\": \"Directional Light\",\n      \"parent\": null\n    },\n    {\n      \"active\": true,\n      \"components\": [\n        \"Transform\",\n        \"MeshRenderer\",\n        \"Material\"\n      ],\n      \"id\": 3,\n      \"name\": \"Vulkan Viewport Triangle\",\n      \"parent\": null\n    },\n    {\n      \"active\": true,\n      \"components\": [\n        \"Transform\",\n        \"Script\"\n      ],\n      \"id\": 4,\n      \"name\": \"Player Entity\",\n      \"parent\": null\n    }\n  ]\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_get_audio_status": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "backend": "NullBackend (Headless / Sin dispositivo hardware)",
+      "clips": [
+        "beep_440",
+        "beep_880"
+      ],
+      "content": [
+        {
+          "text": "Subsistema de Audio GlassEngine:\n- Backend: NullBackend (Headless / Sin dispositivo hardware)\n- Frecuencia de Muestreo: 44.1 kHz Estéreo (PCM16)\n- Tonalidades Procedurales Precargadas: ['beep_440' (A4 440Hz), 'beep_880' (A5 880Hz)]\n- Espacialización 3D: Panning y atenuación por distancia activos\n- Arquitectura: Cola SPSC lock-free y subproceso desacoplado de baja latencia.",
+          "type": "text"
+        }
+      ],
+      "operational": true
+    }
+  },
+  "glass_get_scene_hierarchy": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Jerarquía de Escena GlassEngine (4 entidades):\n[\n  {\n    \"id\": 1,\n    \"active\": true,\n    \"name\": \"Main Camera\",\n    \"tag\": \"MainCamera\",\n    \"layer\": \"Default\",\n    \"is_static\": false,\n    \"dont_destroy_on_load\": false,\n    \"components\": [\n      \"Transform\",\n      \"Camera\"\n    ],\n    \"transform\": {\n      \"position\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"scale\": [\n        1.0,\n        1.0,\n        1.0\n      ],\n      \"rotation\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"rotation_quat\": [\n        0.0,\n        0.0,\n        0.0,\n        1.0\n      ]\n    },\n    \"mesh\": null,\n    \"script\": null,\n    \"script_data\": null,\n    \"physics\": null,\n    \"character\": null,\n    \"audio\": null,\n    \"particles\": null,\n    \"camera\": {\n      \"fov\": 60.0,\n      \"near_clip\": 0.1,\n      \"far_clip\": 1000.0,\n      \"is_main\": true\n    },\n    \"light\": null,\n    \"light_profile\": null,\n    \"fog\": null,\n    \"ambient\": null,\n    \"post\": null,\n    \"shadow\": null,\n    \"canvas\": null,\n    \"rect_transform\": null,\n    \"ui_text\": null,\n    \"ui_button\": null,\n    \"ui_input_field\": null,\n    \"ui_toggle\": null,\n    \"ui_toggle_group\": null,\n    \"ui_slider\": null,\n    \"ui_scrollbar\": null,\n    \"ui_dropdown\": null,\n    \"ui_shadow\": null,\n    \"ui_outline\": null,\n    \"ui_mask\": null,\n    \"ui_scroll_rect\": null,\n    \"ui_image\": null,\n    \"ui_raw_image\": null,\n    \"layout_group\": null,\n    \"layout_element\": null,\n    \"content_size_fitter\": null,\n    \"aspect_ratio_fitter\": null,\n    \"grid_layout_group\": null,\n    \"rect_mask2d\": null,\n    \"ui_drag\": null,\n    \"animator\": null,\n    \"portal\": null,\n    \"parent\": null,\n    \"children\": []\n  },\n  {\n    \"id\": 2,\n    \"active\": true,\n    \"name\": \"Directional Light\",\n    \"tag\": \"Untagged\",\n    \"layer\": \"Default\",\n    \"is_static\": false,\n    \"dont_destroy_on_load\": false,\n    \"components\": [\n      \"Transform\",\n      \"Light\"\n    ],\n    \"transform\": {\n      \"position\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"scale\": [\n        1.0,\n        1.0,\n        1.0\n      ],\n      \"rotation\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"rotation_quat\": [\n        0.0,\n        0.0,\n        0.0,\n        1.0\n      ]\n    },\n    \"mesh\": null,\n    \"script\": null,\n    \"script_data\": null,\n    \"physics\": null,\n    \"character\": null,\n    \"audio\": null,\n    \"particles\": null,\n    \"camera\": null,\n    \"light\": {\n      \"light_type\": \"Directional\",\n      \"color\": [\n        1.0,\n        0.98,\n        0.92\n      ],\n      \"intensity\": 1.0,\n      \"range\": 10.0,\n      \"cast_shadow\": true,\n      \"spot_outer_deg\": 45.0,\n      \"spot_inner_deg\": 35.0,\n      \"area_width\": 5.0,\n      \"area_height\": 3.0\n    },\n    \"light_profile\": null,\n    \"fog\": null,\n    \"ambient\": null,\n    \"post\": null,\n    \"shadow\": null,\n    \"canvas\": null,\n    \"rect_transform\": null,\n    \"ui_text\": null,\n    \"ui_button\": null,\n    \"ui_input_field\": null,\n    \"ui_toggle\": null,\n    \"ui_toggle_group\": null,\n    \"ui_slider\": null,\n    \"ui_scrollbar\": null,\n    \"ui_dropdown\": null,\n    \"ui_shadow\": null,\n    \"ui_outline\": null,\n    \"ui_mask\": null,\n    \"ui_scroll_rect\": null,\n    \"ui_image\": null,\n    \"ui_raw_image\": null,\n    \"layout_group\": null,\n    \"layout_element\": null,\n    \"content_size_fitter\": null,\n    \"aspect_ratio_fitter\": null,\n    \"grid_layout_group\": null,\n    \"rect_mask2d\": null,\n    \"ui_drag\": null,\n    \"animator\": null,\n    \"portal\": null,\n    \"parent\": null,\n    \"children\": []\n  },\n  {\n    \"id\": 3,\n    \"active\": true,\n    \"name\": \"Vulkan Viewport Triangle\",\n    \"tag\": \"Untagged\",\n    \"layer\": \"Default\",\n    \"is_static\": false,\n    \"dont_destroy_on_load\": false,\n    \"components\": [\n      \"Transform\",\n      \"MeshRenderer\",\n      \"Material\"\n    ],\n    \"transform\": {\n      \"position\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"scale\": [\n        1.0,\n        1.0,\n        1.0\n      ],\n      \"rotation\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"rotation_quat\": [\n        0.0,\n        0.0,\n        0.0,\n        1.0\n      ]\n    },\n    \"mesh\": {\n      \"color\": [\n        0.0,\n        0.8,\n        0.9\n      ],\n      \"wireframe\": false,\n      \"shader\": \"triangle.vert.spv\",\n      \"model\": \"\",\n      \"material\": \"\",\n      \"shader_properties\": {}\n    },\n    \"script\": null,\n    \"script_data\": null,\n    \"physics\": null,\n    \"character\": null,\n    \"audio\": null,\n    \"particles\": null,\n    \"camera\": null,\n    \"light\": null,\n    \"light_profile\": null,\n    \"fog\": null,\n    \"ambient\": null,\n    \"post\": null,\n    \"shadow\": null,\n    \"canvas\": null,\n    \"rect_transform\": null,\n    \"ui_text\": null,\n    \"ui_button\": null,\n    \"ui_input_field\": null,\n    \"ui_toggle\": null,\n    \"ui_toggle_group\": null,\n    \"ui_slider\": null,\n    \"ui_scrollbar\": null,\n    \"ui_dropdown\": null,\n    \"ui_shadow\": null,\n    \"ui_outline\": null,\n    \"ui_mask\": null,\n    \"ui_scroll_rect\": null,\n    \"ui_image\": null,\n    \"ui_raw_image\": null,\n    \"layout_group\": null,\n    \"layout_element\": null,\n    \"content_size_fitter\": null,\n    \"aspect_ratio_fitter\": null,\n    \"grid_layout_group\": null,\n    \"rect_mask2d\": null,\n    \"ui_drag\": null,\n    \"animator\": null,\n    \"portal\": null,\n    \"parent\": null,\n    \"children\": []\n  },\n  {\n    \"id\": 4,\n    \"active\": true,\n    \"name\": \"Player Entity\",\n    \"tag\": \"Player\",\n    \"layer\": \"Default\",\n    \"is_static\": false,\n    \"dont_destroy_on_load\": false,\n    \"components\": [\n      \"Transform\",\n      \"Script\"\n    ],\n    \"transform\": {\n      \"position\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"scale\": [\n        1.0,\n        1.0,\n        1.0\n      ],\n      \"rotation\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"rotation_quat\": [\n        0.0,\n        0.0,\n        0.0,\n        1.0\n      ]\n    },\n    \"mesh\": null,\n    \"script\": \"GlassEngine.Core.Scripts.PlayerController\",\n    \"script_data\": {\n      \"class_name\": \"GlassEngine.Core.Scripts.PlayerController\",\n      \"move_speed\": 3.8,\n      \"jump_velocity\": 7.2,\n      \"auto_demo\": false\n    },\n    \"physics\": null,\n    \"character\": null,\n    \"audio\": null,\n    \"particles\": null,\n    \"camera\": null,\n    \"light\": null,\n    \"light_profile\": null,\n    \"fog\": null,\n    \"ambient\": null,\n    \"post\": null,\n    \"shadow\": null,\n    \"canvas\": null,\n    \"rect_transform\": null,\n    \"ui_text\": null,\n    \"ui_button\": null,\n    \"ui_input_field\": null,\n    \"ui_toggle\": null,\n    \"ui_toggle_group\": null,\n    \"ui_slider\": null,\n    \"ui_scrollbar\": null,\n    \"ui_dropdown\": null,\n    \"ui_shadow\": null,\n    \"ui_outline\": null,\n    \"ui_mask\": null,\n    \"ui_scroll_rect\": null,\n    \"ui_image\": null,\n    \"ui_raw_image\": null,\n    \"layout_group\": null,\n    \"layout_element\": null,\n    \"content_size_fitter\": null,\n    \"aspect_ratio_fitter\": null,\n    \"grid_layout_group\": null,\n    \"rect_mask2d\": null,\n    \"ui_drag\": null,\n    \"animator\": null,\n    \"portal\": null,\n    \"parent\": null,\n    \"children\": []\n  }\n]",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_import_inspect": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta el parámetro 'path'"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_import_model": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta el parámetro 'path'"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_import_unitypackage": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'path' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_inspect_spatial": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: glass_inspect_spatial requiere 'center' como [x, y, z] finito"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_instance_id": {
+    "error": {
+      "code": -32008,
+      "message": "glass_instance_id necesita el editor en vivo (GetInstanceID corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_instantiate": {
+    "error": {
+      "code": -32008,
+      "message": "glass_instantiate necesita el editor en vivo (Object.Instantiate corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_light_assignment": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"assigned_objects\": 0,\n  \"global_mode\": false\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_lightprobes_info": {
+    "error": {
+      "code": -32008,
+      "message": "glass_lightprobes_info necesita el editor en vivo (LightProbes corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_list_assets": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"assets\": [\n    {\n      \"path\": \"animators/blend2d_test.animator.json\",\n      \"size\": 501,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/eventos_simple.animator.json\",\n      \"size\": 198,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/eventos_test.animator.json\",\n      \"size\": 478,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/locomocion.animator.json\",\n      \"size\": 657,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/polygon_locomocion.animator.json\",\n      \"size\": 4616,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/rootmotion_control.animator.json\",\n      \"size\": 166,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/rootmotion_test.animator.json\",\n      \"size\": 162,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"animators/xbot.animator.json\",\n      \"size\": 517,\n      \"type\": \"animator\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_click.wav\",\n      \"size\": 18254,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_death.wav\",\n      \"size\": 82510,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_enemy_die.wav\",\n      \"size\": 80778,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_goal.wav\",\n      \"size\": 75250,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_hurt.wav\",\n      \"size\": 68942,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_jump.wav\",\n      \"size\": 82510,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_music.wav\",\n      \"size\": 4843130,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_projectile_hit.wav\",\n      \"size\": 94618,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_splash.wav\",\n      \"size\": 52878,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_sword.wav\",\n      \"size\": 115190,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_sword_hit.wav\",\n      \"size\": 70938,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_throw.wav\",\n      \"size\": 86910,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"audio/plat3d/plat3d_victory.wav\",\n      \"size\": 242678,\n      \"type\": \"audio\"\n    },\n    {\n      \"path\": \"data/armas.json\",\n      \"size\": 1372,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/agua.graph.json\",\n      \"size\": 3279,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/aurora.graph.json\",\n      \"size\": 3382,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/bandas.subgraph.json\",\n      \"size\": 948,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/brisa.graph.json\",\n      \"size\": 3274,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/burbujas.graph.json\",\n      \"size\": 3091,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/camuflaje.graph.json\",\n      \"size\": 2819,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/cascada.graph.json\",\n      \"size\": 3646,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/cielo.graph.json\",\n      \"size\": 1260,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/contorno.graph.json\",\n      \"size\": 1694,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/cristal.graph.json\",\n      \"size\": 2275,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/disolver.graph.json\",\n      \"size\": 2759,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/dithering.graph.json\",\n      \"size\": 1155,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/electricidad.graph.json\",\n      \"size\": 5340,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/escudo.graph.json\",\n      \"size\": 3973,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/espuma.graph.json\",\n      \"size\": 4001,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/fantasma.graph.json\",\n      \"size\": 3409,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/fragmentos.graph.json\",\n      \"size\": 2744,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/fresnel.subgraph.json\",\n      \"size\": 2091,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/galaxia.graph.json\",\n      \"size\": 4080,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_agua.frag.spv\",\n      \"size\": 3112,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_aurora.frag.spv\",\n      \"size\": 3780,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_aurora.settings.json\",\n      \"size\": 122,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_brisa.frag.spv\",\n      \"size\": 3112,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_burbujas.frag.spv\",\n      \"size\": 3832,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_burbujas.settings.json\",\n      \"size\": 123,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_camuflaje.frag.spv\",\n      \"size\": 7452,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_cascada.frag.spv\",\n      \"size\": 7536,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_cascada.settings.json\",\n      \"size\": 122,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_cielo.frag.spv\",\n      \"size\": 2448,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_contorno.frag.spv\",\n      \"size\": 3016,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_cristal.frag.spv\",\n      \"size\": 3376,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_cristal.settings.json\",\n      \"size\": 123,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_disolver.frag.spv\",\n      \"size\": 6884,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_disolver.settings.json\",\n      \"size\": 122,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_dithering.frag.spv\",\n      \"size\": 3076,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_electricidad.frag.spv\",\n      \"size\": 7468,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_escudo.frag.spv\",\n      \"size\": 4576,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_escudo.settings.json\",\n      \"size\": 126,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_espuma.frag.spv\",\n      \"size\": 3640,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_fantasma.frag.spv\",\n      \"size\": 3224,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_fantasma.settings.json\",\n      \"size\": 123,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_fantasma.vert.spv\",\n      \"size\": 3820,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_fragmentos.frag.spv\",\n      \"size\": 3040,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_galaxia.frag.spv\",\n      \"size\": 8064,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_hielo.frag.spv\",\n      \"size\": 7324,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_hielo.settings.json\",\n      \"size\": 123,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_hierba.frag.spv\",\n      \"size\": 6492,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_hierba.vert.spv\",\n      \"size\": 4268,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_holograma.frag.spv\",\n      \"size\": 4452,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_holograma.settings.json\",\n      \"size\": 126,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_iridiscente.frag.spv\",\n      \"size\": 4060,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_laser.frag.spv\",\n      \"size\": 2532,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_lava.frag.spv\",\n      \"size\": 7400,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_luna.frag.spv\",\n      \"size\": 8060,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_madera.frag.spv\",\n      \"size\": 7348,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_magma_roca.frag.spv\",\n      \"size\": 7924,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_marmol.frag.spv\",\n      \"size\": 6776,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_matcap.frag.spv\",\n      \"size\": 2168,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_neon.frag.spv\",\n      \"size\": 3952,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_nieve.frag.spv\",\n      \"size\": 2416,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_oxido.frag.spv\",\n      \"size\": 6968,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_pixelado.frag.spv\",\n      \"size\": 6536,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_portal.frag.spv\",\n      \"size\": 3832,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_toon.frag.spv\",\n      \"size\": 2724,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_tormenta_arena.frag.spv\",\n      \"size\": 3632,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_wireframe.frag.spv\",\n      \"size\": 3216,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_xray.frag.spv\",\n      \"size\": 4412,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/graph_xray.settings.json\",\n      \"size\": 126,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/hielo.graph.json\",\n      \"size\": 2932,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/hierba.graph.json\",\n      \"size\": 4089,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/holograma.graph.json\",\n      \"size\": 3843,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/iridiscente.graph.json\",\n      \"size\": 4002,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/laser.graph.json\",\n      \"size\": 2200,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/lava.graph.json\",\n      \"size\": 3053,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/luna.graph.json\",\n      \"size\": 3921,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/madera.graph.json\",\n      \"size\": 3849,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/magma_roca.graph.json\",\n      \"size\": 3644,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/marmol.graph.json\",\n      \"size\": 2739,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/matcap.graph.json\",\n      \"size\": 1181,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/neon.graph.json\",\n      \"size\": 2784,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/nieve.graph.json\",\n      \"size\": 1160,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/oxido.graph.json\",\n      \"size\": 2359,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/pixelado.graph.json\",\n      \"size\": 2503,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/portal.graph.json\",\n      \"size\": 3325,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/ruido.subgraph.json\",\n      \"size\": 1581,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/toon.graph.json\",\n      \"size\": 1531,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/tormenta_arena.graph.json\",\n      \"size\": 4841,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/wireframe.graph.json\",\n      \"size\": 2751,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"engine/shader_graphs/xray.graph.json\",\n      \"size\": 3918,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"fonts/DejaVuSans.ttf\",\n      \"size\": 759720,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"fonts/README.md\",\n      \"size\": 747,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"input_axes.json\",\n      \"size\": 1804,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"lightmaps/BakeGhost.lm.json\",\n      \"size\": 6539,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"lightmaps/BakeGhost.lm.png\",\n      \"size\": 87289,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"lightmaps/BakeTest.lm.json\",\n      \"size\": 6539,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"lightmaps/BakeTest.lm.png\",\n      \"size\": 87289,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"materials/cristal.material.json\",\n      \"size\": 227,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"materials/damero.material.json\",\n      \"size\": 245,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"materials/emisor.material.json\",\n      \"size\": 227,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"materials/espejo.material.json\",\n      \"size\": 181,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"materials/mate.material.json\",\n      \"size\": 183,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"materials/oro.material.json\",\n      \"size\": 230,\n      \"type\": \"material\"\n    },\n    {\n      \"path\": \"models/canal_u.glb\",\n      \"size\": 2972,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/cube.blend\",\n      \"size\": 95936,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/cube.glb\",\n      \"size\": 1936,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/cubo_checker_alfa.glb\",\n      \"size\": 3676,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/cubo_checker_opaco.glb\",\n      \"size\": 3192,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/fase6_test.blend\",\n      \"size\": 543436,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/fase6_test.glb\",\n      \"size\": 166160,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/fase6_test.glb.meta.json\",\n      \"size\": 2454,\n      \"type\": \"meta\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Block_1x1_01.glb\",\n      \"size\": 24944,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Column_2x3_01.glb\",\n      \"size\": 24996,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Door_01.glb\",\n      \"size\": 24956,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Floor_1x1_01.glb\",\n      \"size\": 24944,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Floor_2x2_01.glb\",\n      \"size\": 24944,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Floor_5x5_01.glb\",\n      \"size\": 24960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Rail_5x1_01.glb\",\n      \"size\": 32652,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Ramp_30_1x1_01.glb\",\n      \"size\": 24728,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Stairs_1x3_01.glb\",\n      \"size\": 35180,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_WallDoor_5x3_01.glb\",\n      \"size\": 27544,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_WallWindow_5x3_01.glb\",\n      \"size\": 28056,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Wall_2x3_01.glb\",\n      \"size\": 24944,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_Wall_5x3_01.glb\",\n      \"size\": 24944,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Buildings_WindowGlass_01.glb\",\n      \"size\": 25040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Generic_Small_Rocks_01.glb\",\n      \"size\": 185828,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Generic_Small_Rocks_02.glb\",\n      \"size\": 173500,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Generic_Tree_01.glb\",\n      \"size\": 225872,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Generic_Tree_02.glb\",\n      \"size\": 191200,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Barrel_01.glb\",\n      \"size\": 207372,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Barrier_01.glb\",\n      \"size\": 174836,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_BoostPad_01.glb\",\n      \"size\": 175768,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Chest_Wood_01.glb\",\n      \"size\": 216788,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Cone_01.glb\",\n      \"size\": 179284,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Crate_01.glb\",\n      \"size\": 178756,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Crate_02.glb\",\n      \"size\": 208720,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/polygon/SM_Prop_Crate_03.glb\",\n      \"size\": 190976,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/serpiente.glb\",\n      \"size\": 5440,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/tabla_olas.glb\",\n      \"size\": 35844,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/xbot_demo.glb\",\n      \"size\": 2938384,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/xbot_fsm.glb\",\n      \"size\": 1208448,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/xbot_walking.fbx\",\n      \"size\": 1839568,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"models/xbot_walking.glb\",\n      \"size\": 1087372,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/FixedScale/Characters.fbx\",\n      \"size\": 749468,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/FixedScale/SM_Chr_Attach_Female_Hair_01.fbx\",\n      \"size\": 29820,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/FixedScale/SM_Chr_Attach_Male_Hair_01.fbx\",\n      \"size\": 26172,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Dummy_Female_01.fbx\",\n      \"size\": 634476,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Dummy_Male_01.fbx\",\n      \"size\": 633778,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Female_Face_01.fbx\",\n      \"size\": 434031,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Female_NoFace_01.fbx\",\n      \"size\": 403808,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Male_Face_01.fbx\",\n      \"size\": 392418,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SK_Character_Male_NoFace_01.fbx\",\n      \"size\": 378429,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SM_Chr_Attach_Female_Hair_01.fbx\",\n      \"size\": 31456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Characters/SM_Chr_Attach_Male_Hair_01.fbx\",\n      \"size\": 26144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Demonstration.fbx\",\n      \"size\": 3124112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Block_1x1_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Block_1x1_01P.fbx\",\n      \"size\": 25040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Block_1x1_02.fbx\",\n      \"size\": 24832,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Column_1x3_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Column_1x3_01P.fbx\",\n      \"size\": 24272,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Column_2x3_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Column_2x3_01P.fbx\",\n      \"size\": 24624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_DoorFrame_01.fbx\",\n      \"size\": 23296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_DoorFrame_01P.fbx\",\n      \"size\": 24960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Door_01.fbx\",\n      \"size\": 22320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Door_01P.fbx\",\n      \"size\": 25312,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_1x1_01.fbx\",\n      \"size\": 21776,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_1x1_01P.fbx\",\n      \"size\": 24464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_2x2_01.fbx\",\n      \"size\": 21776,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_2x2_01P.fbx\",\n      \"size\": 23536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_5x5_01.fbx\",\n      \"size\": 21776,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorAngle_5x5_01P.fbx\",\n      \"size\": 23920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_1x1_01.fbx\",\n      \"size\": 27920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_1x1_01P.fbx\",\n      \"size\": 28192,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_2x2_01.fbx\",\n      \"size\": 28064,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_2x2_01P.fbx\",\n      \"size\": 29040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_5x5_01.fbx\",\n      \"size\": 27904,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorChamfered_5x5_01P.fbx\",\n      \"size\": 30288,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_1x1_01.fbx\",\n      \"size\": 22608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_1x1_01P.fbx\",\n      \"size\": 24880,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_2x2_01.fbx\",\n      \"size\": 22640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_2x2_01P.fbx\",\n      \"size\": 25504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_5x5_01.fbx\",\n      \"size\": 22640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorCurved_5x5_01P.fbx\",\n      \"size\": 25232,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_1x1_01.fbx\",\n      \"size\": 22976,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_1x1_01P.fbx\",\n      \"size\": 24864,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_2x2_01.fbx\",\n      \"size\": 23120,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_2x2_01P.fbx\",\n      \"size\": 24640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_5x5_01.fbx\",\n      \"size\": 23040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorHole_5x5_01P.fbx\",\n      \"size\": 25488,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_1x1_01.fbx\",\n      \"size\": 22608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_1x1_01P.fbx\",\n      \"size\": 24800,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_2x2_01.fbx\",\n      \"size\": 22624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_2x2_01P.fbx\",\n      \"size\": 25296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_5x5_01.fbx\",\n      \"size\": 22640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_FloorInner_Curved_5x5_01P.fbx\",\n      \"size\": 25968,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_1x1_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_1x1_01P.fbx\",\n      \"size\": 24032,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_2x2_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_2x2_01P.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_5x5_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Floor_5x5_01P.fbx\",\n      \"size\": 25056,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RailStairs_1x1_01.fbx\",\n      \"size\": 23520,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RailStairs_1x1_01P.fbx\",\n      \"size\": 25136,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Rail_1x1_01.fbx\",\n      \"size\": 22928,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Rail_1x1_01P.fbx\",\n      \"size\": 25200,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Rail_5x1_01.fbx\",\n      \"size\": 22848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Rail_5x1_01P.fbx\",\n      \"size\": 27536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_20_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_20_1x1_01P.fbx\",\n      \"size\": 24160,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_25_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_25_1x1_01P.fbx\",\n      \"size\": 23792,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_30_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_30_1x1_01P.fbx\",\n      \"size\": 24160,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_35_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_35_1x1_01P.fbx\",\n      \"size\": 23760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_40_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_40_1x1_01P.fbx\",\n      \"size\": 24400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_45_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_45_1x1_01P.fbx\",\n      \"size\": 23584,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_50_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_50_1x1_01P.fbx\",\n      \"size\": 24144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_55_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_55_1x1_01P.fbx\",\n      \"size\": 23664,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_60_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_60_1x1_01P.fbx\",\n      \"size\": 24448,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_65_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_65_1x1_01P.fbx\",\n      \"size\": 23504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_70_1x1_01.fbx\",\n      \"size\": 21760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_70_1x1_01P.fbx\",\n      \"size\": 24256,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_Corner_1x1_01.fbx\",\n      \"size\": 21488,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Ramp_Corner_1x1_01P.fbx\",\n      \"size\": 23776,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_1x1_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_1x1_01P.fbx\",\n      \"size\": 23936,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_2x2_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_2x2_01P.fbx\",\n      \"size\": 24240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_5x5_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerInner_5x5_01P.fbx\",\n      \"size\": 24512,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_1x1_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_1x1_01P.fbx\",\n      \"size\": 24192,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_2x2_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_2x2_01P.fbx\",\n      \"size\": 23312,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_5x5_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerMiddle_5x5_01P.fbx\",\n      \"size\": 24464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_1x1_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_1x1_01P.fbx\",\n      \"size\": 23072,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_2x2_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_2x2_01P.fbx\",\n      \"size\": 24368,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_5x5_01.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledCornerOuter_5x5_01P.fbx\",\n      \"size\": 22576,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_1x1_01.fbx\",\n      \"size\": 22848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_1x1_01P.fbx\",\n      \"size\": 24464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_2x2_01.fbx\",\n      \"size\": 22848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_2x2_01P.fbx\",\n      \"size\": 24528,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_5x5_01.fbx\",\n      \"size\": 22848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngledPoint_5x5_01P.fbx\",\n      \"size\": 24528,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_1x1_01.fbx\",\n      \"size\": 22528,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_1x1_01P.fbx\",\n      \"size\": 24384,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_2x2_01.fbx\",\n      \"size\": 22352,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_2x2_01P.fbx\",\n      \"size\": 23600,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_5x5_01.fbx\",\n      \"size\": 22528,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_RoofAngled_5x5_01P.fbx\",\n      \"size\": 24592,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x1_01.fbx\",\n      \"size\": 23680,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x1_01P.fbx\",\n      \"size\": 24512,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x1_02.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x1_02P.fbx\",\n      \"size\": 25536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x2_01.fbx\",\n      \"size\": 23392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x2_01P.fbx\",\n      \"size\": 24768,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x2_02.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x2_02P.fbx\",\n      \"size\": 25504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x3_01.fbx\",\n      \"size\": 24304,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x3_01P.fbx\",\n      \"size\": 26864,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x3_02.fbx\",\n      \"size\": 26480,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Stairs_1x3_02P.fbx\",\n      \"size\": 27856,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallArch_2x3_01.fbx\",\n      \"size\": 24080,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallArch_2x3_01P.fbx\",\n      \"size\": 24544,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_1x1_01.fbx\",\n      \"size\": 23024,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_1x1_01P.fbx\",\n      \"size\": 25568,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_2x2_01.fbx\",\n      \"size\": 23008,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_2x2_01P.fbx\",\n      \"size\": 24112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_5x5_01.fbx\",\n      \"size\": 23040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallChamfered_5x5_01P.fbx\",\n      \"size\": 24592,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_1x1_01.fbx\",\n      \"size\": 23408,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_1x1_01P.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_2x2_01.fbx\",\n      \"size\": 23504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_2x2_01P.fbx\",\n      \"size\": 25040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_5x5_01.fbx\",\n      \"size\": 23392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallCurved_5x5_01P.fbx\",\n      \"size\": 24400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoorDouble_3x3_01.fbx\",\n      \"size\": 24848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoorDouble_3x3_01P.fbx\",\n      \"size\": 27296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoorDouble_5x3_01.fbx\",\n      \"size\": 23984,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoorDouble_5x3_01P.fbx\",\n      \"size\": 27328,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoor_2x3_01.fbx\",\n      \"size\": 23824,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoor_2x3_01P.fbx\",\n      \"size\": 27264,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoor_5x3_01.fbx\",\n      \"size\": 23856,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallDoor_5x3_01P.fbx\",\n      \"size\": 27472,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindowDouble_2x3_01.fbx\",\n      \"size\": 25280,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindowDouble_2x3_01P.fbx\",\n      \"size\": 28160,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindowDouble_5x3_01.fbx\",\n      \"size\": 24896,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindowDouble_5x3_01P.fbx\",\n      \"size\": 28128,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindow_2x3_01.fbx\",\n      \"size\": 25312,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindow_2x3_01P.fbx\",\n      \"size\": 28144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindow_5x3_01.fbx\",\n      \"size\": 24832,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WallWindow_5x3_01P.fbx\",\n      \"size\": 28192,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_1x3_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_1x3_01P.fbx\",\n      \"size\": 25344,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_2x3_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_2x3_01P.fbx\",\n      \"size\": 25712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_5x3_01.fbx\",\n      \"size\": 22336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_Wall_5x3_01P.fbx\",\n      \"size\": 26032,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WindowFrame_01.fbx\",\n      \"size\": 23648,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WindowFrame_01P.fbx\",\n      \"size\": 25200,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Buildings_WindowGlass_01.fbx\",\n      \"size\": 22352,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Chr_Attach_Female_Hair_01.fbx\",\n      \"size\": 33120,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Chr_Attach_Male_Hair_01.fbx\",\n      \"size\": 28736,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_FX_Glow_Ring_01.fbx\",\n      \"size\": 25920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_FX_Glow_Ring_02.fbx\",\n      \"size\": 22368,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Cloud_01.fbx\",\n      \"size\": 31152,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Cloud_02.fbx\",\n      \"size\": 29968,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Cloud_03.fbx\",\n      \"size\": 39344,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Cloud_04.fbx\",\n      \"size\": 27712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Mountains_Grass_01.fbx\",\n      \"size\": 111984,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Mountains_Grass_02.fbx\",\n      \"size\": 40624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Mountains_Snow_01.fbx\",\n      \"size\": 62640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Mountains_Soft_01.fbx\",\n      \"size\": 30880,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Small_Rocks_01.fbx\",\n      \"size\": 27808,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Small_Rocks_02.fbx\",\n      \"size\": 24496,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_TreeDead_01.fbx\",\n      \"size\": 32448,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_TreeStump_01.fbx\",\n      \"size\": 28560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Tree_01.fbx\",\n      \"size\": 43920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Tree_02.fbx\",\n      \"size\": 29392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Tree_03.fbx\",\n      \"size\": 30256,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Tree_04.fbx\",\n      \"size\": 32352,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Water_Plane_01.fbx\",\n      \"size\": 21712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Generic_Water_Plane_02.fbx\",\n      \"size\": 19984,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Gerneric_Grass_Patch_01.fbx\",\n      \"size\": 43616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Gerneric_Grass_Patch_02.fbx\",\n      \"size\": 29696,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Ammo_01.fbx\",\n      \"size\": 29392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Ammo_02.fbx\",\n      \"size\": 25632,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Ammo_03.fbx\",\n      \"size\": 23888,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Ammo_04.fbx\",\n      \"size\": 23248,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Apple_01.fbx\",\n      \"size\": 28368,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Long_01.fbx\",\n      \"size\": 23824,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Long_02.fbx\",\n      \"size\": 21696,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Long_Curve_01.fbx\",\n      \"size\": 24240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Long_Curve_02.fbx\",\n      \"size\": 24064,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Long_Curve_03.fbx\",\n      \"size\": 23552,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_01.fbx\",\n      \"size\": 21568,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_02.fbx\",\n      \"size\": 20784,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_03.fbx\",\n      \"size\": 21296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_04.fbx\",\n      \"size\": 22112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_05.fbx\",\n      \"size\": 22112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_06.fbx\",\n      \"size\": 22112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_07.fbx\",\n      \"size\": 24000,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Arrow_Small_UpDown_01.fbx\",\n      \"size\": 23168,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Audio_01.fbx\",\n      \"size\": 23456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Axe_01.fbx\",\n      \"size\": 28464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Balloon_01.fbx\",\n      \"size\": 24272,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Banana_01.fbx\",\n      \"size\": 24224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Banana_02.fbx\",\n      \"size\": 40496,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Boat_01.fbx\",\n      \"size\": 26144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Bones_01.fbx\",\n      \"size\": 34512,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Camera_01.fbx\",\n      \"size\": 31008,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Candy_01.fbx\",\n      \"size\": 23456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Car_01.fbx\",\n      \"size\": 25920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Circle_01.fbx\",\n      \"size\": 25040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Clapper_01.fbx\",\n      \"size\": 23616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_CoinBag_01.fbx\",\n      \"size\": 24848,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Coin_01.fbx\",\n      \"size\": 23088,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Coin_02.fbx\",\n      \"size\": 23040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Coin_03.fbx\",\n      \"size\": 29632,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Controller_01.fbx\",\n      \"size\": 26224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Cross_01.fbx\",\n      \"size\": 22608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Cup_01.fbx\",\n      \"size\": 35552,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Cup_02.fbx\",\n      \"size\": 35616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Cup_03.fbx\",\n      \"size\": 35616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Error_Circle_01.fbx\",\n      \"size\": 26976,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Folder_01.fbx\",\n      \"size\": 23712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Gem_01.fbx\",\n      \"size\": 21920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Guage_01.fbx\",\n      \"size\": 29440,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Guage_Bar_01.fbx\",\n      \"size\": 29168,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Gun_01.fbx\",\n      \"size\": 33376,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Health_01.fbx\",\n      \"size\": 22240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Health_02.fbx\",\n      \"size\": 22528,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Heart_01.fbx\",\n      \"size\": 24704,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Home_01.fbx\",\n      \"size\": 24000,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Key_01.fbx\",\n      \"size\": 25328,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_A_01.fbx\",\n      \"size\": 24880,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_And_01.fbx\",\n      \"size\": 32192,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Apostrophe_01.fbx\",\n      \"size\": 28144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_B_01.fbx\",\n      \"size\": 24656,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Bracket_01.fbx\",\n      \"size\": 28272,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_C_01.fbx\",\n      \"size\": 24112,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Colon_01.fbx\",\n      \"size\": 35904,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_D_01.fbx\",\n      \"size\": 25232,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Dot_01.fbx\",\n      \"size\": 22896,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_E_01.fbx\",\n      \"size\": 24384,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Exclamation_01.fbx\",\n      \"size\": 23648,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_F_01.fbx\",\n      \"size\": 23696,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_G_01.fbx\",\n      \"size\": 24224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_H_01.fbx\",\n      \"size\": 25184,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_I_01.fbx\",\n      \"size\": 22896,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_J_01.fbx\",\n      \"size\": 23328,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_K_01.fbx\",\n      \"size\": 24752,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_L_01.fbx\",\n      \"size\": 24240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_M_01.fbx\",\n      \"size\": 24096,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Money_01.fbx\",\n      \"size\": 25872,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_N_01.fbx\",\n      \"size\": 24688,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_O_01.fbx\",\n      \"size\": 24608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_P_01.fbx\",\n      \"size\": 25008,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Q_01.fbx\",\n      \"size\": 23904,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Question_01.fbx\",\n      \"size\": 25552,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_R_01.fbx\",\n      \"size\": 24368,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_S_01.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_T_01.fbx\",\n      \"size\": 24256,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_U_01.fbx\",\n      \"size\": 24240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_V_01.fbx\",\n      \"size\": 24000,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_W_01.fbx\",\n      \"size\": 25024,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_X_01.fbx\",\n      \"size\": 23984,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Y_01.fbx\",\n      \"size\": 23072,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Letter_Z_01.fbx\",\n      \"size\": 24272,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Light_Area_01.fbx\",\n      \"size\": 23312,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Light_Directional_01.fbx\",\n      \"size\": 23088,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Light_Directional_02.fbx\",\n      \"size\": 23584,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Light_Pointlight_01.fbx\",\n      \"size\": 26960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Light_Spotlight_01.fbx\",\n      \"size\": 23536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Lock_Closed_01.fbx\",\n      \"size\": 23456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Lock_Open_01.fbx\",\n      \"size\": 23728,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Manip_01.fbx\",\n      \"size\": 24928,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_0_01.fbx\",\n      \"size\": 25152,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_1_01.fbx\",\n      \"size\": 24688,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_2_01.fbx\",\n      \"size\": 24992,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_3_01.fbx\",\n      \"size\": 25024,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_4_01.fbx\",\n      \"size\": 25168,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_5_01.fbx\",\n      \"size\": 24976,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_6_01.fbx\",\n      \"size\": 25136,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_7_01.fbx\",\n      \"size\": 25168,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_8_01.fbx\",\n      \"size\": 24416,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_9_01.fbx\",\n      \"size\": 25344,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_At_01.fbx\",\n      \"size\": 35952,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_Hash_01.fbx\",\n      \"size\": 39632,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Number_Percentage_01.fbx\",\n      \"size\": 44256,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Pencil_01.fbx\",\n      \"size\": 23232,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Pin_01.fbx\",\n      \"size\": 23568,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Player_01.fbx\",\n      \"size\": 23296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Potion_01.fbx\",\n      \"size\": 23664,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Potion_02.fbx\",\n      \"size\": 23456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Power_01.fbx\",\n      \"size\": 25520,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Repair_01.fbx\",\n      \"size\": 23472,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Save_01.fbx\",\n      \"size\": 23216,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_01.fbx\",\n      \"size\": 25376,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_02.fbx\",\n      \"size\": 25760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_03.fbx\",\n      \"size\": 24400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_04.fbx\",\n      \"size\": 28560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_05.fbx\",\n      \"size\": 25456,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_06.fbx\",\n      \"size\": 23328,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_07.fbx\",\n      \"size\": 27968,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_08.fbx\",\n      \"size\": 26768,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SelectionRing_09.fbx\",\n      \"size\": 23280,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Shield_01.fbx\",\n      \"size\": 24704,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Skull_01.fbx\",\n      \"size\": 33488,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Skull_02.fbx\",\n      \"size\": 31936,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SpeechBubble_01.fbx\",\n      \"size\": 26320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SpeechBubble_02.fbx\",\n      \"size\": 23616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_SpeechBubble_03.fbx\",\n      \"size\": 23536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Star_01.fbx\",\n      \"size\": 23360,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Star_02.fbx\",\n      \"size\": 23248,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Sword_01.fbx\",\n      \"size\": 22640,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_System_01.fbx\",\n      \"size\": 24400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Text_Bug_01.fbx\",\n      \"size\": 31008,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Text_Finish_01.fbx\",\n      \"size\": 34736,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Text_Start_01.fbx\",\n      \"size\": 35472,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Tick_01.fbx\",\n      \"size\": 21648,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Ute_01.fbx\",\n      \"size\": 26656,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Warning_01.fbx\",\n      \"size\": 24752,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Watch_01.fbx\",\n      \"size\": 28656,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Weather_CloudSun_01.fbx\",\n      \"size\": 33296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Weather_Cloudy_01.fbx\",\n      \"size\": 28480,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Weather_Moon_01.fbx\",\n      \"size\": 23824,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Weather_Rain_01.fbx\",\n      \"size\": 31392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Icon_Weather_Sun_01.fbx\",\n      \"size\": 24896,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_ArtPass_01.fbx\",\n      \"size\": 30624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Blank_01.fbx\",\n      \"size\": 30592,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Bug_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_CodePass_01.fbx\",\n      \"size\": 30704,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Crap_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Custom_01.fbx\",\n      \"size\": 30624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Done_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Final_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Fix_01.fbx\",\n      \"size\": 30144,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Kick_Me_01.fbx\",\n      \"size\": 30256,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Old_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Polish_01.fbx\",\n      \"size\": 30320,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Temp_01.fbx\",\n      \"size\": 30240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Test_01.fbx\",\n      \"size\": 30224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Note_Wip_01.fbx\",\n      \"size\": 30224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Cover_Female_01.fbx\",\n      \"size\": 89664,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Cover_Male_01.fbx\",\n      \"size\": 75504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Cower_Female_01.fbx\",\n      \"size\": 90304,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Cower_Male_01.fbx\",\n      \"size\": 75664,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Dead_Female_01.fbx\",\n      \"size\": 90800,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Dead_Male_01.fbx\",\n      \"size\": 76080,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Handsup_Female_01.fbx\",\n      \"size\": 89744,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Handsup_Male_01.fbx\",\n      \"size\": 75856,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Idle_Female_01.fbx\",\n      \"size\": 90288,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Idle_Male_01.fbx\",\n      \"size\": 75824,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_LadderClimb_Female_01.fbx\",\n      \"size\": 90416,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_LadderClimb_Male_01.fbx\",\n      \"size\": 75520,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Run_Female_01.fbx\",\n      \"size\": 90512,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Run_Male_01.fbx\",\n      \"size\": 75696,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Walk_Female_01.fbx\",\n      \"size\": 90448,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Walk_Male_01.fbx\",\n      \"size\": 75872,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Weapon_Female_01.fbx\",\n      \"size\": 129536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Weapon_Female_02.fbx\",\n      \"size\": 110432,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Weapon_Male_01.fbx\",\n      \"size\": 115360,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Pawn_Weapon_Male_02.fbx\",\n      \"size\": 95600,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_01.fbx\",\n      \"size\": 21152,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_01P.fbx\",\n      \"size\": 23312,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_02.fbx\",\n      \"size\": 21600,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_03.fbx\",\n      \"size\": 22208,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_04.fbx\",\n      \"size\": 23120,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cone_05.fbx\",\n      \"size\": 22960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cube_01.fbx\",\n      \"size\": 21168,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cube_01P.fbx\",\n      \"size\": 23728,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cube_02.fbx\",\n      \"size\": 22960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cube_03.fbx\",\n      \"size\": 28672,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cube_04.fbx\",\n      \"size\": 28608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_01.fbx\",\n      \"size\": 21856,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_01P.fbx\",\n      \"size\": 23056,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_02.fbx\",\n      \"size\": 22448,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_03.fbx\",\n      \"size\": 23584,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_04.fbx\",\n      \"size\": 23152,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_05.fbx\",\n      \"size\": 27344,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Cylander_Wedge_01.fbx\",\n      \"size\": 21792,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Helix_01.fbx\",\n      \"size\": 48464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Pyramid_01.fbx\",\n      \"size\": 20720,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_SoccerBall_01.fbx\",\n      \"size\": 23568,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_01.fbx\",\n      \"size\": 22544,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_01P.fbx\",\n      \"size\": 24288,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_02.fbx\",\n      \"size\": 25232,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_03.fbx\",\n      \"size\": 25776,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_04.fbx\",\n      \"size\": 33408,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Sphere_05.fbx\",\n      \"size\": 45472,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_01.fbx\",\n      \"size\": 23632,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_01P.fbx\",\n      \"size\": 23712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_02.fbx\",\n      \"size\": 22736,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_03.fbx\",\n      \"size\": 25376,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_04.fbx\",\n      \"size\": 27536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Torus_05.fbx\",\n      \"size\": 48656,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_01.fbx\",\n      \"size\": 22960,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_01P.fbx\",\n      \"size\": 23920,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_02.fbx\",\n      \"size\": 22992,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_03.fbx\",\n      \"size\": 22384,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_04.fbx\",\n      \"size\": 23424,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Tube_05.fbx\",\n      \"size\": 26512,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Primitive_Wedge_01.fbx\",\n      \"size\": 20816,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Badminton_Racket_01.fbx\",\n      \"size\": 43344,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Badminton_Shuttle_01.fbx\",\n      \"size\": 36992,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Barrel_01.fbx\",\n      \"size\": 34608,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Barrier_01.fbx\",\n      \"size\": 23760,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Bat_01.fbx\",\n      \"size\": 22816,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_BoostPad_01.fbx\",\n      \"size\": 24096,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Bowling_Ball_01.fbx\",\n      \"size\": 38304,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Bowling_Pin_01.fbx\",\n      \"size\": 30336,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_BoxingGlove_01.fbx\",\n      \"size\": 32224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_C4_01.fbx\",\n      \"size\": 28048,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Chest_Wood_01.fbx\",\n      \"size\": 37392,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Cone_01.fbx\",\n      \"size\": 24656,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Crate_01.fbx\",\n      \"size\": 22224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Crate_02.fbx\",\n      \"size\": 28784,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Crate_03.fbx\",\n      \"size\": 29696,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Crate_Exclamation_01.fbx\",\n      \"size\": 33024,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Crate_Question_01.fbx\",\n      \"size\": 40400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_DartBoard_01.fbx\",\n      \"size\": 30624,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Dart_01.fbx\",\n      \"size\": 31296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Dynamite_01.fbx\",\n      \"size\": 30592,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_FlagPole_01.fbx\",\n      \"size\": 23744,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Frisbee_01.fbx\",\n      \"size\": 30560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Horseshoe_Pole_01.fbx\",\n      \"size\": 28800,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Horseshoe_Toss_01.fbx\",\n      \"size\": 28784,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Knife_01.fbx\",\n      \"size\": 24768,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x1_01.fbx\",\n      \"size\": 24240,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x1_01P.fbx\",\n      \"size\": 24560,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x2_01.fbx\",\n      \"size\": 23104,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x2_01P.fbx\",\n      \"size\": 25536,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x4_01.fbx\",\n      \"size\": 24368,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Ladder_1x4_01P.fbx\",\n      \"size\": 29968,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_MetalPlate_01.fbx\",\n      \"size\": 22976,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_MetalPlate_02.fbx\",\n      \"size\": 23056,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Microphone_01.fbx\",\n      \"size\": 32800,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Microphone_Stand_01.fbx\",\n      \"size\": 47824,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Microphone_Stand_Empty_01.fbx\",\n      \"size\": 37728,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Minigolf_Club_01.fbx\",\n      \"size\": 31584,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Minigolf_Flag_01.fbx\",\n      \"size\": 28992,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_01.fbx\",\n      \"size\": 24400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_02.fbx\",\n      \"size\": 25136,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_03.fbx\",\n      \"size\": 25088,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_04.fbx\",\n      \"size\": 25648,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_Curve_01.fbx\",\n      \"size\": 26080,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pipe_Curve_02.fbx\",\n      \"size\": 26464,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Pistol_01.fbx\",\n      \"size\": 45408,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Rifle_01.fbx\",\n      \"size\": 59584,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Sword_01.fbx\",\n      \"size\": 30880,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Synty_Cube_01.fbx\",\n      \"size\": 23040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_TableTennis_Ball_01.fbx\",\n      \"size\": 31616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_TableTennis_Ball_02.fbx\",\n      \"size\": 31616,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_TableTennis_Paddle_01.fbx\",\n      \"size\": 29888,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Target_01.fbx\",\n      \"size\": 26864,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Target_02.fbx\",\n      \"size\": 23520,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Target_03.fbx\",\n      \"size\": 25296,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Target_Stand_01.fbx\",\n      \"size\": 21712,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tennis_Ball_01.fbx\",\n      \"size\": 31632,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tennis_Racket_01.fbx\",\n      \"size\": 42400,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Bush_01.fbx\",\n      \"size\": 25120,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Palm_01.fbx\",\n      \"size\": 23936,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Palm_02.fbx\",\n      \"size\": 51504,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Pine_01.fbx\",\n      \"size\": 21744,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Pine_02.fbx\",\n      \"size\": 31232,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Round_01.fbx\",\n      \"size\": 23120,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Round_02.fbx\",\n      \"size\": 32352,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Square_01.fbx\",\n      \"size\": 22304,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Tree_Square_02.fbx\",\n      \"size\": 24176,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_VR_Headset_01.fbx\",\n      \"size\": 43248,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_VR_Headset_02.fbx\",\n      \"size\": 40544,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_VR_Headset_03.fbx\",\n      \"size\": 46544,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Vase_01.fbx\",\n      \"size\": 23792,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_Window_Bar_01.fbx\",\n      \"size\": 25200,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Prop_WoodPlank_01.fbx\",\n      \"size\": 23264,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Switch_Button_01.fbx\",\n      \"size\": 21740,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Switch_Button_02.fbx\",\n      \"size\": 21020,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Switch_Lever_01.fbx\",\n      \"size\": 30128,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Switch_Lever_02.fbx\",\n      \"size\": 30224,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Switch_Remote_01.fbx\",\n      \"size\": 30288,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/FBX/SM_Veh_Car_Sports_01.fbx\",\n      \"size\": 213808,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Hands/Character_FPSHands_01.fbx\",\n      \"size\": 701040,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/Hands/Character_FPSHands_02.fbx\",\n      \"size\": 439488,\n      \"type\": \"model\"\n    },\n    {\n      \"path\": \"polygon-prototype/MaterialList_PolygonPrototype.txt\",\n      \"size\": 91088,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_01.png\",\n      \"size\": 166408,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_01_Emission.png\",\n      \"size\": 30947,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_02.png\",\n      \"size\": 166245,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_03.png\",\n      \"size\": 166231,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_04.png\",\n      \"size\": 164787,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_05.png\",\n      \"size\": 166544,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_06.png\",\n      \"size\": 167090,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_07.png\",\n      \"size\": 167120,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_08.png\",\n      \"size\": 167089,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_09.png\",\n      \"size\": 167090,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_10.png\",\n      \"size\": 167093,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_01.png\",\n      \"size\": 22741,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_02.png\",\n      \"size\": 25851,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_03.png\",\n      \"size\": 24359,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_04.png\",\n      \"size\": 24377,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_05.png\",\n      \"size\": 23699,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_06.png\",\n      \"size\": 22293,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_07.png\",\n      \"size\": 24111,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_08.png\",\n      \"size\": 23180,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Grid_Glass_01.png\",\n      \"size\": 22793,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"polygon-prototype/Textures/PolygonPrototype_Texture_Metallic.tga\",\n      \"size\": 4194348,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"prefabs/Enemigo_Suelo_Este.prefab.json\",\n      \"size\": 4890,\n      \"type\": \"prefab\"\n    },\n    {\n      \"path\": \"prefabs/Floating_Platform.prefab.json\",\n      \"size\": 1014,\n      \"type\": \"prefab\"\n    },\n    {\n      \"path\": \"prefabs/Gold_Coin.prefab.json\",\n      \"size\": 910,\n      \"type\": \"prefab\"\n    },\n    {\n      \"path\": \"scenes/AnimFsmTest.scene.json\",\n      \"size\": 4950,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/BakeGhost.scene.json\",\n      \"size\": 6562,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/BakeTest.scene.json\",\n      \"size\": 8442,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/CalibTest.scene.json\",\n      \"size\": 7776,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/CanvasUiTest.scene.json\",\n      \"size\": 13585,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/DayNightTest.scene.json\",\n      \"size\": 8682,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/DemoFpsPolygon.scene.json\",\n      \"size\": 538668,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/DemoVerif.scene.json\",\n      \"size\": 537591,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/F10EventTest.scene.json\",\n      \"size\": 14687,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase10CampoTiro.scene.json\",\n      \"size\": 386055,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase10Cubos1000.scene.json\",\n      \"size\": 987387,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase10Cubos10000.scene.json\",\n      \"size\": 9721941,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase10Cubos5000.scene.json\",\n      \"size\": 4871140,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase1EventosDemo.scene.json\",\n      \"size\": 7238,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase1_5Demo.scene.json\",\n      \"size\": 9590,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2Demo.scene.json\",\n      \"size\": 172584,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SClip.scene.json\",\n      \"size\": 5758,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SDemo.scene.json\",\n      \"size\": 11089,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SS3.scene.json\",\n      \"size\": 6977,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SSolMin.scene.json\",\n      \"size\": 5083,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SToon.scene.json\",\n      \"size\": 5687,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SombraMin.scene.json\",\n      \"size\": 4940,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2SombraMinNo.scene.json\",\n      \"size\": 4941,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase2Texturas.scene.json\",\n      \"size\": 6060,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase3Audio.scene.json\",\n      \"size\": 7064,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase4Blend.scene.json\",\n      \"size\": 4782,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase5Layout.scene.json\",\n      \"size\": 11373,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase6Lod.scene.json\",\n      \"size\": 6100,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase8PParticulas.scene.json\",\n      \"size\": 7319,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Fase9Escaparate.scene.json\",\n      \"size\": 38027,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/FuegoTest.scene.json\",\n      \"size\": 6579,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/InputTest.scene.json\",\n      \"size\": 12638,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/InstantiateRegenTest.scene.json\",\n      \"size\": 4933,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/InventoryTest.scene.json\",\n      \"size\": 17416,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/LightProbeTest.scene.json\",\n      \"size\": 5999,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/M5Fisico.scene.json\",\n      \"size\": 5019,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/M6Fisico.scene.json\",\n      \"size\": 3402,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MaterialTest.scene.json\",\n      \"size\": 15196,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MicroAnim.scene.json\",\n      \"size\": 5404,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MicroMcp.scene.json\",\n      \"size\": 5296,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MixamoTest.scene.json\",\n      \"size\": 4780,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MuestraR8A.scene.json\",\n      \"size\": 22442,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MuestraR8B.scene.json\",\n      \"size\": 19530,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/MuestraR9.scene.json\",\n      \"size\": 2383,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Nivel2.scene.json\",\n      \"size\": 10944,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_L1.scene.json\",\n      \"size\": 46034,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_L2.scene.json\",\n      \"size\": 63060,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_L2_InteraccionTest.scene.json\",\n      \"size\": 61144,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_L3.scene.json\",\n      \"size\": 57539,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_Loading_L1.scene.json\",\n      \"size\": 8458,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_Loading_L2.scene.json\",\n      \"size\": 8458,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_Loading_L3.scene.json\",\n      \"size\": 8468,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_Menu.scene.json\",\n      \"size\": 11987,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/Plat3D_Victory.scene.json\",\n      \"size\": 13234,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PointLightTest.scene.json\",\n      \"size\": 5817,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PortalCross.scene.json\",\n      \"size\": 21373,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PortalDebug.scene.json\",\n      \"size\": 20296,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PortalTest.scene.json\",\n      \"size\": 20412,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrefabPeakTest.scene.json\",\n      \"size\": 4940,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrefabPhysicsTest.scene.json\",\n      \"size\": 4949,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrefabSpawnTest.scene.json\",\n      \"size\": 4943,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrefabTest.scene.json\",\n      \"size\": 4986,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrimTest.scene.json\",\n      \"size\": 6883,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PrimitivesPhysicsTest.scene.json\",\n      \"size\": 7586,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaBlend2D.scene.json\",\n      \"size\": 4788,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaCharacter.scene.json\",\n      \"size\": 15971,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaEsferas.scene.json\",\n      \"size\": 4193,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaEstadosAnim.scene.json\",\n      \"size\": 4886,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaEventosAnim.scene.json\",\n      \"size\": 5852,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaHuecosBeta.scene.json\",\n      \"size\": 10265,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaIntegral.scene.json\",\n      \"size\": 342291,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaPanteon.scene.json\",\n      \"size\": 126268,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaParidad.scene.json\",\n      \"size\": 8040,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaPlataformasCC.scene.json\",\n      \"size\": 6841,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaPs3.scene.json\",\n      \"size\": 3352,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaPs4.scene.json\",\n      \"size\": 5776,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaPs5.scene.json\",\n      \"size\": 5776,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaRbcc100.scene.json\",\n      \"size\": 4955,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaRootMotion.scene.json\",\n      \"size\": 5635,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/PruebaSpot.scene.json\",\n      \"size\": 5875,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/SampleScene.scene.json\",\n      \"size\": 11580,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/SkinningTest.scene.json\",\n      \"size\": 4941,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/SondaEnemigo.scene.json\",\n      \"size\": 540852,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/SondaMin.scene.json\",\n      \"size\": 8396,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/SondaTiro.scene.json\",\n      \"size\": 541642,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/StressTest100.json\",\n      \"size\": 124252,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"scenes/StressTest1000.json\",\n      \"size\": 1214474,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"scenes/StressTest500.json\",\n      \"size\": 609750,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"scenes/SunProbeTest.scene.json\",\n      \"size\": 8417,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/U1Fisico.scene.json\",\n      \"size\": 3574,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/UiDynTest.scene.json\",\n      \"size\": 16397,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/UiImageTest.scene.json\",\n      \"size\": 14561,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"scenes/VertexWaveTest.scene.json\",\n      \"size\": 5409,\n      \"type\": \"scene\"\n    },\n    {\n      \"path\": \"shader_graphs/agua.graph.json\",\n      \"size\": 19605,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/brisa.graph.json\",\n      \"size\": 3241,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/espuma.graph.json\",\n      \"size\": 3968,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/fragmentos.graph.json\",\n      \"size\": 2711,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/fuego.graph.json\",\n      \"size\": 12655,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/laser.graph.json\",\n      \"size\": 3094,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/luz_puntual.graph.json\",\n      \"size\": 471,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/luz_sol.graph.json\",\n      \"size\": 446,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/muestra_damero.graph.json\",\n      \"size\": 605,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/olas_prueba.graph.json\",\n      \"size\": 6071,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/r9test.graph.json\",\n      \"size\": 633,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/recorte_damero.graph.json\",\n      \"size\": 622,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/techo_olas.graph.json\",\n      \"size\": 6111,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/techo_olas_sin.graph.json\",\n      \"size\": 6103,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/tinte_demo.graph.json\",\n      \"size\": 1197,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/toon_demo.graph.json\",\n      \"size\": 1952,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/toon_demo.suave.preset.json\",\n      \"size\": 148,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shader_graphs/tormenta_arena.graph.json\",\n      \"size\": 4808,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/canvas_quad.frag\",\n      \"size\": 1312,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/canvas_quad.frag.spv\",\n      \"size\": 2452,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/canvas_quad.vert\",\n      \"size\": 860,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/canvas_quad.vert.spv\",\n      \"size\": 1292,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/depth_clip.frag\",\n      \"size\": 872,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/depth_clip.frag.spv\",\n      \"size\": 1224,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/editor_line.frag\",\n      \"size\": 259,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/editor_line.frag.spv\",\n      \"size\": 376,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/editor_line.vert\",\n      \"size\": 789,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/editor_line.vert.spv\",\n      \"size\": 1612,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_agua.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_agua.frag.spv\",\n      \"size\": 10636,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_agua.vert.spv\",\n      \"size\": 7916,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_brisa.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_brisa.frag.spv\",\n      \"size\": 3112,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_espuma.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_espuma.frag.spv\",\n      \"size\": 3640,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_fragmentos.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_fragmentos.frag.spv\",\n      \"size\": 3040,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_fuego.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_fuego.frag.spv\",\n      \"size\": 10748,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_fuego.vert.spv\",\n      \"size\": 7632,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_laser.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_laser.frag.spv\",\n      \"size\": 3108,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_luz_puntual.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_luz_puntual.frag.spv\",\n      \"size\": 2296,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_luz_sol.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_luz_sol.frag.spv\",\n      \"size\": 1700,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_muestra_damero.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_muestra_damero.frag.spv\",\n      \"size\": 1600,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_olas_prueba.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_olas_prueba.frag.spv\",\n      \"size\": 2796,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_olas_prueba.vert.spv\",\n      \"size\": 4808,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_r9test.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_r9test.frag.spv\",\n      \"size\": 1728,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_recorte_damero.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_recorte_damero.frag.spv\",\n      \"size\": 1696,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas.frag.spv\",\n      \"size\": 2796,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas.vert.spv\",\n      \"size\": 4792,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas_sin.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas_sin.frag.spv\",\n      \"size\": 2796,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_techo_olas_sin.vert.spv\",\n      \"size\": 4792,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_tinte_demo.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_tinte_demo.frag.spv\",\n      \"size\": 2148,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_toon_demo.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_toon_demo.frag.spv\",\n      \"size\": 2716,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/graph_tormenta_arena.frag.graphstamp\",\n      \"size\": 17,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/graph_tormenta_arena.frag.spv\",\n      \"size\": 3632,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/mesh.frag\",\n      \"size\": 1102,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/mesh.frag.spv\",\n      \"size\": 2272,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/mesh.vert\",\n      \"size\": 850,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/mesh.vert.spv\",\n      \"size\": 2128,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/mesh_wireframe.frag\",\n      \"size\": 715,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/mesh_wireframe.frag.spv\",\n      \"size\": 1088,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/outline.frag\",\n      \"size\": 203,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/outline.frag.spv\",\n      \"size\": 376,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/outline.vert\",\n      \"size\": 851,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/outline.vert.spv\",\n      \"size\": 1956,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/outline_skinned.vert\",\n      \"size\": 2257,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/outline_skinned.vert.spv\",\n      \"size\": 5356,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/particles.frag\",\n      \"size\": 517,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/particles.frag.spv\",\n      \"size\": 1244,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/particles.vert\",\n      \"size\": 744,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/particles.vert.spv\",\n      \"size\": 1792,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr.frag\",\n      \"size\": 28531,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr.frag.spv\",\n      \"size\": 44004,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr.vert\",\n      \"size\": 1994,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr.vert.spv\",\n      \"size\": 2580,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced.frag\",\n      \"size\": 23309,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced.frag.spv\",\n      \"size\": 36760,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced.vert\",\n      \"size\": 2185,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced.vert.spv\",\n      \"size\": 2704,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced_legacy.frag\",\n      \"size\": 21668,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr_instanced_legacy.frag.spv\",\n      \"size\": 33020,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr_legacy.frag\",\n      \"size\": 26955,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr_legacy.frag.spv\",\n      \"size\": 40192,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/pbr_skinned.vert\",\n      \"size\": 2832,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/pbr_skinned.vert.spv\",\n      \"size\": 5224,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/portal.frag\",\n      \"size\": 1210,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/portal.frag.spv\",\n      \"size\": 1976,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/portal.vert\",\n      \"size\": 831,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/portal.vert.spv\",\n      \"size\": 1872,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/post.vert\",\n      \"size\": 327,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/post.vert.spv\",\n      \"size\": 1160,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/post_bright.frag\",\n      \"size\": 2121,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/post_bright.frag.spv\",\n      \"size\": 5624,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/post_copy_quarter.frag\",\n      \"size\": 440,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/post_copy_quarter.frag.spv\",\n      \"size\": 680,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/post_final.frag\",\n      \"size\": 3179,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/post_final.frag.spv\",\n      \"size\": 7972,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/triangle.frag\",\n      \"size\": 146,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/triangle.frag.spv\",\n      \"size\": 496,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/triangle.vert\",\n      \"size\": 472,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/triangle.vert.spv\",\n      \"size\": 1544,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/ui.frag\",\n      \"size\": 6863,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/ui.frag.spv\",\n      \"size\": 12056,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/ui.vert\",\n      \"size\": 2134,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/ui.vert.spv\",\n      \"size\": 2980,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"shaders/ui_image.frag\",\n      \"size\": 5004,\n      \"type\": \"other\"\n    },\n    {\n      \"path\": \"shaders/ui_image.frag.spv\",\n      \"size\": 9856,\n      \"type\": \"shader\"\n    },\n    {\n      \"path\": \"textures/checker.png\",\n      \"size\": 379,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"textures/mask_circulo.png\",\n      \"size\": 1882,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"textures/nine_slice.png\",\n      \"size\": 400,\n      \"type\": \"texture\"\n    },\n    {\n      \"path\": \"textures/test_icon.png\",\n      \"size\": 380,\n      \"type\": \"texture\"\n    }\n  ],\n  \"count\": 898,\n  \"path\": \"\",\n  \"root\": \"<PATH>\"\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_list_contact_events": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"active_pairs\": [],\n  \"recent_events\": [],\n  \"step_count\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_list_materials": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Materiales en assets/materials/ (0):\n[]",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_list_portals": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"count\": 0,\n  \"portals\": []\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_material_create": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'nombre' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_material_get": {
+    "error": {
+      "code": -32602,
+      "message": "Falta el parámetro 'nombre' (string obligatorio)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_material_property_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_material_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'nombre' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_apply_op": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'command' (objeto JSON de MeshCommand)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_bake": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'glb_path' (string)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_enter_edit": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'path' (string)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_get_stats": {
+    "error": {
+      "code": -32005,
+      "message": "No hay sesión de malla activa (usa glass_mesh_enter_edit)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_redo": {
+    "error": {
+      "code": -32005,
+      "message": "No hay sesión de malla activa (usa glass_mesh_enter_edit)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_set_dimension": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'size' (array de 3 números)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_mesh_undo": {
+    "error": {
+      "code": -32005,
+      "message": "No hay sesión de malla activa (usa glass_mesh_enter_edit)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_modify_component": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_particle_emit": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_particle_emitter": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_particle_stats": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"alive\": 0,\n  \"draws\": 0,\n  \"emitters\": 0,\n  \"overdraw\": 0.0,\n  \"sim_micros\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_physics_apply": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta 'entity_id' (integer)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_physics_cast": {
+    "error": {
+      "code": -32602,
+      "message": "glass_physics_cast: 'origin' debe ser [x, y, z]"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_physics_settings": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"gravity\": [\n    0.0,\n    -9.8100004196167,\n    0.0\n  ]\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_physmat_get": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta el parámetro 'name' (string)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_physmat_list": {
+    "error": {
+      "code": -32008,
+      "message": "glass_physmat_list requiere el motor en marcha (modo --mcp-live): la librería de materiales se registra al arrancar el editor"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_physmat_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Falta el parámetro 'name' (string)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_play_audio": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'clip' is required ('beep_440', 'beep_880')"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_play_control": {
+    "error": {
+      "code": -32008,
+      "message": "glass_play_control requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_pointer_event": {
+    "error": {
+      "code": -32008,
+      "message": "glass_pointer_event requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_prefab_create": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_prefab_create_variant": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'path' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_prefab_instantiate": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'path' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_prefab_list": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Prefabs en el proyecto (3):\n- assets/prefabs/Enemigo_Suelo_Este.prefab.json · Enemigo Suelo Este · 3 entidades\n- assets/prefabs/Floating_Platform.prefab.json · Floating_Platform · 1 entidades\n- assets/prefabs/Gold_Coin.prefab.json · Gold_Coin · 1 entidades",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_prefab_overrides": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_prefab_revert": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_queue_status": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"current_pass\": 0,\n  \"done\": 0,\n  \"errors\": 0,\n  \"pending\": 0,\n  \"pump_alive\": false,\n  \"recent\": [],\n  \"total\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_queue_submit": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'commands' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_redo": {
+    "error": {
+      "code": -32008,
+      "message": "glass_redo requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_reload_shaders": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "applied": false,
+      "content": [
+        {
+          "text": "Flag shaders_reloaded_flag activado (flag_set: true, applied: false). Los shaders SPIR-V NO quedan recargados exitosamente con esta llamada: los binarios .spv se incorporan al ejecutable con include_bytes! en tiempo de compilación, y todavía no existe una ruta que reconstruya el pipeline en caliente. Para aplicar recompilar glass_renderer y reiniciar el motor.",
+          "type": "text"
+        }
+      ],
+      "flag_set": true
+    }
+  },
+  "glass_render_draw_stats": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"descriptor_binds\": 0,\n  \"forward_draw_calls\": 0,\n  \"gpu_draw_calls\": 0,\n  \"note\": \"sin datos: ningún frame renderizado en este proceso\",\n  \"pipeline_binds\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_render_lighting_debug": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"directional\": {\n    \"color\": [\n      0.0,\n      0.0,\n      0.0\n    ],\n    \"direction\": [\n      0.0,\n      0.0,\n      0.0\n    ],\n    \"present\": false\n  },\n  \"fog\": {\n    \"color\": [\n      0.0,\n      0.0,\n      0.0\n    ],\n    \"enabled\": false,\n    \"far\": 0.0,\n    \"near\": 0.0\n  },\n  \"note\": \"sin datos: ningún frame con iluminación recolectado en este proceso\",\n  \"point_count\": 0,\n  \"point_lights\": []\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_render_pass_stats": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"forward_draw_calls\": 0,\n  \"game_draw_calls\": 0,\n  \"graph_shadow_draw_calls\": 0,\n  \"note\": \"sin datos: ningún frame recolectado en este proceso\",\n  \"outline_draw_calls\": 0,\n  \"scene_draw_calls\": 0,\n  \"shadow_draw_calls\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_resources_load": {
+    "error": {
+      "code": -32008,
+      "message": "glass_resources_load necesita el editor en vivo (Resources.Load corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scene_list": {
+    "error": {
+      "code": -32008,
+      "message": "glass_scene_list requiere el motor en marcha (modo --mcp-live): el SceneManager se registra al arrancar el editor"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scene_load": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'name' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scene_new": {
+    "error": {
+      "code": -32008,
+      "message": "glass_scene_new requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scene_save": {
+    "error": {
+      "code": -32008,
+      "message": "glass_scene_save requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scripts_compile": {
+    "error": {
+      "code": -32004,
+      "message": "No se encontró la fachada GlassEngine.Core.csproj (GLASS_FACADE_CSPROJ o junto al ejecutable)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_scripts_list": {
+    "error": {
+      "code": -32004,
+      "message": "No se encontró la fachada GlassEngine.Core.csproj (GLASS_FACADE_CSPROJ o junto al ejecutable)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_set_entity_material": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_set_ui_text": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_setup_platformer_scene": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Escena de Plataformas 3D aprovisionada exitosamente via MCP:\n- [ID #5] Suelo Estático: pos=[0, -0.5, 0], bounds=[30x1x30], collider=Cuboid\n- [ID #6] Escalón 1 (Low Platform): pos=[3, 0.5, 0], bounds=[2x1x2], superficie Y=1.0m\n- [ID #7] Escalón 2 (High Platform): pos=[6, 1.5, 0], bounds=[2x1x2], superficie Y=2.0m\n- [ID #8] Cubo Jugador 3D: pos=[0, 1.00, 0], RigidBody=Dynamic, Script='PlayerController', AudioSource='beep_440/880'\n- Subsistemas Activos: Rapier3D (Gravedad -9.81m/s2), Audio Kira (ALSA/CPAL), C# ScriptHost.",
+          "type": "text"
+        }
+      ],
+      "entities": {
+        "floor_id": 5,
+        "player_body_handle": 4,
+        "player_id": 8,
+        "step1_id": 6,
+        "step2_id": 7
+      }
+    }
+  },
+  "glass_shader_compile_check": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_shader_graph_validate": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_shader_node_add": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_shader_pass_configure": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_shader_preset_apply": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_shader_schema_get": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'graph' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_simulate_player": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'action' is required ('move_forward', 'jump', 'step_climb', 'query')"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_texture2d_probe": {
+    "error": {
+      "code": -32008,
+      "message": "glass_texture2d_probe necesita el editor en vivo (Texture2D corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_texture_info": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"note\": \"la caché de assets no está registrada: esta tool requiere el motor en marcha (modo --mcp-live)\"\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_transform_stats": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"entities\": 0,\n  \"last_micros\": 0,\n  \"max_depth\": 0,\n  \"recomputed\": 0,\n  \"total_passes\": 0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_ui_create": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'preset' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_ui_stats": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"buttons\": 0,\n  \"canvases\": 0,\n  \"elements\": 0,\n  \"height\": 720.0,\n  \"images\": 0,\n  \"layout_groups\": 0,\n  \"max_depth\": 0,\n  \"scale_factor\": 1.0,\n  \"texts\": 0,\n  \"width\": 1280.0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_ui_style_get": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_ui_style_set": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'entity_id' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
+  "glass_ui_tree": {
+    "id": "<N>",
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "{\n  \"elements\": [],\n  \"height\": 720.0,\n  \"scale_factor\": 1.0,\n  \"width\": 1280.0\n}",
+          "type": "text"
+        }
+      ]
+    }
+  },
+  "glass_undo": {
+    "error": {
+      "code": -32008,
+      "message": "glass_undo requiere el editor en marcha (modo --mcp-live)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  }
+}
