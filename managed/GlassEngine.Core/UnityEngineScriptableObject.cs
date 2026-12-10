@@ -165,6 +165,57 @@ namespace UnityEngine
             }
         }
 
+        /// <summary>
+        /// Intenta destruir la instancia (núcleo de Destroy/DestroyImmediate,
+        /// paquete P-A). Si es un activo compartido y es DestroyImmediate sin
+        /// allowDestroyingAssets, Unity lo rechaza para no perder datos:
+        /// devuelve false sin tocar nada (ni registro ni ciclo de vida). En
+        /// cualquier otro caso, la retira del registro (si estaba) y le da
+        /// OnDisable + OnDestroy; devuelve true.
+        /// </summary>
+        internal static bool IntentarDestruir(ScriptableObject instancia, bool allowDestroyingAssets, bool inmediato)
+        {
+            lock (s_bloqueoCompartidos)
+            {
+                (string Guid, long FileId)? claveEncontrada = null;
+                foreach (var par in s_compartidos)
+                {
+                    if (ReferenceEquals(par.Value, instancia))
+                    {
+                        claveEncontrada = par.Key;
+                        break;
+                    }
+                }
+
+                if (claveEncontrada is { } clave)
+                {
+                    if (inmediato && !allowDestroyingAssets)
+                        return false;
+                    s_compartidos.Remove(clave);
+                }
+            }
+
+            // Ciclo de vida fuera del cerrojo: OnDisable/OnDestroy son código
+            // de usuario y no deben correr con el cerrojo de compartidos tomado.
+            try
+            {
+                instancia.OnDisable();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"Error en OnDisable de '{instancia.GetType().Name}': {ex.Message}");
+            }
+            try
+            {
+                instancia.OnDestroy();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"Error en OnDestroy de '{instancia.GetType().Name}': {ex.Message}");
+            }
+            return true;
+        }
+
         public ScriptableObject()
         {
             name = GetType().Name;
