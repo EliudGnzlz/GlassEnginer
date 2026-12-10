@@ -10,6 +10,15 @@
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
     <!-- Bug D: sin dependencia de ICU; basta Microsoft.NETCore.App 8. -->
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- PS-6: los scripts Unity de guardado (NeoFPS y cualquier paquete
+         con el mismo patrón) usan BinaryFormatter, que en net8 viene
+         desactivado y marcado obsoleto como error (SYSLIB0011). Unity lo
+         permite; el motor lo habilita para que esos sistemas de guardado
+         funcionen de verdad. Riesgo declarado: deserializar datos no
+         confiables con BinaryFormatter es inseguro; aquí son archivos
+         de guardado locales del propio juego. -->
+    <EnableUnsafeBinaryFormatterSerialization>true</EnableUnsafeBinaryFormatterSerialization>
+    <NoWarn>$(NoWarn);SYSLIB0011</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

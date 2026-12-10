@@ -133,21 +133,42 @@ fn handler_glass_capture_viewport(ctx: &mut ToolCtx<'_>) -> McpResponse {
     // `is_real` distingue una captura publicada por el motor de un
     // relleno generado aquí. La respuesta lo declara explícitamente
     // para que un cliente MCP no confunda un degradado con el frame.
-    let (png_bytes, is_real) = match &ctx.scene.viewport_snapshot_png {
-        Some(bytes) => (bytes.clone(), true),
-        None => {
-            let mut img = image::RgbaImage::new(1280, 720);
-            for (x, y, pixel) in img.enumerate_pixels_mut() {
-                let r = ((x as f32 / 1280.0) * 15.0) as u8;
-                let g = 20 + ((y as f32 / 720.0) * 15.0) as u8;
-                let b = 45;
-                *pixel = image::Rgba([r, g, b, 255]);
+    // PS-6: el frame real de juego publicado por el motor
+    // (readback del offscreen final, fila 0 abajo) tiene
+    // prioridad; el snapshot heredado de la escena es el
+    // segundo respaldo y el degradado sintético el último,
+    // siempre declarado con synthetic=true.
+    let frame_real = glass_scripting::captura::frame_actual();
+    let (png_bytes, is_real) = match frame_real.as_ref() {
+        Some(f) if f.width > 0 && f.height > 0 => {
+            let fila = (f.width * 4) as usize;
+            let mut rgba = Vec::with_capacity(f.rgba.len());
+            for y in (0..f.height as usize).rev() {
+                rgba.extend_from_slice(&f.rgba[y * fila..(y + 1) * fila]);
             }
+            let img = image::RgbaImage::from_raw(f.width, f.height, rgba)
+                .unwrap_or_else(|| image::RgbaImage::new(1, 1));
             let mut bytes = Vec::new();
             let mut cursor = std::io::Cursor::new(&mut bytes);
             let _ = img.write_to(&mut cursor, image::ImageFormat::Png);
-            (bytes, false)
+            (bytes, true)
         }
+        _ => match &ctx.scene.viewport_snapshot_png {
+            Some(bytes) => (bytes.clone(), true),
+            None => {
+                let mut img = image::RgbaImage::new(1280, 720);
+                for (x, y, pixel) in img.enumerate_pixels_mut() {
+                    let r = ((x as f32 / 1280.0) * 15.0) as u8;
+                    let g = 20 + ((y as f32 / 720.0) * 15.0) as u8;
+                    let b = 45;
+                    *pixel = image::Rgba([r, g, b, 255]);
+                }
+                let mut bytes = Vec::new();
+                let mut cursor = std::io::Cursor::new(&mut bytes);
+                let _ = img.write_to(&mut cursor, image::ImageFormat::Png);
+                (bytes, false)
+            }
+        },
     };
 
     let base64_data = STANDARD.encode(&png_bytes);

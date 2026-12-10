@@ -1331,6 +1331,22 @@ pub struct GlassRenderer {
     gpu_render_us: Option<u64>,
     /// Hay una query escrita en un frame en vuelo pendiente de leer.
     timestamp_pending: bool,
+    /// Caché de readback de captura PS-6 (`leer_final_juego`): buffer de
+    /// staging GpuToCpu reutilizable que solo crece, nulo hasta la primera
+    /// captura. Se libera en Drop.
+    captura_staging_buffer: vk::Buffer,
+    /// Memoria del staging de captura; `None` mientras no exista buffer.
+    captura_staging_allocation: Option<Allocation>,
+    /// Bytes que admite el staging de captura actual (0 si no hay).
+    captura_staging_capacidad: u64,
+    /// Command buffer propio del readback, asignado de `command_pool` en
+    /// la primera captura, para no tocar el `command_buffer` del frame.
+    /// Se libera en Drop antes de destruir el pool.
+    captura_command_buffer: vk::CommandBuffer,
+    /// `nonCoherentAtomSize` del dispositivo: alineación exigida al
+    /// invalidar la memoria mapeada del staging de captura (la memoria
+    /// GpuToCpu no garantiza HOST_COHERENT).
+    captura_atom_size: u64,
 }
 
 fn create_swapchain_render_pass(
@@ -2850,6 +2866,15 @@ impl GlassRenderer {
             timestamp_period,
             gpu_render_us: None,
             timestamp_pending: false,
+            captura_staging_buffer: vk::Buffer::null(),
+            captura_staging_allocation: None,
+            captura_staging_capacidad: 0,
+            captura_command_buffer: vk::CommandBuffer::null(),
+            captura_atom_size: context
+                .physical_device_properties
+                .limits
+                .non_coherent_atom_size
+                .max(1),
         })
     }
 
@@ -6536,6 +6561,257 @@ impl GlassRenderer {
         Ok(())
     }
 
+    /// Lee `final_game_offscreen` (LDR `R8G8B8A8_UNORM`, layout
+    /// `SHADER_READ_ONLY_OPTIMAL`) a CPU y devuelve
+    /// `(width, height, RGBA con la fila 0 ARRIBA)`. El volteo a fila 0
+    /// abajo lo hace el slot de captura al publicar.
+    ///
+    /// Coste declarado: readback SÍNCRONO (submit, espera de un fence
+    /// propio y copia a CPU). La app lo llama solo con la simulación
+    /// corriendo. No toca `self.fence` ni `self.command_buffer` (los del
+    /// frame): usa un command buffer propio cacheado y un fence temporal
+    /// creado en cada llamada.
+    ///
+    /// Devuelve `Ok(None)` si el extent es 0. Devuelve error si el
+    /// formato no es `R8G8B8A8_UNORM`: lo es por construcción, y si
+    /// cambiara, copiar los bytes como RGBA mentiría.
+    pub fn leer_final_juego(
+        &mut self,
+        queue: vk::Queue,
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, RendererError> {
+        let extent = self.final_game_offscreen.extent;
+        if extent.width == 0 || extent.height == 0 {
+            return Ok(None);
+        }
+        let formato = self.final_game_offscreen.color_format;
+        if formato != vk::Format::R8G8B8A8_UNORM {
+            return Err(RendererError::Descriptor(format!(
+                "captura PS-6: final_game_offscreen tiene formato {formato:?}; \
+                 el readback solo admite R8G8B8A8_UNORM"
+            )));
+        }
+        let nbytes = (extent.width as u64)
+            .checked_mul(extent.height as u64)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| {
+                RendererError::Descriptor("captura PS-6: extent desbordado".into())
+            })?;
+
+        // Staging: solo crece. Destruir o reutilizar el anterior es seguro
+        // porque cada llamada espera su fence antes de volver, así que la
+        // copia previa ya terminó.
+        if self.captura_staging_capacidad < nbytes {
+            // Primero se deja la caché vacía y coherente (buffer nulo,
+            // capacidad 0); si la creación del nuevo falla, queda así y la
+            // siguiente llamada lo reintenta.
+            if self.captura_staging_buffer != vk::Buffer::null() {
+                unsafe {
+                    self.device
+                        .destroy_buffer(self.captura_staging_buffer, None);
+                }
+                self.captura_staging_buffer = vk::Buffer::null();
+            }
+            self.captura_staging_capacidad = 0;
+            if let Some(a) = self.captura_staging_allocation.take() {
+                self.allocator.lock().unwrap().free(a)?;
+            }
+
+            let info = vk::BufferCreateInfo::default()
+                .size(nbytes)
+                .usage(vk::BufferUsageFlags::TRANSFER_DST)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let buffer = unsafe { self.device.create_buffer(&info, None)? };
+            let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+            let asignacion = self.allocator.lock().unwrap().allocate(&AllocationCreateDesc {
+                name: "captura_staging",
+                requirements,
+                location: MemoryLocation::GpuToCpu,
+                linear: true,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            });
+            let allocation = match asignacion {
+                Ok(a) => a,
+                Err(e) => {
+                    unsafe { self.device.destroy_buffer(buffer, None) };
+                    return Err(e.into());
+                }
+            };
+            let enlace = unsafe {
+                self.device
+                    .bind_buffer_memory(buffer, allocation.memory(), allocation.offset())
+            };
+            if let Err(e) = enlace {
+                unsafe { self.device.destroy_buffer(buffer, None) };
+                self.allocator.lock().unwrap().free(allocation).unwrap_or(());
+                return Err(e.into());
+            }
+            self.captura_staging_buffer = buffer;
+            self.captura_staging_allocation = Some(allocation);
+            self.captura_staging_capacidad = nbytes;
+        }
+
+        // El pool del renderer nunca se resetea ni se recrea (solo se
+        // destruye en Drop, tras liberar este command buffer), así que
+        // cachear el handle es seguro.
+        if self.captura_command_buffer == vk::CommandBuffer::null() {
+            let info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.command_pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            let buffers = unsafe { self.device.allocate_command_buffers(&info)? };
+            self.captura_command_buffer = buffers[0];
+        }
+
+        let cmd = self.captura_command_buffer;
+        let imagen = self.final_game_offscreen.color_image;
+        let staging = self.captura_staging_buffer;
+
+        // La última escritura sobre la imagen fue el pase UI o el render
+        // pass principal (COLOR_ATTACHMENT_OUTPUT) y el muestreo posterior
+        // es FRAGMENT_SHADER (egui o blit). Es la misma cola: el orden de
+        // submits más estas barreras cubre el peligro, y al devolver el
+        // layout a SHADER_READ_ONLY_OPTIMAL el present no nota el readback.
+        // La barrera TRANSFER -> HOST hace visibles a CPU los bytes copiados.
+        unsafe {
+            // El pool se creó con RESET_COMMAND_BUFFER: begin reinicia la
+            // grabación anterior, ya terminada por la espera del fence.
+            self.device.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            let rango = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1);
+            let a_src = [vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .src_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::SHADER_READ,
+                )
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(imagen)
+                .subresource_range(rango)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &a_src,
+            );
+            let region = [vk::BufferImageCopy::default()
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                )
+                .image_extent(vk::Extent3D {
+                    width: extent.width,
+                    height: extent.height,
+                    depth: 1,
+                })];
+            self.device.cmd_copy_image_to_buffer(
+                cmd,
+                imagen,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                staging,
+                &region,
+            );
+            let de_vuelta = [vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(imagen)
+                .subresource_range(rango)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &de_vuelta,
+            );
+            let a_host = [vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::HOST_READ)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &a_host,
+                &[],
+                &[],
+            );
+            self.device.end_command_buffer(cmd)?;
+        }
+
+        // El fence temporal se crea tras grabar para que un fallo de
+        // grabación no lo deje huérfano, y se destruye SIEMPRE antes de
+        // propagar el resultado del submit o la espera. Si el submit
+        // falló, el fence queda sin señalizar y se destruye sin esperarlo.
+        let fence = unsafe {
+            self.device
+                .create_fence(&vk::FenceCreateInfo::default(), None)?
+        };
+        let cmds = [cmd];
+        let submit = [vk::SubmitInfo::default().command_buffers(&cmds)];
+        let espera = unsafe {
+            self.device
+                .queue_submit(queue, &submit, fence)
+                .and_then(|()| self.device.wait_for_fences(&[fence], true, u64::MAX))
+        };
+        unsafe { self.device.destroy_fence(fence, None) };
+        espera?;
+
+        // Invalidar la memoria mapeada antes de leerla: GpuToCpu no
+        // garantiza HOST_COHERENT, y sin invalidación la CPU podría leer
+        // bytes obsoletos de un frame anterior (revisión cruzada PS-6).
+        // Offset alineado hacia abajo al átomo y WHOLE_SIZE: rango
+        // válido sin conocer el tamaño del objeto de memoria.
+        if let Some(a) = self.captura_staging_allocation.as_ref() {
+            let atom = self.captura_atom_size;
+            // SAFETY: la asignación vive en la caché y no se libera
+            // mientras este método corre (cada llamada espera su fence).
+            let memoria = unsafe { a.memory() };
+            let rangos = [vk::MappedMemoryRange::default()
+                .memory(memoria)
+                .offset(a.offset() & !(atom - 1))
+                .size(vk::WHOLE_SIZE)];
+            unsafe {
+                self.device.invalidate_mapped_memory_ranges(&rangos)?;
+            }
+        }
+        let ptr = self
+            .captura_staging_allocation
+            .as_ref()
+            .and_then(|a| a.mapped_ptr())
+            .ok_or_else(|| {
+                RendererError::Descriptor(
+                    "captura PS-6: el staging de captura no tiene memoria mapeada".into(),
+                )
+            })?;
+        let mut pixeles = vec![0u8; nbytes as usize];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                ptr.as_ptr() as *const u8,
+                pixeles.as_mut_ptr(),
+                pixeles.len(),
+            );
+        }
+        Ok(Some((extent.width, extent.height, pixeles)))
+    }
+
     /// Métricas de la fuente de la UI, para que la app construya los
     /// lotes del Canvas (`UiBatch`) con el mismo atlas que muestrea el
     /// pase 2D.
@@ -7125,6 +7401,24 @@ impl Drop for GlassRenderer {
             if self.timestamp_pool != vk::QueryPool::null() {
                 self.device.destroy_query_pool(self.timestamp_pool, None);
             }
+            // Caché de readback PS-6. El command buffer pertenece a
+            // command_pool, así que se libera antes de destruir el pool.
+            // El device_wait_idle del principio garantiza que nada lo usa.
+            if self.captura_command_buffer != vk::CommandBuffer::null() {
+                self.device
+                    .free_command_buffers(self.command_pool, &[self.captura_command_buffer]);
+                self.captura_command_buffer = vk::CommandBuffer::null();
+            }
+            if self.captura_staging_buffer != vk::Buffer::null() {
+                self.device
+                    .destroy_buffer(self.captura_staging_buffer, None);
+                self.captura_staging_buffer = vk::Buffer::null();
+            }
+            if let Some(a) = self.captura_staging_allocation.take() {
+                let mut allocator = self.allocator.lock().unwrap();
+                allocator.free(a).unwrap_or(());
+            }
+            self.captura_staging_capacidad = 0;
             self.device.destroy_command_pool(self.command_pool, None);
             self.device.destroy_descriptor_pool(self.joints_pool, None);
             self.device

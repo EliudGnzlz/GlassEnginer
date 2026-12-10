@@ -57,7 +57,7 @@ pub struct McpServer {
 /// `glass_eventsystem_info`): la marca es lo que las enruta por la
 /// Command Queue hasta la app, que es donde vive su estado; sin la
 /// marca, `call_tool` las ejecutaría en el servidor y darían -32008.
-pub const APP_EXEC_TOOLS: [&str; 18] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe"];
+pub const APP_EXEC_TOOLS: [&str; 19] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe", "glass_screenshot_probe"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -340,6 +340,7 @@ pub(crate) fn is_mutating_tool(name: &str) -> bool {
             | "glass_instantiate"
             | "glass_texture2d_probe"
             | "glass_destroy_immediate_probe"
+            | "glass_screenshot_probe"
             | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
@@ -1413,7 +1414,15 @@ impl McpServer {
                         tools::definicion_por_orden(103),
                         tools::definicion_por_orden(104),
                         tools::definicion_por_orden(105),
-                        tools::definicion_por_orden(106)
+                        tools::definicion_por_orden(106),
+                        {
+                            "name": "glass_screenshot_probe",
+                            "description": "Ejercita la captura de pantalla real a través de la fachada en vivo (PS-6): ScreenCapture.CaptureScreenshotAsTexture sobre el último frame de juego publicado por el motor, escalado a miniatura 256x256 con RenderTexture + Graphics.SetRenderTarget + GL.LoadPixelMatrix/Clear + Graphics.DrawTexture + ReadPixels + Compress (la receta de guardado de NeoFPS), y devuelve dimensiones, secuencia del frame, muestras de color y hash de la miniatura en JSON. Sin frame publicado (editor sin Play) devuelve ok=false con el motivo, nunca una imagen sintética. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
+                            }
+                        }
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.
@@ -4983,6 +4992,17 @@ impl McpServer {
                 )
             }
 
+            "glass_screenshot_probe" => {
+                // La captura corre en el host de scripts de la app:
+                // esta tool la sirve el ejecutor de app
+                // (APP_EXEC_TOOLS). Sin app no hay host ni frame.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_screenshot_probe necesita el editor en vivo (ScreenCapture corre en el host de scripts de la app)",
+                )
+            }
+
             "glass_editor_selection" | "glass_editor_camera" => {
                 // La selección y la cámara de escena viven en el
                 // layout del editor (app): las sirve el ejecutor de
@@ -8522,6 +8542,25 @@ fn entity_set_duplicate_find() {
             "falta la sonda en tools/list"
         );
         let resp = llamar(&srv, "glass_destroy_immediate_probe", json!({}));
+        assert!(resp.contains("-32008"), "stub sin app debe dar -32008: {resp}");
+    }
+
+    #[test]
+    fn screenshot_probe_registrada_como_app_exec() {
+        // PS-6: la sonda de captura vive en la app (host de scripts),
+        // como glass_destroy_immediate_probe: registrada en
+        // APP_EXEC_TOOLS, mutante, listada y con stub -32008 sin app.
+        assert!(APP_EXEC_TOOLS.contains(&"glass_screenshot_probe"));
+        assert!(is_mutating_tool("glass_screenshot_probe"));
+        let srv = servidor();
+        let resp = srv
+            .handle_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_or_default();
+        assert!(
+            resp.contains("glass_screenshot_probe"),
+            "falta la sonda en tools/list"
+        );
+        let resp = llamar(&srv, "glass_screenshot_probe", json!({}));
         assert!(resp.contains("-32008"), "stub sin app debe dar -32008: {resp}");
     }
 }

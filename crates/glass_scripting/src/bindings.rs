@@ -931,6 +931,85 @@ pub unsafe extern "C" fn light_probes_tetrahedra_count() -> i32 {
     glass_core::probes::tetrahedra_count() as i32
 }
 
+
+// ---------------------------------------------------------------------------
+// Captura de pantalla (PS-6)
+// ---------------------------------------------------------------------------
+
+/// Tamaño y secuencia del último frame de juego publicado en el slot de
+/// captura (`ScreenCapture` de la fachada). Devuelve 0 y escribe ancho,
+/// alto y secuencia si hay frame; si no lo hay escribe 0, 0, 0 y devuelve
+/// -1. Devuelve -1 sin escribir nada si algún puntero es nulo, y -1 si
+/// la lectura del slot entra en pánico.
+/// # Safety
+/// Cada puntero debe ser nulo o válido para escribir un `i32` (ancho y
+/// alto) o un `i64` (secuencia) durante la llamada; la función comprueba
+/// los nulos antes de escribir.
+pub unsafe extern "C" fn capture_screen_size(
+    width: *mut i32,
+    height: *mut i32,
+    secuencia: *mut i64,
+) -> i32 {
+    if width.is_null() || height.is_null() || secuencia.is_null() {
+        return -1;
+    }
+    let resultado = std::panic::catch_unwind(|| {
+        crate::captura::con_frame_actual(|f| (f.width, f.height, f.secuencia))
+    });
+    let medido = match resultado {
+        Ok(Some((w, h, s))) => match (i32::try_from(w), i32::try_from(h), i64::try_from(s)) {
+            (Ok(w), Ok(h), Ok(s)) => Some((w, h, s)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (w, h, s, codigo) = match medido {
+        Some((w, h, s)) => (w, h, s, 0),
+        None => (0, 0, 0, -1),
+    };
+    unsafe {
+        *width = w;
+        *height = h;
+        *secuencia = s;
+    }
+    codigo
+}
+
+/// Copia los píxeles RGBA32 del último frame publicado (fila 0 abajo,
+/// convención Texture2D) al búfer y devuelve los bytes escritos.
+/// Devuelve -1 sin escribir nada si el búfer es nulo, `capacity <= 0`,
+/// no hay frame, la capacidad no alcanza para el frame completo, el
+/// tamaño no cabe en `i32` o la lectura entra en pánico. Nunca hay
+/// escritura parcial.
+/// # Safety
+/// `buffer` debe ser nulo o válido para escribir `capacity` bytes durante
+/// la llamada; la función comprueba el nulo y la capacidad antes de
+/// escribir.
+pub unsafe extern "C" fn capture_screen_pixels(buffer: *mut u8, capacity: i32) -> i32 {
+    if buffer.is_null() || capacity <= 0 {
+        return -1;
+    }
+    let capacidad = capacity as usize;
+    let resultado = std::panic::catch_unwind(|| {
+        crate::captura::con_frame_actual(|f| {
+            let n = f.rgba.len();
+            if n > capacidad {
+                return -1;
+            }
+            let Ok(n_i32) = i32::try_from(n) else {
+                return -1;
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(f.rgba.as_ptr(), buffer, n);
+            }
+            n_i32
+        })
+    });
+    match resultado {
+        Ok(Some(escritos)) => escritos,
+        _ => -1,
+    }
+}
 // ---------------------------------------------------------------------------
 // Animación con piel (Animator.Play desde C#)
 // ---------------------------------------------------------------------------
