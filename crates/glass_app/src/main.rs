@@ -9637,6 +9637,22 @@ fn lanzar_hub_al_salir() {
                 };
                 Some(r.map(texto))
             }
+            "glass_destroy_immediate_probe" => {
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.destroy_immediate_probe() {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "DestroyImmediateProbe no devolvió resultado: la fachada no exporta DestroyImmediateProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
             "glass_instance_id" => {
                 let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 if entity_id == 0 {

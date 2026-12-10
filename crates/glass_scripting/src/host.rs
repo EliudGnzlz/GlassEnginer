@@ -738,6 +738,12 @@ type Texture2DProbeFn = unsafe extern "system" fn(*const c_char, *mut u8, i32) -
 /// con el estado del registro de LightProbes medido por la fachada;
 /// negativos = error, misma convención que ListScriptClasses.
 type LightProbesInfoFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+
+/// DestroyImmediateProbe(búfer, capacidad) -> i32 (paquete P-A):
+/// ejercita Object.DestroyImmediate real (GameObject, Component,
+/// ScriptableObject, Transform protegido, doble destrucción) y
+/// escribe el JSON de hechos medidos; -3 = error interno.
+type DestroyImmediateProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -783,6 +789,8 @@ pub struct ScriptHost {
     texture2d_probe_fn: Option<Texture2DProbeFn>,
     /// Opcional (PS-5): las fachadas sin PS-5 no lo exportan.
     lightprobes_info_fn: Option<LightProbesInfoFn>,
+    /// Opcional (paquete P-A): las fachadas sin este paquete no lo exportan.
+    destroy_immediate_probe_fn: Option<DestroyImmediateProbeFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -820,6 +828,7 @@ impl ScriptHost {
             instantiate_entity_fn: None,
             texture2d_probe_fn: None,
             lightprobes_info_fn: None,
+            destroy_immediate_probe_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -2107,6 +2116,21 @@ impl ScriptHost {
             );
         }
         self.lightprobes_info_fn = lightprobes_info_fn.map(|f| *f);
+        // DestroyImmediateProbe (paquete P-A): misma resolución tolerante —
+        // sin el export, la herramienta MCP glass_destroy_immediate_probe
+        // devuelve error y nada más se rompe.
+        let destroy_immediate_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<DestroyImmediateProbeFn>(
+                bridge_type,
+                pdcstr!("DestroyImmediateProbe"),
+            )
+            .ok();
+        if destroy_immediate_probe_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta DestroyImmediateProbe: la herramienta MCP glass_destroy_immediate_probe no podrá ejercitar DestroyImmediate."
+            );
+        }
+        self.destroy_immediate_probe_fn = destroy_immediate_probe_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -2255,6 +2279,16 @@ impl ScriptHost {
     /// export devolvió su código de error.
     pub fn lightprobes_info(&mut self) -> Option<String> {
         let f = self.lightprobes_info_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// Ejecuta la sonda de DestroyImmediate de la fachada (paquete
+    /// P-A): destruye en el acto un GameObject, un Component y un
+    /// ScriptableObject reales, y devuelve el JSON de hechos medidos.
+    /// `None` si la fachada no exporta DestroyImmediateProbe o si el
+    /// export devolvió su código de error.
+    pub fn destroy_immediate_probe(&mut self) -> Option<String> {
+        let f = self.destroy_immediate_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 

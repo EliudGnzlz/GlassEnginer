@@ -1177,8 +1177,18 @@ namespace UnityEngine
         /// <summary>Marcas de ocultación/guardado estilo Unity (solo el dato en v1).</summary>
         public HideFlags hideFlags { get; set; } = HideFlags.None;
 
-        /// <summary>En v1, un Object cuenta como verdadero si su referencia no es nula.</summary>
-        public static implicit operator bool(Object obj) => obj is not null;
+        /// <summary>Marca interna de destrucción: true tras Destroy/DestroyImmediate.</summary>
+        internal bool Destruido { get; private set; }
+
+        /// <summary>Marca este Object como destruido (núcleo de destrucción).</summary>
+        internal void MarcarDestruido() => Destruido = true;
+
+        /// <summary>
+        /// Un Object cuenta como verdadero si su referencia no es nula Y no
+        /// ha sido destruido (fake-null de Unity: tras Destroy/DestroyImmediate,
+        /// `if (obj)` pasa a dar false aunque la referencia .NET siga viva).
+        /// </summary>
+        public static implicit operator bool(Object obj) => obj is not null && !obj.Destruido;
 
         // ── Asignador de InstanceID (diseño P-S/PS-3) ────────────────────────
         // Un único contador de proceso para todos los objetos. Es de 64 bits para
@@ -1679,38 +1689,159 @@ namespace UnityEngine
         }
 
         /// <summary>
-        /// Destruye de verdad (bloque de instanciación): si el objeto
-        /// envuelve una entidad del motor (EntityId != 0), la entidad
-        /// sale de la escena y su cuerpo y colliders salen del mundo
-        /// físico en la misma llamada; sus scripts reciben OnDestroy en
-        /// este frame. Antes de este bloque, Destroy solo escribía en el
-        /// log. Para un objeto solo-gestionado (EntityId == 0, p. ej. un
-        /// clon de Instantiate) sigue sin haber nada nativo que liberar.
+        /// Destruye el objeto AL FINAL DEL FRAME en Unity; en este motor no
+        /// hay cola de fin de frame todavía (fuera de alcance de este
+        /// paquete) y Destroy actúa en la misma llamada, igual que
+        /// DestroyImmediate salvo por el permiso de borrar activos: Destroy
+        /// SÍ puede destruir un ScriptableObject compartido (en tiempo de
+        /// juego no hay editor que proteja datos de activos).
         /// </summary>
-        public static void Destroy(Object obj)
+        public static void Destroy(Object obj) => DestruirNucleo(obj, allowDestroyingAssets: true, inmediato: false);
+
+        /// <summary>
+        /// Destruye el objeto EN EL ACTO (como Object.DestroyImmediate de
+        /// Unity): a diferencia de Destroy, con un ScriptableObject
+        /// compartido exige allowDestroyingAssets=true o lo rechaza, para no
+        /// perder datos de un activo por una llamada hecha sin querer.
+        /// </summary>
+        public static void DestroyImmediate(Object obj) => DestruirNucleo(obj, allowDestroyingAssets: false, inmediato: true);
+
+        /// <summary>Sobrecarga explícita: permite o no destruir activos compartidos.</summary>
+        public static void DestroyImmediate(Object obj, bool allowDestroyingAssets) => DestruirNucleo(obj, allowDestroyingAssets, inmediato: true);
+
+        /// <summary>
+        /// Núcleo compartido de Destroy/DestroyImmediate (paquete P-A): antes
+        /// solo GameObject se destruía de verdad; Component y ScriptableObject
+        /// caían en silencio. Aquí se cubren los tres casos con el mismo
+        /// contrato de fake-null (Destruido) y de log.
+        /// </summary>
+        private static void DestruirNucleo(Object? obj, bool allowDestroyingAssets, bool inmediato)
         {
+            if (obj is null || obj.Destruido) return;
+
+            string prefijo = inmediato ? "[DestroyImmediate]" : "[Destroy]";
+
             if (obj is GameObject go)
             {
-                if (go.EntityId != 0 && RuntimeBridge.DestroyEntity(go.EntityId))
+                // Recoge el subárbol en post-orden (hijos antes que el padre),
+                // con guarda de visitados y profundidad máxima: una jerarquía
+                // corrupta (ciclo) no debe colgar la destrucción.
+                var ids = new System.Collections.Generic.List<ulong>();
+                if (go.EntityId != 0)
                 {
-                    ulong destruida = go.EntityId;
-                    // Desregistrar + EntityId = 0 bajo el cerrojo del
-                    // asignador: la secuencia es atómica frente a un
-                    // GetInstanceID concurrente, que re-resuelve su
-                    // entidad dentro del mismo cerrojo y ya encuentra
-                    // el número transferido en el campo perezoso.
-                    lock (_cerrojoInstanceId)
+                    RecogerSubarbolPostOrden(go.EntityId, ids, new System.Collections.Generic.HashSet<ulong>(), 0);
+                }
+
+                bool existia = go.EntityId != 0 && RuntimeBridge.DestroyEntity(go.EntityId);
+
+                // Finaliza síncronamente las instancias de script del subárbol:
+                // a diferencia del camino viejo (diferido a la reconciliación
+                // del frame), aquí OnDestroy del usuario ya ha corrido cuando
+                // esta llamada retorna.
+                if (ids.Count > 0)
+                {
+                    RuntimeBridge.DestroyInstancesForEntities(ids);
+                }
+
+                ulong entidadOriginal = go.EntityId;
+                lock (_cerrojoInstanceId)
+                {
+                    foreach (ulong id in ids)
                     {
-                        GameObject.UnregisterEntity(destruida);
-                        go.EntityId = 0;
+                        // El wrapper se recoge ANTES de desregistrar: una vez
+                        // desregistrado, WrapperDeEntidad(id) ya no lo encuentra.
+                        var wrapper = GameObject.WrapperDeEntidad(id);
+                        GameObject.UnregisterEntity(id);
+                        wrapper?.MarcarDestruidoDeEscena();
                     }
-                    Debug.Log($"[Destroy] Entidad destruida: '{go.name}' (EntityId: {destruida})");
+                }
+                // El propio 'go' puede no estar en 'ids' si su EntityId era 0
+                // (objeto solo-gestionado): márcalo de todos modos.
+                go.MarcarDestruidoDeEscena();
+
+                if (existia)
+                    Debug.Log($"{prefijo} Entidad destruida: '{go.name}' (EntityId: {entidadOriginal})");
+                else
+                    Debug.Log($"{prefijo} Destruyendo objeto '{go.name}' (EntityId: {entidadOriginal})");
+                return;
+            }
+
+            if (obj is Component comp)
+            {
+                // Como en Unity: el Transform no se destruye nunca por sí
+                // solo (su ciclo de vida es el del GameObject).
+                if (comp is Transform)
+                {
+                    Debug.LogError($"Can't destroy Transform component of '{comp.gameObject?.name}'. If you want to destroy the gameObject, please call 'Destroy' on the gameObject instead. Destroying the transform component is not allowed.");
+                    return;
+                }
+
+                if (comp is MonoBehaviour mb && mb.Host is not null)
+                {
+                    // El huésped entrega OnDisable+OnDestroy del usuario y se
+                    // desvincula solo (incluido RemoveComponentInternal).
+                    RuntimeBridge.DestroyInstance(mb.Host);
                 }
                 else
                 {
-                    Debug.Log($"[Destroy] Destruyendo objeto '{go.name}' (EntityId: {go.EntityId})");
+                    if (comp is MonoBehaviour mbSinHost)
+                    {
+                        try
+                        {
+                            mbSinHost.OnDestroy();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogError($"Error en OnDestroy de '{comp.GetType().Name}': {ex.Message}");
+                        }
+                    }
+                    comp.gameObject?.RemoveComponentInternal(comp);
                 }
+
+                // Límite v1: esto retira el wrapper gestionado. El cuerpo
+                // nativo de un componente materializado (Rigidbody/Collider)
+                // es otro mecanismo y no entra en este paquete.
+                comp.MarcarDestruido();
+                Debug.Log($"{prefijo} Componente destruido: '{comp.GetType().Name}' de '{comp.gameObject?.name}'");
+                return;
             }
+
+            if (obj is ScriptableObject so)
+            {
+                bool destruido = ScriptableObject.IntentarDestruir(so, allowDestroyingAssets, inmediato);
+                if (!destruido)
+                {
+                    Debug.LogError("Destroying assets is not permitted to avoid data loss. If you really want to remove an asset use DestroyImmediate (theObject, true);");
+                    return;
+                }
+                so.MarcarDestruido();
+                Debug.Log($"{prefijo} Activo destruido: '{so.name}'");
+                return;
+            }
+
+            // Cualquier otro Object (sin recurso nativo que liberar en v1):
+            // solo se marca destruido para que el fake-null funcione.
+            obj.MarcarDestruido();
+        }
+
+        /// <summary>
+        /// Recoge, en post-orden, los EntityId del subárbol de 'entityId'
+        /// (él incluido al final). Guarda de visitados contra ciclos y
+        /// límite de profundidad: una jerarquía corrupta no debe recursar
+        /// sin fin.
+        /// </summary>
+        private static void RecogerSubarbolPostOrden(ulong entityId, System.Collections.Generic.List<ulong> salida, System.Collections.Generic.HashSet<ulong> visitados, int profundidad)
+        {
+            if (entityId == 0 || profundidad > 64 || !visitados.Add(entityId)) return;
+
+            int hijos = RuntimeBridge.GetChildCount(entityId);
+            for (int i = 0; i < hijos; i++)
+            {
+                ulong hijo = RuntimeBridge.GetChild(entityId, i);
+                if (hijo != 0)
+                    RecogerSubarbolPostOrden(hijo, salida, visitados, profundidad + 1);
+            }
+            salida.Add(entityId);
         }
 
         /// <summary>
@@ -2581,6 +2712,25 @@ namespace UnityEngine
             _entityMap.TryGetValue(entityId, out var go);
             _entityMap.Remove(entityId);
             Object.RetirarInstanceIdDeEntidad(entityId, go);
+        }
+
+        /// <summary>Busca el wrapper de una entidad sin desregistrarla (núcleo de destrucción).</summary>
+        internal static GameObject? WrapperDeEntidad(ulong entityId)
+            => _entityMap.TryGetValue(entityId, out var go) ? go : null;
+
+        /// <summary>
+        /// Marca este GameObject como destruido de escena (núcleo de
+        /// Destroy/DestroyImmediate, paquete P-A): EntityId = 0, marca
+        /// de destruido y la misma marca en todos sus componentes
+        /// (en Unity los componentes de un GameObject destruido quedan
+        /// destruidos con él). Idempotente.
+        /// </summary>
+        internal void MarcarDestruidoDeEscena()
+        {
+            EntityId = 0;
+            MarcarDestruido();
+            foreach (var comp in _components)
+                comp.MarcarDestruido();
         }
 
         /// <summary>
