@@ -214,57 +214,69 @@ public static class RuntimeBridge
     // creación de instancia recorría todos los ensamblados del dominio.
     private static readonly Dictionary<string, Type?> _typeCache = new();
 
-    // Ensamblado de scripts del PROYECTO abierto (defecto D4): vive en
-    // un AssemblyLoadContext coleccionable propio para poder
-    // sustituirlo al cambiar de proyecto. Sus tipos NO aparecen en
-    // AppDomain.CurrentDomain.GetAssemblies(): ResolveType lo
-    // consulta aparte.
+    // Ensamblado de scripts del PROYECTO abierto. Vive en el contexto
+    // por defecto, como los scripts en Unity: la resolución por nombre
+    // (BinaryFormatter, Type.GetType, Assembly.Load) solo busca ahí, y
+    // devolver un ensamblado de otro contexto desde un manejador de
+    // resolución se rechaza (verificado en PS-7 con el guardado
+    // binario de NeoFPS, que deserializa enums del proyecto). Cada
+    // compilación lleva un nombre único (GlassProjectScripts_<único>),
+    // así cambiar de proyecto o recompilar carga el ensamblado nuevo
+    // sin chocar con la identidad del anterior; el anterior queda
+    // cargado en el contexto por defecto (sin descarga posible: es el
+    // precio de la identidad única, declarado).
     private static Assembly? _projectAssembly;
-    private static ProjectScriptLoadContext? _projectContext;
+    private static bool _resolucionPorNombreRegistrada;
+
+    /// <summary>
+    /// Resolución de ensamblados por nombre (PS-7), registrada una
+    /// sola vez antes de cargar el proyecto:
+    /// - La fachada vive en su contexto de componente (hostfxr, no
+    ///   coleccionable): el proyecto, cargado en el contexto por
+    ///   defecto, la resuelve por este respaldo devolviendo la MISMA
+    ///   instancia ya cargada. Una segunda copia duplicaría
+    ///   MonoBehaviour y los tipos del proyecto dejarían de ser
+    ///   asignables a él.
+    /// - Cualquier nombre GlassProjectScripts* (guardados de
+    ///   compilaciones anteriores, con su sufijo único o sin él) se
+    ///   resuelve al ensamblado del proyecto vigente.
+    /// </summary>
+    private static void RegistrarResolucionPorNombre()
+    {
+        if (_resolucionPorNombreRegistrada)
+            return;
+        _resolucionPorNombreRegistrada = true;
+
+        Assembly? Resolver(string? nombreSimple)
+        {
+            if (string.IsNullOrEmpty(nombreSimple))
+                return null;
+            if (_projectAssembly is not null &&
+                (nombreSimple == "GlassProjectScripts" ||
+                 nombreSimple.StartsWith("GlassProjectScripts_", StringComparison.Ordinal)))
+                return _projectAssembly;
+            var hogar = AssemblyLoadContext.GetLoadContext(typeof(RuntimeBridge).Assembly);
+            if (hogar is not null)
+            {
+                foreach (var cargado in hogar.Assemblies)
+                {
+                    if (cargado.GetName().Name == nombreSimple)
+                        return cargado;
+                }
+            }
+            return null;
+        }
+
+        AssemblyLoadContext.Default.Resolving += (_, nombre) => Resolver(nombre.Name);
+        AppDomain.CurrentDomain.AssemblyResolve += (_, args) =>
+            Resolver(new AssemblyName(args.Name).Name);
+    }
 
     // Clases ya reportadas como no resueltas: el error se emite una
     // sola vez por clase y proceso (una escena importada puede tener
     // cientos de entidades con la misma clase y el registro quedaba
     // inundado de errores idénticos).
     private static readonly HashSet<string> _unresolvedReported = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Contexto de carga de los scripts del proyecto. Coleccionable:
-    /// al cambiar de proyecto se descarga y se carga el nuevo.
-    /// </summary>
-    private sealed class ProjectScriptLoadContext : AssemblyLoadContext
-    {
-        public ProjectScriptLoadContext() : base(isCollectible: true)
-        {
-        }
-
-        protected override Assembly? Load(AssemblyName assemblyName)
-        {
-            // Compartir los ensamblados YA cargados en el contexto
-            // "hogar" — el de la propia fachada, donde vive
-            // RuntimeBridge — devolviendo la MISMA instancia: una
-            // segunda copia de la fachada duplicaría GlassBehaviour y
-            // los tipos del proyecto dejarían de ser asignables a él.
-            // Ojo: por hostfxr la fachada NO vive en el contexto por
-            // defecto, sino en el suyo de componente; buscar solo en
-            // Default no la encuentra y la enumeración de tipos del
-            // proyecto muere con FileNotFoundException (verificado en
-            // el defecto D4).
-            var hogar = AssemblyLoadContext.GetLoadContext(typeof(RuntimeBridge).Assembly);
-            if (hogar is not null)
-            {
-                foreach (var loaded in hogar.Assemblies)
-                {
-                    if (loaded.GetName().Name == assemblyName.Name)
-                    {
-                        return loaded;
-                    }
-                }
-            }
-            // Lo demás (framework/TPA) lo resuelve el runtime.
-            return null;
-        }
-    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct AudioBridgeCallbacks
@@ -1267,7 +1279,11 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static bool AppIsPlaying()
     {
         var fn = _applicationIsPlaying;
-        return fn != null && fn() != 0;
+        // Sin puente nativo (anfitrión standalone/consola) no hay motor
+        // que contradiga al anfitrión: los scripts corren como en un
+        // jugador (PS-7). Con puente manda el motor: el editor en
+        // edición devuelve false.
+        return fn == null || fn() != 0;
     }
 
     public static bool AppIsEditor()
@@ -5091,14 +5107,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
             lock (_sync)
             {
-                // Descargar el contexto anterior y soltar sus referencias.
-                if (_projectContext is not null)
-                {
-                    _projectContext.Unload();
-                    _projectContext = null;
-                    _projectAssembly = null;
-                }
-
                 // La caché puede contener tipos (o fallos) del proyecto anterior.
                 _typeCache.Clear();
                 _unresolvedReported.Clear();
@@ -5107,14 +5115,18 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 GlassEngine.Core.Hosting.MonoBehaviourHost.ResetAll();
                 UnityEngine.Time.Reset();
 
-                ProjectScriptLoadContext? context = null;
+                // Antes de cargar: la dependencia de la fachada se
+                // resuelve por el respaldo registrado.
+                RegistrarResolucionPorNombre();
                 try
                 {
-                    context = new ProjectScriptLoadContext();
-                    Assembly assembly = context.LoadFromAssemblyPath(
-                        System.IO.Path.GetFullPath(path)
-                    );
-                    _projectContext = context;
+                    // Contexto por defecto, desde bytes: identidad
+                    // única para la resolución por nombre (PS-7) y sin
+                    // mapear el archivo (recompilar lo sobrescribe).
+                    byte[] bytes = System.IO.File.ReadAllBytes(
+                        System.IO.Path.GetFullPath(path));
+                    Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(
+                        new System.IO.MemoryStream(bytes));
                     _projectAssembly = assembly;
                     // Ganchos [RuntimeInitializeOnLoadMethod] del proyecto
                     // y de la fachada: se recogen al cargar y el motor los
@@ -5125,7 +5137,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
                 catch
                 {
-                    context?.Unload();
                     throw;
                 }
             }
@@ -5676,6 +5687,141 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             // Ninguna excepción cruza [UnmanagedCallersOnly].
             Log(4, $"DestroyImmediateProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>Componente sonda privado de LifecycleProbe: cuenta el ciclo mágico.</summary>
+    private sealed class SondaCicloVidaComponente : UnityEngine.MonoBehaviour
+    {
+        public SondaCicloVidaComponente() { }
+        public static int AwakeCount;
+        public static int OnEnableCount;
+        public static int OnDisableCount;
+        public static int OnDestroyCount;
+        public int valor;
+        public SondaCicloVidaComponente? referenciaInterna;
+        public UnityEngine.GameObject? referenciaExterna;
+
+        // Métodos mágicos privados estilo Unity (ocultan los virtuales):
+        // el despacho debe encontrar la declaración más derivada.
+        private void Awake() => AwakeCount++;
+        private void OnEnable() => OnEnableCount++;
+        private void OnDisable() => OnDisableCount++;
+        private new void OnDestroy() => OnDestroyCount++;
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_lifecycle_probe (PS-7):
+    /// ejercita el ciclo de vida de MonoBehaviour añadidos por código
+    /// (Awake/OnEnable síncronos en AddComponent, diferidos en objeto
+    /// inactivo, enabled/SetActive, OnDestroy del subárbol) y el
+    /// clonado de Instantiate con remapeo de referencias internas.
+    /// Devuelve los hechos medidos en JSON, incluido isPlaying: fuera
+    /// de Play los contadores quedan a cero, como en Unity. Códigos
+    /// como los vecinos: &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "LifecycleProbe")]
+    public static int LifecycleProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            SondaCicloVidaComponente.AwakeCount = 0;
+            SondaCicloVidaComponente.OnEnableCount = 0;
+            SondaCicloVidaComponente.OnDisableCount = 0;
+            SondaCicloVidaComponente.OnDestroyCount = 0;
+
+            bool isPlaying = UnityEngine.Application.isPlaying;
+
+            // AddComponent en objeto activo: Awake + OnEnable en el acto.
+            var go = new UnityEngine.GameObject("LifecycleProbe");
+            var comp = go.AddComponent<SondaCicloVidaComponente>();
+            int awakeTrasAdd = SondaCicloVidaComponente.AwakeCount;
+            int onEnableTrasAdd = SondaCicloVidaComponente.OnEnableCount;
+
+            comp.enabled = false;
+            int onDisableTrasEnabled = SondaCicloVidaComponente.OnDisableCount;
+            comp.enabled = true;
+            go.SetActive(false);
+            int onDisableTrasSetActive = SondaCicloVidaComponente.OnDisableCount;
+            go.SetActive(true);
+            int onEnableTrasReactivar = SondaCicloVidaComponente.OnEnableCount;
+
+            // Objeto inactivo: Awake diferido hasta activarlo.
+            var goInactivo = new UnityEngine.GameObject("LifecycleProbeInactivo");
+            goInactivo.SetActive(false);
+            int awakeAntesInactivo = SondaCicloVidaComponente.AwakeCount;
+            goInactivo.AddComponent<SondaCicloVidaComponente>();
+            int awakeEnInactivo = SondaCicloVidaComponente.AwakeCount - awakeAntesInactivo;
+            goInactivo.SetActive(true);
+            int awakeAlActivar = SondaCicloVidaComponente.AwakeCount - awakeAntesInactivo;
+
+            // Instantiate: clon con componentes de código, campos
+            // copiados, referencia interna remapeada al clon y externa
+            // compartida; Awake del clon antes de devolver.
+            var hijo = new UnityEngine.GameObject("LifecycleProbeHijo");
+            hijo.transform.SetParent(go.transform, false);
+            var compHijo = hijo.AddComponent<SondaCicloVidaComponente>();
+            comp.valor = 42;
+            comp.referenciaInterna = compHijo;
+            comp.referenciaExterna = goInactivo;
+            int awakeAntesClon = SondaCicloVidaComponente.AwakeCount;
+            var clon = (UnityEngine.GameObject)UnityEngine.Object.Instantiate(go);
+            int awakeDelClon = SondaCicloVidaComponente.AwakeCount - awakeAntesClon;
+            var compClon = clon.GetComponent<SondaCicloVidaComponente>();
+            var compHijoClon = clon.transform.childCount > 0
+                ? clon.transform.GetChild(0)?.gameObject.GetComponent<SondaCicloVidaComponente>()
+                : null;
+            bool clonTieneComponente = compClon is not null;
+            bool clonValorCopiado = compClon is not null && compClon.valor == 42;
+            bool clonReferenciaInternaRemapeada =
+                compClon is not null && compHijoClon is not null &&
+                ReferenceEquals(compClon.referenciaInterna, compHijoClon);
+            bool clonReferenciaExternaCompartida =
+                compClon is not null && ReferenceEquals(compClon.referenciaExterna, goInactivo);
+            bool clonNombre = clon.name == "LifecycleProbe (Clone)";
+
+            int onDestroyAntes = SondaCicloVidaComponente.OnDestroyCount;
+            UnityEngine.Object.Destroy(clon);
+            int onDestroyDelClon = SondaCicloVidaComponente.OnDestroyCount - onDestroyAntes;
+
+            UnityEngine.Object.Destroy(go);
+            UnityEngine.Object.Destroy(goInactivo);
+
+            var contextoFachada = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(
+                typeof(RuntimeBridge).Assembly);
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["contexto_fachada"] = contextoFachada?.Name,
+                ["contexto_fachada_coleccionable"] = contextoFachada?.IsCollectible,
+                ["ensamblado_proyecto"] = _projectAssembly?.GetName().Name,
+                ["contexto_proyecto"] = _projectAssembly is null
+                    ? null
+                    : System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(_projectAssembly)?.Name,
+                ["is_playing"] = isPlaying,
+                ["awake_tras_add"] = awakeTrasAdd,
+                ["onenable_tras_add"] = onEnableTrasAdd,
+                ["ondisable_tras_enabled_false"] = onDisableTrasEnabled,
+                ["ondisable_tras_setactive_false"] = onDisableTrasSetActive,
+                ["onenable_tras_reactivar"] = onEnableTrasReactivar,
+                ["awake_en_inactivo"] = awakeEnInactivo,
+                ["awake_al_activar"] = awakeAlActivar,
+                ["awake_del_clon"] = awakeDelClon,
+                ["clon_tiene_componente"] = clonTieneComponente,
+                ["clon_valor_copiado"] = clonValorCopiado,
+                ["clon_referencia_interna_remapeada"] = clonReferenciaInternaRemapeada,
+                ["clon_referencia_externa_compartida"] = clonReferenciaExternaCompartida,
+                ["clon_nombre"] = clonNombre,
+                ["ondestroy_del_clon"] = onDestroyDelClon,
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"LifecycleProbe falló: {ex.Message}");
             return -3;
         }
     }

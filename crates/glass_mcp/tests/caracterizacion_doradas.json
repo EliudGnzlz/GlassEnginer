@@ -277,6 +277,14 @@
     "id": "<N>",
     "jsonrpc": "2.0"
   },
+  "glass_lifecycle_probe": {
+    "error": {
+      "code": -32008,
+      "message": "glass_lifecycle_probe necesita el editor en vivo (el ciclo de vida corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
   "glass_light_assignment": {
     "id": "<N>",
     "jsonrpc": "2.0",

@@ -386,6 +386,16 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
                 LogError($"Error interno en Start de '{h._type.Name}': {ex}");
             }
         }
+
+        // Start diferido de MonoBehaviour añadidos por código (PS-7).
+        try
+        {
+            CicloVidaCodigo.FlushStart();
+        }
+        catch (Exception ex)
+        {
+            LogError($"Error interno en FlushStart de ciclo de vida: {ex}");
+        }
     }
 
     /// <summary>Gancho 2, tras cada paso fijo: bomba Fixed con deltaTime = fixedDeltaTime.</summary>

@@ -59,6 +59,13 @@ fn schema_glass_destroy_immediate_probe() -> Value {
     })
 }
 
+fn schema_glass_lifecycle_probe() -> Value {
+    json!({
+        "type": "object",
+        "properties": {}
+    })
+}
+
 fn schema_glass_screenshot_probe() -> Value {
     json!({
         "type": "object",
@@ -447,6 +454,14 @@ fn handler_glass_destroy_immediate_probe(_ctx: &mut ToolCtx<'_>) -> McpResponse 
         None,
         -32008,
         "glass_destroy_immediate_probe necesita el editor en vivo (Object.DestroyImmediate corre en el host de scripts de la app)",
+    )
+}
+
+fn handler_glass_lifecycle_probe(_ctx: &mut ToolCtx<'_>) -> McpResponse {
+    McpResponse::error(
+        None,
+        -32008,
+        "glass_lifecycle_probe necesita el editor en vivo (el ciclo de vida corre en el host de scripts de la app)",
     )
 }
 
@@ -1114,6 +1129,14 @@ pub static DEFS_RESTO: &[ToolDef] = &[
         handler: handler_glass_screenshot_probe,
         mutante: false,
         orden: 108,
+    },
+    ToolDef {
+        nombre: "glass_lifecycle_probe",
+        descripcion: r#"Ejercita el ciclo de vida de MonoBehaviour añadidos por código y el clonado de Instantiate a través de la fachada en vivo (PS-7): AddComponent en objeto activo (Awake/OnEnable síncronos, métodos mágicos privados), alternancia enabled/SetActive (OnDisable/OnEnable), Awake diferido en objeto inactivo hasta activarlo, clon con Instantiate (componentes de código clonados, campos copiados, referencia interna remapeada al clon y externa compartida, Awake del clon antes de devolver) y OnDestroy del subárbol al destruir. Devuelve los hechos medidos en JSON, incluido is_playing: fuera de Play los contadores quedan a cero, como en Unity. Mutante: pasa por la cola de la app (APP_EXEC)."#,
+        input_schema: schema_glass_lifecycle_probe,
+        handler: handler_glass_lifecycle_probe,
+        mutante: false,
+        orden: 109,
     },
     ToolDef {
         nombre: "glass_queue_submit",

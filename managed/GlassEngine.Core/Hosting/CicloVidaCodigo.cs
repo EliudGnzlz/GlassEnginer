@@ -1,0 +1,323 @@
+// Ciclo de vida de MonoBehaviour añadidos por código (AddComponent,
+// Instantiate) que no tienen huésped: el huésped despacha los métodos
+// mágicos de los scripts de escena, pero un componente creado por código
+// quedaba sin Awake/OnEnable/Start/OnDisable/OnDestroy. Semántica Unity
+// en Play: AddComponent despacha Awake+OnEnable en el acto si el objeto
+// está activo; si está inactivo se difieren a la activación; Start corre
+// en el siguiente BeginFrame; SetActive/enabled despachan
+// OnEnable/OnDisable; Destroy despacha OnDisable (si estaba entregado) y
+// OnDestroy siempre una vez, aunque nunca despertara. Ninguna excepción
+// del usuario sale de aquí.
+//
+// Límites declarados: sin huésped no hay bomba de corrutinas (un Start
+// que devuelve IEnumerator se avisa una vez por tipo y no se ejecuta) y
+// Update/FixedUpdate/LateUpdate de componentes de código no tickan (eso
+// exige registrar un huésped en el motor, frente propio).
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace GlassEngine.Core.Hosting;
+
+internal static class CicloVidaCodigo
+{
+    // Cola de Start pendientes; _cicloStart marca pertenencia.
+    private static readonly List<MonoBehaviour> s_startPendientes = new();
+
+    // Aviso de corrutina una vez por tipo.
+    private static readonly HashSet<Type> s_avisoCorrutina = new();
+
+    private const int MaxProfundidad = 64;
+
+    /// <summary>Tras AddComponent: despierta en el acto si se juega y el objeto está activo.</summary>
+    internal static void AlAnadir(MonoBehaviour mb)
+    {
+        if (mb.Host is not null || !Application.isPlaying)
+            return;
+        if (ActivoEnJerarquia(mb.gameObject))
+            Despertar(mb);
+    }
+
+    /// <summary>
+    /// Tras Instantiate, con la raíz ya parentada/colocada: despierta los
+    /// MonoBehaviour de código del clon en pre-orden, como Unity.
+    /// </summary>
+    internal static void AlInstanciar(GameObject raiz)
+    {
+        if (!Application.isPlaying)
+            return;
+        foreach (GameObject go in RecogerPreOrden(raiz))
+        {
+            if (!ActivoEnJerarquia(go))
+                continue;
+            foreach (Component comp in CopiarComponentes(go))
+            {
+                if (comp is MonoBehaviour mb && mb.Host is null && !mb._cicloDestruido)
+                    Despertar(mb);
+            }
+        }
+    }
+
+    /// <summary>SetActive cambió: despertar/OnEnable al activar, OnDisable al desactivar.</summary>
+    internal static void AlCambiarActivo(GameObject go, bool activo)
+    {
+        if (!Application.isPlaying)
+            return;
+
+        if (activo)
+        {
+            foreach (GameObject nodo in RecogerPreOrden(go))
+            {
+                if (!ActivoEnJerarquia(nodo))
+                    continue;
+                foreach (Component comp in CopiarComponentes(nodo))
+                {
+                    if (comp is not MonoBehaviour mb || mb.Host is not null || mb._cicloDestruido)
+                        continue;
+                    if (!mb._cicloAwake)
+                        Despertar(mb);
+                    else if (mb.enabled)
+                        EntregarOnEnable(mb);
+                }
+            }
+        }
+        else
+        {
+            foreach (GameObject nodo in RecogerPostOrden(go))
+            {
+                foreach (Component comp in CopiarComponentes(nodo))
+                {
+                    if (comp is MonoBehaviour mb && mb.Host is null)
+                        EntregarOnDisable(mb);
+                }
+            }
+        }
+    }
+
+    /// <summary>Cambio de Behaviour.enabled en un MonoBehaviour sin huésped.</summary>
+    internal static void AlCambiarEnabled(MonoBehaviour mb, bool enabled)
+    {
+        if (mb.Host is not null || !Application.isPlaying)
+            return;
+        if (!mb._cicloAwake || mb._cicloDestruido)
+            return;
+        if (enabled)
+        {
+            if (ActivoEnJerarquia(mb.gameObject))
+                EntregarOnEnable(mb);
+        }
+        else
+        {
+            EntregarOnDisable(mb);
+        }
+    }
+
+    /// <summary>
+    /// Destrucción de un componente de código: OnDisable si estaba
+    /// entregado y OnDestroy mágico siempre una vez (también fuera de
+    /// Play, como hacía la llamada virtual anterior).
+    /// </summary>
+    internal static void AlDestruirComponente(MonoBehaviour mb)
+    {
+        if (mb.Host is not null || mb._cicloDestruido)
+            return;
+
+        // Marcar antes de llamar: OnDisable/OnDestroy pueden reentrar en Destroy.
+        mb._cicloDestruido = true;
+        mb._cicloStart = false;
+
+        if (mb._cicloEnableEntregado)
+            EntregarOnDisable(mb);
+        InvocarSeguro(mb, MagicMethods.For(mb.GetType()).OnDestroy, "OnDestroy");
+    }
+
+    /// <summary>
+    /// Antes de destruir una raíz: despacha OnDisable/OnDestroy de código
+    /// a todo el subárbol en post-orden y devuelve sus GameObjects para
+    /// que el núcleo marque también los locales sin entidad.
+    /// </summary>
+    internal static List<GameObject> AlDestruirSubarbol(GameObject raiz)
+    {
+        List<GameObject> nodos = RecogerPostOrden(raiz);
+        foreach (GameObject go in nodos)
+        {
+            foreach (Component comp in CopiarComponentes(go))
+            {
+                if (comp is MonoBehaviour mb && mb.Host is null)
+                    AlDestruirComponente(mb);
+            }
+        }
+        return nodos;
+    }
+
+    /// <summary>
+    /// Start diferido de componentes de código (BeginFrame): los que aún
+    /// no pueden correr quedan en cola; los destruidos salen.
+    /// </summary>
+    internal static void FlushStart()
+    {
+        if (s_startPendientes.Count == 0)
+            return;
+
+        // Foto: un Start puede añadir/destruir componentes sin romper la pasada.
+        var foto = new List<MonoBehaviour>(s_startPendientes);
+        s_startPendientes.Clear();
+        var quedan = new List<MonoBehaviour>();
+
+        foreach (MonoBehaviour mb in foto)
+        {
+            if (mb.Destruido || mb._cicloDestruido || !mb._cicloAwake)
+            {
+                mb._cicloStart = false;
+                continue;
+            }
+            if (!mb.enabled || !ActivoEnJerarquia(mb.gameObject))
+            {
+                quedan.Add(mb);
+                continue;
+            }
+            mb._cicloStart = false;
+            DespacharStart(mb);
+        }
+
+        // Los Start encolados durante el despacho ya están en la cola;
+        // se reinsertan solo los que siguen esperando.
+        foreach (MonoBehaviour mb in quedan)
+        {
+            if (!mb.Destruido && mb._cicloStart)
+                s_startPendientes.Add(mb);
+        }
+    }
+
+    private static void Despertar(MonoBehaviour mb)
+    {
+        if (mb._cicloAwake || mb._cicloDestruido || mb.Host is not null)
+            return;
+
+        // Marcar antes de Awake: puede AddComponent/SetActive/Destroy.
+        mb._cicloAwake = true;
+        MagicMethods magia = MagicMethods.For(mb.GetType());
+        InvocarSeguro(mb, magia.Awake, "Awake");
+        if (mb._cicloDestruido)
+            return;
+
+        if (magia.Start is not null && !mb._cicloStart)
+        {
+            mb._cicloStart = true;
+            s_startPendientes.Add(mb);
+        }
+        if (mb.enabled && ActivoEnJerarquia(mb.gameObject))
+            EntregarOnEnable(mb, magia);
+    }
+
+    private static void EntregarOnEnable(MonoBehaviour mb, MagicMethods? magia = null)
+    {
+        if (mb._cicloDestruido || mb._cicloEnableEntregado)
+            return;
+        if (!mb.enabled || !ActivoEnJerarquia(mb.gameObject))
+            return;
+
+        // Antes de llamar: OnEnable puede deshabilitar/desactivar/destruir.
+        mb._cicloEnableEntregado = true;
+        InvocarSeguro(mb, (magia ?? MagicMethods.For(mb.GetType())).OnEnable, "OnEnable");
+    }
+
+    private static void EntregarOnDisable(MonoBehaviour mb)
+    {
+        if (!mb._cicloEnableEntregado)
+            return;
+
+        mb._cicloEnableEntregado = false;
+        InvocarSeguro(mb, MagicMethods.For(mb.GetType()).OnDisable, "OnDisable");
+    }
+
+    private static void DespacharStart(MonoBehaviour mb)
+    {
+        MethodInfo? metodo = MagicMethods.For(mb.GetType()).Start;
+        if (metodo is null)
+            return;
+
+        // Sin huésped no hay bomba de corrutinas: un Start que devuelve
+        // IEnumerator se avisa una vez por tipo y no se ejecuta.
+        if (typeof(IEnumerator).IsAssignableFrom(metodo.ReturnType))
+        {
+            if (s_avisoCorrutina.Add(mb.GetType()))
+            {
+                Debug.LogError(
+                    $"Start de '{mb.GetType().Name}' devuelve IEnumerator; sin huésped no hay bomba de corrutinas y no se ejecuta.");
+            }
+            return;
+        }
+
+        InvocarSeguro(mb, metodo, "Start");
+    }
+
+    private static void InvocarSeguro(MonoBehaviour mb, MethodInfo? metodo, string nombre)
+    {
+        if (metodo is null)
+            return;
+        try
+        {
+            metodo.Invoke(mb, null);
+        }
+        catch (Exception ex)
+        {
+            Exception real = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+            Debug.LogError($"Error en {nombre} de '{mb.GetType().Name}': {real.Message}");
+        }
+    }
+
+    private static List<Component> CopiarComponentes(GameObject go)
+        => new(go.ComponentesInternos);
+
+    private static List<GameObject> RecogerPreOrden(GameObject raiz)
+    {
+        var destino = new List<GameObject>();
+        Recoger(raiz, destino, new HashSet<GameObject>(ReferenceEqualityComparer.Instance), 0, postOrden: false);
+        return destino;
+    }
+
+    private static List<GameObject> RecogerPostOrden(GameObject raiz)
+    {
+        var destino = new List<GameObject>();
+        Recoger(raiz, destino, new HashSet<GameObject>(ReferenceEqualityComparer.Instance), 0, postOrden: true);
+        return destino;
+    }
+
+    private static void Recoger(
+        GameObject go, List<GameObject> destino, HashSet<GameObject> visitados, int profundidad, bool postOrden)
+    {
+        if (profundidad > MaxProfundidad || !visitados.Add(go))
+            return;
+        if (!postOrden)
+            destino.Add(go);
+        Transform t = go.transform;
+        int n = t.childCount;
+        for (int i = 0; i < n; i++)
+        {
+            Transform? hijo = t.GetChild(i);
+            if (hijo is not null)
+                Recoger(hijo.gameObject, destino, visitados, profundidad + 1, postOrden);
+        }
+        if (postOrden)
+            destino.Add(go);
+    }
+
+    // activeInHierarchy v1 no propaga padres; se comprueba la cadena de
+    // Transform para no despertar hijos de un padre inactivo.
+    private static bool ActivoEnJerarquia(GameObject go)
+    {
+        Transform? t = go.transform;
+        int profundidad = 0;
+        while (t is not null && profundidad++ < MaxProfundidad)
+        {
+            if (!t.gameObject.activeSelf)
+                return false;
+            t = t.parent;
+        }
+        return t is null;
+    }
+}
