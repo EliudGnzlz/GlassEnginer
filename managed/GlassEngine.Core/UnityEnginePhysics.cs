@@ -493,5 +493,40 @@ namespace UnityEngine
 
         public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents, Collider[] results, Quaternion rotation)
             => OverlapBoxNonAlloc(center, halfExtents, results, rotation, (LayerMask)AllLayers);
+
+        // --- Comprobaciones booleanas: CheckSphere / CheckBox / CheckCapsule ---
+
+        /// <summary>¿Hay algún collider dentro de la esfera? (CheckSphere de Unity).</summary>
+        public static bool CheckSphere(Vector3 position, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+            => GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
+                new InteropVector3(position.x, position.y, position.z),
+                radius, unchecked((uint)layerMask.value), 0).Length > 0;
+
+        public static bool CheckSphere(Vector3 position, float radius)
+            => CheckSphere(position, radius, (LayerMask)AllLayers);
+
+        /// <summary>¿Hay algún collider dentro de la caja orientada? (CheckBox de Unity).</summary>
+        public static bool CheckBox(Vector3 center, Vector3 halfExtents, Quaternion orientation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+            => GlassEngine.Core.RuntimeBridge.OverlapBox(
+                new InteropVector3(center.x, center.y, center.z),
+                new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
+                new InteropQuaternion(orientation.x, orientation.y, orientation.z, orientation.w),
+                unchecked((uint)layerMask.value), 0).Length > 0;
+
+        public static bool CheckBox(Vector3 center, Vector3 halfExtents, Quaternion orientation)
+            => CheckBox(center, halfExtents, orientation, (LayerMask)AllLayers);
+
+        public static bool CheckBox(Vector3 center, Vector3 halfExtents)
+            => CheckBox(center, halfExtents, Quaternion.identity, (LayerMask)AllLayers);
+
+        /// <summary>¿Hay algún collider dentro de la cápsula entre dos puntos? (CheckCapsule de Unity).</summary>
+        public static bool CheckCapsule(Vector3 start, Vector3 end, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+            => GlassEngine.Core.RuntimeBridge.OverlapCapsule(
+                new InteropVector3(start.x, start.y, start.z),
+                new InteropVector3(end.x, end.y, end.z),
+                radius, unchecked((uint)layerMask.value), 0).Length > 0;
+
+        public static bool CheckCapsule(Vector3 start, Vector3 end, float radius)
+            => CheckCapsule(start, end, radius, (LayerMask)AllLayers);
     }
 }

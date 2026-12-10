@@ -191,6 +191,24 @@ namespace GlassEngine.Core.Scripts
                 new Vector3(0f, 1f, 4f), new Vector3(0f, 1f, 11f), 0.6f, buferCap, (LayerMask)(-1));
             Resultado("overlap_capsule_nonalloc", nCap == solapeCap.Length, $"n={nCap}");
 
+            // Check* booleanos (cascadas SpawnPoint de Rayo).
+            bool checkEs = Physics.CheckSphere(new Vector3(0f, 1f, 5f), 0.6f, (LayerMask)(-1));
+            bool checkEsVacio = Physics.CheckSphere(new Vector3(0f, 8f, 5f), 0.6f, (LayerMask)(-1));
+            Resultado("check_sphere", checkEs && !checkEsVacio,
+                $"enDiana={checkEs} enVacio={checkEsVacio}");
+            bool checkCaja = Physics.CheckBox(new Vector3(0f, 1f, 10f),
+                new Vector3(0.6f, 0.6f, 0.6f), Quaternion.identity, (LayerMask)(-1));
+            bool checkCajaVacio = Physics.CheckBox(new Vector3(0f, 8f, 10f),
+                new Vector3(0.6f, 0.6f, 0.6f), Quaternion.identity, (LayerMask)(-1));
+            Resultado("check_box", checkCaja && !checkCajaVacio,
+                $"enDianaB={checkCaja} enVacio={checkCajaVacio}");
+            bool checkCap = Physics.CheckCapsule(new Vector3(0f, 1f, 4f),
+                new Vector3(0f, 1f, 6f), 0.6f, (LayerMask)(-1));
+            bool checkCapVacio = Physics.CheckCapsule(new Vector3(0f, 8f, 4f),
+                new Vector3(0f, 8f, 6f), 0.6f, (LayerMask)(-1));
+            Resultado("check_capsule", checkCap && !checkCapVacio,
+                $"enDiana={checkCap} enVacio={checkCapVacio}");
+
             // Collider.enabled: DianaB deja de verse y vuelve.
             Collider colB = todos[1].collider!;
             colB.enabled = false;
