@@ -3,6 +3,7 @@
 pub mod app_info;
 pub mod bindings;
 pub mod bridge;
+pub mod captura;
 pub mod input_axes;
 pub mod host;
 

@@ -109,6 +109,20 @@ public delegate int LightProbesTetrahedralizeDelegate();
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int LightProbesTetrahedraCountDelegate();
 
+
+// ---------------------------------------------------------------------------
+// Captura de pantalla (UnityEngine.ScreenCapture, PS-6): el anfitrión publica
+// el último frame de juego (RGBA32, fila 0 abajo) y la fachada lo lee por
+// estos dos callbacks.
+// ---------------------------------------------------------------------------
+
+/// <summary>Tamaño y secuencia del frame publicado; 0 si hay frame, -1 si no.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int CaptureScreenSizeDelegate(out int width, out int height, out long secuencia);
+
+/// <summary>Copia los píxeles RGBA32 (fila 0 abajo) al búfer; bytes escritos o -1.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int CaptureScreenPixelsDelegate(IntPtr buffer, int capacity);
 // ---------------------------------------------------------------------------
 // Animacion con piel (Animator.Play, bloque de skinning).
 // ---------------------------------------------------------------------------

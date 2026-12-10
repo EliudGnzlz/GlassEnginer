@@ -715,6 +715,14 @@
     "id": "<N>",
     "jsonrpc": "2.0"
   },
+  "glass_screenshot_probe": {
+    "error": {
+      "code": -32008,
+      "message": "glass_screenshot_probe necesita el editor en vivo (ScreenCapture corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
   "glass_scripts_compile": {
     "error": {
       "code": -32004,

@@ -1193,6 +1193,77 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return tetrahedra < 0 ? 0 : tetrahedra;
     }
 
+    // Tabla de punteros que Rust rellena y entrega a InitCaptureBridge (PS-6).
+    // El orden de los campos debe coincidir exactamente con la struct del lado Rust.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CaptureBridgeCallbacks
+    {
+        public IntPtr Size;
+        public IntPtr Pixels;
+    }
+
+    private static Interop.CaptureScreenSizeDelegate? _captureScreenSize;
+    private static Interop.CaptureScreenPixelsDelegate? _captureScreenPixels;
+
+    // El puente solo se considera disponible con los dos callbacks: el
+    // tamaño sin los píxeles no permite capturar nada.
+    public static bool CaptureBridgeAvailable => _captureScreenSize != null && _captureScreenPixels != null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitCaptureBridge")]
+    public static unsafe void InitCaptureBridge(CaptureBridgeCallbacks* callbacks)
+    {
+        if (callbacks == null)
+        {
+            return;
+        }
+
+        if (callbacks->Size != IntPtr.Zero)
+        {
+            _captureScreenSize = Marshal.GetDelegateForFunctionPointer<Interop.CaptureScreenSizeDelegate>(callbacks->Size);
+        }
+
+        if (callbacks->Pixels != IntPtr.Zero)
+        {
+            _captureScreenPixels = Marshal.GetDelegateForFunctionPointer<Interop.CaptureScreenPixelsDelegate>(callbacks->Pixels);
+        }
+
+        Log(2, "GlassEngine.Core CaptureBridge inicializado exitosamente desde Rust.");
+    }
+
+    // Tamaño y secuencia del último frame de juego publicado por el
+    // anfitrión. Devuelve false (y 0, 0, 0) si el puente no está
+    // conectado o no hay frame publicado.
+    public static bool CaptureScreenSizeNative(out int width, out int height, out long secuencia)
+    {
+        var fn = _captureScreenSize;
+        if (fn == null)
+        {
+            width = 0;
+            height = 0;
+            secuencia = 0;
+            return false;
+        }
+        return fn(out width, out height, out secuencia) == 0;
+    }
+
+    // Copia los píxeles RGBA32 del último frame publicado (fila 0 abajo,
+    // convención Texture2D) al búfer y devuelve los bytes escritos.
+    // -1 = puente no conectado, búfer vacío, sin frame o capacidad
+    // insuficiente; en ese caso el nativo no escribe nada (sin escritura
+    // parcial).
+    public static unsafe int CaptureScreenPixelsNative(byte[] buffer)
+    {
+        var fn = _captureScreenPixels;
+        if (fn == null || buffer == null || buffer.Length == 0)
+        {
+            return -1;
+        }
+        fixed (byte* p = buffer)
+        {
+            return fn((IntPtr)p, buffer.Length);
+        }
+    }
+
     public static bool AppIsPlaying()
     {
         var fn = _applicationIsPlaying;
@@ -5360,6 +5431,160 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, $"LightProbesInfo falló: {ex.Message}");
             return -3;
         }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_screenshot_probe (PS-6):
+    /// ejercita por la fachada real la receta completa de miniatura de
+    /// NeoFPS GetScreenshot (CaptureScreenshotAsTexture, escalado a 256x256
+    /// con RenderTexture, ReadPixels y Compress) y devuelve en JSON los
+    /// hechos medidos de la captura y de la miniatura. Códigos como los
+    /// vecinos: &gt;0 = bytes del JSON; -3 = error interno. Sin frame
+    /// publicado devuelve {"ok":false,"motivo":"sin frame publicado"} sin
+    /// lanzar. El host lo invoca dos veces por la convención de búfer
+    /// (medir y escribir): la sonda es idempotente, no altera el slot de
+    /// captura, y la secuencia devuelta es la de la segunda llamada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ScreenshotProbe")]
+    public static int ScreenshotProbe(IntPtr bufer, int capacidad)
+    {
+        UnityEngine.Texture2D? captura = null;
+        UnityEngine.RenderTexture? rt = null;
+        bool objetivoRestaurado = true;
+        try
+        {
+            // El tamaño autoritativo es el de la textura capturada: del
+            // puente solo se usa la secuencia, así que ancho y alto se
+            // descartan aquí.
+            if (!CaptureScreenSizeNative(out _, out _, out long secuencia))
+            {
+                return EscribirUtf8EnBufer(
+                    "{\"ok\":false,\"motivo\":\"sin frame publicado\"}", bufer, capacidad);
+            }
+
+            captura = UnityEngine.ScreenCapture.CaptureScreenshotAsTexture();
+            if (captura == null)
+            {
+                return EscribirUtf8EnBufer(
+                    "{\"ok\":false,\"motivo\":\"sin frame publicado\"}", bufer, capacidad);
+            }
+
+            // 1. Medir la captura antes de escalar (Reinitialize la
+            // reutiliza después como miniatura).
+            int captureWidth = captura.width;
+            int captureHeight = captura.height;
+
+            UnityEngine.Color32[] pixeles = captura.GetPixels32();
+            long sumaR = 0, sumaG = 0, sumaB = 0, sumaA = 0;
+            foreach (var p in pixeles)
+            {
+                sumaR += p.r;
+                sumaG += p.g;
+                sumaB += p.b;
+                sumaA += p.a;
+            }
+            long n = pixeles.Length;
+            int[] media = n > 0
+                ? new[] { (int)(sumaR / n), (int)(sumaG / n), (int)(sumaB / n), (int)(sumaA / n) }
+                : new int[4];
+
+            // Fila 0 = abajo (convención Texture2D).
+            int[] abajoIzquierda = Muestra255(captura.GetPixel(0, 0));
+            int[] abajoDerecha = Muestra255(captura.GetPixel(captureWidth - 1, 0));
+            int[] arribaIzquierda = Muestra255(captura.GetPixel(0, captureHeight - 1));
+            int[] arribaDerecha = Muestra255(captura.GetPixel(captureWidth - 1, captureHeight - 1));
+            int[] centro = Muestra255(captura.GetPixel(captureWidth / 2, captureHeight / 2));
+
+            // 2. Receta exacta de NeoFPS GetScreenshot: dibujar la captura
+            // escalada en un RenderTexture de 256x256 y releerla sobre la
+            // misma textura, que Reinitialize convierte en la miniatura.
+            rt = new UnityEngine.RenderTexture(256, 256, 0);
+            objetivoRestaurado = false;
+            UnityEngine.Graphics.SetRenderTarget(rt);
+            UnityEngine.GL.LoadPixelMatrix(0, 1, 1, 0);
+            UnityEngine.GL.Clear(true, true, UnityEngine.Color.clear);
+            UnityEngine.Graphics.DrawTexture(new UnityEngine.Rect(0, 0, 1, 1), captura);
+            captura.Reinitialize(256, 256);
+            captura.ReadPixels(new UnityEngine.Rect(0, 0, 256, 256), 0, 0);
+            captura.Compress(false);
+            UnityEngine.Graphics.SetRenderTarget((UnityEngine.RenderTexture)null);
+            objetivoRestaurado = true;
+
+            // 3. Medir la miniatura.
+            byte[] crudos = captura.GetRawTextureData();
+            ulong hash = 14695981039346656037UL;
+            unchecked
+            {
+                foreach (byte b in crudos)
+                {
+                    hash ^= b;
+                    hash *= 1099511628211UL;
+                }
+            }
+
+            // 4. JSON de hechos medidos.
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["capture_width"] = captureWidth,
+                ["capture_height"] = captureHeight,
+                ["secuencia"] = secuencia,
+                ["media"] = media,
+                ["esquina_abajo_izquierda"] = abajoIzquierda,
+                ["esquina_abajo_derecha"] = abajoDerecha,
+                ["esquina_arriba_izquierda"] = arribaIzquierda,
+                ["esquina_arriba_derecha"] = arribaDerecha,
+                ["centro"] = centro,
+                ["thumbnail_width"] = captura.width,
+                ["thumbnail_height"] = captura.height,
+                ["thumbnail_format"] = captura.format.ToString(),
+                ["thumbnail_raw_bytes"] = crudos.Length,
+                ["thumbnail_hash_fnv1a64"] = hash.ToString("x16")
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"ScreenshotProbe falló: {ex.Message}");
+            return -3;
+        }
+        finally
+        {
+            // 5. Limpieza, también si la receta lanzó a mitad. Un fallo
+            // aquí se registra y no tapa el resultado ya calculado.
+            try
+            {
+                if (!objetivoRestaurado)
+                {
+                    UnityEngine.Graphics.SetRenderTarget((UnityEngine.RenderTexture)null);
+                }
+                if (rt != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(rt);
+                }
+                if (captura != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(captura);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log(3, $"ScreenshotProbe: la limpieza de texturas falló: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Convierte un Color de canales float a [r,g,b,a] enteros 0-255
+    /// (redondeo al más cercano, recortado al rango) para el JSON de
+    /// ScreenshotProbe.
+    /// </summary>
+    private static int[] Muestra255(UnityEngine.Color c)
+    {
+        static int Canal(float v) => Math.Clamp((int)Math.Round(v * 255f), 0, 255);
+        return new[] { Canal(c.r), Canal(c.g), Canal(c.b), Canal(c.a) };
     }
 
     /// <summary>Componente sonda privado de DestroyImmediateProbe: cuenta sus OnDestroy.</summary>

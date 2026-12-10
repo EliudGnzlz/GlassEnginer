@@ -165,6 +165,8 @@ fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path) -> String {
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- PS-6: BinaryFormatter de los scripts de guardado Unity (SYSLIB0011). -->
+    <NoWarn>$(NoWarn);SYSLIB0011</NoWarn>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AssemblyName>{NOMBRE_ENSAMBLADO}</AssemblyName>
     <OutputPath>bin\</OutputPath>

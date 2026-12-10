@@ -105,6 +105,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_frame_timing",
     "glass_application_info",
     "glass_destroy_immediate_probe",
+    "glass_screenshot_probe",
 
 
 
@@ -229,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn union_registro_legacy_especiales_da_107() {
+    fn union_registro_legacy_especiales_da_108() {
         const ESPECIALES: &[&str] = &[
             "glass_profiler_snapshot",
             "glass_editor_camera",
@@ -248,7 +249,7 @@ mod tests {
         for nombre in ESPECIALES {
             nombres.insert(*nombre);
         }
-        assert_eq!(nombres.len(), 107);
+        assert_eq!(nombres.len(), 108);
     }
 
     #[test]
@@ -302,7 +303,10 @@ mod tests {
 
     // Dorada generada desde main a10475d (antes del refactor): hash FNV-1a
     // de la secuencia nombre+descripción de tools/list, en orden.
-    const TOOLS_LIST_GOLDEN_HASH: u64 = 5245935908362064450;
+    // Regenerada al integrar PS-6: el único cambio es la herramienta
+    // nueva `glass_screenshot_probe` añadida al final de la lista
+    // (107 -> 108), sin mover ninguna posición existente.
+    const TOOLS_LIST_GOLDEN_HASH: u64 = 17093766319820649556;
 
     #[test]
     fn snapshot_tools_list_contra_dorada() {

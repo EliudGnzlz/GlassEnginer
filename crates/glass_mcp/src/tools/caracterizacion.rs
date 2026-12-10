@@ -236,8 +236,8 @@ fn caracterizacion_contra_doradas() {
     let herramientas = herramientas_listadas(&listado);
     assert_eq!(
         herramientas.len(),
-        107,
-        "tools/list debe enumerar 107 herramientas; enumeró {}",
+        108,
+        "tools/list debe enumerar 108 herramientas; enumeró {}",
         herramientas.len()
     );
     let unicas: BTreeSet<&str> = herramientas.iter().map(String::as_str).collect();

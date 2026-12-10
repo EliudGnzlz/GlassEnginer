@@ -610,6 +610,22 @@ namespace UnityEngine
                 a.a + (b.a - a.a) * t);
         }
 
+        // PS-6: conversión sRGB <-> lineal por componente (alfa intacto),
+        // como Unity: `linear` interpreta el color como sRGB y lo pasa a
+        // lineal; `gamma` hace lo inverso. Curva sRGB exacta por tramos
+        // (la misma que Mathf.GammaToLinearSpace en Unity).
+        public Color linear => new(
+            SrgbALineal(r), SrgbALineal(g), SrgbALineal(b), a);
+
+        public Color gamma => new(
+            LinealASrgb(r), LinealASrgb(g), LinealASrgb(b), a);
+
+        private static float SrgbALineal(float c) =>
+            c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+
+        private static float LinealASrgb(float c) =>
+            c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f / 2.4f) - 0.055f;
+
         public static Color LerpUnclamped(Color a, Color b, float t) => new(
             a.r + (b.r - a.r) * t,
             a.g + (b.g - a.g) * t,
@@ -2139,6 +2155,15 @@ namespace UnityEngine
         private TransformData _localSinEntidad = TransformData.Default;
         private bool SinEntidad => EntityId == 0;
 
+        // Jerarquía local de los objetos sin entidad nativa (PS-6):
+        // sin ella, SetParent era un no-op silencioso y `parent`
+        // devolvía null, así que cualquier sistema que registra hijos
+        // por jerarquía (p. ej. el contenedor de guardado de NeoFPS)
+        // rechazaba sus propios hijos. Con entidad manda el puente;
+        // sin entidad, esta cadena local es la jerarquía de verdad.
+        private Transform? _padreLocal;
+        private readonly List<Transform> _hijosLocales = new List<Transform>();
+
         public Vector3 position
         {
             get
@@ -2342,6 +2367,7 @@ namespace UnityEngine
         {
             get
             {
+                if (SinEntidad) return _padreLocal;
                 ulong pid = RuntimeBridge.GetParent(EntityId);
                 return pid == 0 ? null : GameObject.GetOrCreateConNombreReal(pid).transform;
             }
@@ -2352,6 +2378,22 @@ namespace UnityEngine
 
         public void SetParent(Transform? newParent, bool worldPositionStays)
         {
+            if (SinEntidad || (newParent is not null && newParent.SinEntidad))
+            {
+                // Cadena local: desenganchar del padre anterior y
+                // enganchar al nuevo. Con worldPositionStays se
+                // conserva la posición de mundo aproximada (sin
+                // rotación/escala del padre: el almacén local no
+                // compone mundo; declarado).
+                Vector3 mundoAntes = position;
+                _padreLocal?._hijosLocales.Remove(this);
+                _padreLocal = newParent;
+                if (newParent is not null && !newParent._hijosLocales.Contains(this))
+                    newParent._hijosLocales.Add(this);
+                if (worldPositionStays && newParent is not null)
+                    localPosition = mundoAntes - newParent.position;
+                return;
+            }
             ulong pid = newParent?.EntityId ?? 0;
             if (!worldPositionStays)
             {
@@ -2460,10 +2502,14 @@ namespace UnityEngine
 
         // --- Hijos (F-Dungeon): lectura por el puente de jerarquía ---
 
-        public int childCount => RuntimeBridge.GetChildCount(EntityId);
+        public int childCount => SinEntidad
+            ? _hijosLocales.Count
+            : RuntimeBridge.GetChildCount(EntityId);
 
         public Transform? GetChild(int index)
         {
+            if (SinEntidad)
+                return index >= 0 && index < _hijosLocales.Count ? _hijosLocales[index] : null;
             ulong id = RuntimeBridge.GetChild(EntityId, index);
             return id == 0 ? null : GameObject.GetOrCreateConNombreReal(id).transform;
         }
@@ -2848,9 +2894,24 @@ namespace UnityEngine
             }
         }
 
-        public T AddComponent<T>() where T : Component, new()
+        // Sin constraint new(): Unity no la impone, y un script con un
+        // componente sin ctor público sin parámetros debe compilar; el
+        // fallo, si lo hay, es en runtime y con mensaje claro (PS6-B).
+        public T AddComponent<T>() where T : Component
         {
-            var comp = new T { gameObject = this, name = typeof(T).Name };
+            T comp;
+            try
+            {
+                comp = Activator.CreateInstance<T>();
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    $"AddComponent<{typeof(T).Name}>: {typeof(T).FullName} no se puede instanciar " +
+                    "(abstracta o sin constructor sin parámetros accesible)", ex);
+            }
+            comp.gameObject = this;
+            comp.name = typeof(T).Name;
             _components.Add(comp);
             return comp;
         }
