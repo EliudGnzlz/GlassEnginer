@@ -7,6 +7,7 @@
 pub mod escena;
 pub mod render;
 pub mod shader;
+pub mod ui;
 
 
 use crate::protocol::McpResponse;
@@ -60,7 +61,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 39] = {
+const REGISTRO_ARR: [ToolDef; 46] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -69,7 +70,7 @@ const REGISTRO_ARR: [ToolDef; 39] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 39];
+    let mut arr = [canario; 46];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -84,6 +85,11 @@ const REGISTRO_ARR: [ToolDef; 39] = {
     while k < shader::DEFS_SHADER.len() {
         arr[i + 1 + j + k] = shader::DEFS_SHADER[k];
         k += 1;
+    }
+    let mut l = 0;
+    while l < ui::DEFS_UI.len() {
+        arr[i + 1 + j + k + l] = ui::DEFS_UI[l];
+        l += 1;
     }
     arr
 };
@@ -110,13 +116,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_audio_buses",
     "glass_animator_state",
     "glass_animator_set_param",
-    "glass_ui_tree",
-    "glass_ui_stats",
-    "glass_ui_style_get",
-    "glass_ui_style_set",
 
-
-    "glass_ui_create",
     "glass_asset_validate",
     "glass_asset_reload",
     "glass_import_unitypackage",
@@ -234,9 +234,7 @@ mod tests {
             "glass_profiler_snapshot",
             "glass_editor_camera",
             "glass_editor_selection",
-            "glass_eventsystem_info",
             "glass_play_control",
-            "glass_pointer_event",
             "glass_redo",
             "glass_undo",
         ];
