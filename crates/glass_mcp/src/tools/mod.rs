@@ -9,6 +9,7 @@ pub mod render;
 pub mod shader;
 pub mod ui;
 pub mod audio_anim;
+pub mod fisica;
 
 
 use crate::protocol::McpResponse;
@@ -62,7 +63,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 55] = {
+const REGISTRO_ARR: [ToolDef; 62] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -71,7 +72,7 @@ const REGISTRO_ARR: [ToolDef; 55] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 55];
+    let mut arr = [canario; 62];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -97,6 +98,11 @@ const REGISTRO_ARR: [ToolDef; 55] = {
         arr[i + 1 + j + k + l + m] = audio_anim::DEFS_AUDIO_ANIM[m];
         m += 1;
     }
+    let mut n = 0;
+    while n < fisica::DEFS_FISICA.len() {
+        arr[i + 1 + j + k + l + m + n] = fisica::DEFS_FISICA[n];
+        n += 1;
+    }
     arr
 };
 
@@ -115,8 +121,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
 
 
 
-    "glass_physics_cast",
-    "glass_list_contact_events",
+
 
     "glass_asset_validate",
     "glass_asset_reload",
@@ -140,10 +145,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
 
 
     "glass_set_ui_text",
-    "glass_physmat_list",
-    "glass_physmat_get",
 
-    "glass_physmat_set",
     "glass_find_entities",
     "glass_console_log",
     "glass_resources_load",
@@ -152,8 +154,7 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_scripts_list",
     "glass_scripts_compile",
     "glass_list_assets",
-    "glass_physics_apply",
-    "glass_physics_settings",
+
     "glass_mesh_enter_edit",
     "glass_mesh_apply_op",
     "glass_mesh_undo",
