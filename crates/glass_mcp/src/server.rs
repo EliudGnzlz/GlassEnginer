@@ -59,7 +59,7 @@ pub struct McpServer {
 /// `glass_eventsystem_info`): la marca es lo que las enruta por la
 /// Command Queue hasta la app, que es donde vive su estado; sin la
 /// marca, `call_tool` las ejecutaría en el servidor y darían -32008.
-pub const APP_EXEC_TOOLS: [&str; 17] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event"];
+pub const APP_EXEC_TOOLS: [&str; 18] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -341,6 +341,7 @@ pub(crate) fn is_mutating_tool(name: &str) -> bool {
             | "glass_instance_id"
             | "glass_instantiate"
             | "glass_texture2d_probe"
+            | "glass_destroy_immediate_probe"
             | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
@@ -868,6 +869,14 @@ impl McpServer {
                         {
                             "name": "glass_lightprobes_info",
                             "description": "Consulta el registro real de LightProbes del motor a través de la fachada en vivo: llama a LightProbes.Tetrahedralize() y devuelve count de registros y tetraedros de la estructura reconstruida. El registro está vacío por construcción (el formato de escena no tiene probes), así que el resultado honesto es count=0, tetrahedra=0 medidos, no un error. Mutante: pasa por la cola de la app (APP_EXEC).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
+                            }
+                        },
+                        {
+                            "name": "glass_destroy_immediate_probe",
+                            "description": "Ejercita Object.DestroyImmediate real a través de la fachada en vivo: destruye en el acto un GameObject, un Component y un ScriptableObject, comprueba que GameObject.Find y GetComponent ya no los encuentran, que la conversión a bool da false (fake-null), que una segunda destrucción es no-op, y que destruir el Transform de un GameObject se rechaza con log de error sin afectar al resto del objeto. Devuelve los hechos medidos en JSON. Mutante: pasa por la cola de la app (APP_EXEC).",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {}
@@ -7143,6 +7152,17 @@ impl McpServer {
                 )
             }
 
+            "glass_destroy_immediate_probe" => {
+                // DestroyImmediate corre en el host de scripts de la
+                // app: esta tool la sirve el ejecutor de app
+                // (APP_EXEC_TOOLS). Sin app no hay host.
+                McpResponse::error(
+                    id,
+                    -32008,
+                    "glass_destroy_immediate_probe necesita el editor en vivo (Object.DestroyImmediate corre en el host de scripts de la app)",
+                )
+            }
+
             "glass_editor_selection" | "glass_editor_camera" => {
                 // La selección y la cámara de escena viven en el
                 // layout del editor (app): las sirve el ejecutor de
@@ -10664,5 +10684,24 @@ fn entity_set_duplicate_find() {
             .unwrap_or_default();
         let v: serde_json::Value = serde_json::from_str(&resp).expect("respuesta JSON válida");
         assert!(v.get("error").is_some(), "se esperaba error: {resp}");
+    }
+
+    #[test]
+    fn destroy_immediate_probe_registrada_como_app_exec() {
+        // Paquete P-A: la sonda de DestroyImmediate vive en la app
+        // (host de scripts), como glass_texture2d_probe: registrada
+        // en APP_EXEC_TOOLS, mutante, listada y con stub -32008 sin app.
+        assert!(APP_EXEC_TOOLS.contains(&"glass_destroy_immediate_probe"));
+        assert!(is_mutating_tool("glass_destroy_immediate_probe"));
+        let srv = servidor();
+        let resp = srv
+            .handle_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_or_default();
+        assert!(
+            resp.contains("glass_destroy_immediate_probe"),
+            "falta la sonda en tools/list"
+        );
+        let resp = llamar(&srv, "glass_destroy_immediate_probe", json!({}));
+        assert!(resp.contains("-32008"), "stub sin app debe dar -32008: {resp}");
     }
 }

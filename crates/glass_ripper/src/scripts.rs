@@ -134,16 +134,48 @@ pub fn procesar_script(
     }
 }
 
+/// Tope de SEGURIDAD de rondas de cascada. No es un corte de
+/// medición: la cascada itera hasta converger (una ronda sin
+/// nuevos caídos) y este tope solo salta si algo no converge
+/// nunca; en ese caso el resultado lo declara (`convergio:
+/// false`) y los supervivientes sin probar van a cuarentena con
+/// su marca, nunca se aceptan en silencio. NeoFPS necesita
+/// 15–18 rondas (medido 2026-12-10); el antiguo corte a 8 hacía
+/// oscilar la cifra oficial entre paquetes según la velocidad de
+/// la cascada, no según la fachada.
+pub const MAX_RONDAS_CASCADA: usize = 64;
+
+/// Cifras del censo de un lote, para reportar sin depender de la
+/// velocidad de la cascada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EstadisticasLote {
+    /// Supervivientes tras la ronda 0 (conjunto completo): los
+    /// que enlazan contra la fachada sin error propio.
+    pub supervivientes_ronda_0: usize,
+    /// Convertidos tras 8 rondas: la cifra histórica (465/563/657
+    /// del 2026-12-10), para continuidad. Diagnóstico, no titular.
+    pub convertidos_ronda_8: usize,
+    /// Convertidos tras la cascada completa (punto fijo): la
+    /// cifra titular. Si `convergio` es falso, es el conteo al
+    /// saltar el tope de seguridad, NO un punto fijo.
+    pub convertidos_punto_fijo: usize,
+    /// Rondas de verificación ejecutadas (incluye la ronda de
+    /// confirmación sin nuevos caídos).
+    pub rondas: usize,
+    /// `false` solo si saltó `MAX_RONDAS_CASCADA`.
+    pub convergio: bool,
+}
+
 /// Procesa el conjunto de scripts de una importación: convierte cada
 /// uno y, si hay verificador en lote, reparte el veredicto por
-/// archivo compilando por RONDAS. La garantía que importa es la del
-/// motor: allí compilan solo los convertidos, sin los de cuarentena.
-/// Un veredicto calculado con el conjunto entero no basta — un
-/// script sano puede usar tipos de otro que quedó fuera y caería en
-/// cascada al compilar el proyecto (medido en CV-4 sobre NeoFPS:
-/// 303 de 474). Cada ronda compila los supervivientes solos y manda
-/// a cuarentena a los que fallen, hasta que el conjunto convertido
-/// compila entero por sí mismo.
+/// archivo compilando por RONDAS hasta CONVERGER. La garantía que
+/// importa es la del motor: allí compilan solo los convertidos, sin
+/// los de cuarentena. Un veredicto calculado con el conjunto entero
+/// no basta — un script sano puede usar tipos de otro que quedó
+/// fuera y caería en cascada al compilar el proyecto (medido en
+/// CV-4 sobre NeoFPS: 303 de 474). Cada ronda compila los
+/// supervivientes solos y manda a cuarentena a los que fallen,
+/// hasta que el conjunto convertido compila entero por sí mismo.
 ///
 /// `items`: (ruta destino, texto original), en el orden de la
 /// importación; la salida conserva ese orden.
@@ -151,16 +183,42 @@ pub fn procesar_scripts_lote(
     items: &[(String, String)],
     verificador: Option<&VerificadorCompilacionLote>,
 ) -> Vec<ProcesadoScript> {
+    procesar_scripts_lote_con_estadisticas(items, verificador).0
+}
+
+/// Como `procesar_scripts_lote`, devolviendo además las cifras del
+/// censo (ronda 0 / ronda 8 histórica / punto fijo).
+pub fn procesar_scripts_lote_con_estadisticas(
+    items: &[(String, String)],
+    verificador: Option<&VerificadorCompilacionLote>,
+) -> (Vec<ProcesadoScript>, EstadisticasLote) {
     let mut resultados: Vec<ProcesadoScript> = items
         .iter()
         .map(|(destino, texto)| procesar_script(destino, texto, None))
         .collect();
+    let iniciales = resultados
+        .iter()
+        .filter(|p| p.destino == DestinoScript::Convertido)
+        .count();
 
     let Some(verificar) = verificador else {
-        return resultados;
+        return (
+            resultados,
+            EstadisticasLote {
+                supervivientes_ronda_0: iniciales,
+                convertidos_ronda_8: iniciales,
+                convertidos_punto_fijo: iniciales,
+                rondas: 0,
+                convergio: true,
+            },
+        );
     };
-    const MAX_RONDAS: usize = 8;
-    for ronda in 0..MAX_RONDAS {
+    let mut supervivientes_ronda_0: Option<usize> = None;
+    let mut convertidos_ronda_8: Option<usize> = None;
+    let mut supervivientes = iniciales;
+    let mut rondas = 0usize;
+    let mut convergio = false;
+    for ronda in 0..MAX_RONDAS_CASCADA {
         let lote: Vec<(String, String)> = items
             .iter()
             .zip(resultados.iter())
@@ -172,8 +230,11 @@ pub fn procesar_scripts_lote(
             })
             .collect();
         if lote.is_empty() {
+            // Nadie queda por probar: el conjunto (vacío) compila.
+            convergio = true;
             break;
         }
+        rondas = ronda + 1;
         let errores = verificar(&lote);
         let mut nuevos = 0usize;
         for ((destino, texto), p) in items.iter().zip(resultados.iter_mut()) {
@@ -222,11 +283,50 @@ pub fn procesar_scripts_lote(
             p.destino = DestinoScript::Cuarentena;
             p.codigo = None;
         }
+        supervivientes = resultados
+            .iter()
+            .filter(|p| p.destino == DestinoScript::Convertido)
+            .count();
+        if ronda == 0 {
+            supervivientes_ronda_0 = Some(supervivientes);
+        }
+        if ronda == 7 {
+            convertidos_ronda_8 = Some(supervivientes);
+        }
         if nuevos == 0 {
+            convergio = true;
             break;
         }
     }
-    resultados
+    if !convergio {
+        // Tope de seguridad: los supervivientes no han demostrado
+        // compilar solos. Van a cuarentena con marca visible; la
+        // cifra de punto fijo queda como conteo al corte y
+        // `convergio: false` lo declara a quien mida.
+        for p in resultados.iter_mut() {
+            if p.destino != DestinoScript::Convertido {
+                continue;
+            }
+            p.marcas.push(MarcaScript {
+                linea: 0,
+                elemento: "dependencia".to_string(),
+                motivo: format!(
+                    "la cascada de dependencias no convergió en {MAX_RONDAS_CASCADA} rondas: no se puede garantizar que el conjunto convertido compile solo"
+                ),
+                bloqueante: true,
+            });
+            p.destino = DestinoScript::Cuarentena;
+            p.codigo = None;
+        }
+    }
+    let estadisticas = EstadisticasLote {
+        supervivientes_ronda_0: supervivientes_ronda_0.unwrap_or(supervivientes),
+        convertidos_ronda_8: convertidos_ronda_8.unwrap_or(supervivientes),
+        convertidos_punto_fijo: supervivientes,
+        rondas,
+        convergio,
+    };
+    (resultados, estadisticas)
 }
 
 /// Nombres de tipos que el compilador no encontró en estos errores
@@ -464,5 +564,125 @@ mod tests {
                 && marca.motivo == "error CS1002"
                 && marca.bloqueante
         }));
+    }
+
+    #[test]
+    fn cascada_mas_larga_que_ocho_rondas_converge_al_punto_fijo() {
+        use std::collections::BTreeMap;
+        // Cadena de 13: A0 falla por error propio; Ai usa el tipo
+        // de A(i-1) y solo cae cuando su dependencia ya salió. La
+        // cascada necesita 13 rondas de caída + 1 de confirmación:
+        // con el antiguo corte a 8, A8..A12 quedaban «convertidos»
+        // sin compilar solos y la cifra dependía de la velocidad.
+        let verificador = |lote: &[(String, String)]| -> BTreeMap<String, Vec<String>> {
+            let presentes: Vec<&str> = lote.iter().map(|(d, _)| d.as_str()).collect();
+            let mut errores = BTreeMap::new();
+            for i in 0..13usize {
+                let ruta = format!("Assets/A{i}.cs");
+                if !presentes.contains(&ruta.as_str()) {
+                    continue;
+                }
+                let cae = i == 0 || !presentes.contains(&format!("Assets/A{}.cs", i - 1).as_str());
+                if cae {
+                    errores.insert(
+                        ruta,
+                        vec![format!(
+                            "error CS0246: The type or namespace name 'Tipo{i}' could not be found"
+                        )],
+                    );
+                }
+            }
+            errores
+        };
+        let mut items: Vec<(String, String)> = (0..13)
+            .map(|i| {
+                (
+                    format!("Assets/A{i}.cs"),
+                    format!("public class A{i} : MonoBehaviour {{}}\n"),
+                )
+            })
+            .collect();
+        items.push((
+            "Assets/Independiente.cs".to_string(),
+            "public class Independiente : MonoBehaviour {}\n".to_string(),
+        ));
+        let (resultados, stats) =
+            procesar_scripts_lote_con_estadisticas(&items, Some(&verificador));
+        assert!(stats.convergio);
+        assert_eq!(stats.rondas, 14);
+        // Ronda 0: solo cae A0 (error propio).
+        assert_eq!(stats.supervivientes_ronda_0, 13);
+        // Tras 8 rondas (la cifra histórica) quedan A8..A12 + el
+        // independiente: 6, aunque no compilan solos.
+        assert_eq!(stats.convertidos_ronda_8, 6);
+        // Punto fijo: solo el independiente.
+        assert_eq!(stats.convertidos_punto_fijo, 1);
+        assert_eq!(resultados[13].destino, DestinoScript::Convertido);
+        assert!(resultados[..13]
+            .iter()
+            .all(|p| p.destino == DestinoScript::Cuarentena));
+    }
+
+    #[test]
+    fn convergencia_se_detecta_y_no_se_siguen_rondas() {
+        use std::collections::BTreeMap;
+        // Sin errores: una sola ronda de verificación y convergio.
+        let verificador =
+            |_lote: &[(String, String)]| -> BTreeMap<String, Vec<String>> { BTreeMap::new() };
+        let items = vec![(
+            "Assets/Bueno.cs".to_string(),
+            "public class Bueno : MonoBehaviour {}\n".to_string(),
+        )];
+        let (resultados, stats) =
+            procesar_scripts_lote_con_estadisticas(&items, Some(&verificador));
+        assert!(stats.convergio);
+        assert_eq!(stats.rondas, 1);
+        assert_eq!(stats.supervivientes_ronda_0, 1);
+        assert_eq!(stats.convertidos_ronda_8, 1);
+        assert_eq!(stats.convertidos_punto_fijo, 1);
+        assert_eq!(resultados[0].destino, DestinoScript::Convertido);
+    }
+
+    #[test]
+    fn tope_de_seguridad_es_visible_y_no_acepta_supervivientes() {
+        use std::collections::BTreeMap;
+        // Verificador patológico: en cada ronda cae exactamente el
+        // primer superviviente. Con más archivos que el tope, la
+        // cascada no converge: debe declararse y los supervivientes
+        // sin probar van a cuarentena con marca, no «convertidos».
+        let verificador = |lote: &[(String, String)]| -> BTreeMap<String, Vec<String>> {
+            let mut errores = BTreeMap::new();
+            if let Some((ruta, _)) = lote.first() {
+                errores.insert(
+                    ruta.clone(),
+                    vec![
+                        "error CS0246: The type or namespace name 'X' could not be found"
+                            .to_string(),
+                    ],
+                );
+            }
+            errores
+        };
+        let n = MAX_RONDAS_CASCADA + 6;
+        let items: Vec<(String, String)> = (0..n)
+            .map(|i| {
+                (
+                    format!("Assets/F{i:03}.cs"),
+                    format!("public class F{i} : MonoBehaviour {{}}\n"),
+                )
+            })
+            .collect();
+        let (resultados, stats) =
+            procesar_scripts_lote_con_estadisticas(&items, Some(&verificador));
+        assert!(!stats.convergio);
+        assert_eq!(stats.rondas, MAX_RONDAS_CASCADA);
+        assert_eq!(stats.convertidos_punto_fijo, 6);
+        assert!(resultados
+            .iter()
+            .all(|p| p.destino == DestinoScript::Cuarentena));
+        assert!(resultados[n - 1]
+            .marcas
+            .iter()
+            .any(|m| m.elemento == "dependencia" && m.motivo.contains("no convergió")));
     }
 }

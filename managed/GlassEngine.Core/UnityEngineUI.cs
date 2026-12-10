@@ -172,7 +172,7 @@ namespace UnityEngine.UI
         MaxUpdateValue = 5
     }
 
-    public abstract class Graphic : Component
+    public abstract class Graphic : UIBehaviour
     {
         // El material gráfico por defecto lo proporciona el motor.
         public static Material defaultGraphicMaterial => null;
@@ -324,7 +324,7 @@ namespace UnityEngine.UI
         };
     }
 
-    public abstract class Selectable : Behaviour,
+    public abstract class Selectable : UIBehaviour,
         ISelectHandler,
         IDeselectHandler,
         IMoveHandler,
@@ -387,7 +387,10 @@ namespace UnityEngine.UI
             set => _targetGraphic = value;
         }
 
-        public bool IsInteractable() => _interactable;
+        // Semántica Unity: solo es interactuable si además está activo
+        // y habilitado (IsActive de UIBehaviour). Los CanvasGroup padres
+        // aún no se consultan; queda declarado.
+        public bool IsInteractable() => IsActive() && _interactable;
 
         public Selectable FindSelectableOnUp() => _navigation.selectOnUp;
 
@@ -437,11 +440,11 @@ namespace UnityEngine.UI
         {
         }
 
-        public virtual void OnEnable()
+        protected override void OnEnable()
         {
         }
 
-        public virtual void OnDisable()
+        protected override void OnDisable()
         {
         }
     }
@@ -504,7 +507,7 @@ namespace UnityEngine.UI
         }
     }
 
-    public class ScrollRect : Component
+    public class ScrollRect : UIBehaviour
     {
         public RectTransform content { get; set; }
 

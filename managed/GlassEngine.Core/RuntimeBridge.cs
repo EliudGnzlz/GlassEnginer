@@ -5362,6 +5362,99 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    /// <summary>Componente sonda privado de DestroyImmediateProbe: cuenta sus OnDestroy.</summary>
+    private sealed class SondaDestroyImmediateComponente : UnityEngine.MonoBehaviour
+    {
+        public SondaDestroyImmediateComponente() { }
+        public static int OnDestroyCount;
+        public override void OnDestroy() => OnDestroyCount++;
+    }
+
+    /// <summary>ScriptableObject sonda privado de DestroyImmediateProbe: cuenta sus OnDestroy.</summary>
+    private sealed class SondaDestroyImmediateDatos : UnityEngine.ScriptableObject
+    {
+        public SondaDestroyImmediateDatos() { }
+        public static int OnDestroyCount;
+        public override void OnDestroy() => OnDestroyCount++;
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_destroy_immediate_probe
+    /// (paquete P-A): ejercita el mecanismo real de
+    /// Object.DestroyImmediate (GameObject, Component, ScriptableObject,
+    /// Transform protegido, doble destrucción) y devuelve los hechos
+    /// medidos en JSON. Sin argumentos. Códigos como los vecinos:
+    /// &gt;0 = bytes del JSON; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "DestroyImmediateProbe")]
+    public static int DestroyImmediateProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            SondaDestroyImmediateComponente.OnDestroyCount = 0;
+            SondaDestroyImmediateDatos.OnDestroyCount = 0;
+
+            var go = new UnityEngine.GameObject("DestroyImmediateProbe");
+            ulong entityId = go.EntityId;
+            bool findBefore = UnityEngine.GameObject.Find("DestroyImmediateProbe") is not null;
+
+            var comp = go.AddComponent<SondaDestroyImmediateComponente>();
+            var datos = UnityEngine.ScriptableObject.CreateInstance<SondaDestroyImmediateDatos>();
+
+            UnityEngine.Object.DestroyImmediate(comp);
+            bool compOnDestroy = SondaDestroyImmediateComponente.OnDestroyCount > 0;
+            bool compGetComponentAfter = go.GetComponent<SondaDestroyImmediateComponente>() is not null;
+            bool compBoolAfter = (bool)comp;
+
+            UnityEngine.Object.DestroyImmediate(datos);
+            bool soOnDestroy = SondaDestroyImmediateDatos.OnDestroyCount > 0;
+            bool soBoolAfter = (bool)datos;
+
+            UnityEngine.Object.DestroyImmediate(go);
+            bool findAfter = UnityEngine.GameObject.Find("DestroyImmediateProbe") is not null;
+            ulong entityIdAfter = go.EntityId;
+            bool goBoolAfter = (bool)go;
+
+            // Doble destrucción: no debe lanzar ni volver a subir contadores.
+            UnityEngine.Object.DestroyImmediate(go);
+            UnityEngine.Object.DestroyImmediate(datos);
+            bool doubleDestroyNoop =
+                SondaDestroyImmediateComponente.OnDestroyCount == 1 &&
+                SondaDestroyImmediateDatos.OnDestroyCount == 1;
+
+            // Transform protegido: Unity no permite destruirlo directamente.
+            var go2 = new UnityEngine.GameObject("DestroyImmediateProbeTransform");
+            UnityEngine.Object.DestroyImmediate(go2.transform);
+            bool transformSurvives = go2.transform is not null && (bool)go2.transform;
+            UnityEngine.Object.DestroyImmediate(go2);
+
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["entity_id"] = entityId,
+                ["find_before"] = findBefore,
+                ["comp_ondestroy"] = compOnDestroy,
+                ["comp_getcomponent_after"] = compGetComponentAfter,
+                ["comp_bool_after"] = compBoolAfter,
+                ["so_ondestroy"] = soOnDestroy,
+                ["so_bool_after"] = soBoolAfter,
+                ["find_after"] = findAfter,
+                ["entity_id_after"] = entityIdAfter,
+                ["go_bool_after"] = goBoolAfter,
+                ["double_destroy_noop"] = doubleDestroyNoop,
+                ["transform_survives"] = transformSurvives,
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"DestroyImmediateProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
     /// <summary>
     /// Export para la herramienta MCP glass_texture2d_probe (PS-4):
     /// crea una Texture2D por la fachada real con un patrón
@@ -5948,6 +6041,96 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 Log(2, $"Instancia de script handle {handle} destruida.");
             }
         }
+    }
+
+    /// <summary>
+    /// Finaliza síncronamente las instancias de script de un conjunto de
+    /// entidades (núcleo de DestroyImmediate/Destroy, paquete P-A):
+    /// a diferencia de DestroyScriptInstance (que llama OnDestroy DENTRO
+    /// del cerrojo porque su único handle no puede reentrar sobre sí
+    /// mismo), aquí se recogen primero los handles bajo el cerrojo y se
+    /// llama a OnDestroy FUERA de él, porque el código de usuario puede
+    /// destruir más objetos (reentrancia) y retener el cerrojo durante
+    /// ese código se arriesgaría a un deadlock si otro hilo necesita
+    /// _sync mientras tanto. Devuelve cuántas instancias finalizó.
+    /// </summary>
+    internal static int DestroyInstancesForEntities(System.Collections.Generic.IReadOnlyCollection<ulong> entityIds)
+    {
+        var conjunto = new System.Collections.Generic.HashSet<ulong>(entityIds);
+        var ordenEntidad = new System.Collections.Generic.Dictionary<ulong, int>();
+        int posicion = 0;
+        foreach (ulong id in entityIds)
+            ordenEntidad[id] = posicion++;
+        var recogidos = new System.Collections.Generic.List<(int Handle, GlassBehaviour Instancia)>();
+
+        lock (_sync)
+        {
+            foreach (var par in _instances)
+            {
+                if (conjunto.Contains(par.Value.EntityId))
+                    recogidos.Add((par.Key, par.Value));
+            }
+            // Orden determinista: post-orden de entidades del llamador
+            // (hijos antes que el padre) y handle ascendente dentro de
+            // cada entidad.
+            recogidos.Sort((a, b) =>
+            {
+                int c = ordenEntidad[a.Instancia.EntityId].CompareTo(ordenEntidad[b.Instancia.EntityId]);
+                return c != 0 ? c : a.Handle.CompareTo(b.Handle);
+            });
+            foreach (var (handle, _) in recogidos)
+                _instances.Remove(handle);
+        }
+
+        foreach (var (handle, instancia) in recogidos)
+        {
+            try
+            {
+                instancia.OnDestroy();
+            }
+            catch (Exception ex)
+            {
+                Log(4, $"Error en OnDestroy para handle {handle}: {ex.Message}");
+            }
+            Log(2, $"Instancia de script handle {handle} destruida.");
+        }
+        return recogidos.Count;
+    }
+
+    /// <summary>
+    /// Finaliza síncronamente una instancia de huésped por referencia
+    /// (núcleo de DestroyImmediate/Destroy para Component con Host,
+    /// paquete P-A). True si la instancia existía en el registro.
+    /// </summary>
+    internal static bool DestroyInstance(GlassBehaviour instancia)
+    {
+        int? handleEncontrado = null;
+        lock (_sync)
+        {
+            foreach (var par in _instances)
+            {
+                if (ReferenceEquals(par.Value, instancia))
+                {
+                    handleEncontrado = par.Key;
+                    break;
+                }
+            }
+            if (handleEncontrado is { } h)
+                _instances.Remove(h);
+        }
+
+        if (handleEncontrado is null) return false;
+
+        try
+        {
+            instancia.OnDestroy();
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"Error en OnDestroy para handle {handleEncontrado}: {ex.Message}");
+        }
+        Log(2, $"Instancia de script handle {handleEncontrado} destruida.");
+        return true;
     }
 
     // Punto de entrada del clic de botón del Canvas: Rust (glass_scripting)

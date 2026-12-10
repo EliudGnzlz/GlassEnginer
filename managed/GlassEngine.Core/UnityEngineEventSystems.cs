@@ -28,6 +28,48 @@ namespace UnityEngine.EventSystems
         None
     }
 
+    /// <summary>
+    /// Eslabón que faltaba entre MonoBehaviour y los controles de UI
+    /// (Graphic, Selectable, ScrollRect, CanvasGroup): en Unity vive en
+    /// este namespace y de él caen <c>enabled</c> (vía Behaviour),
+    /// <c>StartCoroutine</c> (vía MonoBehaviour) e <see cref="IsActive"/>.
+    /// Los métodos de ciclo de vida son protected, como en Unity, porque
+    /// los scripts de usuario hacen «protected override» sobre ellos.
+    /// Awake/Start/OnDestroy llevan <c>new</c>: MonoBehaviour los declara
+    /// públicos en esta fachada y aquí nace la ranura protegida que los
+    /// controles y los scripts sobrescriben; el host de scripts despacha
+    /// por reflexión al método más derivado, así que el override del
+    /// usuario es el que corre.
+    /// </summary>
+    public abstract class UIBehaviour : MonoBehaviour
+    {
+        protected new virtual void Awake() { }
+
+        protected virtual void OnEnable() { }
+
+        protected new virtual void Start() { }
+
+        protected virtual void OnDisable() { }
+
+        protected new virtual void OnDestroy() { }
+
+        protected virtual void OnRectTransformDimensionsChange() { }
+
+        protected virtual void OnBeforeTransformParentChanged() { }
+
+        protected virtual void OnTransformParentChanged() { }
+
+        protected virtual void OnDidApplyAnimationProperties() { }
+
+        protected virtual void OnCanvasGroupChanged() { }
+
+        /// <summary>
+        /// Semántica Unity: activo si está habilitado y su GameObject
+        /// está activo en la jerarquía (isActiveAndEnabled).
+        /// </summary>
+        public virtual bool IsActive() => isActiveAndEnabled;
+    }
+
     public abstract class AbstractEventData
     {
         private bool m_Used;
@@ -263,6 +305,10 @@ namespace UnityEngine.EventSystems
             // ExecuteEvents real con su lista interna.
             foreach (var componente in target.GetComponents<Component>())
             {
+                // Semántica Unity: un Behaviour deshabilitado (o en un
+                // GameObject inactivo) no recibe eventos.
+                if (componente is Behaviour behaviour && !behaviour.isActiveAndEnabled)
+                    continue;
                 if (componente is T handler)
                 {
                     functor(handler, eventData);
@@ -297,6 +343,10 @@ namespace UnityEngine.EventSystems
             {
                 foreach (var componente in actual.GetComponents<Component>())
                 {
+                    // Mismo filtro que en Execute: un Behaviour
+                    // deshabilitado no cuenta como handler.
+                    if (componente is Behaviour behaviour && !behaviour.isActiveAndEnabled)
+                        continue;
                     if (componente is T)
                         return actual;
                 }
