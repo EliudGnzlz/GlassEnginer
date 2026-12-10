@@ -17,18 +17,21 @@ namespace UnityEngine
     // OnEnable/OnDisable/OnDestroy funcionan de verdad en C# puro.
     // Paquete 2: un campo cuyo tipo es un ScriptableObject se resuelve
     // al activo compartido por fileID/guid (ver ResolverReferencia):
-    // SerializedFields transporta la referencia como etiqueta
-    // `$unityRef`, el puente nativo devuelve el `.so.json` del asset y
-    // aquí se instancia UNA vez por (guid, fileID), con sus campos
-    // aplicados antes de su OnEnable — como en Unity al cargar.
+    // SerializedFields transporta la referencia como etiqueta `$ref`,
+    // el puente nativo devuelve el `.so.json` del asset y aquí se
+    // instancia UNA vez por (guid, fileID), con sus campos aplicados
+    // antes de su OnEnable — como en Unity al cargar. Convergencia:
+    // el registro (guid, fileID) es ÚNICO y lo comparte Resources.Load
+    // (ver ResolverDesdeJson).
 
     public class ScriptableObject : Object
     {
-        // Activos compartidos (paquete 2): un (guid, fileID) resuelve
+        // Activos compartidos (paquete 2; convergencia: registro ÚNICO,
+        // también usado por Resources.Load): un (guid, fileID) resuelve
         // siempre a LA MISMA instancia, como en Unity. La instancia se
         // mete en la caché ANTES de aplicar sus campos, para que una
-        // referencia cíclica (un nodo que apunta a su padre) encuentre
-        // la instancia a medio construir en vez de recursar.
+        // referencia cíclica (un nodo que apunta a su padre) encuentre la
+        // instancia a medio construir en vez de recursar.
         private static readonly Dictionary<(string Guid, long FileId), ScriptableObject> s_compartidos = new();
         private static readonly object s_bloqueoCompartidos = new();
 
@@ -42,80 +45,123 @@ namespace UnityEngine
         /// </summary>
         internal static ScriptableObject? ResolverReferencia(JsonElement referencia, Action<string, string> warnOnce)
         {
+            long fileId = referencia.TryGetProperty("fileID", out JsonElement f) && f.TryGetInt64(out long v) ? v : 0;
+            if (fileId == 0)
+                return null;
+            string? guid = referencia.TryGetProperty("guid", out JsonElement g) && g.ValueKind == JsonValueKind.String
+                ? g.GetString()
+                : null;
+            if (string.IsNullOrEmpty(guid))
+            {
+                warnOnce($"so|{fileId}|sin-guid",
+                    "referencia a ScriptableObject sin guid (local a la escena): se deja en null");
+                return null;
+            }
+            string? json = GlassEngine.Core.RuntimeBridge.ScriptableObjectJson(guid);
+            if (json is null)
+            {
+                warnOnce($"so|{guid}|sin-asset",
+                    $"ScriptableObject con guid {guid} no está en el índice de assets (.glass/guids.json) o su .so.json no se puede leer: se deja en null");
+                return null;
+            }
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(json);
+                return ResolverDesdeJson(guid, fileId, doc.RootElement, resolverReferencias: null, warnOnce);
+            }
+            catch (JsonException ex)
+            {
+                warnOnce($"so|{guid}|json",
+                    $"el .so.json del asset {guid} no parsea: {ex.Message}; se deja en null");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Núcleo compartido (convergencia): crea o devuelve la instancia
+        /// del objeto <paramref name="fileId"/> del `.so.json` ya parseado
+        /// (<paramref name="raiz"/>), con sus campos aplicados antes de
+        /// su `OnEnable` y registrada en el registro único antes de
+        /// poblar. <paramref name="resolverReferencias"/> resuelve las
+        /// `$ref` anidadas de los campos (null: el registro compartido por
+        /// guid; con valor: el contexto del cargador, p. ej. Load). Null
+        /// con aviso si el objeto no existe, la clase no se carga o la
+        /// creación falla; un fallo no deja la instancia en caché.
+        /// </summary>
+        internal static ScriptableObject? ResolverDesdeJson(string guid, long fileId, JsonElement raiz,
+            Func<JsonElement, Type, object?>? resolverReferencias, Action<string, string> warnOnce)
+        {
             lock (s_bloqueoCompartidos)
             {
-                long fileId = referencia.TryGetProperty("fileID", out JsonElement f) && f.TryGetInt64(out long v) ? v : 0;
-                if (fileId == 0)
-                    return null;
-                string? guid = referencia.TryGetProperty("guid", out JsonElement g) && g.ValueKind == JsonValueKind.String
-                    ? g.GetString()
-                    : null;
-                if (string.IsNullOrEmpty(guid))
-                {
-                    warnOnce($"so|{fileId}|sin-guid",
-                        "referencia a ScriptableObject sin guid (local a la escena): se deja en null");
-                    return null;
-                }
                 var clave = (guid, fileId);
                 if (s_compartidos.TryGetValue(clave, out ScriptableObject? compartido))
                     return compartido;
 
-                string? json = GlassEngine.Core.RuntimeBridge.ScriptableObjectJson(guid);
-                if (json is null)
+                JsonElement? objeto = null;
+                if (raiz.TryGetProperty("objects", out JsonElement objetos) && objetos.ValueKind == JsonValueKind.Array)
                 {
-                    warnOnce($"so|{guid}|sin-asset",
-                        $"ScriptableObject con guid {guid} no está en el índice de assets (.glass/guids.json) o su .so.json no se puede leer: se deja en null");
-                    return null;
-                }
-                try
-                {
-                    using JsonDocument doc = JsonDocument.Parse(json);
-                    JsonElement raiz = doc.RootElement;
-                    JsonElement? objeto = null;
-                    if (raiz.TryGetProperty("objects", out JsonElement objetos) && objetos.ValueKind == JsonValueKind.Array)
+                    foreach (JsonElement o in objetos.EnumerateArray())
                     {
-                        foreach (JsonElement o in objetos.EnumerateArray())
+                        if (o.TryGetProperty("fileID", out JsonElement of) && of.TryGetInt64(out long ofv) && ofv == fileId)
                         {
-                            if (o.TryGetProperty("fileID", out JsonElement of) && of.TryGetInt64(out long ofv) && ofv == fileId)
-                            {
-                                objeto = o;
-                                break;
-                            }
+                            objeto = o;
+                            break;
                         }
                     }
-                    if (objeto is null)
-                    {
-                        warnOnce($"so|{guid}|{fileId}|sin-objeto",
-                            $"el asset {guid} no trae ningún objeto con fileID {fileId}: se deja en null");
-                        return null;
-                    }
-                    string? clase = objeto.Value.TryGetProperty("class", out JsonElement c) && c.ValueKind == JsonValueKind.String
-                        ? c.GetString()
-                        : null;
-                    Type? tipo = string.IsNullOrEmpty(clase)
-                        ? null
-                        : GlassEngine.Core.RuntimeBridge.ResolveTypeForAsset(clase);
-                    if (tipo is null || !typeof(ScriptableObject).IsAssignableFrom(tipo))
-                    {
-                        warnOnce($"so|{guid}|{fileId}|sin-clase",
-                            $"la clase '{clase}' del ScriptableObject {guid}:{fileId} no se puede cargar: se deja en null");
-                        return null;
-                    }
-                    // Sin OnEnable todavía: primero los campos, como en
-                    // Unity al cargar (deserializar → OnEnable).
-                    var instancia = (ScriptableObject)Activator.CreateInstance(tipo, nonPublic: true)!;
-                    s_compartidos[clave] = instancia;
-                    if (objeto.Value.TryGetProperty("fields", out JsonElement campos) && campos.ValueKind == JsonValueKind.Object)
-                        GlassEngine.Core.Hosting.SerializedFields.Apply(instancia, campos, warnOnce);
-                    instancia.OnEnable();
-                    return instancia;
                 }
-                catch (JsonException ex)
+                if (objeto is null)
                 {
-                    warnOnce($"so|{guid}|json",
-                        $"el .so.json del asset {guid} no parsea: {ex.Message}; se deja en null");
+                    warnOnce($"so|{guid}|{fileId}|sin-objeto",
+                        $"el asset {guid} no trae ningún objeto con fileID {fileId}: se deja en null");
                     return null;
                 }
+                string? clase = objeto.Value.TryGetProperty("class", out JsonElement c) && c.ValueKind == JsonValueKind.String
+                    ? c.GetString()
+                    : null;
+                Type? tipo = string.IsNullOrEmpty(clase)
+                    ? null
+                    : GlassEngine.Core.RuntimeBridge.ResolveTypeForAsset(clase);
+                if (tipo is null || !typeof(ScriptableObject).IsAssignableFrom(tipo))
+                {
+                    warnOnce($"so|{guid}|{fileId}|sin-clase",
+                        $"la clase '{clase}' del ScriptableObject {guid}:{fileId} no se puede cargar: se deja en null");
+                    return null;
+                }
+                // Sin OnEnable todavía: primero los campos, como en
+                // Unity al cargar (deserializar → OnEnable).
+                var instancia = (ScriptableObject)Activator.CreateInstance(tipo, nonPublic: true)!;
+                s_compartidos[clave] = instancia;
+                try
+                {
+                    if (objeto.Value.TryGetProperty("name", out JsonElement nombre) && nombre.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrEmpty(nombre.GetString()))
+                        instancia.name = nombre.GetString()!;
+                    if (objeto.Value.TryGetProperty("fields", out JsonElement campos) && campos.ValueKind == JsonValueKind.Object)
+                        GlassEngine.Core.Hosting.SerializedFields.Apply(instancia, campos, warnOnce, resolverReferencias);
+                    instancia.OnEnable();
+                }
+                catch (Exception)
+                {
+                    // No se cachea un fracaso (regla de Load): la
+                    // instancia a medio construir no debe quedar viva.
+                    if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
+                        && ReferenceEquals(cacheada, instancia))
+                        s_compartidos.Remove(clave);
+                    throw;
+                }
+                return instancia;
+            }
+        }
+
+        /// <summary>
+        /// Vacía el registro único (convergencia): al cambiar el proyecto
+        /// (`dataPath`), las instancias del proyecto anterior no sirven.
+        /// </summary>
+        internal static void LimpiarCompartidos()
+        {
+            lock (s_bloqueoCompartidos)
+            {
+                s_compartidos.Clear();
             }
         }
 

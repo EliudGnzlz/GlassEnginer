@@ -844,8 +844,13 @@ impl EngineSceneBridge {
             .strip_prefix("Assets/")
             .or_else(|| ruta.strip_prefix("Packages/"))
             .unwrap_or(&ruta);
-        let base = match relativo.rfind('.') {
-            Some(p) if p > 0 => &relativo[..p],
+        // Convergencia (A-SO-5): derivar el `.so.json` como
+        // `con_extension` del importador — solo un punto tras la última
+        // barra cuenta como extensión; un punto en un directorio (p. ej.
+        // `Datos.v2/Datos.asset`) no debe truncar la ruta.
+        let inicio = relativo.rfind('/').map_or(0, |p| p + 1);
+        let base = match relativo[inicio..].rfind('.') {
+            Some(p) if p > 0 => &relativo[..inicio + p],
             _ => relativo,
         };
         let destino = format!("{base}.so.json");

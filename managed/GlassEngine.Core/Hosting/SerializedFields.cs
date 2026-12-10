@@ -247,13 +247,22 @@ internal static class SerializedFields
         if (valor.ValueKind == JsonValueKind.Null && !tipo.IsValueType)
             return null;
 
-        // Paquete 2: una referencia `{fileID, guid}` solo se resuelve para
-        // campos ScriptableObject; para cualquier otro tipo es un error de
-        // conversión (el campo se ignora con aviso, como antes de que las
-        // referencias viajaran en script_data).
+        // Convergencia: una referencia `{fileID, guid}` (etiqueta `$ref`,
+        // antes `$unityRef`) se resuelve por el resolver propio si lo hay
+        // (Resources.Load, con contexto del asset que se carga); si no,
+        // solo para campos ScriptableObject, por el registro compartido
+        // (`ScriptableObject.ResolverReferencia`). Para cualquier otro
+        // tipo sin resolver es un error de conversión (el campo se ignora
+        // con aviso, como antes de que las referencias viajaran en
+        // script_data).
         if (valor.ValueKind == JsonValueKind.Object
-            && valor.TryGetProperty("$unityRef", out JsonElement referencia))
+            && valor.TryGetProperty("$ref", out JsonElement referencia))
         {
+            if (resolverReferencias is not null)
+            {
+                object? resuelto = resolverReferencias(valor, tipo);
+                return resuelto is not null && tipo.IsInstanceOfType(resuelto) ? resuelto : null;
+            }
             if (typeof(ScriptableObject).IsAssignableFrom(tipo))
                 return ScriptableObject.ResolverReferencia(referencia, warnOnce);
             throw new FormatException("referencia a objeto de Unity sin resolver para este tipo de campo");

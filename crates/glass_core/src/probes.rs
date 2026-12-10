@@ -60,7 +60,7 @@ impl ProbeRegistry {
         // vértices de la estructura).
         let mut trabajo: Vec<[f32; 3]> = Vec::with_capacity(self.records.len());
         for record in &self.records {
-            if !trabajo.iter().any(|p| *p == record.position) {
+            if !trabajo.contains(&record.position) {
                 trabajo.push(record.position);
             }
         }

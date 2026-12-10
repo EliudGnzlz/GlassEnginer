@@ -1,9 +1,11 @@
-//! Importación de un paquete mínimo con un ScriptableObject (paquete 2):
-//! el `.asset` convierte a `.so.json`, el campo que lo referencia viaja
-//! en `script_data.campos` como etiqueta `$unityRef` y el guid queda en
-//! `.glass/guids.json`. El paquete se construye en memoria (tar.gz con
-//! `pathname`/`asset`/`asset.meta` por guid), como el test de ida y vuelta
-//! de `paquete.rs`.
+//! Importación de un paquete mínimo con un ScriptableObject (paquete 2;
+//! convergencia: formato único): el `.asset` convierte a `.so.json` (y
+//! solo a `.so.json`: nada de `.asset.json`), el campo que lo referencia
+//! viaja en `script_data.campos` como etiqueta `$ref` y el guid queda en
+//! `.glass/guids.json`. El asset vive bajo una carpeta `Resources` para
+//! que el físico pueda cargarlo también con `Resources.Load`. El paquete
+//! se construye en memoria (tar.gz con `pathname`/`asset`/`asset.meta`
+//! por guid), como el test de ida y vuelta de `paquete.rs`.
 
 use std::fs::File;
 use std::io;
@@ -19,9 +21,9 @@ const GUID_USA_CS: &str = "aaaabbbbccccddddeeeeffff00002222";
 const GUID_ASSET: &str = "11112222333344445555666677778888";
 const GUID_ESCENA: &str = "22223333444455556666777788889999";
 
-const DATOS_CS: &str = "using UnityEngine;\n\npublic class DatosPrueba : ScriptableObject\n{\n    public int puntos = 0;\n    public string etiqueta = \"\";\n\n    public override void OnEnable()\n    {\n        Debug.Log($\"[SO-FISICO] DatosPrueba OnEnable puntos={puntos} etiqueta={etiqueta}\");\n    }\n}\n";
+const DATOS_CS: &str = "using UnityEngine;\n\npublic class DatosPrueba : ScriptableObject\n{\n    public int puntos = 0;\n    public string etiqueta = \"\";\n    public static int VecesOnEnable = 0;\n\n    public override void OnEnable()\n    {\n        VecesOnEnable++;\n        Debug.Log($\"[SO-FISICO] DatosPrueba OnEnable puntos={puntos} etiqueta={etiqueta} veces={VecesOnEnable}\");\n    }\n}\n";
 
-const USA_CS: &str = "using UnityEngine;\n\npublic class UsaDatos : MonoBehaviour\n{\n    public DatosPrueba datos;\n    public int puntos = 0;\n\n    private void Start()\n    {\n        if (datos == null)\n            Debug.Log(\"[SO-FISICO] UsaDatos Start datos=null\");\n        else\n            Debug.Log($\"[SO-FISICO] UsaDatos Start datos puntos={datos.puntos} etiqueta={datos.etiqueta} hash={datos.GetHashCode()}\");\n    }\n}\n";
+const USA_CS: &str = "using UnityEngine;\n\npublic class UsaDatos : MonoBehaviour\n{\n    public DatosPrueba datos;\n    public int puntos = 0;\n\n    private void Start()\n    {\n        if (datos == null)\n            Debug.Log(\"[SO-FISICO] UsaDatos Start datos=null\");\n        else\n            Debug.Log($\"[SO-FISICO] UsaDatos Start datos puntos={datos.puntos} etiqueta={datos.etiqueta} hash={datos.GetHashCode()}\");\n        // Convergencia: el mismo asset por Resources.Load debe ser LA\n        // MISMA instancia que el campo, con OnEnable una sola vez.\n        var porLoad = Resources.Load<DatosPrueba>(\"Datos\");\n        bool misma = porLoad != null && object.ReferenceEquals(datos, porLoad);\n        Debug.Log($\"[SONDA-CV] load_igual_campo={misma} onenable={DatosPrueba.VecesOnEnable} hash_campo={datos?.GetHashCode()} hash_load={porLoad?.GetHashCode()}\");\n    }\n}\n";
 
 const DATOS_ASSET: &str = r#"%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
@@ -174,7 +176,7 @@ fn importar_paquete_con_scriptableobject() {
         agregar_entrada(
             &mut constructor,
             GUID_ASSET,
-            "Assets/Datos/Datos.asset",
+            "Assets/Datos/Resources/Datos.asset",
             DATOS_ASSET.as_bytes(),
         )
         .unwrap();
@@ -204,8 +206,11 @@ fn importar_paquete_con_scriptableobject() {
         informe.a_texto()
     );
 
-    // El `.asset` convirtió a `.so.json` con su clase y sus campos.
-    let so_ruta = raiz.join("Datos").join("Datos.so.json");
+    // El `.asset` convirtió a `.so.json` con su clase, su nombre y sus campos.
+    let so_ruta = raiz
+        .join("Datos")
+        .join("Resources")
+        .join("Datos.so.json");
     let so: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&so_ruta).expect("falta Datos.so.json"))
             .unwrap();
@@ -213,25 +218,24 @@ fn importar_paquete_con_scriptableobject() {
     let objetos = so["objects"].as_array().expect("objects es un array");
     assert_eq!(objetos.len(), 1);
     assert_eq!(objetos[0]["fileID"], 123);
+    assert_eq!(objetos[0]["name"], "Datos");
     assert_eq!(objetos[0]["class"], "DatosPrueba");
     assert_eq!(objetos[0]["fields"]["puntos"], 42);
     assert_eq!(objetos[0]["fields"]["etiqueta"], "compartido");
 
-    // Merge P-S + paquete 2: el mismo `.asset` también convierte a
-    // `.asset.json` para que `Resources.Load` (PS-1B) siga
-    // encontrándolo; ambos espejos salen de la misma importación.
-    let activo_ruta = raiz.join("Datos").join("Datos.asset.json");
-    let activo: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&activo_ruta).expect("falta Datos.asset.json"),
-    )
-    .unwrap();
-    assert_eq!(activo["guid"], GUID_ASSET);
-    assert_eq!(activo["name"], "Datos");
-    assert_eq!(activo["script"], "DatosPrueba");
-    assert_eq!(activo["fields"]["puntos"], 42);
-    assert_eq!(activo["fields"]["etiqueta"], "compartido");
+    // Convergencia: el mismo `.asset` ya NO convierte a `.asset.json`:
+    // una sola conversión, un solo formato. `Resources.Load` lee el
+    // `.so.json`.
+    let activo_ruta = raiz
+        .join("Datos")
+        .join("Resources")
+        .join("Datos.asset.json");
+    assert!(
+        !activo_ruta.exists(),
+        "no debe escribirse Datos.asset.json tras la convergencia"
+    );
 
-    // La escena convertida lleva el campo como etiqueta `$unityRef`.
+    // La escena convertida lleva el campo como etiqueta `$ref`.
     let escena_ruta = raiz.join("Escenas").join("Prueba.scene.json");
     let escena: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&escena_ruta).expect("falta Prueba.scene.json"))
@@ -244,7 +248,7 @@ fn importar_paquete_con_scriptableobject() {
     assert_eq!(usa["script_data"]["class_name"], "UsaDatos");
     assert_eq!(
         usa["script_data"]["campos"]["datos"],
-        serde_json::json!({"$unityRef": {"guid": GUID_ASSET, "fileID": 123, "type": 2}})
+        serde_json::json!({"$ref": {"guid": GUID_ASSET, "fileID": 123, "type": 2}})
     );
     assert_eq!(usa["script_data"]["campos"]["puntos"], 5);
     // La segunda entidad apunta al mismo asset (misma etiqueta).
@@ -254,7 +258,7 @@ fn importar_paquete_con_scriptableobject() {
         .expect("la escena trae la entidad UsaDatosB");
     assert_eq!(
         usa_b["script_data"]["campos"]["datos"],
-        serde_json::json!({"$unityRef": {"guid": GUID_ASSET, "fileID": 123, "type": 2}})
+        serde_json::json!({"$ref": {"guid": GUID_ASSET, "fileID": 123, "type": 2}})
     );
 
     // El guid del asset quedó en el índice.
@@ -264,7 +268,7 @@ fn importar_paquete_con_scriptableobject() {
     .unwrap();
     assert_eq!(
         registro["entradas"][GUID_ASSET]["ruta"],
-        "Assets/Datos/Datos.asset"
+        "Assets/Datos/Resources/Datos.asset"
     );
 
     if std::env::var_os("GLASS_SO_FISICO_RAIZ").is_none() {

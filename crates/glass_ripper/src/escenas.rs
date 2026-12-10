@@ -195,13 +195,16 @@ fn guid_ref(v: &Value, clave: &str) -> Option<String> {
 }
 
 /// Un objeto ScriptableObject dentro de un `.asset` convertido
-/// (paquete 2): su fileID local, la clase C# y sus campos serializados
-/// (con las referencias como etiqueta `$unityRef`, igual que en
+/// (paquete 2; convergencia: formato único, con `name` para que
+/// `Resources.Load` pueda poner `instancia.name`): su fileID local, el
+/// nombre del documento (`m_Name`), la clase C# y sus campos
+/// serializados (con las referencias como etiqueta `$ref`, igual que en
 /// `script_data.campos`).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ObjetoScriptable {
     #[serde(rename = "fileID")]
     pub file_id: i64,
+    pub name: String,
     pub class: String,
     pub fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
@@ -264,6 +267,7 @@ pub(crate) fn convertir_scriptableobject(
         }
         objects.push(ObjetoScriptable {
             file_id: doc.file_id,
+            name: texto_de(&doc.valor, "m_Name").unwrap_or_default(),
             class: clase,
             fields,
         });
@@ -284,12 +288,12 @@ pub(crate) fn convertir_scriptableobject(
 
 /// Convierte un valor YAML de Unity a JSON (C0b, campos serializados).
 /// Una referencia a un objeto de Unity (`{fileID: ...}`) NO se descarta:
-/// viaja como objeto etiquetado `{"$unityRef": {"guid", "fileID", "type"}}`
-/// (paquete 2, ScriptableObject por fileID/guid). El lado C# resuelve la
-/// etiqueta solo para campos ScriptableObject; para cualquier otro tipo
-/// la rechaza con aviso. Una referencia nula (`fileID: 0`) viaja como
-/// null. Devuelve `None` solo si el valor no es convertible a JSON
-/// (p. ej. una clave de mapping no textual).
+/// viaja como objeto etiquetado `{"$ref": {"guid", "fileID", "type"}}`
+/// (convergencia: etiqueta única `$ref`; antes `$unityRef`). El lado C#
+/// resuelve la etiqueta solo para campos ScriptableObject; para
+/// cualquier otro tipo la rechaza con aviso. Una referencia nula
+/// (`fileID: 0`) viaja como null. Devuelve `None` solo si el valor no
+/// es convertible a JSON (p. ej. una clave de mapping no textual).
 fn valor_json(v: &Value) -> Option<serde_json::Value> {
     match v {
         Value::Null => Some(serde_json::Value::Null),
@@ -327,7 +331,7 @@ fn valor_json(v: &Value) -> Option<serde_json::Value> {
                 ref_json.insert("fileID".to_string(), serde_json::json!(r.file_id));
                 ref_json.insert("type".to_string(), serde_json::json!(r.tipo));
                 let mut salida = serde_json::Map::new();
-                salida.insert("$unityRef".to_string(), serde_json::Value::Object(ref_json));
+                salida.insert("$ref".to_string(), serde_json::Value::Object(ref_json));
                 return Some(serde_json::Value::Object(salida));
             }
             let mut salida = serde_json::Map::new();
@@ -955,7 +959,7 @@ impl<'c, 'a> Estado<'c, 'a> {
         // C0b: los campos serializados del script ya tienen hueco
         // (ScriptComponentData.campos) y viajan a la escena convertida.
         // Las referencias a objetos de Unity ({fileID: ...}) viajan como
-        // etiqueta `$unityRef` (paquete 2): el runtime las resuelve para
+        // etiqueta `$ref` (convergencia): el runtime las resuelve para
         // campos ScriptableObject y avisa en C# para el resto.
         let mut campos = std::collections::BTreeMap::new();
         if let Some(m) = v.as_mapping() {
@@ -2506,9 +2510,10 @@ MonoBehaviour:
         assert!(avisos.iter().any(|a| a.contains("script no convertido")));
     }
 
-    /// Paquete 2: un `.asset` con un MonoBehaviour y su script resoluble
-    /// convierte a `AssetScriptable` con clase, campos y la referencia
-    /// anidada como `$unityRef`; un segundo objeto sin script resoluble
+    /// Paquete 2 (convergencia: etiqueta `$ref`, nombre por objeto): un
+    /// `.asset` con un MonoBehaviour y su script resoluble convierte a
+    /// `AssetScriptable` con clase, nombre, campos y la referencia
+    /// anidada como `$ref`; un segundo objeto sin script resoluble
     /// se omite con aviso.
     #[test]
     fn convertir_scriptableobject_basico() {
@@ -2542,6 +2547,7 @@ MonoBehaviour:
         assert_eq!(asset.objects.len(), 1);
         let obj = &asset.objects[0];
         assert_eq!(obj.file_id, 123);
+        assert_eq!(obj.name, "Datos");
         assert_eq!(obj.class, "DatosPrueba");
         assert_eq!(obj.fields.get("puntos"), Some(&serde_json::json!(42)));
         assert_eq!(
@@ -2550,7 +2556,7 @@ MonoBehaviour:
         );
         assert_eq!(
             obj.fields.get("otro"),
-            Some(&serde_json::json!({"$unityRef": {"guid": "22223333444455556666777788889999", "fileID": 456, "type": 2}}))
+            Some(&serde_json::json!({"$ref": {"guid": "22223333444455556666777788889999", "fileID": 456, "type": 2}}))
         );
         assert!(!obj.fields.contains_key("m_Script"));
         assert!(!obj.fields.contains_key("m_Name"));
@@ -2571,10 +2577,11 @@ MonoBehaviour:
             .is_err());
     }
 
-    /// Paquete 2: una referencia `{fileID, guid, type}` viaja como etiqueta
-    /// `$unityRef` en vez de descartarse; la nula (`fileID: 0`) viaja como
-    /// null; y una referencia anidada dentro de un struct no se lleva por
-    /// delante el resto de sus campos.
+    /// Convergencia: una referencia `{fileID, guid, type}` viaja como
+    /// etiqueta `$ref` en vez de descartarse; la nula (`fileID: 0`) viaja
+    /// como null; una referencia anidada dentro de un struct no se lleva
+    /// por delante el resto de sus campos; una referencia sin guid viaja
+    /// con `"guid": null` (el lado C# la trata como local).
     #[test]
     fn valor_json_transporta_referencia_unity() {
         let v: Value = serde_yaml::from_str(
@@ -2584,7 +2591,7 @@ MonoBehaviour:
         let j = valor_json(&v["datos"]).unwrap();
         assert_eq!(
             j,
-            serde_json::json!({"$unityRef": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 123, "type": 2}})
+            serde_json::json!({"$ref": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 123, "type": 2}})
         );
 
         let nulo: Value = serde_yaml::from_str("datos: {fileID: 0}").unwrap();
@@ -2596,7 +2603,13 @@ MonoBehaviour:
         .unwrap();
         assert_eq!(
             valor_json(&anidado["ajustes"]).unwrap(),
-            serde_json::json!({"puntos": 7, "datos": {"$unityRef": {"guid": "11112222333344445555666677778888", "fileID": 9, "type": 2}}})
+            serde_json::json!({"puntos": 7, "datos": {"$ref": {"guid": "11112222333344445555666677778888", "fileID": 9, "type": 2}}})
+        );
+
+        let sin_guid: Value = serde_yaml::from_str("datos: {fileID: 7}").unwrap();
+        assert_eq!(
+            valor_json(&sin_guid["datos"]).unwrap(),
+            serde_json::json!({"$ref": {"guid": null, "fileID": 7, "type": 0}})
         );
 
         let lista: Value = serde_yaml::from_str(
@@ -2606,15 +2619,15 @@ MonoBehaviour:
         assert_eq!(
             valor_json(&lista["lista"]).unwrap(),
             serde_json::json!([
-                {"$unityRef": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 1, "type": 2}},
+                {"$ref": {"guid": "aaaabbbbccccddddeeeeffff00001111", "fileID": 1, "type": 2}},
                 null
             ])
         );
     }
 
-    /// Paquete 2: el campo ScriptableObject de un MonoBehaviour llega a
-    /// `script_data.campos` como etiqueta `$unityRef` (antes se descartaba
-    /// con «fuera de C0b v1»).
+    /// Paquete 2 (convergencia: etiqueta `$ref`): el campo
+    /// ScriptableObject de un MonoBehaviour llega a `script_data.campos`
+    /// como etiqueta `$ref` (antes se descartaba con «fuera de C0b v1»).
     #[test]
     fn monobehaviour_transporta_campo_scriptableobject() {
         let texto = r#"--- !u!1 &1
@@ -2636,7 +2649,7 @@ MonoBehaviour:
         let datos = ents[0].script_data.as_ref().unwrap();
         assert_eq!(
             datos.campos.get("datos"),
-            Some(&serde_json::json!({"$unityRef": {"guid": "11112222333344445555666677778888", "fileID": 123, "type": 2}}))
+            Some(&serde_json::json!({"$ref": {"guid": "11112222333344445555666677778888", "fileID": 123, "type": 2}}))
         );
         assert_eq!(datos.campos.get("puntos"), Some(&serde_json::json!(5)));
         assert!(!avisos.iter().any(|a| a.contains("fuera de C0b")));
