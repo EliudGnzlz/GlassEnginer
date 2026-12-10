@@ -9653,6 +9653,22 @@ fn lanzar_hub_al_salir() {
                 };
                 Some(r.map(texto))
             }
+            "glass_screenshot_probe" => {
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.screenshot_probe() {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "ScreenshotProbe no devolvió resultado: la fachada no exporta ScreenshotProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
             "glass_instance_id" => {
                 let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 if entity_id == 0 {
@@ -16036,6 +16052,29 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                 &self.canvas_fallback,
                 true,
             )?;
+        }
+
+        // PS-6 (miniaturas): publicar el frame de juego en el slot de
+        // captura tras los pases UI y antes del present, para que
+        // ScreenCapture.CaptureScreenshotAsTexture lea la imagen final
+        // con la UI del Canvas ya pintada. Solo con la simulación
+        // corriendo (Play o standalone): en edición el coste es cero y
+        // el slot conserva el último frame de juego. En el editor exige
+        // además vista de juego renderizada este frame (vp_game_opt); en
+        // standalone la vista de juego es la que se presenta.
+        // Coste declarado: readback síncrono por frame en Play y en
+        // standalone (submit, fence, copia y volteo de filas). Orden:
+        // cada pase del renderer ya envió su submit al llegar aquí
+        // (render y UI envían dentro de sus funciones), así que el
+        // readback lee el frame de este ciclo, no uno futuro.
+        if simulation_running && (render_standalone || vp_game_opt.is_some()) {
+            match renderer.leer_final_juego(vk_ctx.graphics_queue) {
+                Ok(Some((ancho, alto, rgba))) => {
+                    glass_scripting::captura::publicar_frame(ancho, alto, &rgba);
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("Readback de captura PS-6 falló (el frame sigue): {e}"),
+            }
         }
 
         if render_standalone {

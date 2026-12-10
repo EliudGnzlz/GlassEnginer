@@ -89,6 +89,20 @@ struct LightProbesBridgeCallbacks {
     tetrahedra_count: *const c_void,
 }
 
+/// Init del puente de captura de pantalla (PS-6): mismo patrón que el
+/// de LightProbes. Entrega a C# los callbacks que leen el slot de
+/// `crate::captura` para `UnityEngine.ScreenCapture`.
+type InitCaptureBridgeFn = unsafe extern "system" fn(*const CaptureBridgeCallbacks);
+
+/// Callbacks del puente de captura. El orden de campos es el contrato
+/// con `CaptureBridgeCallbacks` de `RuntimeBridge.cs` (Size, Pixels):
+/// no reordenar.
+#[repr(C)]
+struct CaptureBridgeCallbacks {
+    size: *const c_void,
+    pixels: *const c_void,
+}
+
 #[repr(C)]
 struct AudioBridgeCallbacks {
     play_2d: *const c_void,
@@ -744,6 +758,11 @@ type LightProbesInfoFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ScriptableObject, Transform protegido, doble destrucción) y
 /// escribe el JSON de hechos medidos; -3 = error interno.
 type DestroyImmediateProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// ScreenshotProbe(búfer, capacidad) -> i32 (PS-6): ejercita la receta
+/// completa de miniatura sobre la captura de la fachada y escribe el
+/// JSON de hechos medidos; -3 = error interno. Sin frame publicado
+/// escribe un JSON con `ok:false`, que no es un error.
+type ScreenshotProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -791,6 +810,8 @@ pub struct ScriptHost {
     lightprobes_info_fn: Option<LightProbesInfoFn>,
     /// Opcional (paquete P-A): las fachadas sin este paquete no lo exportan.
     destroy_immediate_probe_fn: Option<DestroyImmediateProbeFn>,
+    /// Opcional (PS-6): las fachadas sin PS-6 no lo exportan.
+    screenshot_probe_fn: Option<ScreenshotProbeFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -829,6 +850,7 @@ impl ScriptHost {
             texture2d_probe_fn: None,
             lightprobes_info_fn: None,
             destroy_immediate_probe_fn: None,
+            screenshot_probe_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -1221,6 +1243,29 @@ impl ScriptHost {
             log::warn!(
                 "UnityEngine.LightProbes no estara disponible: el ensamblado managed \
                  no exporta InitLightProbesBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de captura de pantalla (PS-6): opcional como los demás.
+        // Sin el export, `UnityEngine.ScreenCapture` de C# responde «sin
+        // frame» en lugar de tumbar el proceso.
+        if let Ok(init_capture_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitCaptureBridgeFn>(
+                bridge_type,
+                pdcstr!("InitCaptureBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Capture FFI...");
+            unsafe {
+                init_capture_fn(&CaptureBridgeCallbacks {
+                    size: crate::bindings::capture_screen_size as *const c_void,
+                    pixels: crate::bindings::capture_screen_pixels as *const c_void,
+                });
+            }
+        } else {
+            log::warn!(
+                "UnityEngine.ScreenCapture no estara disponible: el ensamblado managed \
+                 no exporta InitCaptureBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 
@@ -2131,6 +2176,20 @@ impl ScriptHost {
             );
         }
         self.destroy_immediate_probe_fn = destroy_immediate_probe_fn.map(|f| *f);
+        // Sonda de captura PS-6: opcional; sin el export, la herramienta
+        // MCP glass_screenshot_probe devuelve error y nada más se rompe.
+        let screenshot_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<ScreenshotProbeFn>(
+                bridge_type,
+                pdcstr!("ScreenshotProbe"),
+            )
+            .ok();
+        if screenshot_probe_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta ScreenshotProbe: la herramienta MCP glass_screenshot_probe no podrá ejercitar la captura de pantalla."
+            );
+        }
+        self.screenshot_probe_fn = screenshot_probe_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -2289,6 +2348,21 @@ impl ScriptHost {
     /// export devolvió su código de error.
     pub fn destroy_immediate_probe(&mut self) -> Option<String> {
         let f = self.destroy_immediate_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// Ejecuta la sonda de captura de la fachada (PS-6): captura el
+    /// último frame publicado con `ScreenCapture.CaptureScreenshotAsTexture`,
+    /// aplica la receta completa de miniatura 256x256 y devuelve el JSON
+    /// de hechos medidos. `None` si la fachada no exporta ScreenshotProbe
+    /// o si el export devolvió su código de error.
+    ///
+    /// `leer_json_bufer` invoca el export dos veces (medir y escribir).
+    /// La sonda es idempotente: no altera el slot de captura. Si el
+    /// anfitrión publica entre ambas llamadas, la secuencia del JSON es
+    /// la de la segunda.
+    pub fn screenshot_probe(&mut self) -> Option<String> {
+        let f = self.screenshot_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
