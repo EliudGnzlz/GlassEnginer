@@ -4,6 +4,9 @@
 //! `glass_memory_stats`; el resto sigue en el match transitorio
 //! `execute_tool_legacy` de `server.rs`.
 
+pub mod escena;
+
+
 use crate::protocol::McpResponse;
 use crate::scene::SceneState;
 use serde_json::Value;
@@ -18,6 +21,7 @@ pub struct ToolCtx<'a> {
 }
 
 /// Definición de una tool del registro estático.
+#[derive(Clone, Copy)]
 pub struct ToolDef {
     pub nombre: &'static str,
     pub descripcion: &'static str,
@@ -52,24 +56,32 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     )
 }
 
-/// Registro estático de tools ya movidas. El orden `82` es la posición
+/// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-pub static REGISTRO: &[ToolDef] = &[ToolDef {
-    nombre: "glass_memory_stats",
-    descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
-    input_schema: schema_glass_memory_stats,
-    handler: handler_glass_memory_stats,
-    mutante: false,
-    orden: 83,
-}];
+const REGISTRO_ARR: [ToolDef; 16] = {
+    let canario = ToolDef {
+        nombre: "glass_memory_stats",
+        descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
+        input_schema: schema_glass_memory_stats,
+        handler: handler_glass_memory_stats,
+        mutante: false,
+        orden: 83,
+    };
+    let mut arr = [canario; 16];
+    let mut i = 0;
+    while i < escena::DEFS_ESCENA.len() {
+        arr[i + 1] = escena::DEFS_ESCENA[i];
+        i += 1;
+    }
+    arr
+};
+
+pub static REGISTRO: &[ToolDef] = &REGISTRO_ARR;
 
 /// Nombres que siguen en el match transitorio `execute_tool_legacy`
 /// (96 brazos; lista generada por el inventario de P0, encoge en cada
 /// paquete de familia y se borra en P9).
 pub const LEGACY_TOOLS: &[&str] = &[
-    "glass_get_scene_hierarchy",
-    "glass_create_entity",
-    "glass_batch_spawn_entities",
     "glass_inspect_spatial",
     "glass_list_portals",
     "glass_frame_timing",
@@ -91,10 +103,8 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_character_state",
     "glass_physics_cast",
     "glass_list_contact_events",
-    "glass_modify_component",
     "glass_capture_viewport",
     "glass_reload_shaders",
-    "glass_setup_platformer_scene",
     "glass_play_audio",
     "glass_audio_buses",
     "glass_animator_state",
@@ -106,17 +116,13 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_material_set",
     "glass_material_create",
     "glass_ui_create",
-    "glass_transform_stats",
     "glass_asset_validate",
     "glass_asset_reload",
     "glass_import_unitypackage",
     "glass_import_inspect",
     "glass_import_model",
-    "glass_destroy_entity",
     "glass_prefab_list",
     "glass_prefab_create",
-    "glass_component_get",
-    "glass_component_set",
     "glass_prefab_create_variant",
     "glass_prefab_instantiate",
     "glass_prefab_revert",
@@ -133,14 +139,10 @@ pub const LEGACY_TOOLS: &[&str] = &[
     "glass_list_materials",
     "glass_set_entity_material",
     "glass_set_ui_text",
-    "glass_scene_list",
-    "glass_scene_load",
     "glass_physmat_list",
     "glass_physmat_get",
     "glass_material_get",
     "glass_physmat_set",
-    "glass_entity_set",
-    "glass_entity_duplicate",
     "glass_find_entities",
     "glass_animator_play",
     "glass_animator_info",
@@ -237,8 +239,6 @@ mod tests {
             "glass_play_control",
             "glass_pointer_event",
             "glass_redo",
-            "glass_scene_new",
-            "glass_scene_save",
             "glass_undo",
         ];
         let mut nombres = HashSet::new();
