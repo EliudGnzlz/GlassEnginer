@@ -3729,6 +3729,20 @@ private int _layer;
                 AddComponentInternal(cc);
                 return cc;
             }
+            // Collider nativo de la escena: si la entidad tiene
+            // colliders en el mundo físico, el componente existe como
+            // en Unity aunque ningún script lo haya añadido. La forma
+            // exacta de la escena aún no se expone por el puente, así
+            // que se materializa como BoxCollider (declarado); el
+            // material, enabled y las consultas sí van contra el
+            // collider nativo real de la entidad.
+            if ((type == typeof(Collider) || type == typeof(BoxCollider))
+                && RuntimeBridge.GetCollidersEnabled(EntityId) is not null)
+            {
+                var bc = new BoxCollider { gameObject = this, name = typeof(BoxCollider).Name };
+                AddComponentInternal(bc);
+                return bc;
+            }
             return null;
         }
 
