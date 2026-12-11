@@ -567,6 +567,9 @@ pub enum AccionCabecera {
     CopiarComponente,
     PegarDatos,
     PegarComoNuevo,
+    Reset,
+    MoverArriba,
+    MoverAbajo,
 }
 
 fn a_json<T: serde::Serialize>(v: &T) -> Option<String> {
@@ -615,9 +618,19 @@ fn crear<T: serde::de::DeserializeOwned>(
 /// escriben de vuelta en el `style_extra` de la componente que posee el
 /// estilo efectivo; los avisos se recalculan en cada frame.
 fn bloque_estilo_css(ui: &mut Ui, css: &mut String, id_salt: &str) {
+    // Bloque desplegable propio (Fase B): abierto solo si hay estilo
+    // escrito, para no alargar la tarjeta cuando no se usa.
+    egui::CollapsingHeader::new(RichText::new("Estilo CSS").small().italics())
+        .id_salt(format!("bloque_css_{id_salt}"))
+        .default_open(!css.trim().is_empty())
+        .show(ui, |ui| bloque_estilo_css_cuerpo(ui, css, id_salt))
+        .header_response
+        .on_hover_text("El CSS manda sobre los campos del componente");
+}
+
+fn bloque_estilo_css_cuerpo(ui: &mut Ui, css: &mut String, id_salt: &str) {
     let extra = parsear_estilo_extra(css);
     let estilos = extra.base;
-    ui.label(RichText::new("Estilo CSS").small().italics()).on_hover_text("El CSS manda sobre los campos del componente");
 
     egui::Grid::new(format!("css_grid_{id_salt}"))
         .num_columns(2)
@@ -1691,7 +1704,115 @@ pub fn menu_componente(
         accion = AccionCabecera::PegarComoNuevo;
         ui.close();
     }
+    ui.separator();
+    if ui.button("⟲ Reset").clicked() {
+        accion = AccionCabecera::Reset;
+        ui.close();
+    }
+    if ui.button("↑ Move Up").clicked() {
+        accion = AccionCabecera::MoverArriba;
+        ui.close();
+    }
+    if ui.button("↓ Move Down").clicked() {
+        accion = AccionCabecera::MoverAbajo;
+        ui.close();
+    }
     accion
+}
+
+/// JSON de valores por defecto de un componente, los mismos que al
+/// añadirlo desde «Añadir Componente»: es lo que aplica Reset.
+pub fn json_defecto_componente(ent: &EntityData, tipo: TipoComponente) -> Option<String> {
+    match tipo {
+        TipoComponente::Transform => a_json(&glass_core::TransformData::default()),
+        TipoComponente::MeshRenderer => a_json(&MeshData::default()),
+        TipoComponente::Animator => a_json(&AnimatorData::default()),
+        TipoComponente::ParticleEmitter => a_json(&ParticleEmitterData::default()),
+        TipoComponente::CharacterController => a_json(&CharacterData::default()),
+        TipoComponente::Camera => a_json(&CameraData::default()),
+        TipoComponente::Light => a_json(&LightData::default()),
+        TipoComponente::Ambiente => a_json(&glass_core::scene::AmbientComponent {
+            sky: glass_core::scene::LEGACY_AMBIENT_SKY,
+            equator: glass_core::scene::LEGACY_AMBIENT_EQUATOR,
+            ground: glass_core::scene::LEGACY_AMBIENT_GROUND,
+            intensity: glass_core::scene::LEGACY_AMBIENT_INTENSITY_LIT,
+        }),
+        TipoComponente::Post => a_json(&glass_core::scene::PostComponent {
+            exposure: glass_core::scene::LEGACY_POST_EXPOSURE,
+            intensity: glass_core::scene::LEGACY_POST_INTENSITY,
+            vignette: glass_core::scene::LEGACY_POST_VIGNETTE,
+        }),
+        TipoComponente::AudioSource => a_json(&AudioSourceData::default()),
+        TipoComponente::Canvas => a_json(&CanvasData::default()),
+        TipoComponente::RectTransform => a_json(&RectTransformData::default()),
+        TipoComponente::Texto => a_json(&UITextData::default()),
+        TipoComponente::Boton => a_json(&UIButtonData::default()),
+        TipoComponente::Imagen => a_json(&UIImageData::default()),
+        TipoComponente::RawImage => a_json(&UIRawImageData::default()),
+        TipoComponente::InputField => a_json(&UIInputFieldData::default()),
+        TipoComponente::Toggle => a_json(&UIToggleData::default()),
+        TipoComponente::ToggleGroup => a_json(&UIToggleGroupData::default()),
+        TipoComponente::Slider => a_json(&UISliderData::default()),
+        TipoComponente::Scrollbar => a_json(&UIScrollbarData::default()),
+        TipoComponente::Dropdown => a_json(&UIDropdownData::default()),
+        TipoComponente::Shadow => a_json(&UIShadowData::default()),
+        TipoComponente::Outline => a_json(&UIOutlineData::default()),
+        TipoComponente::Mask => a_json(&UIMaskData::default()),
+        TipoComponente::ScrollRect => a_json(&UIScrollRectData::default()),
+        TipoComponente::DragDrop => a_json(&UIDragData::default()),
+        TipoComponente::LayoutGroup => a_json(&LayoutGroupData::default()),
+        TipoComponente::LayoutElement => a_json(&LayoutElementData::default()),
+        TipoComponente::ContentSizeFitter => a_json(&ContentSizeFitterData::default()),
+        TipoComponente::AspectRatioFitter => a_json(&UIAspectRatioFitterData::default()),
+        TipoComponente::GridLayoutGroup => a_json(&GridLayoutGroupData::default()),
+        TipoComponente::RectMask2D => a_json(&RectMask2DData::default()),
+        TipoComponente::Script => a_json(&ScriptFoto {
+            script: ent.script.clone(),
+            data: Some(ScriptComponentData {
+                class_name: ent
+                    .script_data
+                    .as_ref()
+                    .map(|d| d.class_name.clone())
+                    .unwrap_or_default(),
+                ..ScriptComponentData::default()
+            }),
+        }),
+        TipoComponente::Rigidbody => {
+            let mut c = PhysicsData {
+                has_rigidbody: true,
+                has_collider: false,
+                ..PhysicsData::default()
+            };
+            neutralizar_collider(&mut c);
+            a_json(&c)
+        }
+        TipoComponente::Collider => {
+            let mut c = PhysicsData::default();
+            c.has_rigidbody = false;
+            a_json(&c)
+        }
+    }
+}
+
+/// Mueve el nombre del componente una posición en `components`
+/// (persistido en la escena). El orden visual de tarjetas sigue
+/// dictado por código hasta la Fase C de la auditoría.
+pub fn mover_componente(components: &mut Vec<String>, nombre: &str, arriba: bool) -> bool {
+    let Some(i) = components.iter().position(|c| c == nombre) else {
+        return false;
+    };
+    if arriba {
+        if i == 0 {
+            return false;
+        }
+        components.swap(i, i - 1);
+    } else {
+        if i + 1 >= components.len() {
+            return false;
+        }
+        components.swap(i, i + 1);
+    }
+    true
 }
 
 /// Elección hecha en el menú contextual de un spec. El menú no conoce
@@ -1754,6 +1875,149 @@ pub const ANCHO_ETIQUETA_INSPECTOR: f32 = 156.0;
 /// Gramática Unity: las etiquetas de fila no llevan «:» final.
 pub fn etiqueta_sin_dos_puntos(texto: &str) -> &str {
     texto.strip_suffix(':').unwrap_or(texto)
+}
+
+/// Preset de anclas estilo Unity: columna 0..=3 (izquierda, centro,
+/// derecha, estirar horizontal) y fila 0..=3 (arriba, centro, abajo,
+/// estirar vertical). Devuelve (anchor_min, anchor_max, pivote).
+pub fn preset_anclas(col: usize, fila: usize) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let (min_x, max_x, piv_x) = match col {
+        0 => (0.0, 0.0, 0.0),
+        2 => (1.0, 1.0, 1.0),
+        3 => (0.0, 1.0, 0.5),
+        _ => (0.5, 0.5, 0.5),
+    };
+    let (min_y, max_y, piv_y) = match fila {
+        0 => (1.0, 1.0, 1.0),
+        2 => (0.0, 0.0, 0.0),
+        3 => (0.0, 1.0, 0.5),
+        _ => (0.5, 0.5, 0.5),
+    };
+    ([min_x, min_y], [max_x, max_y], [piv_x, piv_y])
+}
+
+/// Aplica un preset de anclas como Unity: sin modificador solo
+/// anclas; Shift también fija el pivote; Alt también fija la
+/// posición (anclada a 0 y, en eje estirado, size_delta del eje a 0).
+pub fn aplicar_preset_anclas(
+    rt: &mut RectTransformData,
+    col: usize,
+    fila: usize,
+    shift: bool,
+    alt: bool,
+) {
+    let (min, max, pivote) = preset_anclas(col, fila);
+    rt.anchor_min = min;
+    rt.anchor_max = max;
+    if shift {
+        rt.pivot = pivote;
+    }
+    if alt {
+        rt.anchored_position = [0.0, 0.0];
+        if col == 3 {
+            rt.size_delta[0] = 0.0;
+        }
+        if fila == 3 {
+            rt.size_delta[1] = 0.0;
+        }
+    }
+}
+
+/// Dibuja el diagrama de anclas: rect del padre, rect entre anclas y
+/// punto de pivote. Sirve para el botón y para cada celda del popup,
+/// también con valores personalizados.
+fn pintar_diagrama_anclas(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    anchor_min: [f32; 2],
+    anchor_max: [f32; 2],
+    pivot: [f32; 2],
+    activo: bool,
+) {
+    let fondo = if activo {
+        Color32::from_rgb(70, 110, 170)
+    } else {
+        Color32::from_rgb(45, 45, 50)
+    };
+    painter.rect_filled(rect, 3.0, fondo);
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, Color32::from_rgb(150, 150, 160)),
+        egui::StrokeKind::Inside,
+    );
+    let a = rect.min
+        + egui::vec2(
+            anchor_min[0] * rect.width(),
+            (1.0 - anchor_max[1]) * rect.height(),
+        );
+    let b = rect.min
+        + egui::vec2(
+            anchor_max[0] * rect.width(),
+            (1.0 - anchor_min[1]) * rect.height(),
+        );
+    let rect_anclas = egui::Rect::from_two_pos(a, b).expand(2.0);
+    painter.rect_filled(
+        rect_anclas,
+        1.0,
+        Color32::from_rgba_unmultiplied(120, 190, 255, 90),
+    );
+    painter.rect_stroke(
+        rect_anclas,
+        1.0,
+        egui::Stroke::new(1.5, Color32::from_rgb(120, 190, 255)),
+        egui::StrokeKind::Inside,
+    );
+    let centro = a + (b - a) * egui::vec2(pivot[0], 1.0 - pivot[1]);
+    painter.circle_filled(centro, 2.5, Color32::from_rgb(255, 210, 90));
+}
+
+/// Botón-diagrama Anchor Presets con su popup 4×4, como Unity.
+/// Devuelve (columna, fila, shift, alt) si se eligió un preset.
+pub fn boton_anchor_presets(
+    ui: &mut Ui,
+    id_salt: &str,
+    rt: &RectTransformData,
+) -> Option<(usize, usize, bool, bool)> {
+    let mut elegido = None;
+    ui.horizontal(|ui| {
+        etiqueta_fija(ui, "Anchor Presets");
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 38.0), egui::Sense::click());
+        pintar_diagrama_anclas(
+            ui.painter(),
+            rect,
+            rt.anchor_min,
+            rt.anchor_max,
+            rt.pivot,
+            resp.hovered(),
+        );
+        let resp = resp.on_hover_text("Anchor Presets");
+        let _ = id_salt;
+        egui::Popup::from_toggle_button_response(&resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+            ui.label(RichText::new("Shift: también pivote").small().weak());
+            ui.label(RichText::new("Alt: también posición").small().weak());
+            ui.add_space(2.0);
+            for fila in 0..4 {
+                ui.horizontal(|ui| {
+                    for col in 0..4 {
+                        let (min, max, pivote) = preset_anclas(col, fila);
+                        let activo = rt.anchor_min == min && rt.anchor_max == max;
+                        let (celda, resp_celda) = ui
+                            .allocate_exact_size(egui::vec2(40.0, 32.0), egui::Sense::click());
+                        pintar_diagrama_anclas(ui.painter(), celda, min, max, pivote, activo);
+                        if resp_celda.clicked() {
+                            let mods = ui.input(|i| i.modifiers);
+                            elegido = Some((col, fila, mods.shift, mods.alt));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            });
+    });
+    elegido
 }
 
 pub fn etiqueta_fija(ui: &mut Ui, texto: &str) {
@@ -2309,6 +2573,17 @@ impl InspectorPanel {
                     let (tipo_pp, json) = (pp.tipo, pp.json.clone());
                     instalar_componente(entity, tipo_pp, &json);
                 }
+            }
+            AccionCabecera::Reset => {
+                if let Some(json) = json_defecto_componente(entity, tipo) {
+                    aplicar_datos(entity, tipo, &json);
+                }
+            }
+            AccionCabecera::MoverArriba => {
+                mover_componente(&mut entity.components, tipo.nombre(), true);
+            }
+            AccionCabecera::MoverAbajo => {
+                mover_componente(&mut entity.components, tipo.nombre(), false);
             }
         }
     }
@@ -3523,7 +3798,7 @@ impl InspectorPanel {
                         let mut active_val = if active_comun { primer_active } else { entity.active };
                         let resp = ui.checkbox(&mut active_val, "");
                         if !active_comun {
-                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                            ui.label(RichText::new(" —").color(Color32::GRAY).small());
                         }
                         if resp.changed() {
                             entity.active = active_val;
@@ -3559,7 +3834,7 @@ impl InspectorPanel {
                         let mut static_val = if static_comun { primer_static } else { entity.is_static };
                         let resp = ui.checkbox(&mut static_val, "Static");
                         if !static_comun {
-                            ui.label(RichText::new(" (mixto)").color(Color32::GRAY).small());
+                            ui.label(RichText::new(" —").color(Color32::GRAY).small());
                         }
                         if resp.changed() {
                             entity.is_static = static_val;
@@ -3595,7 +3870,7 @@ impl InspectorPanel {
                                 if es_multi {
                     // Etiquetas y capas en multi: se muestra el valor común si
                     // todas lo comparten; si es mixto, el de la primaria con
-                    // " (mixto)". Cualquier cambio se escribe en todas.
+                    // " —". Cualquier cambio se escribe en todas.
                     let tag_comun = {
                         let mut comun: Option<String> = Some(entity.tag.clone());
                         if let Some(otros) = multi_entities.as_ref() {
@@ -3624,11 +3899,11 @@ impl InspectorPanel {
                     };
                     let tag_texto = match &tag_comun {
                         Some(v) => v.clone(),
-                        None => format!("{} (mixto)", entity.tag),
+                        None => format!("{} —", entity.tag),
                     };
                     let layer_texto = match &layer_comun {
                         Some(v) => v.clone(),
-                        None => format!("{} (mixto)", entity.layer),
+                        None => format!("{} —", entity.layer),
                     };
                     ui.horizontal(|ui| {
                         etiqueta_fija(ui, "Tag:");
@@ -3883,7 +4158,11 @@ impl InspectorPanel {
 
                 // ==========================================
                 // 2. COMPONENTE TRANSFORM (ESTILO UNITY)
+                // Con RectTransform no se pinta (Fase B): la UI lleva
+                // solo su tarjeta, como en Unity; rotación y escala
+                // viven en la tarjeta RectTransform.
                 // ==========================================
+                if entity.rect_transform.is_none() {
                 let mut reset_transform = false;
                 let mut accion_transform = AccionCabecera::Nada;
                 ui.add_space(3.0);
@@ -3987,7 +4266,7 @@ impl InspectorPanel {
                                     cols[0].horizontal(|ui| {
                                         ui.colored_label(red, "X");
                                         if pos_comun[0].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -3998,7 +4277,7 @@ impl InspectorPanel {
                                     cols[1].horizontal(|ui| {
                                         ui.colored_label(green, "Y");
                                         if pos_comun[1].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4009,7 +4288,7 @@ impl InspectorPanel {
                                     cols[2].horizontal(|ui| {
                                         ui.colored_label(blue, "Z");
                                         if pos_comun[2].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4048,7 +4327,7 @@ impl InspectorPanel {
                                     cols[0].horizontal(|ui| {
                                         ui.colored_label(red, "X");
                                         if rot_comun[0].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4059,7 +4338,7 @@ impl InspectorPanel {
                                     cols[1].horizontal(|ui| {
                                         ui.colored_label(green, "Y");
                                         if rot_comun[1].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4070,7 +4349,7 @@ impl InspectorPanel {
                                     cols[2].horizontal(|ui| {
                                         ui.colored_label(blue, "Z");
                                         if rot_comun[2].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4119,7 +4398,7 @@ impl InspectorPanel {
                                     cols[0].horizontal(|ui| {
                                         ui.colored_label(red, "X");
                                         if esc_comun[0].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4130,7 +4409,7 @@ impl InspectorPanel {
                                     cols[1].horizontal(|ui| {
                                         ui.colored_label(green, "Y");
                                         if esc_comun[1].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4141,7 +4420,7 @@ impl InspectorPanel {
                                     cols[2].horizontal(|ui| {
                                         ui.colored_label(blue, "Z");
                                         if esc_comun[2].is_none() {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                         ui.add_sized(
                                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -4308,6 +4587,7 @@ impl InspectorPanel {
                         );
                     }
                 }
+                }
                 // ==========================================
                                 // 3. COMPONENTE MESH RENDERER & MATERIAL
                 // ==========================================
@@ -4395,7 +4675,7 @@ impl InspectorPanel {
                                             cambio_color = true;
                                         }
                                         if color_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -4406,7 +4686,7 @@ impl InspectorPanel {
                                         modelo_local.clone()
                                     };
                                     let selected_label = if modelo_mixto {
-                                        format!("{} (mixto)", selected_label)
+                                        format!("{} —", selected_label)
                                     } else {
                                         selected_label
                                     };
@@ -4441,7 +4721,7 @@ impl InspectorPanel {
                                             cambio_material = true;
                                         }
                                         if material_mixto {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -4454,7 +4734,7 @@ impl InspectorPanel {
                                     cambio_wireframe = true;
                                 }
                                 if wireframe_mixto {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                             });
                             if !modelo_local.is_empty() && !self.model_names.contains(&modelo_local) {
@@ -4673,7 +4953,7 @@ impl InspectorPanel {
                                 controller_local.clone()
                             }
                         } else {
-                            "— (mixto)".to_string()
+                            "—".to_string()
                         };
                         seccion_componente(ui, "animator", "▶ Animator", TipoComponente::Animator, true, self.portapapeles.as_ref(), &mut accion_animator, |ui| {
                             egui::Grid::new(format!("animator_grid_{}", entity.id))
@@ -5042,7 +5322,7 @@ impl InspectorPanel {
                                 otro => otro.to_string(),
                             }
                         } else {
-                            "— (mixto)".to_string()
+                            "—".to_string()
                         };
                         seccion_componente(ui, "particles", "● ParticleEmitter", TipoComponente::ParticleEmitter, true, self.portapapeles.as_ref(), &mut accion_particles, |ui| {
                             egui::Grid::new(format!("particles_grid_{}", entity.id))
@@ -5468,7 +5748,7 @@ impl InspectorPanel {
                                             cambio_fov = true;
                                         }
                                         if fov_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5479,7 +5759,7 @@ impl InspectorPanel {
                                             cambio_near = true;
                                         }
                                         if near_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5490,7 +5770,7 @@ impl InspectorPanel {
                                             cambio_far = true;
                                         }
                                         if far_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5500,7 +5780,7 @@ impl InspectorPanel {
                                     cambio_is_main = true;
                                 }
                                 if is_main_mixto {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                             });
                         });
@@ -5717,7 +5997,7 @@ impl InspectorPanel {
                                 .show(ui, |ui| {
                                     etiqueta_fija(ui, "Tipo de Luz:");
                                     let selected_label = if tipo_mixto {
-                                        format!("{} (mixto)", tipo_local)
+                                        format!("{} —", tipo_local)
                                     } else {
                                         tipo_local.clone()
                                     };
@@ -5745,7 +6025,7 @@ impl InspectorPanel {
                                             cambio_color = true;
                                         }
                                         if color_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5756,7 +6036,7 @@ impl InspectorPanel {
                                             cambio_intensidad = true;
                                         }
                                         if intensidad_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5768,7 +6048,7 @@ impl InspectorPanel {
                                                 cambio_rango = true;
                                             }
                                             if rango_mixto {
-                                                ui.label("≠");
+                                                ui.label("—");
                                             }
                                         });
                                         ui.end_row();
@@ -5781,7 +6061,7 @@ impl InspectorPanel {
                                             cambio_sombra = true;
                                         }
                                         if sombra_mixto {
-                                            ui.label("≠");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -5804,7 +6084,7 @@ impl InspectorPanel {
                                                 }
                                             }
                                             if spot_outer_mixto {
-                                                ui.label("≠");
+                                                ui.label("—");
                                             }
                                         });
                                         ui.end_row();
@@ -5825,7 +6105,7 @@ impl InspectorPanel {
                                                 }
                                             }
                                             if spot_inner_mixto {
-                                                ui.label("≠");
+                                                ui.label("—");
                                             }
                                         });
                                         ui.end_row();
@@ -5838,7 +6118,7 @@ impl InspectorPanel {
                                                 cambio_area_width = true;
                                             }
                                             if area_width_mixto {
-                                                ui.label("≠");
+                                                ui.label("—");
                                             }
                                         });
                                         ui.end_row();
@@ -5849,7 +6129,7 @@ impl InspectorPanel {
                                                 cambio_area_height = true;
                                             }
                                             if area_height_mixto {
-                                                ui.label("≠");
+                                                ui.label("—");
                                             }
                                         });
                                         ui.end_row();
@@ -6116,7 +6396,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     .show(ui, |ui| {
                                     etiqueta_fija(ui, "Tipo de Cuerpo:");
                                     let texto = if tipo_mixto {
-                                        format!("{} (mixto)", tipo)
+                                        format!("{} —", tipo)
                                     } else {
                                         tipo.clone()
                                     };
@@ -6167,7 +6447,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             }
                                         }
                                         if masa_mixta {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -6199,7 +6479,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             }
                                         }
                                         if drag_mixto {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -6231,7 +6511,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             }
                                         }
                                         if angular_drag_mixto {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -6289,7 +6569,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 }
                                     etiqueta_fija(ui, "Collision Detection:");
                                     let texto = if ccd_mixto {
-                                        format!("{} (mixto)", if ccd { "Continua" } else { "Discreta" })
+                                        format!("{} —", if ccd { "Continua" } else { "Discreta" })
                                     } else {
                                         if ccd { "Continua".to_string() } else { "Discreta".to_string() }
                                     };
@@ -7329,7 +7609,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if slope_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7360,7 +7640,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if step_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7391,7 +7671,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if skin_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7422,7 +7702,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if min_move_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7505,7 +7785,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if radius_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7549,7 +7829,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                     }
                                     if height_mixto {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -7765,7 +8045,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             cambio_move_speed = true;
                                         }
                                         if move_speed_mixto {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -7777,7 +8057,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             cambio_jump_velocity = true;
                                         }
                                         if jump_velocity_mixto {
-                                            ui.label("(mixto)");
+                                            ui.label("—");
                                         }
                                     });
                                     ui.end_row();
@@ -8077,7 +8357,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         cambio_volumen = true;
                                     }
                                     if volumen_mixto {
-                                        ui.label("≠");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -8088,7 +8368,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         cambio_pitch = true;
                                     }
                                     if pitch_mixto {
-                                        ui.label("≠");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -8312,7 +8592,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     let mut modo_editado = render_mode_comun.clone().unwrap_or_else(|| canvas.render_mode.clone());
                                     let mut modo_cambiado = false;
                                     egui::ComboBox::from_id_salt(format!("canvas_render_mode_multi_{}", entity.id))
-                                        .selected_text(if mixed { "(mixto)".to_string() } else { modo_editado.clone() })
+                                        .selected_text(if mixed { "—".to_string() } else { modo_editado.clone() })
                                         .width(ui.available_width())
                                         .show_ui(ui, |ui| {
                                             if ui.selectable_value(&mut modo_editado, MODO_OVERLAY.into(), "Screen Space - Overlay").clicked() {
@@ -8358,7 +8638,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         let mixed = camera_comun.is_none();
                                         let mut camara_editada = camera_comun.unwrap_or(canvas.camera);
                                         let texto_actual = if mixed {
-                                            "(mixto)".to_string()
+                                            "—".to_string()
                                         } else {
                                             camara_editada
                                                 .and_then(|id| {
@@ -8402,7 +8682,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         let checkbox_response = ui.horizontal(|ui| {
                                             let r = ui.checkbox(&mut distancia_fija_editada, "");
                                             if mixed_distancia {
-                                                ui.label("(mixto)");
+                                                ui.label("—");
                                             }
                                             r
                                         }).inner;
@@ -8675,6 +8955,18 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                 if mostrar_rect {
                     if let Some(ref mut rt) = entity.rect_transform {
                         seccion_componente(ui, "rect", "⊡ RectTransform", TipoComponente::RectTransform, true, self.portapapeles.as_ref(), &mut accion_rect, |ui| {
+                            if let Some((col, fila, shift, alt)) =
+                                boton_anchor_presets(ui, &format!("rect_{}", entity.id), rt)
+                            {
+                                aplicar_preset_anclas(rt, col, fila, shift, alt);
+                                if let Some(ref mut multis) = multi_entities {
+                                    for e in multis.iter_mut() {
+                                        if let Some(ref mut r) = e.rect_transform {
+                                            aplicar_preset_anclas(r, col, fila, shift, alt);
+                                        }
+                                    }
+                                }
+                            }
                             if es_multi {
                                 // Calcular valores comunes
                                 let mut anchored_pos_comun = Some(rt.anchored_position);
@@ -8865,150 +9157,6 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         }
                                         ui.end_row();
                                     });
-
-                                ui.horizontal_wrapped(|ui| {
-                                    etiqueta_fija(ui, "Preset:");
-                                    if ui.button("Sup-Izq").clicked() {
-                                        let nuevo_min = [0.0, 1.0];
-                                        let nuevo_max = [0.0, 1.0];
-                                        let nuevo_pivot = [0.0, 1.0];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Sup-Der").clicked() {
-                                        let nuevo_min = [1.0, 1.0];
-                                        let nuevo_max = [1.0, 1.0];
-                                        let nuevo_pivot = [1.0, 1.0];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Inf-Izq").clicked() {
-                                        let nuevo_min = [0.0, 0.0];
-                                        let nuevo_max = [0.0, 0.0];
-                                        let nuevo_pivot = [0.0, 0.0];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Inf-Der").clicked() {
-                                        let nuevo_min = [1.0, 0.0];
-                                        let nuevo_max = [1.0, 0.0];
-                                        let nuevo_pivot = [1.0, 0.0];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                });
-
-                                ui.horizontal_wrapped(|ui| {
-                                    etiqueta_fija(ui, "");
-                                    if ui.button("Centro").clicked() {
-                                        let nuevo_min = [0.5, 0.5];
-                                        let nuevo_max = [0.5, 0.5];
-                                        let nuevo_pivot = [0.5, 0.5];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Estirar H").clicked() {
-                                        let nuevo_min = [0.0, 0.5];
-                                        let nuevo_max = [1.0, 0.5];
-                                        let nuevo_pivot = [0.5, 0.5];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Estirar V").clicked() {
-                                        let nuevo_min = [0.5, 0.0];
-                                        let nuevo_max = [0.5, 1.0];
-                                        let nuevo_pivot = [0.5, 0.5];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.button("Estirar").clicked() {
-                                        let nuevo_min = [0.0, 0.0];
-                                        let nuevo_max = [1.0, 1.0];
-                                        let nuevo_pivot = [0.5, 0.5];
-                                        rt.anchor_min = nuevo_min;
-                                        rt.anchor_max = nuevo_max;
-                                        rt.pivot = nuevo_pivot;
-                                        if let Some(ref mut multis) = multi_entities {
-                                            for e in multis.iter_mut() {
-                                                if let Some(ref mut r) = e.rect_transform {
-                                                    r.anchor_min = nuevo_min;
-                                                    r.anchor_max = nuevo_max;
-                                                    r.pivot = nuevo_pivot;
-                                                }
-                                            }
-                                        }
-                                    }
-                                });
                             } else {
                                 // Ruta single: código original intacto
                                 egui::Grid::new(format!("rect_transform_grid_{}", entity.id))
@@ -9101,53 +9249,39 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             });
                                         });
                                         ui.end_row();
+                                        etiqueta_fija(ui, "Rotación");
+                                        ui.columns(3, |cols| {
+                                            let mut euler = entity.transform.rotation();
+                                            for (i, col) in cols.iter_mut().enumerate() {
+                                                let letra = ["X", "Y", "Z"][i];
+                                                col.horizontal(|ui| {
+                                                    if ui
+                                                        .add_sized(
+                                                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                            DragValue::new(&mut euler[i]).speed(0.5).prefix(format!("{letra} ")),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        entity.transform.set_rotation_euler(euler);
+                                                    }
+                                                });
+                                            }
+                                        });
+                                        ui.end_row();
+                                        etiqueta_fija(ui, "Escala");
+                                        ui.columns(3, |cols| {
+                                            for (i, col) in cols.iter_mut().enumerate() {
+                                                let letra = ["X", "Y", "Z"][i];
+                                                col.horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                                        DragValue::new(&mut entity.transform.scale[i]).speed(0.01).prefix(format!("{letra} ")),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                        ui.end_row();
                                     });
-                                ui.horizontal_wrapped(|ui| {
-                                    etiqueta_fija(ui, "Preset:");
-                                    if ui.button("Sup-Izq").clicked() {
-                                        rt.anchor_min = [0.0, 1.0];
-                                        rt.anchor_max = [0.0, 1.0];
-                                        rt.pivot = [0.0, 1.0];
-                                    }
-                                    if ui.button("Sup-Der").clicked() {
-                                        rt.anchor_min = [1.0, 1.0];
-                                        rt.anchor_max = [1.0, 1.0];
-                                        rt.pivot = [1.0, 1.0];
-                                    }
-                                    if ui.button("Inf-Izq").clicked() {
-                                        rt.anchor_min = [0.0, 0.0];
-                                        rt.anchor_max = [0.0, 0.0];
-                                        rt.pivot = [0.0, 0.0];
-                                    }
-                                    if ui.button("Inf-Der").clicked() {
-                                        rt.anchor_min = [1.0, 0.0];
-                                        rt.anchor_max = [1.0, 0.0];
-                                        rt.pivot = [1.0, 0.0];
-                                    }
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    etiqueta_fija(ui, "");
-                                    if ui.button("Centro").clicked() {
-                                        rt.anchor_min = [0.5, 0.5];
-                                        rt.anchor_max = [0.5, 0.5];
-                                        rt.pivot = [0.5, 0.5];
-                                    }
-                                    if ui.button("Estirar H").clicked() {
-                                        rt.anchor_min = [0.0, 0.5];
-                                        rt.anchor_max = [1.0, 0.5];
-                                        rt.pivot = [0.5, 0.5];
-                                    }
-                                    if ui.button("Estirar V").clicked() {
-                                        rt.anchor_min = [0.5, 0.0];
-                                        rt.anchor_max = [0.5, 1.0];
-                                        rt.pivot = [0.5, 0.5];
-                                    }
-                                    if ui.button("Estirar").clicked() {
-                                        rt.anchor_min = [0.0, 0.0];
-                                        rt.anchor_max = [1.0, 1.0];
-                                        rt.pivot = [0.5, 0.5];
-                                    }
-                                });
                             }
                         });
                     }
@@ -9340,7 +9474,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                                 otro => otro,
                                             }
                                         } else {
-                                            "— (mixto)"
+                                            "—"
                                         })
                                         .width(ui.available_width())
                                         .show_ui(ui, |ui| {
@@ -9355,7 +9489,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     ui.horizontal(|ui| {
                                         ui.checkbox(&mut bold_local, "");
                                         if !bold_comun {
-                                            ui.label(RichText::new("(mixto)").small().italics());
+                                            ui.label(RichText::new("—").small().italics());
                                         }
                                     });
                                     ui.end_row();
@@ -9363,7 +9497,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     ui.horizontal(|ui| {
                                         ui.checkbox(&mut italic_local, "");
                                         if !italic_comun {
-                                            ui.label(RichText::new("(mixto)").small().italics());
+                                            ui.label(RichText::new("—").small().italics());
                                         }
                                     });
                                     ui.end_row();
@@ -9371,7 +9505,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     ui.horizontal(|ui| {
                                         ui.checkbox(&mut auto_local, "");
                                         if !auto_comun {
-                                            ui.label(RichText::new("(mixto)").small().italics());
+                                            ui.label(RichText::new("—").small().italics());
                                         }
                                     });
                                     ui.end_row();
@@ -9400,7 +9534,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             ui.label(RichText::new("Tamaño máx. 0 = sin tope (manda el Tamaño).").small().italics());
                             ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
                             if !raycast_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             if dueno_estilo == "Text" {
                                 bloque_estilo_css(ui, &mut style_local, "text_multi");
@@ -9687,7 +9821,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         seccion_componente(ui, "button", "◉ Button", TipoComponente::Boton, true, self.portapapeles.as_ref(), &mut accion_btn, |ui| {
                             ui.checkbox(&mut inter_local, "Interactable (Habilitado)");
                             if !inter_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             egui::Grid::new(format!("button_grid_{}", entity.id))
                                 .num_columns(2)
@@ -10103,7 +10237,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                                 ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[2]).prefix("Der ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
                                             });
                                         } else {
-                                            ui.label(RichText::new("— (mixto)").small().italics());
+                                            ui.label(RichText::new("—").small().italics());
                                         }
                                         ui.end_row();
                                         etiqueta_fija(ui, "");
@@ -10114,7 +10248,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                                 ui.add_sized(egui::vec2(ancho_mitad, ui.spacing().interact_size.y), egui::DragValue::new(&mut borde_local[3]).prefix("Sup ").speed(1.0).range(0.0..=1024.0).suffix(" px"));
                                             });
                                         } else {
-                                            ui.label(RichText::new("— (mixto)").small().italics());
+                                            ui.label(RichText::new("—").small().italics());
                                         }
                                         ui.end_row();
                                     }
@@ -10163,11 +10297,11 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                             ui.checkbox(&mut aspecto_local, "Preserve Aspect (encajar sin deformar)");
                             if !aspecto_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
                             if !raycast_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             bloque_estilo_css(ui, &mut style_local, "image_multi");
                         });
@@ -10485,7 +10619,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             ui.label("Ruta relativa a assets/, p. ej. textures/icono.png");
                             ui.checkbox(&mut raycast_local, "Raycast Target (recibe clics)");
                             if !raycast_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             bloque_estilo_css(ui, &mut style_local, "raw_image_multi");
                         });
@@ -11000,7 +11134,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     etiqueta_fija(ui, "Encendido:");
                                     ui.checkbox(&mut on_local, "");
                                     if !on_comun {
-                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                        ui.label(RichText::new("—").small().italics());
                                     }
                                     ui.end_row();
                                     etiqueta_fija(ui, "Graphic (marca):");
@@ -11152,7 +11286,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     etiqueta_fija(ui, "Permitir apagar:");
                                     ui.checkbox(&mut allow_local, "");
                                     if !allow_comun {
-                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                        ui.label(RichText::new("—").small().italics());
                                     }
                                     ui.end_row();
                                 });
@@ -11303,7 +11437,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     etiqueta_fija(ui, "Números enteros:");
                                     ui.checkbox(&mut enteros_local, "");
                                     if !enteros_comun {
-                                        ui.label(RichText::new("— (mixto)").small().italics());
+                                        ui.label(RichText::new("—").small().italics());
                                     }
                                     ui.end_row();
                                     etiqueta_fija(ui, "Dirección:");
@@ -12293,7 +12427,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 })
                                 .unwrap_or_else(|| "Ninguno".to_string())
                         } else {
-                            "— (mixto)".to_string()
+                            "—".to_string()
                         };
                         let nombre_hb = if hb_comun {
                             hb_local
@@ -12305,7 +12439,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 })
                                 .unwrap_or_else(|| "Ninguna".to_string())
                         } else {
-                            "— (mixto)".to_string()
+                            "—".to_string()
                         };
                         let nombre_vb = if vb_comun {
                             vb_local
@@ -12317,7 +12451,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 })
                                 .unwrap_or_else(|| "Ninguna".to_string())
                         } else {
-                            "— (mixto)".to_string()
+                            "—".to_string()
                         };
                         seccion_componente(ui, "scrollrect", "▤ ScrollRect", TipoComponente::ScrollRect, true, self.portapapeles.as_ref(), &mut accion_scroll_rect, |ui| {
                             if entity.rect_mask2d.is_none() {
@@ -12679,11 +12813,11 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         seccion_componente(ui, "drag", "✥ Drag & Drop", TipoComponente::DragDrop, true, self.portapapeles.as_ref(), &mut accion_drag, |ui| {
                             ui.checkbox(&mut drag_local, "Draggable (se puede arrastrar)");
                             if !drag_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             ui.checkbox(&mut drop_local, "Accepts Drop (recibe sueltas)");
                             if !drop_comun {
-                                ui.label(RichText::new("— (mixto)").small().italics());
+                                ui.label(RichText::new("—").small().italics());
                             }
                             egui::Grid::new(format!("drag_grid_{}", entity.id))
                                 .num_columns(2)
@@ -12985,14 +13119,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     nuevo_bool[0] = Some(valor);
                                 }
                                 if bool_comun[0].is_none() {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                                 let mut valor = bool_comun[1].unwrap_or(false);
                                 if ui.checkbox(&mut valor, "Controlar alto").changed() {
                                     nuevo_bool[1] = Some(valor);
                                 }
                                 if bool_comun[1].is_none() {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                             });
                             ui.horizontal(|ui| {
@@ -13001,14 +13135,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     nuevo_bool[2] = Some(valor);
                                 }
                                 if bool_comun[2].is_none() {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                                 let mut valor = bool_comun[3].unwrap_or(false);
                                 if ui.checkbox(&mut valor, "Expandir alto").changed() {
                                     nuevo_bool[3] = Some(valor);
                                 }
                                 if bool_comun[3].is_none() {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                             });
                         });
@@ -13274,7 +13408,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             *cambio = Some(Some(valor));
                                         }
                                     } else if comun.is_none() {
-                                        ui.label("(mixto)");
+                                        ui.label("—");
                                     }
                                 });
                                 ui.end_row();
@@ -13318,7 +13452,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     cambio_ignore_layout = Some(valor_ignore);
                                 }
                                 if ignore_layout_comun.is_none() {
-                                    ui.label("(mixto)");
+                                    ui.label("—");
                                 }
                             });
                         });
@@ -14357,7 +14491,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                 }
                 // ==========================================
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.vertical_centered(|ui| {
                     if !self.show_add_component_menu && !self.busqueda_componente.is_empty() {
                         // Cierre centralizado: cualquier camino que cierre
                         // el menú (toggle o elegir un componente) deja la
@@ -14388,6 +14522,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
 
                         let q = self.busqueda_componente.trim().to_lowercase();
                         let coincide = |nombre: &str| q.is_empty() || nombre.to_lowercase().contains(&q);
+                        // Cabecera de categoría: solo si alguna entrada
+                        // suya casa con la búsqueda.
+                        let categoria = |ui: &mut Ui, nombre: &str, entradas: &[&str]| {
+                            if entradas.iter().any(|e| coincide(e)) {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(nombre).strong().weak());
+                            }
+                        };
 
                         let mut hay_resultados = false;
                         hay_resultados |= coincide("MeshRenderer");
@@ -14434,14 +14576,16 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             ui.label(RichText::new("Sin componentes que coincidan.").weak());
                         }
 
-                        if coincide("MeshRenderer") && entity.mesh.is_none() && ui.button("🎨 MeshRenderer & Material").clicked() {
+                        categoria(ui, "Mesh", &["MeshRenderer"]);
+                        if coincide("MeshRenderer") && entity.mesh.is_none() && ui.button("◈ MeshRenderer & Material").clicked() {
                             entity.mesh = Some(MeshData::default());
                             entity.components.push("MeshRenderer".into());
                             entity.components.push("Material".into());
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Animator") && entity.animator.is_none() && ui.button("🏃 Animator").clicked() {
+                        categoria(ui, "Animation", &["Animator", "ParticleEmitter"]);
+                        if coincide("Animator") && entity.animator.is_none() && ui.button("▶ Animator").clicked() {
                             entity.animator = Some(AnimatorData::default());
                             entity.components.push("Animator".into());
                             self.show_add_component_menu = false;
@@ -14453,6 +14597,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
+                        categoria(ui, "Physics", &["Rigidbody", "Box Collider", "Sphere Collider", "Capsule Collider", "Cylinder Collider", "Mesh Collider", "CharacterController"]);
                         if entity.physics.is_none() {
                             if coincide("Rigidbody") && ui.button("⚙ Rigidbody").clicked() {
                                 entity.physics = Some(PhysicsData {
@@ -14494,7 +14639,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Script") && entity.script.is_none() && ui.button("📜 Script C# (.NET CoreCLR)").clicked() {
+                        if coincide("CharacterController") && entity.character.is_none() && ui.button("♟ Character Controller").clicked() {
+                            entity.character = Some(CharacterData::default());
+                            entity.components.push("CharacterController".into());
+                            self.show_add_component_menu = false;
+                        }
+
+                        categoria(ui, "Scripts", &["Script"]);
+                        if coincide("Script") && entity.script.is_none() && ui.button("§ Script").clicked() {
                             entity.script = Some("GlassEngine.Core.Scripts.PlayerController".into());
                             entity.script_data = Some(ScriptComponentData::default());
                             entity.components.push("Script".into());
@@ -14524,7 +14676,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     .clone()
                                     .unwrap_or_else(|| format!("Scripts/{}", clase.name));
                                 if coincide(&clase.name) || coincide(&ruta) {
-                                    if ui.button(format!("📜 {ruta}")).clicked() {
+                                    if ui.button(format!("§ {ruta}")).clicked() {
                                         entity.script = Some(clase.full_name.clone());
                                         entity.script_data = Some(ScriptComponentData {
                                             class_name: clase.full_name.clone(),
@@ -14537,18 +14689,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             }
                         }
 
+                        categoria(ui, "Audio", &["AudioSource"]);
                         if coincide("AudioSource") && entity.audio.is_none() && ui.button("♫ AudioSource").clicked() {
                             entity.audio = Some(AudioSourceData::default());
                             entity.components.push("AudioSource".into());
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("CharacterController") && entity.character.is_none() && ui.button("♟ Character Controller").clicked() {
-                            entity.character = Some(CharacterData::default());
-                            entity.components.push("CharacterController".into());
-                            self.show_add_component_menu = false;
-                        }
-
+                        categoria(ui, "Rendering", &["Camera", "Light", "Ambiente", "Post"]);
                         if coincide("Camera") && entity.camera.is_none() && ui.button("◎ Camera").clicked() {
                             entity.camera = Some(CameraData::default());
                             entity.components.push("Camera".into());
@@ -14585,7 +14733,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Canvas") && entity.canvas.is_none() && ui.button("🖼 Canvas").clicked() {
+                        categoria(ui, "UI", &["Canvas", "RectTransform", "Text", "Button", "Image", "RawImage", "InputField", "Toggle", "ToggleGroup", "Slider", "Scrollbar", "Dropdown", "Shadow", "Outline", "Mask", "ScrollRect", "DragDrop", "LayoutGroup", "LayoutElement", "ContentSizeFitter", "AspectRatioFitter", "GridLayoutGroup", "RectMask2D"]);
+                        if coincide("Canvas") && entity.canvas.is_none() && ui.button("▦ Canvas").clicked() {
                             entity.canvas = Some(CanvasData::default());
                             entity.components.push("Canvas".into());
                             self.show_add_component_menu = false;
@@ -14597,13 +14746,13 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Text") && entity.ui_text.is_none() && ui.button("🔤 Text (TMP)").clicked() {
+                        if coincide("Text") && entity.ui_text.is_none() && ui.button("T Text (TMP)").clicked() {
                             entity.ui_text = Some(UITextData::default());
                             entity.components.push("Text".into());
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Button") && entity.ui_button.is_none() && ui.button("🔘 Button").clicked() {
+                        if coincide("Button") && entity.ui_button.is_none() && ui.button("◉ Button").clicked() {
                             entity.ui_button = Some(UIButtonData::default());
                             entity.components.push("Button".into());
                             self.show_add_component_menu = false;
@@ -14621,7 +14770,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("InputField") && entity.ui_input_field.is_none() && ui.button("⌨ InputField").clicked() {
+                        if coincide("InputField") && entity.ui_input_field.is_none() && ui.button("▭ InputField").clicked() {
                             entity.ui_input_field = Some(UIInputFieldData::default());
                             entity.components.push("InputField".into());
                             self.show_add_component_menu = false;
@@ -14639,13 +14788,13 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Slider") && entity.ui_slider.is_none() && ui.button("🎚 Slider").clicked() {
+                        if coincide("Slider") && entity.ui_slider.is_none() && ui.button("▭ Slider").clicked() {
                             entity.ui_slider = Some(UISliderData::default());
                             entity.components.push("Slider".into());
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("Scrollbar") && entity.ui_scrollbar.is_none() && ui.button("↕ Scrollbar").clicked() {
+                        if coincide("Scrollbar") && entity.ui_scrollbar.is_none() && ui.button("▥ Scrollbar").clicked() {
                             entity.ui_scrollbar = Some(UIScrollbarData::default());
                             entity.components.push("Scrollbar".into());
                             self.show_add_component_menu = false;
@@ -14681,7 +14830,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             self.show_add_component_menu = false;
                         }
 
-                        if coincide("DragDrop") && entity.ui_drag.is_none() && ui.button("✋ Drag & Drop").clicked() {
+                        if coincide("DragDrop") && entity.ui_drag.is_none() && ui.button("✥ Drag & Drop").clicked() {
                             entity.ui_drag = Some(UIDragData::default());
                             entity.components.push("DragDrop".into());
                             self.show_add_component_menu = false;
@@ -16065,6 +16214,89 @@ mod tests {
         ];
         let comunes = super::componentes_comunes(&listas);
         assert_eq!(comunes, vec!["Transform".to_string()]);
+    }
+
+    #[test]
+    fn preset_anclas_esquinas_centro_y_estirado() {
+        assert_eq!(
+            super::preset_anclas(0, 0),
+            ([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+        );
+        assert_eq!(
+            super::preset_anclas(2, 2),
+            ([1.0, 0.0], [1.0, 0.0], [1.0, 0.0])
+        );
+        assert_eq!(
+            super::preset_anclas(1, 1),
+            ([0.5, 0.5], [0.5, 0.5], [0.5, 0.5])
+        );
+        assert_eq!(
+            super::preset_anclas(3, 3),
+            ([0.0, 0.0], [1.0, 1.0], [0.5, 0.5])
+        );
+        assert_eq!(
+            super::preset_anclas(3, 0),
+            ([0.0, 1.0], [1.0, 1.0], [0.5, 1.0])
+        );
+    }
+
+    #[test]
+    fn aplicar_preset_shift_pivote_alt_posicion() {
+        let mut rt = super::RectTransformData {
+            anchored_position: [40.0, -25.0],
+            size_delta: [200.0, 80.0],
+            anchor_min: [0.5, 0.5],
+            anchor_max: [0.5, 0.5],
+            pivot: [0.5, 0.5],
+        };
+        // Sin modificador: solo anclas.
+        super::aplicar_preset_anclas(&mut rt, 0, 0, false, false);
+        assert_eq!(rt.anchor_min, [0.0, 1.0]);
+        assert_eq!(rt.pivot, [0.5, 0.5]);
+        assert_eq!(rt.anchored_position, [40.0, -25.0]);
+        // Shift: también pivote.
+        super::aplicar_preset_anclas(&mut rt, 2, 2, true, false);
+        assert_eq!(rt.pivot, [1.0, 0.0]);
+        assert_eq!(rt.anchored_position, [40.0, -25.0]);
+        // Alt: también posición; estirar H pone size_delta x a 0.
+        super::aplicar_preset_anclas(&mut rt, 3, 0, false, true);
+        assert_eq!(rt.anchored_position, [0.0, 0.0]);
+        assert_eq!(rt.size_delta, [0.0, 80.0]);
+        // Shift+Alt: todo.
+        rt.anchored_position = [10.0, 10.0];
+        super::aplicar_preset_anclas(&mut rt, 0, 2, true, true);
+        assert_eq!(rt.anchor_min, [0.0, 0.0]);
+        assert_eq!(rt.pivot, [0.0, 0.0]);
+        assert_eq!(rt.anchored_position, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn mover_componente_reordena_y_respeta_bordes() {
+        let mut c = vec!["Transform".to_string(), "Camera".to_string(), "Light".to_string()];
+        assert!(super::mover_componente(&mut c, "Light", true));
+        assert_eq!(c, vec!["Transform", "Light", "Camera"]);
+        assert!(!super::mover_componente(&mut c, "Transform", true));
+        assert!(super::mover_componente(&mut c, "Transform", false));
+        assert_eq!(c, vec!["Light", "Transform", "Camera"]);
+        assert!(!super::mover_componente(&mut c, "Camera", false));
+        assert!(!super::mover_componente(&mut c, "AudioSource", true));
+    }
+
+    #[test]
+    fn reset_aplica_valores_por_defecto() {
+        let mut ent = super::EntityData::new(1, "X".to_string(), vec!["Camera".to_string()]);
+        ent.camera = Some(super::CameraData {
+            fov: 123.0,
+            ..super::CameraData::default()
+        });
+        let json = super::json_defecto_componente(&ent, super::TipoComponente::Camera)
+            .expect("json defecto");
+        assert!(super::aplicar_datos(
+            &mut ent,
+            super::TipoComponente::Camera,
+            &json
+        ));
+        assert_eq!(ent.camera.as_ref().map(|c| c.fov), Some(super::CameraData::default().fov));
     }
 
     #[test]
