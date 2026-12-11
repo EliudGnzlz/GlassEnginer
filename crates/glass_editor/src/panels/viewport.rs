@@ -736,7 +736,20 @@ impl ViewportPanel {
                     .max_rect(rect_barra)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            let respuesta_gizmos = ui_barra.button("Gizmos ▾");
+            // Corrección 2026-12-11 (modelo Unity, manual «Gizmos
+            // menu»/«Game view»: el botón «Gizmos» de la barra de la
+            // vista alterna la visibilidad de los gizmos y la flecha
+            // junto a la palabra abre el menú por tipo). Antes solo
+            // había menú, sin interruptor maestro. En right_to_left lo
+            // primero que se añade queda a la derecha: la flecha.
+            let respuesta_gizmos = ui_barra.button("▾");
+            if ui_barra
+                .add(egui::Button::new("Gizmos").selected(self.gizmos.enabled))
+                .on_hover_text("Mostrar u ocultar los gizmos de la vista Escena")
+                .clicked()
+            {
+                self.gizmos.enabled = !self.gizmos.enabled;
+            }
             // El menú abre con su borde derecho alineado con el del
             // botón (BOTTOM_END): así queda dentro de la Escena. Con
             // el BOTTOM_START de menu_button, sus ~310 px desbordaban
@@ -1095,7 +1108,8 @@ impl ViewportPanel {
                         + (eye[2] - ent_pos[2]).powi(2))
                     .sqrt();
 
-                    if ent.camera.is_some()
+                    if self.gizmos.enabled
+                        && ent.camera.is_some()
                         && (self.gizmos.icon_camera
                             || (is_sel && self.gizmos.gizmo_camera))
                     {
@@ -1111,7 +1125,8 @@ impl ViewportPanel {
                             self.gizmos.gizmo_camera,
                         );
                     }
-                    if ent.light.is_some()
+                    if self.gizmos.enabled
+                        && ent.light.is_some()
                         && (self.gizmos.icon_light
                             || (is_sel && self.gizmos.gizmo_light))
                     {
@@ -1133,7 +1148,8 @@ impl ViewportPanel {
                     // entidad; solo si su collider concreto está en
                     // edición en el Inspector o si la opción global
                     // «contornos siempre» está activa.
-                    if self.gizmos.gizmo_collider
+                    if self.gizmos.enabled
+                        && self.gizmos.gizmo_collider
                         && (self.gizmos.colliders_always
                             || (is_sel && self.collider_activo.is_some()))
                     {
@@ -1286,7 +1302,8 @@ impl ViewportPanel {
                     // La cápsula sigue la misma regla que los colliders:
                     // solo con su componente expandido o con la opción
                     // global «contornos siempre».
-                    if self.gizmos.gizmo_character
+                    if self.gizmos.enabled
+                        && self.gizmos.gizmo_character
                         && (self.gizmos.colliders_always
                             || (is_sel
                                 && self.collider_activo
@@ -1306,7 +1323,7 @@ impl ViewportPanel {
                 }
 
                 // Dibujar Bounding Box 3D del objeto seleccionado (funciona tanto en Edit como en Play)
-                if self.gizmos.selection_outline {
+                if self.gizmos.enabled && self.gizmos.selection_outline {
                     if let Some(target_id) = *selected_entity_id {
                         if let Some(ent) = state.entities.iter().find(|e| e.id == target_id) {
                             let is_pure_cam_or_light = (ent.camera.is_some() || ent.light.is_some()) && ent.mesh.is_none();
@@ -3144,11 +3161,6 @@ impl ViewportPanel {
                 }
             }
 
-            ui.separator();
-
-            let controls_hint = RichText::new("🕹️ [W][A][S][D] / Flechas: Mover | [Espacio]: Saltar")
-                .color(Color32::from_rgb(100, 200, 255));
-            ui.label(controls_hint);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("▶ {:.0}x{:.0}", self.game_width, self.game_height));

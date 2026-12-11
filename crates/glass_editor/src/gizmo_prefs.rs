@@ -24,6 +24,13 @@ fn default_grid_size() -> f32 {
 /// Preferencias persistentes de los gizmos de la vista de escena.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GizmoPrefs {
+    /// Interruptor maestro del botón «Gizmos» de la barra de la vista
+    /// Escena (modelo Unity: clic en «Gizmos» alterna la visibilidad de
+    /// todos los gizmos e iconos; la flecha ▾ abre el menú por tipo).
+    /// Apagado, no se dibuja ningún gizmo/icono/nombre/contorno, sin
+    /// perder las casillas por tipo de abajo.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Rejilla del viewport. Activada por defecto; se apaga en escenas grandes
     /// donde el ruido visual estorba.
     #[serde(default = "default_true")]
@@ -82,6 +89,7 @@ impl Default for GizmoPrefs {
     /// `true` en casi todos los bool y `1.0` en la escala, no `false`/`0.0`.
     fn default() -> Self {
         Self {
+            enabled: true,
             show_grid: true,
             snap_enabled: false,
             grid_size: 1.0,
@@ -158,6 +166,7 @@ mod tests {
         let dir = dir_temporal("roundtrip_completo");
         let ruta = dir.join("anidado").join("gizmo_prefs.json");
         let prefs = GizmoPrefs {
+            enabled: false,
             show_grid: false,
             snap_enabled: true,
             grid_size: 2.5,
@@ -187,6 +196,7 @@ mod tests {
         fs::write(&ruta, "{}").expect("escribir");
         let prefs = GizmoPrefs::load_from(&ruta);
         assert_eq!(prefs, GizmoPrefs::default());
+        assert!(prefs.enabled);
         assert!(prefs.show_grid);
         assert!(!prefs.snap_enabled);
         assert_eq!(prefs.grid_size, 1.0);
