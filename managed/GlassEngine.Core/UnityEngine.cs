@@ -4559,6 +4559,26 @@ private int _layer;
         /// </summary>
         public Transform? GetBoneTransform(HumanBodyBones humanBoneId) => null;
 
+        // IK humanoide: respaldo local declarado, sin IK nativo
+        // todavía (los pesos/posiciones se guardan y se leen).
+        private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, float> _ikPesos = new();
+        private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, Vector3> _ikPosiciones = new();
+
+        /// <summary>Peso IK del objetivo (respaldo local v1).</summary>
+        public void SetIKPositionWeight(AvatarIKGoal goal, float value) => _ikPesos[goal] = value;
+
+        /// <summary>Peso IK del objetivo (respaldo local v1).</summary>
+        public float GetIKPositionWeight(AvatarIKGoal goal) =>
+            _ikPesos.TryGetValue(goal, out var v) ? v : 0f;
+
+        /// <summary>Posición IK del objetivo (respaldo local v1).</summary>
+        public void SetIKPosition(AvatarIKGoal goal, Vector3 goalPosition) =>
+            _ikPosiciones[goal] = goalPosition;
+
+        /// <summary>Posición IK del objetivo (respaldo local v1).</summary>
+        public Vector3 GetIKPosition(AvatarIKGoal goal) =>
+            _ikPosiciones.TryGetValue(goal, out var v) ? v : Vector3.zero;
+
         /// <summary>
         /// Reproduce el clip indicado en bucle desde el principio. Si el
         /// modelo no tiene un clip con ese nombre, el motor usa el primer
@@ -6419,47 +6439,6 @@ public class Image : Component
         }
 }
 
-/// <summary>Imagen cruda del Canvas (RawImage, paquete 1 de controles):
-/// muestra una textura de assets/ con tinte multiplicativo, recortada
-/// por un rect UV normalizado (x, y, w, h). Sin preserveAspect.</summary>
-public class RawImage : Component
-{
-    private string _texture = "";
-    private Color _color = Color.white;
-    private Vector4 _uvRect = new(0f, 0f, 1f, 1f);
-
-    public RawImage() { }
-
-    public string texture
-    {
-        get => _texture;
-        set
-        {
-            _texture = value;
-            RuntimeBridge.UiSetRawImageTexture(EntityId, value);
-        }
-    }
-
-    public Color color
-    {
-        get => _color;
-        set
-        {
-            _color = value;
-            RuntimeBridge.UiSetRawImageColor(EntityId, value.r, value.g, value.b, value.a);
-        }
-    }
-
-    public Vector4 uvRect
-    {
-        get => _uvRect;
-        set
-        {
-            _uvRect = value;
-            RuntimeBridge.UiSetRawImageUvRect(EntityId, value.x, value.y, value.z, value.w);
-        }
-    }
-}
 
 /// <summary>Ajuste de proporción del RectTransform (AspectRatioFitter,
 /// paquete 2 de controles, estilo Unity): el tamaño se adapta para que
@@ -6569,82 +6548,6 @@ public class Button : Component
         }
 }
 
-/// <summary>
-/// Campo de entrada de texto (InputField finos, paquete 6): tipo de
-/// contenido y límite de caracteres. Sin V6 el tipo y el límite se
-/// aplican al fijar el valor; el tecleo en vivo llega en V6.
-/// </summary>
-public class InputField : Component
-{
-    private string _text = "";
-    private string _placeholder = "Escribe aquí...";
-    private float _fontSize = 18f;
-    private Color _color = Color.white;
-    private string _contentType = "Standard";
-    private int _characterLimit = 0;
-
-    public InputField() { }
-
-    public string text
-    {
-        get => _text;
-        set
-        {
-            _text = value;
-            RuntimeBridge.UiSetInputText(EntityId, value);
-        }
-    }
-
-    public string placeholder
-    {
-        get => _placeholder;
-        set
-        {
-            _placeholder = value;
-            RuntimeBridge.UiSetInputPlaceholder(EntityId, value);
-        }
-    }
-
-    public float fontSize
-    {
-        get => _fontSize;
-        set
-        {
-            _fontSize = value;
-            RuntimeBridge.UiSetInputFontSize(EntityId, value);
-        }
-    }
-
-    public Color color
-    {
-        get => _color;
-        set
-        {
-            _color = value;
-            RuntimeBridge.UiSetInputColor(EntityId, value.r, value.g, value.b, value.a);
-        }
-    }
-
-    public string contentType
-    {
-        get => _contentType;
-        set
-        {
-            _contentType = value;
-            RuntimeBridge.UiSetInputContentType(EntityId, value);
-        }
-    }
-
-    public int characterLimit
-    {
-        get => _characterLimit;
-        set
-        {
-            _characterLimit = value;
-            RuntimeBridge.UiSetInputCharacterLimit(EntityId, value);
-        }
-    }
-}
 
 /// <summary>
 /// Interruptor del Canvas (Controles UI 7): casilla con marca +
@@ -7006,140 +6909,6 @@ public class Mask : Component
     }
 }
 
-/// <summary>
-/// Vista con desplazamiento de Unity (Controles UI 13, deuda M6):
-/// desplaza un contenido mayor que su viewport (rueda, arrastre,
-/// inercia y muelle), con Scrollbars enlazadas opcionales. Como
-/// Shadow/Outline/Mask, es un componente que se añade desde el
-/// Inspector, no un preset. El viewport no recorta solo: necesita
-/// un RectMask2D.
-/// </summary>
-public class ScrollRect : Component
-{
-    private bool _horizontal = true;
-    private bool _vertical = true;
-    private string _movementType = "Elastic";
-    private float _elasticity = 0.1f;
-    private bool _inertia = true;
-    private float _decelerationRate = 0.135f;
-    private float _scrollSensitivity = 1.0f;
-    private ulong _content = 0;
-    private ulong _horizontalScrollbar = 0;
-    private ulong _verticalScrollbar = 0;
-    private Vector2 _normalizedPosition = new(0f, 1f);
-
-    public ScrollRect() { }
-
-    public bool horizontal
-    {
-        get => _horizontal;
-        set
-        {
-            _horizontal = value;
-            RuntimeBridge.UiSetScrollRectHorizontal(EntityId, value);
-        }
-    }
-
-    public bool vertical
-    {
-        get => _vertical;
-        set
-        {
-            _vertical = value;
-            RuntimeBridge.UiSetScrollRectVertical(EntityId, value);
-        }
-    }
-
-    public string movement_type
-    {
-        get => _movementType;
-        set
-        {
-            _movementType = value;
-            RuntimeBridge.UiSetScrollRectMovementType(EntityId, value);
-        }
-    }
-
-    public float elasticity
-    {
-        get => _elasticity;
-        set
-        {
-            _elasticity = value;
-            RuntimeBridge.UiSetScrollRectElasticity(EntityId, value);
-        }
-    }
-
-    public bool inertia
-    {
-        get => _inertia;
-        set
-        {
-            _inertia = value;
-            RuntimeBridge.UiSetScrollRectInertia(EntityId, value);
-        }
-    }
-
-    public float deceleration_rate
-    {
-        get => _decelerationRate;
-        set
-        {
-            _decelerationRate = value;
-            RuntimeBridge.UiSetScrollRectDecelerationRate(EntityId, value);
-        }
-    }
-
-    public float scroll_sensitivity
-    {
-        get => _scrollSensitivity;
-        set
-        {
-            _scrollSensitivity = value;
-            RuntimeBridge.UiSetScrollRectScrollSensitivity(EntityId, value);
-        }
-    }
-
-    public ulong content
-    {
-        get => _content;
-        set
-        {
-            _content = value;
-            RuntimeBridge.UiSetScrollRectContent(EntityId, value);
-        }
-    }
-
-    public ulong horizontal_scrollbar
-    {
-        get => _horizontalScrollbar;
-        set
-        {
-            _horizontalScrollbar = value;
-            RuntimeBridge.UiSetScrollRectHorizontalScrollbar(EntityId, value);
-        }
-    }
-
-    public ulong vertical_scrollbar
-    {
-        get => _verticalScrollbar;
-        set
-        {
-            _verticalScrollbar = value;
-            RuntimeBridge.UiSetScrollRectVerticalScrollbar(EntityId, value);
-        }
-    }
-
-    public Vector2 normalized_position
-    {
-        get => _normalizedPosition;
-        set
-        {
-            _normalizedPosition = value;
-            RuntimeBridge.UiSetScrollRectNormalizedPosition(EntityId, value.x, value.y);
-        }
-    }
-}
 
 /// <summary>
 /// Contexto del último gesto de drag &amp; drop del Canvas: qué

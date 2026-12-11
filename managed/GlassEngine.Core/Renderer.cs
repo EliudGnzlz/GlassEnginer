@@ -51,4 +51,17 @@ public virtual Material[] sharedMaterials
     get => _sharedMaterial is null ? System.Array.Empty<Material>() : new Material[] { _sharedMaterial };
     set => _sharedMaterial = (value is { Length: > 0 }) ? value[0] : null;
 }
+
+private MaterialPropertyBlock? _propertyBlock;
+
+/// <summary>
+/// Bloque de propiedades del renderer (respaldo local v1, sin
+/// efecto GPU todavía).
+/// </summary>
+public virtual void SetPropertyBlock(MaterialPropertyBlock? properties) =>
+    _propertyBlock = properties;
+
+/// <summary>Lee el bloque de propiedades en el destino dado.</summary>
+public virtual void GetPropertyBlock(MaterialPropertyBlock destination) =>
+    _propertyBlock?.CopiarA(destination);
 }
