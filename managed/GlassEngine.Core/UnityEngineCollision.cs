@@ -181,7 +181,7 @@ namespace UnityEngine;
         /// Malla compartida. La fachada no tiene tipo Mesh en v1, por eso se
         /// declara como object; se tipará cuando exista UnityEngine.Mesh.
         /// </summary>
-        public object? sharedMesh { get; set; }
+        public Mesh? sharedMesh { get; set; }
 
         /// <summary>Si es true, la malla se trata como envolvente convexa.</summary>
         public bool convex { get; set; }

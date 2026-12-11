@@ -4530,6 +4530,22 @@ private int _layer;
         public AnimatorCullingMode cullingMode { get; set; } = AnimatorCullingMode.AlwaysAnimate;
 
         /// <summary>
+        /// True si el rig es humanoide. v1: el motor no tiene sistema
+        /// de avatar humanoide, así que siempre false.
+        /// </summary>
+        public bool isHuman => false;
+
+        /// <summary>Escala humana del avatar (v1: 1).</summary>
+        public float humanScale => 1f;
+
+        /// <summary>
+        /// Transform del hueso humanoide indicado, o null si el rig
+        /// no lo tiene. v1: sin avatar humanoide en el motor,
+        /// devuelve null siempre, como Unity con un rig genérico.
+        /// </summary>
+        public Transform? GetBoneTransform(HumanBodyBones humanBoneId) => null;
+
+        /// <summary>
         /// Reproduce el clip indicado en bucle desde el principio. Si el
         /// modelo no tiene un clip con ese nombre, el motor usa el primer
         /// clip del modelo.
