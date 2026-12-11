@@ -2141,6 +2141,7 @@ dependencies = [
 name = "glass_core"
 version = "0.1.0"
 dependencies = [
+ "image",
  "log",
  "raw-window-handle",
  "rayon",

@@ -53,7 +53,7 @@ pub use scene::{
 pub use scenes::{SceneError, SceneManager, SceneLoaded};
 pub use types::TransformFfi;
 pub use vfs::{AssetVfs, VfsError, normalize_asset_path};
-pub use window::{GlassWindow, WindowConfig};
+pub use window::{titulo_editor, GlassWindow, WindowConfig};
 
 /// Trait representing an engine subsystem lifecycle.
 pub trait Subsystem {
