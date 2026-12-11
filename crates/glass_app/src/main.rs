@@ -16,6 +16,8 @@ use glass_core::physics_material::{resolve_collider_material, PhysicsMaterial, P
 use glass_core::scene::validar_texto_input;
 use glass_core::{GlassWindow, SceneManager, SceneState, WindowConfig};
 #[cfg(feature = "editor")]
+use glass_core::titulo_editor;
+#[cfg(feature = "editor")]
 use glass_editor::EditorDockingLayout;
 #[cfg(feature = "editor")]
 use glass_editor::EditorTab;
@@ -7499,6 +7501,9 @@ fn lanzar_hub_al_salir() {
         // Registrar el proyecto abierto para que aparezca en el Hub,
         // con el nombre de su project.glass (no el de la carpeta).
         let nombre = glass_launcher::archivos::nombre_proyecto(path);
+        if let Some(window) = self.window.as_ref() {
+            window.set_title(&titulo_editor(Some(&nombre)));
+        }
         let mut store = glass_launcher::updates::LauncherStore::load();
         store.register_project(&nombre, path);
         if let Err(e) = store.save() {
@@ -11647,6 +11652,9 @@ let resueltos = if body.has_collider {
                         });
                     }
                     self.raiz_proyecto_actual = None;
+                    if let Some(window) = self.window.as_ref() {
+                        window.set_title(&titulo_editor(None));
+                    }
                     // Salir a una escena de ejemplo suelta el proyecto:
                     // su lock queda libre para otra instancia (P1).
                     self.lock_proyecto = None;
@@ -19233,7 +19241,7 @@ fn secuencia_sonda(event_loop: &ActiveEventLoop) -> bool {
     let window = match GlassWindow::new(
         event_loop,
         &WindowConfig {
-            title: "GlassEngine — comprobación de gráficos".to_string(),
+            title: "GlassEnginer — comprobación de gráficos".to_string(),
             ..Default::default()
         },
     ) {
