@@ -1199,6 +1199,78 @@ impl SceneBridge for EngineSceneBridge {
         Some(ent.tag.clone())
     }
 
+    // --- Capa y orden entre hermanos (frente núcleo) ---
+    // La escena ya guarda `layer` por entidad; aquí se expone al
+    // scripting para GameObject.layer. El orden entre hermanos es
+    // el orden de la lista de entidades filtrado por padre (el
+    // mismo que lee get_children), así que reordenar es mover la
+    // entidad dentro de esa lista hasta quedar en la posición
+    // pedida entre sus hermanos.
+
+    fn get_entity_layer(&self, entity_id: u64) -> Option<String> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        Some(ent.layer.clone())
+    }
+
+    fn set_entity_layer(&self, entity_id: u64, layer: &str) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        match state.entities.iter_mut().find(|e| e.id == entity_id) {
+            Some(ent) => {
+                ent.layer = layer.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn set_sibling_index(&self, entity_id: u64, index: usize) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(pos) = state.entities.iter().position(|e| e.id == entity_id) else {
+            return false;
+        };
+        let padre = state.entities[pos].parent;
+        // Hermanos en orden de escena, sin la propia entidad.
+        let hermanos: Vec<u64> = state
+            .entities
+            .iter()
+            .filter(|e| e.parent == padre && e.id != entity_id)
+            .map(|e| e.id)
+            .collect();
+        let destino = index.min(hermanos.len());
+        let ent = state.entities.remove(pos);
+        // Punto de inserción: justo antes del hermano que ocupará
+        // la posición siguiente, o justo después del último
+        // hermano si va al final. Sin hermanos, se queda donde
+        // estaba (la posición original acotada).
+        let insercion = if hermanos.is_empty() {
+            pos.min(state.entities.len())
+        } else if destino < hermanos.len() {
+            let siguiente = hermanos[destino];
+            state
+                .entities
+                .iter()
+                .position(|e| e.id == siguiente)
+                .unwrap_or(state.entities.len())
+        } else {
+            let ultimo = hermanos[hermanos.len() - 1];
+            state
+                .entities
+                .iter()
+                .position(|e| e.id == ultimo)
+                .map(|p| p + 1)
+                .unwrap_or(state.entities.len())
+        };
+        state.entities.insert(insercion, ent);
+        true
+    }
+
     fn set_parent(&self, entity_id: u64, parent_id: Option<u64>) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -9766,6 +9838,22 @@ fn lanzar_hub_al_salir() {
                     Some(json) => Ok(json),
                     None => Err(
                         "LifecycleProbe no devolvió resultado: la fachada no exporta LifecycleProbe"
+                            .to_string(),
+                    ),
+                };
+                Some(r.map(texto))
+            }
+            "glass_nucleo_probe" => {
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero."
+                            .to_string(),
+                    ));
+                }
+                let r = match self.script_host.nucleo_probe() {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "NucleoProbe no devolvió resultado: la fachada no exporta NucleoProbe"
                             .to_string(),
                     ),
                 };

@@ -3048,6 +3048,56 @@ pub unsafe extern "C" fn scene_get_entity_tag(
     }
 }
 
+/// Nombre de capa de una entidad, con el patrón de búfer de la
+/// casa (frente núcleo: GameObject.layer; la escena guarda la capa
+/// como nombre y el índice lo resuelve la fachada).
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para `cap` bytes.
+pub unsafe extern "C" fn scene_get_entity_layer(
+    entity_id: u64,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    match crate::bridge::get_entity_layer(entity_id) {
+        Some(layer) => unsafe { copy_str_to_buf(&layer, out, cap) },
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
+/// Escribe el nombre de capa de una entidad. 0 = OK.
+/// # Safety
+/// `layer` debe ser null o apuntar a una cadena C UTF-8 válida.
+pub unsafe extern "C" fn scene_set_entity_layer(
+    entity_id: u64,
+    layer: *const c_char,
+) -> i32 {
+    if layer.is_null() {
+        return BRIDGE_ERR_NOT_FOUND;
+    }
+    let nombre = match unsafe { CStr::from_ptr(layer) }.to_str() {
+        Ok(n) => n,
+        Err(_) => return BRIDGE_ERR_NOT_FOUND,
+    };
+    if crate::bridge::set_entity_layer(entity_id, nombre) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+/// Reordena la entidad entre sus hermanos (índice acotado por el
+/// nativo). 0 = OK (frente núcleo: SetSiblingIndex).
+/// # Safety
+/// No dereferencia punteros.
+pub extern "C" fn scene_set_sibling_index(entity_id: u64, index: i32) -> i32 {
+    let index = index.max(0) as usize;
+    if crate::bridge::set_sibling_index(entity_id, index) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
 /// Tabla de callbacks de consulta de escena que `host.rs` entrega a
 /// C# de una sola vez (un puntero a struct, como manda la regla de
 /// la casa para puentes con varios callbacks). Los campos son
@@ -3060,6 +3110,9 @@ pub struct SceneQueryCallbacks {
         unsafe extern "C" fn(*const c_char, usize, *mut u64, usize) -> usize,
     pub find_camera_entity: extern "C" fn(u32) -> u64,
     pub get_entity_tag: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
+    pub get_entity_layer: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
+    pub set_entity_layer: unsafe extern "C" fn(u64, *const c_char) -> i32,
+    pub set_sibling_index: extern "C" fn(u64, i32) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3068,6 +3121,9 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     find_entities_by_tag: scene_find_entities_by_tag,
     find_camera_entity: scene_find_camera_entity,
     get_entity_tag: scene_get_entity_tag,
+    get_entity_layer: scene_get_entity_layer,
+    set_entity_layer: scene_set_entity_layer,
+    set_sibling_index: scene_set_sibling_index,
 };
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el

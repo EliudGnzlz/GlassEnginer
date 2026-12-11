@@ -1014,6 +1014,26 @@ pub trait SceneBridge: Send + Sync + 'static {
         None
     }
 
+    /// El nombre de capa de una entidad (la escena guarda la capa
+    /// como nombre, p. ej. "Default"; el índice 0-31 lo resuelve la
+    /// fachada con su tabla LayerMask); `None` si no existe
+    /// (frente núcleo: GameObject.layer).
+    fn get_entity_layer(&self, _entity_id: u64) -> Option<String> {
+        None
+    }
+
+    /// Escribe el nombre de capa de una entidad. `false` si no existe.
+    fn set_entity_layer(&self, _entity_id: u64, _layer: &str) -> bool {
+        false
+    }
+
+    /// Reordena la entidad entre sus hermanos (índice acotado al
+    /// rango válido). `false` si la entidad no existe (frente
+    /// núcleo: Transform.SetSiblingIndex/SetAsFirst/LastSibling).
+    fn set_sibling_index(&self, _entity_id: u64, _index: usize) -> bool {
+        false
+    }
+
     /// Número de entidades de la escena viva, o `None` sin puente.
     fn entity_count(&self) -> Option<usize> {
         None
@@ -2432,6 +2452,33 @@ pub(crate) fn get_entity_tag(entity_id: u64) -> Option<String> {
         cell.get_entity_tag(entity_id)
     } else {
         None
+    }
+}
+
+/// El nombre de capa de una entidad de la escena viva.
+pub(crate) fn get_entity_layer(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_entity_layer(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Escribe el nombre de capa de una entidad de la escena viva.
+pub(crate) fn set_entity_layer(entity_id: u64, layer: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.set_entity_layer(entity_id, layer)
+    } else {
+        false
+    }
+}
+
+/// Reordena una entidad entre sus hermanos en la escena viva.
+pub(crate) fn set_sibling_index(entity_id: u64, index: usize) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.set_sibling_index(entity_id, index)
+    } else {
+        false
     }
 }
 

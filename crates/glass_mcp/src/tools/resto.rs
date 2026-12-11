@@ -66,6 +66,13 @@ fn schema_glass_lifecycle_probe() -> Value {
     })
 }
 
+fn schema_glass_nucleo_probe() -> Value {
+    json!({
+        "type": "object",
+        "properties": {}
+    })
+}
+
 fn schema_glass_screenshot_probe() -> Value {
     json!({
         "type": "object",
@@ -462,6 +469,14 @@ fn handler_glass_lifecycle_probe(_ctx: &mut ToolCtx<'_>) -> McpResponse {
         None,
         -32008,
         "glass_lifecycle_probe necesita el editor en vivo (el ciclo de vida corre en el host de scripts de la app)",
+    )
+}
+
+fn handler_glass_nucleo_probe(_ctx: &mut ToolCtx<'_>) -> McpResponse {
+    McpResponse::error(
+        None,
+        -32008,
+        "glass_nucleo_probe necesita el editor en vivo (el núcleo de fachada corre en el host de scripts de la app)",
     )
 }
 
@@ -1137,6 +1152,14 @@ pub static DEFS_RESTO: &[ToolDef] = &[
         handler: handler_glass_lifecycle_probe,
         mutante: false,
         orden: 109,
+    },
+    ToolDef {
+        nombre: "glass_nucleo_probe",
+        descripcion: r#"Ejercita los huecos de fachada núcleo a través de la fachada en vivo (frente núcleo): GameObject.layer por el puente nativo (escritura, lectura y acotado 0-31), orden entre hermanos (SetAsFirst/LastSibling y GetSiblingIndex), root/IsChildOf, Plane (distancia, punto cercano y Raycast), Mathf.SmoothDamp, Quaternion.Euler(Vector3), proyecciones de Camera con round-trip WorldToViewport/ViewportToWorld y rayo central, RectTransform.rect/GetLocalCorners, TryGetComponent/CompareTag, TextAsset, flanco consistente de Input.GetKeyDown, valores por defecto de AudioSource y registro/cancelación de Invoke. Devuelve los hechos medidos en JSON. Mutante: pasa por la cola de la app (APP_EXEC)."#,
+        input_schema: schema_glass_nucleo_probe,
+        handler: handler_glass_nucleo_probe,
+        mutante: false,
+        orden: 110,
     },
     ToolDef {
         nombre: "glass_queue_submit",

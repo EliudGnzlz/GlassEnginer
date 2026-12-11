@@ -35,6 +35,30 @@ namespace UnityEngine
         public static Vector2 operator *(Vector2 a, float d) => new(a.x * d, a.y * d);
         public static Vector2 operator /(Vector2 a, float d) => new(a.x / d, a.y / d);
 
+        /// <summary>Devuelve el vector opuesto.</summary>
+        public static Vector2 operator -(Vector2 a)
+        {
+            return new Vector2(-a.x, -a.y);
+        }
+
+        /// <summary>Permite multiplicar un escalar por un Vector2 en cualquier orden.</summary>
+        public static Vector2 operator *(float d, Vector2 a)
+        {
+            return new Vector2(a.x * d, a.y * d);
+        }
+
+        /// <summary>Multiplica componente a componente dos vectores, igual que Vector2.Scale de Unity.</summary>
+        public static Vector2 Scale(Vector2 a, Vector2 b)
+        {
+            return new Vector2(a.x * b.x, a.y * b.y);
+        }
+
+        /// <summary>Convierte un Vector2 en Vector3 con z = 0.</summary>
+        public static implicit operator Vector3(Vector2 v)
+        {
+            return new Vector3(v.x, v.y, 0f);
+        }
+
         // Igualdad aproximada como en Unity (F7).
         public static bool operator ==(Vector2 a, Vector2 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
         public static bool operator !=(Vector2 a, Vector2 b) => !(a == b);
@@ -151,6 +175,12 @@ namespace UnityEngine
 
         public static implicit operator InteropVector3(Vector3 v) => new(v.x, v.y, v.z);
         public static implicit operator Vector3(InteropVector3 v) => new(v.X, v.Y, v.Z);
+
+        /// <summary>Convierte un Vector3 en Vector2 descartando la componente z. No interfiere con las conversiones de interop existentes.</summary>
+        public static implicit operator Vector2(Vector3 v)
+        {
+            return new Vector2(v.x, v.y);
+        }
 
         // Igualdad aproximada como en Unity (F7).
         public static bool operator ==(Vector3 a, Vector3 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
@@ -384,16 +414,19 @@ namespace UnityEngine
         /// de este mismo cuaternión permutadas en ciclo (z, x, y),
         /// así que cada eje giraba sobre el siguiente.
         /// </summary>
-        public static Quaternion Euler(float pitch, float yaw, float roll)
+        // Los parámetros se llaman x, y, z como en Unity: el
+        // código que llama con argumentos por nombre (Euler(x: ..,
+        // y: .., z: ..)) depende de esos nombres exactos.
+        public static Quaternion Euler(float x, float y, float z)
         {
-            float p = pitch * 0.5f * (MathF.PI / 180f);
-            float y = yaw * 0.5f * (MathF.PI / 180f);
-            float r = roll * 0.5f * (MathF.PI / 180f);
+            float p = x * 0.5f * (MathF.PI / 180f);
+            float yy = y * 0.5f * (MathF.PI / 180f);
+            float r = z * 0.5f * (MathF.PI / 180f);
 
             float sinP = MathF.Sin(p);
             float cosP = MathF.Cos(p);
-            float sinY = MathF.Sin(y);
-            float cosY = MathF.Cos(y);
+            float sinY = MathF.Sin(yy);
+            float cosY = MathF.Cos(yy);
             float sinR = MathF.Sin(r);
             float cosR = MathF.Cos(r);
 
@@ -576,6 +609,97 @@ namespace UnityEngine
 
         public static implicit operator InteropQuaternion(Quaternion q) => new(q.x, q.y, q.z, q.w);
         public static implicit operator Quaternion(InteropQuaternion q) => new(q.X, q.Y, q.Z, q.W);
+
+        /// <summary>Sobrecarga que permite llamar a Euler con un Vector3, igual que en Unity.</summary>
+        public static Quaternion Euler(Vector3 euler)
+        {
+            return Euler(euler.x, euler.y, euler.z);
+        }
+
+        /// <summary>Devuelve el cuaternión normalizado. Si su magnitud es prácticamente cero, devuelve identidad.</summary>
+        public Quaternion normalized
+        {
+            get
+            {
+                float mag = Mathf.Sqrt(Dot(this, this));
+                if (mag < Mathf.Epsilon)
+                {
+                    return identity;
+                }
+
+                return new Quaternion(x / mag, y / mag, z / mag, w / mag);
+            }
+        }
+
+        /// <summary>Normaliza este cuaternión in-place.</summary>
+        public void Normalize()
+        {
+            this = Normalize(this);
+        }
+
+        /// <summary>Devuelve el cuaternión normalizado. Si su magnitud es prácticamente cero, devuelve identidad.</summary>
+        public static Quaternion Normalize(Quaternion q)
+        {
+            float mag = Mathf.Sqrt(Dot(q, q));
+            if (mag < Mathf.Epsilon)
+            {
+                return identity;
+            }
+
+            return new Quaternion(q.x / mag, q.y / mag, q.z / mag, q.w / mag);
+        }
+
+        /// <summary>Convierte la rotación a ángulo en grados (0-360) y eje normalizado.</summary>
+        public void ToAngleAxis(out float angle, out Vector3 axis)
+        {
+            angle = 2f * Mathf.Acos(Mathf.Clamp(w, -1f, 1f)) * Mathf.Rad2Deg;
+
+            // Para rotaciones prácticamente nulas Unity fija un eje canónico.
+            if (Mathf.Abs(angle) < 0.0001f)
+            {
+                angle = 0f;
+                axis = new Vector3(1f, 0f, 0f);
+                return;
+            }
+
+            float s = Mathf.Sqrt(1f - w * w);
+            if (s < 0.0001f)
+            {
+                axis = new Vector3(x, y, z);
+                float axisMagnitude = Mathf.Sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+                if (axisMagnitude < Mathf.Epsilon)
+                {
+                    axis = new Vector3(1f, 0f, 0f);
+                }
+                else
+                {
+                    axis = new Vector3(axis.x / axisMagnitude, axis.y / axisMagnitude, axis.z / axisMagnitude);
+                }
+
+                return;
+            }
+
+            axis = new Vector3(x / s, y / s, z / s);
+
+            // Normaliza por seguridad numérica, igual que la fachada espera de un eje de rotación.
+            float magnitude = Mathf.Sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+            if (magnitude > 0f)
+            {
+                axis = new Vector3(axis.x / magnitude, axis.y / magnitude, axis.z / magnitude);
+            }
+        }
+
+        /// <summary>Rota from hacia to como máximo maxDegreesDelta grados. Si ya coinciden devuelve to.</summary>
+        public static Quaternion RotateTowards(Quaternion from, Quaternion to, float maxDegreesDelta)
+        {
+            float angle = Angle(from, to);
+            if (angle == 0f)
+            {
+                return to;
+            }
+
+            return SlerpUnclamped(from, to, Mathf.Min(1f, maxDegreesDelta / angle));
+        }
 
         public override string ToString() => $"({x:F2}, {y:F2}, {z:F2}, {w:F2})";
     }
@@ -762,6 +886,69 @@ namespace UnityEngine
             int anterior = siguiente >> 1;
             return value - anterior < siguiente - value ? anterior : siguiente;
         }
+
+        /// <summary>Suaviza un valor hacia el objetivo con velocidad de amortiguación, usando Time.deltaTime.</summary>
+        public static float SmoothDamp(float current, float target, ref float currentVelocity, float smoothTime)
+        {
+            return SmoothDamp(current, target, ref currentVelocity, smoothTime, Mathf.Infinity, Time.deltaTime);
+        }
+
+        /// <summary>Suaviza un valor hacia el objetivo con velocidad de amortiguación y velocidad máxima, usando Time.deltaTime.</summary>
+        public static float SmoothDamp(float current, float target, ref float currentVelocity, float smoothTime, float maxSpeed)
+        {
+            return SmoothDamp(current, target, ref currentVelocity, smoothTime, maxSpeed, Time.deltaTime);
+        }
+
+        /// <summary>Suaviza un valor hacia el objetivo con la misma fórmula que Mathf.SmoothDamp de Unity.</summary>
+        public static float SmoothDamp(float current, float target, ref float currentVelocity, float smoothTime, float maxSpeed, float deltaTime)
+        {
+            // El tiempo de suavizado nunca es cero para evitar divisiones por cero.
+            smoothTime = Mathf.Max(0.0001f, smoothTime);
+            float omega = 2f / smoothTime;
+
+            float x = omega * deltaTime;
+            float exp = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+
+            float change = current - target;
+            float originalTo = target;
+
+            // Limita el cambio por frame según la velocidad máxima permitida.
+            float maxChange = maxSpeed * smoothTime;
+            change = Mathf.Clamp(change, -maxChange, maxChange);
+            target = current - change;
+
+            float temp = (currentVelocity + omega * change) * deltaTime;
+            currentVelocity = (currentVelocity - omega * temp) * exp;
+            float output = target + (change + temp) * exp;
+
+            // Evita que el resultado sobrepase el objetivo original.
+            if ((originalTo - current > 0f) == (output > originalTo))
+            {
+                output = originalTo;
+                currentVelocity = (output - originalTo) / deltaTime;
+            }
+
+            return output;
+        }
+
+        /// <summary>Suaviza un ángulo hacia el objetivo, usando el camino más corto, con Time.deltaTime.</summary>
+        public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime)
+        {
+            return SmoothDampAngle(current, target, ref currentVelocity, smoothTime, Mathf.Infinity, Time.deltaTime);
+        }
+
+        /// <summary>Suaviza un ángulo hacia el objetivo, usando el camino más corto y velocidad máxima, con Time.deltaTime.</summary>
+        public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime, float maxSpeed)
+        {
+            return SmoothDampAngle(current, target, ref currentVelocity, smoothTime, maxSpeed, Time.deltaTime);
+        }
+
+        /// <summary>Suaviza un ángulo hacia el objetivo, usando el camino más corto, con la misma fórmula que Unity.</summary>
+        public static float SmoothDampAngle(float current, float target, ref float currentVelocity, float smoothTime, float maxSpeed, float deltaTime)
+        {
+            target = current + Mathf.DeltaAngle(current, target);
+            return SmoothDamp(current, target, ref currentVelocity, smoothTime, maxSpeed, deltaTime);
+        }
     }
 
     // ==========================================
@@ -802,6 +989,18 @@ namespace UnityEngine
         internal static void ReiniciarRelojDeNivel() => s_desdeCargaNivel = 0.0f;
 
         public static float fixedTime { get; private set; } = 0.0f;
+
+        /// <summary>
+        /// Delta de tiempo fijo sin escalar. En este motor el paso fijo no se escala con timeScale,
+        /// por lo que coincide con fixedDeltaTime.
+        /// </summary>
+        public static float fixedUnscaledDeltaTime => fixedDeltaTime;
+
+        /// <summary>
+        /// Tiempo fijo sin escalar derivado de fixedTime. Divergencia consciente: como no se puede tocar
+        /// BeginFrame, se deshace el escalado acumulado con timeScale cuando es positivo.
+        /// </summary>
+        public static float fixedUnscaledTime => timeScale > 0f ? fixedTime / timeScale : fixedTime;
         public static float smoothDeltaTime => deltaTime;
         public static float maximumDeltaTime { get; set; } = 1f / 3f;
         public static int captureDeltaTime { get; set; } = 0;
@@ -1099,6 +1298,204 @@ namespace UnityEngine
         public static bool GetMouseButtonDown(int button) => GlassEngine.Core.Input.GetMouseButtonDown(button);
 
         public static bool GetMouseButtonUp(int button) => GlassEngine.Core.Input.GetMouseButtonUp(button);
+
+// --- Estado de flanco por nombre de tecla ---
+    private static readonly System.Collections.Generic.Dictionary<string, bool> _estadoNombre = new System.Collections.Generic.Dictionary<string, bool>();
+    private static readonly System.Collections.Generic.Dictionary<string, int> _frameNombre = new System.Collections.Generic.Dictionary<string, int>();
+    private static readonly System.Collections.Generic.Dictionary<string, bool> _downNombre = new System.Collections.Generic.Dictionary<string, bool>();
+    private static readonly System.Collections.Generic.Dictionary<string, bool> _upNombre = new System.Collections.Generic.Dictionary<string, bool>();
+
+    // --- Estado de flanco por KeyCode ---
+    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _estadoKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
+    private static readonly System.Collections.Generic.Dictionary<KeyCode, int> _frameKey = new System.Collections.Generic.Dictionary<KeyCode, int>();
+    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _downKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
+    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _upKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
+
+    // --- Estado de anyKey ---
+    private static bool _anyKeyEstado;
+    private static int _anyKeyFrame = -1;
+    private static bool _anyKeyDownFlanco;
+
+    /// <summary>
+    /// Devuelve el valor crudo del eje, sin suavizado. Delega en el núcleo, que ya
+    /// resuelve Horizontal/Vertical y devuelve 0 para el resto.
+    /// </summary>
+    public static float GetAxisRaw(string axisName)
+    {
+        return GlassEngine.Core.Input.GetAxisRaw(axisName);
+    }
+
+    /// <summary>
+    /// Verdadero solo en el frame en que se pulsó el botón. Delega en el núcleo,
+    /// que conoce los botones configurables.
+    /// </summary>
+    public static bool GetButtonDown(string buttonName)
+    {
+        return GlassEngine.Core.Input.GetButtonDown(buttonName);
+    }
+
+    /// <summary>
+    /// Verdadero solo en el frame en que se soltó el botón. Delega en el núcleo.
+    /// </summary>
+    public static bool GetButtonUp(string buttonName)
+    {
+        return GlassEngine.Core.Input.GetButtonUp(buttonName);
+    }
+
+    // Calcula el flanco por nombre usando el mecanismo de frame descrito.
+    private static bool FlancoNombre(string name, bool esDown)
+    {
+        int frame = Time.frameCount;
+        bool actual = GetKey(name);
+
+        if (!_frameNombre.TryGetValue(name, out int frameGuardado) || frameGuardado != frame)
+        {
+            // Primer muestreo: estado anterior inicial false.
+            bool anterior = _estadoNombre.TryGetValue(name, out bool prev) ? prev : false;
+            _estadoNombre[name] = actual;
+            _frameNombre[name] = frame;
+            _downNombre[name] = actual && !anterior;
+            _upNombre[name] = !actual && anterior;
+        }
+
+        _downNombre.TryGetValue(name, out bool down);
+        _upNombre.TryGetValue(name, out bool up);
+        return esDown ? down : up;
+    }
+
+    // Calcula el flanco por KeyCode usando el mecanismo de frame descrito.
+    private static bool FlancoKey(KeyCode key, bool esDown)
+    {
+        int frame = Time.frameCount;
+        bool actual = GetKey(key);
+
+        if (!_frameKey.TryGetValue(key, out int frameGuardado) || frameGuardado != frame)
+        {
+            // Primer muestreo: estado anterior inicial false.
+            bool anterior = _estadoKey.TryGetValue(key, out bool prev) ? prev : false;
+            _estadoKey[key] = actual;
+            _frameKey[key] = frame;
+            _downKey[key] = actual && !anterior;
+            _upKey[key] = !actual && anterior;
+        }
+
+        _downKey.TryGetValue(key, out bool down);
+        _upKey.TryGetValue(key, out bool up);
+        return esDown ? down : up;
+    }
+
+    /// <summary>
+    /// Verdadero solo el primer frame en que la tecla (por nombre) está pulsada.
+    /// Divergencia declarada: si nadie consulta durante varios frames, el flanco se
+    /// evalúa contra el último estado muestreado, no contra el frame real de la pulsación.
+    /// Las llamadas repetidas en el mismo frame devuelven el mismo valor.
+    /// </summary>
+    public static bool GetKeyDown(string name)
+    {
+        return FlancoNombre(name, true);
+    }
+
+    /// <summary>
+    /// Verdadero solo el primer frame en que la tecla (por nombre) se suelta tras estar
+    /// pulsada. Misma divergencia de muestreo perezoso que GetKeyDown.
+    /// </summary>
+    public static bool GetKeyUp(string name)
+    {
+        return FlancoNombre(name, false);
+    }
+
+    /// <summary>
+    /// Verdadero solo el primer frame en que la tecla (por KeyCode) está pulsada.
+    /// Misma divergencia de muestreo perezoso que GetKeyDown(string).
+    /// </summary>
+    public static bool GetKeyDown(KeyCode key)
+    {
+        return FlancoKey(key, true);
+    }
+
+    /// <summary>
+    /// Verdadero solo el primer frame en que la tecla (por KeyCode) se suelta tras estar
+    /// pulsada. Misma divergencia de muestreo perezoso que GetKeyDown(string).
+    /// </summary>
+    public static bool GetKeyUp(KeyCode key)
+    {
+        return FlancoKey(key, false);
+    }
+
+    /// <summary>
+    /// Cadena de composición IME. En v1 no hay IME: cadena vacía, como Unity sin composición.
+    /// </summary>
+    public static string compositionString => "";
+
+    /// <summary>
+    /// Modo de composición IME. Respaldo local; el motor aún no aplica IME en v1.
+    /// </summary>
+    public static IMECompositionMode imeCompositionMode { get; set; } = IMECompositionMode.Auto;
+
+    /// <summary>
+    /// Posición del cursor de composición. Respaldo local; el motor aún no la usa en v1.
+    /// </summary>
+    public static Vector2 compositionCursorPos { get; set; }
+
+    /// <summary>
+    /// Indica si hay ratón. En escritorio hay ratón; aproximación honesta.
+    /// </summary>
+    public static bool mousePresent => true;
+
+    /// <summary>
+    /// Sin pantalla táctil en v1.
+    /// </summary>
+    public static bool touchSupported => false;
+
+    /// <summary>
+    /// Número de toques activos. Sin pantalla táctil en v1: siempre 0.
+    /// </summary>
+    public static int touchCount => 0;
+
+    /// <summary>
+    /// Devuelve un toque. Sin pantalla táctil en v1. Unity lanzaría fuera de rango;
+    /// aquí devolvemos default, divergencia declarada.
+    /// </summary>
+    public static Touch GetTouch(int index) => default;
+
+    /// <summary>
+    /// Respaldo local; sin toques en v1 no tiene efecto.
+    /// </summary>
+    public static bool simulateMouseWithTouches { get; set; } = true;
+
+    /// <summary>
+    /// Aproximación honesta de "hay alguna entrada pulsada": comprueba botones de ratón
+    /// y un conjunto conocido de teclas (WASD, espacio, shift, flechas, V) vía GetKey.
+    /// Divergencia declarada: no cubre todo el teclado.
+    /// </summary>
+    public static bool anyKey =>
+        GetMouseButton(0) || GetMouseButton(1) || GetMouseButton(2) ||
+        GetKey(KeyCode.W) || GetKey(KeyCode.A) || GetKey(KeyCode.S) || GetKey(KeyCode.D) ||
+        GetKey(KeyCode.Space) ||
+        GetKey(KeyCode.LeftShift) || GetKey(KeyCode.RightShift) ||
+        GetKey(KeyCode.UpArrow) || GetKey(KeyCode.DownArrow) ||
+        GetKey(KeyCode.LeftArrow) || GetKey(KeyCode.RightArrow) ||
+        GetKey(KeyCode.V);
+
+    /// <summary>
+    /// Verdadero solo el primer frame en que anyKey pasa a verdadero. Usa el mismo
+    /// mecanismo de frame que GetKeyDown.
+    /// </summary>
+    public static bool anyKeyDown
+    {
+        get
+        {
+            int frame = Time.frameCount;
+            if (_anyKeyFrame != frame)
+            {
+                bool actual = anyKey;
+                _anyKeyDownFlanco = actual && !_anyKeyEstado;
+                _anyKeyEstado = actual;
+                _anyKeyFrame = frame;
+            }
+            return _anyKeyDownFlanco;
+        }
+    }
     }
 
     public static class Debug
@@ -2141,6 +2538,32 @@ namespace UnityEngine
                     RecogerEnDescendientes(hijo, includeInactive, type, lista);
             }
         }
+/// <summary>Intenta obtener un componente del GameObject de este componente; false si no existe.</summary>
+    public bool TryGetComponent<T>(out T component)
+    {
+        // Un componente suelto (sin GameObject asociado) no puede resolver búsquedas.
+        GameObject? go = gameObject;
+        if (go is null)
+        {
+            component = default!;
+            return false;
+        }
+
+        return go.TryGetComponent(out component);
+    }
+
+    /// <summary>Intenta obtener un componente por Type en el GameObject de este componente.</summary>
+    public bool TryGetComponent(System.Type type, out Component component)
+    {
+        GameObject? go = gameObject;
+        if (go is null)
+        {
+            component = null!;
+            return false;
+        }
+
+        return go.TryGetComponent(type, out component);
+    }
     }
 
     public class Behaviour : Component
@@ -2602,6 +3025,146 @@ namespace UnityEngine
                 escala.y != 0f ? sinRotar.y / escala.y : 0f,
                 escala.z != 0f ? sinRotar.z / escala.z : 0f);
         }
+
+/// <summary>Ancestro raíz de este transform; si no tiene padre, devuelve este mismo transform.</summary>
+    public Transform root
+    {
+        get
+        {
+            // Se asume una jerarquía sin ciclos.
+            Transform actual = this;
+            Transform? p = actual.parent;
+            while (p != null)
+            {
+                actual = p;
+                p = p.parent;
+            }
+            return actual;
+        }
+    }
+
+    /// <summary>True si <paramref name="parent"/> es ancestro de este transform (o el propio transform).</summary>
+    public bool IsChildOf(Transform? parent)
+    {
+        if (parent is null) return false;
+
+        Transform? actual = this;
+        while (actual != null)
+        {
+            if (ReferenceEquals(actual, parent)) return true;
+            // Los wrappers pueden ser instancias distintas para la misma entidad nativa.
+            if (actual.EntityId != 0 && actual.EntityId == parent.EntityId) return true;
+            actual = actual.parent;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Índice entre hermanos. Sin padre devuelve 0 (divergencia declarada: Unity devolvería el índice
+    /// entre los objetos raíz de la escena, aquí no hay lista de raíces que consultar).
+    /// </summary>
+    public int GetSiblingIndex()
+    {
+        if (SinEntidad)
+        {
+            // Cadena local: se busca directamente en la lista privada del padre.
+            Transform? padreLocal = _padreLocal;
+            if (padreLocal is null) return 0;
+
+            List<Transform> hermanos = padreLocal._hijosLocales;
+            for (int i = 0; i < hermanos.Count; i++)
+            {
+                if (ReferenceEquals(hermanos[i], this)) return i;
+            }
+            return 0;
+        }
+
+        // Con entidad manda el puente: se recorre la jerarquía nativa vía parent.GetChild.
+        Transform? padre = parent;
+        if (padre is null) return 0;
+
+        int cuenta = padre.childCount;
+        for (int i = 0; i < cuenta; i++)
+        {
+            Transform? hermano = padre.GetChild(i);
+            if (hermano is null) continue;
+            if (ReferenceEquals(hermano, this)) return i;
+            if (hermano.EntityId != 0 && hermano.EntityId == EntityId) return i;
+        }
+        return 0;
+    }
+
+    /// <summary>Reordena este transform entre sus hermanos.</summary>
+    public void SetSiblingIndex(int index)
+    {
+        if (!SinEntidad)
+        {
+            // El nativo acota el índice al rango válido.
+            RuntimeBridge.SetSiblingIndex(EntityId, index);
+            return;
+        }
+
+        // Sin entidad solo existe la lista local; sin padre no hay nada que reordenar.
+        Transform? padreLocal = _padreLocal;
+        if (padreLocal is null) return;
+
+        List<Transform> hermanos = padreLocal._hijosLocales;
+        int actual = hermanos.IndexOf(this);
+        if (actual < 0) return;
+
+        int destino = System.Math.Clamp(index, 0, hermanos.Count - 1);
+        if (destino == actual) return;
+
+        hermanos.RemoveAt(actual);
+        hermanos.Insert(destino, this);
+    }
+
+    /// <summary>Mueve este transform a la primera posición entre sus hermanos.</summary>
+    public void SetAsFirstSibling()
+    {
+        SetSiblingIndex(0);
+    }
+
+    /// <summary>Mueve este transform a la última posición entre sus hermanos.</summary>
+    public void SetAsLastSibling()
+    {
+        Transform? padre = parent;
+        // Sin padre se usa int.MaxValue; el puente nativo o la lista local lo acotan.
+        SetSiblingIndex(padre is null ? int.MaxValue : padre.childCount - 1);
+    }
+
+    /// <summary>Transforma una dirección al espacio de mundo aplicando solo la rotación (sin escala).</summary>
+    public Vector3 TransformDirection(Vector3 direction)
+    {
+        return rotation * direction;
+    }
+
+    /// <summary>Transforma una dirección al espacio local aplicando solo la rotación inversa.</summary>
+    public Vector3 InverseTransformDirection(Vector3 direction)
+    {
+        return Quaternion.Inverse(rotation) * direction;
+    }
+
+    /// <summary>Transforma un vector al espacio local deshaciendo rotación y escala (protege escalas nulas).</summary>
+    public Vector3 InverseTransformVector(Vector3 vector)
+    {
+        Vector3 v = Quaternion.Inverse(rotation) * vector;
+        Vector3 s = lossyScale;
+
+        // Mismo criterio de protección que InverseTransformPoint: componente de escala nula -> 0.
+        v.x = System.Math.Abs(s.x) > 1e-6f ? v.x / s.x : 0f;
+        v.y = System.Math.Abs(s.y) > 1e-6f ? v.y / s.y : 0f;
+        v.z = System.Math.Abs(s.z) > 1e-6f ? v.z / s.z : 0f;
+        return v;
+    }
+
+    /// <summary>Transforma un vector al espacio de mundo aplicando escala y rotación, sin traslación.</summary>
+    public Vector3 TransformVector(Vector3 vector)
+    {
+        Vector3 s = lossyScale;
+        Vector3 escalado = new Vector3(vector.x * s.x, vector.y * s.y, vector.z * s.z);
+        return rotation * escalado;
+    }
     }
 
     public class GameObject : Object
@@ -2609,6 +3172,108 @@ namespace UnityEngine
         public ulong EntityId { get; internal set; }
         public Transform transform { get; }
         public string tag { get; set; } = "Untagged";
+
+private int _layer;
+
+    /// <summary>
+    /// Capa del GameObject (0-31). La escena guarda la capa como
+    /// nombre ("Default", "UI", ...); el índice se resuelve con la
+    /// tabla de LayerMask y un índice sin nombre viaja como su
+    /// número en texto para que el round-trip lo preserve. Con
+    /// entidad, el valor del puente manda y refresca el respaldo.
+    /// Unity lanza excepción fuera de rango; aquí se acota a 0-31.
+    /// </summary>
+    public int layer
+    {
+        get
+        {
+            if (EntityId != 0)
+            {
+                string? nombre = RuntimeBridge.GetEntityLayer(EntityId);
+                if (nombre is not null)
+                {
+                    _layer = IndiceDeNombreCapa(nombre);
+                    return _layer;
+                }
+            }
+            return _layer;
+        }
+        set
+        {
+            int acotada = value < 0 ? 0 : (value > 31 ? 31 : value);
+            _layer = acotada;
+            if (EntityId != 0)
+            {
+                string nombre = LayerMask.LayerToName(acotada);
+                RuntimeBridge.SetEntityLayer(
+                    EntityId,
+                    nombre.Length > 0 ? nombre : acotada.ToString());
+            }
+        }
+    }
+
+    private static int IndiceDeNombreCapa(string nombre)
+    {
+        if (int.TryParse(nombre, out int numerica) && numerica >= 0 && numerica <= 31)
+        {
+            return numerica;
+        }
+        int indice = LayerMask.NameToLayer(nombre);
+        return indice >= 0 ? indice : 0;
+    }
+
+    /// <summary>Refresca el respaldo local de la capa leyéndola de la escena nativa.</summary>
+    internal void SincronizarLayerDesdeEscena()
+    {
+        if (EntityId == 0) return;
+
+        string? nombre = RuntimeBridge.GetEntityLayer(EntityId);
+        if (nombre is not null)
+        {
+            _layer = IndiceDeNombreCapa(nombre);
+        }
+    }
+
+    /// <summary>Compara la etiqueta del GameObject de forma ordinal. Null devuelve false.</summary>
+    public bool CompareTag(string tag)
+    {
+        if (tag is null) return false;
+        return string.Equals(this.tag, tag, System.StringComparison.Ordinal);
+    }
+
+    /// <summary>Intenta obtener un componente del tipo indicado; si no existe, devuelve false y null.</summary>
+    public bool TryGetComponent<T>(out T component)
+    {
+        Component? encontrado = GetComponent(typeof(T));
+        if (encontrado is T resultado)
+        {
+            component = resultado;
+            return true;
+        }
+
+        component = default!;
+        return false;
+    }
+
+    /// <summary>Intenta obtener un componente por Type; si no existe, devuelve false y null.</summary>
+    public bool TryGetComponent(System.Type type, out Component component)
+    {
+        if (type is null)
+        {
+            component = null!;
+            return false;
+        }
+
+        Component? encontrado = GetComponent(type);
+        if (encontrado != null)
+        {
+            component = encontrado;
+            return true;
+        }
+
+        component = null!;
+        return false;
+    }
         public bool activeSelf { get; private set; } = true;
 
         /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
@@ -2719,6 +3384,7 @@ namespace UnityEngine
             var go = GetOrCreateConNombreReal(entityId);
             string? tagReal = RuntimeBridge.GetEntityTag(entityId);
             if (tagReal is not null) go.tag = tagReal;
+            go.SincronizarLayerDesdeEscena();
             return go;
         }
 
@@ -3299,6 +3965,188 @@ namespace UnityEngine
 
             public void StopAllCoroutines() => Host?.Coroutines.StopAll();
 
+        // Registro interno de invocaciones vivas: nombre -> lista de invocaciones programadas.
+            private readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<_InvocacionProgramada>> _invocaciones =
+                new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<_InvocacionProgramada>>();
+
+            // Entrada del registro de una invocación.
+            private sealed class _InvocacionProgramada
+            {
+                public string nombre;
+                public Coroutine corrutina;
+            }
+
+            // Busca un método de instancia sin parámetros, en la clase o en sus bases, con cualquier visibilidad.
+            private System.Reflection.MethodInfo _BuscarMetodoSinParametros(string methodName)
+            {
+                if (string.IsNullOrEmpty(methodName))
+                    return null;
+
+                System.Type tipo = GetType();
+                while (tipo != null)
+                {
+                    System.Reflection.MethodInfo m = tipo.GetMethod(
+                        methodName,
+                        System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.DeclaredOnly,
+                        null,
+                        System.Type.EmptyTypes,
+                        null);
+                    if (m != null)
+                        return m;
+                    tipo = tipo.BaseType;
+                }
+                return null;
+            }
+
+            // Llama al método por reflexión; las excepciones se loguean y no cruzan.
+            private void _LlamarMetodo(string methodName)
+            {
+                System.Reflection.MethodInfo metodo = _BuscarMetodoSinParametros(methodName);
+                if (metodo == null)
+                {
+                    Debug.LogError("Trying to Invoke method: " + methodName + " couldn't be called.");
+                    return;
+                }
+
+                try
+                {
+                    metodo.Invoke(this, null);
+                }
+                catch (System.Exception ex)
+                {
+                    Debug.LogError("Excepción al invocar " + methodName + ": " + ex.Message);
+                }
+            }
+
+            private void _Registrar(string nombre, _InvocacionProgramada inv)
+            {
+                if (!_invocaciones.TryGetValue(nombre, out System.Collections.Generic.List<_InvocacionProgramada> lista))
+                {
+                    lista = new System.Collections.Generic.List<_InvocacionProgramada>();
+                    _invocaciones[nombre] = lista;
+                }
+                lista.Add(inv);
+            }
+
+            private void _QuitarInvocacion(_InvocacionProgramada inv)
+            {
+                if (_invocaciones.TryGetValue(inv.nombre, out System.Collections.Generic.List<_InvocacionProgramada> lista))
+                {
+                    lista.Remove(inv);
+                    if (lista.Count == 0)
+                        _invocaciones.Remove(inv.nombre);
+                }
+            }
+
+            // Corrutina de un Invoke de una sola llamada. Se limpia del registro al terminar.
+            private System.Collections.IEnumerator _RutinaInvoke(_InvocacionProgramada inv, float retraso)
+            {
+                // WaitForSeconds(0) cede un frame en este motor: time <= 0 se llama al siguiente frame.
+                yield return new WaitForSeconds(retraso <= 0f ? 0f : retraso);
+                _LlamarMetodo(inv.nombre);
+                _QuitarInvocacion(inv);
+            }
+
+            // Corrutina de un InvokeRepeating: primera llamada y luego cada intervalo (mínimo un frame).
+            private System.Collections.IEnumerator _RutinaInvokeRepeating(_InvocacionProgramada inv, float retraso, float intervalo)
+            {
+                yield return new WaitForSeconds(retraso <= 0f ? 0f : retraso);
+                _LlamarMetodo(inv.nombre);
+
+                for (;;)
+                {
+                    // Intervalo mínimo un frame si <= 0, como Unity lo acota.
+                    yield return new WaitForSeconds(intervalo <= 0f ? 0f : intervalo);
+                    _LlamarMetodo(inv.nombre);
+                }
+            }
+
+            /// <summary>
+            /// Programa la llamada a un método sin parámetros tras <paramref name="time"/> segundos
+            /// (escalado, como Unity). Si time <= 0 se llama en el siguiente frame.
+            /// Si el método no existe, se loguea error y no se programa nada.
+            /// </summary>
+            public void Invoke(string methodName, float time)
+            {
+                if (_BuscarMetodoSinParametros(methodName) == null)
+                {
+                    Debug.LogError("Trying to Invoke method: " + methodName + " couldn't be called.");
+                    return;
+                }
+
+                _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
+                _Registrar(methodName, inv);
+                inv.corrutina = StartCoroutine(_RutinaInvoke(inv, time));
+            }
+
+            /// <summary>
+            /// Programa la llamada a un método sin parámetros tras <paramref name="time"/> segundos
+            /// y luego cada <paramref name="repeatRate"/> segundos (mínimo un frame si <= 0, como Unity).
+            /// </summary>
+            public void InvokeRepeating(string methodName, float time, float repeatRate)
+            {
+                if (_BuscarMetodoSinParametros(methodName) == null)
+                {
+                    Debug.LogError("Trying to Invoke method: " + methodName + " couldn't be called.");
+                    return;
+                }
+
+                _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
+                _Registrar(methodName, inv);
+                inv.corrutina = StartCoroutine(_RutinaInvokeRepeating(inv, time, repeatRate));
+            }
+
+            /// <summary>
+            /// Cancela todas las invocaciones programadas.
+            /// </summary>
+            public void CancelInvoke()
+            {
+                foreach (System.Collections.Generic.KeyValuePair<string, System.Collections.Generic.List<_InvocacionProgramada>> kv in _invocaciones)
+                {
+                    foreach (_InvocacionProgramada inv in kv.Value)
+                    {
+                        if (inv.corrutina != null)
+                            StopCoroutine(inv.corrutina);
+                    }
+                }
+                _invocaciones.Clear();
+            }
+
+            /// <summary>
+            /// Cancela las invocaciones programadas con ese nombre.
+            /// </summary>
+            public void CancelInvoke(string methodName)
+            {
+                if (_invocaciones.TryGetValue(methodName, out System.Collections.Generic.List<_InvocacionProgramada> lista))
+                {
+                    foreach (_InvocacionProgramada inv in lista)
+                    {
+                        if (inv.corrutina != null)
+                            StopCoroutine(inv.corrutina);
+                    }
+                    _invocaciones.Remove(methodName);
+                }
+            }
+
+            /// <summary>
+            /// Verdadero si hay alguna invocación programada.
+            /// </summary>
+            public bool IsInvoking()
+            {
+                return _invocaciones.Count > 0;
+            }
+
+            /// <summary>
+            /// Verdadero si hay alguna invocación programada con ese nombre.
+            /// </summary>
+            public bool IsInvoking(string methodName)
+            {
+                return _invocaciones.TryGetValue(methodName, out System.Collections.Generic.List<_InvocacionProgramada> lista) && lista.Count > 0;
+            }
+
             /// <summary>Host válido para arrancar corrutinas; loguea y devuelve null si no lo hay.</summary>
             private GlassEngine.Core.Hosting.MonoBehaviourHost? HostParaCorrutinas()
             {
@@ -3552,6 +4400,84 @@ namespace UnityEngine
                 RuntimeBridge.PlayAudio3D(clip.name, position, volume, 1.0f, false);
             }
         }
+
+// Respaldo de posición de reproducción (segundos); sin posición real del mezclador en v1.
+    private float _timeRespaldo;
+
+    /// <summary>
+    /// Si debe reproducirse al despertar. Defecto Unity: true.
+    /// </summary>
+    public bool playOnAwake { get; set; } = true;
+
+    /// <summary>
+    /// Evita los efectos del mezclador. Respaldo local; el mezclador aún no lo aplica en v1.
+    /// </summary>
+    public bool bypassEffects { get; set; }
+
+    /// <summary>
+    /// Evita los efectos del oyente. Respaldo local; el mezclador aún no lo aplica en v1.
+    /// </summary>
+    public bool bypassListenerEffects { get; set; }
+
+    /// <summary>
+    /// Evita las zonas de reverberación. Respaldo local; el mezclador aún no lo aplica en v1.
+    /// </summary>
+    public bool bypassReverbZones { get; set; }
+
+    /// <summary>
+    /// Mezcla espacial: 0 = 2D. Defecto Unity. Respaldo local; el mezclador aún no lo aplica en v1.
+    /// </summary>
+    public float spatialBlend { get; set; }
+
+    /// <summary>
+    /// Posición de reproducción en segundos. En v1 no hay posición real del mezclador:
+    /// el get devuelve el respaldo local. El set lo acota a >= 0.
+    /// </summary>
+    public float time
+    {
+        get => _timeRespaldo;
+        set => _timeRespaldo = value < 0f ? 0f : value;
+    }
+
+    /// <summary>
+    /// Posición de reproducción en muestras. Respaldo local; sin posición real en v1.
+    /// </summary>
+    public int timeSamples { get; set; }
+
+    /// <summary>
+    /// Silencia la fuente. Respaldo local; el mezclador aún no lo aplica en v1.
+    /// </summary>
+    public bool mute { get; set; }
+
+    /// <summary>
+    /// Distancia mínima de atenuación. Defecto Unity: 1. Respaldo local.
+    /// </summary>
+    public float minDistance { get; set; } = 1f;
+
+    /// <summary>
+    /// Distancia máxima de atenuación. Defecto Unity: 500. Respaldo local.
+    /// </summary>
+    public float maxDistance { get; set; } = 500f;
+
+    /// <summary>
+    /// Nivel de efecto Doppler. Defecto Unity: 1. Respaldo local.
+    /// </summary>
+    public float dopplerLevel { get; set; } = 1f;
+
+    /// <summary>
+    /// Ángulo de dispersión. Respaldo local.
+    /// </summary>
+    public float spread { get; set; }
+
+    /// <summary>
+    /// Prioridad de la fuente. Defecto Unity: 128. Respaldo local.
+    /// </summary>
+    public int priority { get; set; } = 128;
+
+    /// <summary>
+    /// Balance estéreo. Respaldo local.
+    /// </summary>
+    public float panStereo { get; set; }
     }
     /// <summary>
     /// Modo de descarte del <see cref="Animator"/>, espejo de <c>AnimatorCullingMode</c> de Unity.
@@ -4333,9 +5259,190 @@ namespace UnityEngine
 
         public static Rect zero => new(0f, 0f, 0f, 0f);
         public static Rect one => new(0f, 0f, 1f, 1f);
+
+        /// <summary>Coordenada mínima en X. Al asignarla se conserva xMax y se ajusta width.</summary>
+        public float xMin
+        {
+            get { return x; }
+            set
+            {
+                float oldxmax = xMax;
+                x = value;
+                width = oldxmax - x;
+            }
+        }
+
+        /// <summary>Coordenada máxima en X. Al asignarla se conserva x y se ajusta width.</summary>
+        public float xMax
+        {
+            get { return x + width; }
+            set { width = value - x; }
+        }
+
+        /// <summary>Coordenada mínima en Y. Al asignarla se conserva yMax y se ajusta height.</summary>
+        public float yMin
+        {
+            get { return y; }
+            set
+            {
+                float oldymax = yMax;
+                y = value;
+                height = oldymax - y;
+            }
+        }
+
+        /// <summary>Coordenada máxima en Y. Al asignarla se conserva y y se ajusta height.</summary>
+        public float yMax
+        {
+            get { return y + height; }
+            set { height = value - y; }
+        }
+
+        /// <summary>Centro del rectángulo. Al asignarlo se conserva el tamaño.</summary>
+        public Vector2 center
+        {
+            get { return new Vector2(x + width * 0.5f, y + height * 0.5f); }
+            set
+            {
+                x = value.x - width * 0.5f;
+                y = value.y - height * 0.5f;
+            }
+        }
+
+        /// <summary>Tamaño del rectángulo como (width, height).</summary>
+        public Vector2 size
+        {
+            get { return new Vector2(width, height); }
+            set
+            {
+                width = value.x;
+                height = value.y;
+            }
+        }
+
+        /// <summary>Posición de la esquina mínima. Al asignarla se conserva el tamaño.</summary>
+        public Vector2 position
+        {
+            get { return new Vector2(x, y); }
+            set
+            {
+                x = value.x;
+                y = value.y;
+            }
+        }
+
+        /// <summary>Esquina mínima del rectángulo. Al asignarla se conservan las esquinas máximas.</summary>
+        public Vector2 min
+        {
+            get { return new Vector2(xMin, yMin); }
+            set
+            {
+                xMin = value.x;
+                yMin = value.y;
+            }
+        }
+
+        /// <summary>Esquina máxima del rectángulo. Al asignarla se conservan las esquinas mínimas.</summary>
+        public Vector2 max
+        {
+            get { return new Vector2(xMax, yMax); }
+            set
+            {
+                xMax = value.x;
+                yMax = value.y;
+            }
+        }
+
+        /// <summary>Configura posición y tamaño del rectángulo.</summary>
+        public void Set(float x, float y, float width, float height)
+        {
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.height = height;
+        }
+
+        /// <summary>Indica si el punto 2D está dentro del rectángulo. Incluye el borde mínimo y excluye el máximo.</summary>
+        public bool Contains(Vector2 point)
+        {
+            return point.x >= xMin && point.x < xMax && point.y >= yMin && point.y < yMax;
+        }
+
+        /// <summary>Indica si el punto 3D está dentro del rectángulo, ignorando z.</summary>
+        public bool Contains(Vector3 point)
+        {
+            return Contains(new Vector2(point.x, point.y));
+        }
+
+        /// <summary>Indica si este rectángulo se solapa con otro.</summary>
+        public bool Overlaps(Rect other)
+        {
+            return other.xMax > xMin &&
+                   other.xMin < xMax &&
+                   other.yMax > yMin &&
+                   other.yMin < yMax;
+        }
+
+        /// <summary>Indica si hay solapamiento, ordenando primero los rectángulos si allowInverse es true.</summary>
+        public bool Overlaps(Rect other, bool allowInverse)
+        {
+            if (allowInverse)
+            {
+                return OrderMinMax(this).Overlaps(OrderMinMax(other));
+            }
+
+            return Overlaps(other);
+        }
+
+        // Normaliza rectángulos con width/height negativos para que min y max queden ordenados.
+        private static Rect OrderMinMax(Rect rect)
+        {
+            if (rect.xMin > rect.xMax)
+            {
+                float min = rect.xMax;
+                float max = rect.xMin;
+                rect.xMin = min;
+                rect.xMax = max;
+            }
+
+            if (rect.yMin > rect.yMax)
+            {
+                float min = rect.yMax;
+                float max = rect.yMin;
+                rect.yMin = min;
+                rect.yMax = max;
+            }
+
+            return rect;
+        }
     }
 
-    public class Camera : Component
+/// <summary>
+/// Modo de limpieza (clear) que la cámara aplica al búfer antes de dibujar.
+/// Los valores numéricos coinciden con Unity; <c>Color</c> y <c>SolidColor</c> son
+/// el mismo valor (Unity conserva ambos nombres por compatibilidad histórica).
+/// </summary>
+public enum CameraClearFlags
+{
+    /// <summary>Limpia con el skybox de la escena (o con el color sólido si no hay skybox).</summary>
+    Skybox = 1,
+
+    /// <summary>Limpia con un color sólido (<c>Camera.backgroundColor</c>). Alias histórico de <c>SolidColor</c>.</summary>
+    Color = 2,
+
+    /// <summary>Limpia con un color sólido (<c>Camera.backgroundColor</c>).</summary>
+    SolidColor = 2,
+
+    /// <summary>No limpia el color; solo la profundidad. El color previo del búfer se conserva.</summary>
+    Depth = 3,
+
+    /// <summary>No limpia ni color ni profundidad.</summary>
+    Nothing = 4
+}
+
+    // Camera deriva de Behaviour como en Unity (frente núcleo):
+    // de ahí enabled/isActiveAndEnabled.
+    public class Camera : Behaviour
     {
         private float _fieldOfView = 60.0f;
 
@@ -4358,6 +5465,406 @@ namespace UnityEngine
         public float depth { get; set; } = 0.0f;
         public Rect rect { get; set; } = Rect.one;
         public bool is_main { get; set; } = false;
+
+// Respaldo local: el render a textura de la cámara todavía no se ejecuta en v1,
+    // así que el motor no consulta este valor. Se guarda igualmente porque los scripts
+    // lo leen/escriben y PS-6 ya dispone de RenderTexture en CPU.
+    private RenderTexture? _targetTexture;
+
+    /// <summary>
+    /// Textura de destino del render de esta cámara. <c>null</c> significa "a pantalla".
+    /// Divergencia v1: el valor se almacena pero el render aún no lo usa como destino real.
+    /// </summary>
+    public RenderTexture? targetTexture
+    {
+        get => _targetTexture;
+        set => _targetTexture = value;
+    }
+
+    // Respaldo local: las capas ya existen (GameObject.layer con
+    // puente), pero el render aún no filtra por cullingMask en v1.
+    private int _cullingMask = -1;
+
+    /// <summary>
+    /// Máscara de capas que esta cámara ve (por bits). Por defecto todo (<c>-1</c>).
+    /// Divergencia v1: el dato se guarda pero el render aún no filtra por capa.
+    /// </summary>
+    public int cullingMask
+    {
+        get => _cullingMask;
+        set => _cullingMask = value;
+    }
+
+    /// <summary>
+    /// Si es <c>true</c>, la cámara usa proyección ortográfica en lugar de perspectiva.
+    /// Divergencia v1: afecta a los cálculos de esta fachada (proyecciones y rayos),
+    /// pero el render de la cámara aún no consulta este valor.
+    /// </summary>
+    public bool orthographic { get; set; }
+
+    /// <summary>
+    /// Media altura de la vista en unidades de mundo cuando la cámara es ortográfica.
+    /// Solo tiene efecto con <see cref="orthographic"/> activo.
+    /// </summary>
+    public float orthographicSize { get; set; } = 5f;
+
+    /// <summary>
+    /// Qué limpia la cámara antes de dibujar.
+    /// Divergencia v1: el render aún no consulta este valor (se guarda el dato).
+    /// </summary>
+    public CameraClearFlags clearFlags { get; set; } = CameraClearFlags.Skybox;
+
+    /// <summary>
+    /// Color usado cuando <see cref="clearFlags"/> es <c>SolidColor</c>/<c>Color</c>
+    /// (azul grisáceo por defecto de Unity).
+    /// Divergencia v1: el render aún no consulta este valor (se guarda el dato).
+    /// </summary>
+    public Color backgroundColor { get; set; } = new Color(0.19215687f, 0.3019608f, 0.4745098f, 0f);
+
+    /// <summary>
+    /// Si es <c>true</c>, el render de esta cámara admitiría alto rango dinámico.
+    /// Divergencia v1: el dato se guarda pero el pipeline aún no lo consulta.
+    /// </summary>
+    public bool allowHDR { get; set; } = true;
+
+    /// <summary>
+    /// Si es <c>true</c>, el render de esta cámara admitiría antialiasing por MSAA.
+    /// Divergencia v1: el dato se guarda pero el pipeline aún no lo consulta.
+    /// </summary>
+    public bool allowMSAA { get; set; } = true;
+
+    // Aspecto fijado manualmente. 0 (o negativo) = automático (pixelWidth / pixelHeight).
+    private float _aspectFijo = 0f;
+
+    /// <summary>
+    /// Relación de aspecto usada por la cámara. Por defecto se deduce de la superficie
+    /// de destino (targetTexture o pantalla). Asignar un valor &gt; 0 lo deja fijo;
+    /// asignar 0 o un valor negativo vuelve al cálculo automático, como en Unity.
+    /// </summary>
+    public float aspect
+    {
+        get
+        {
+            if (_aspectFijo > 0f)
+            {
+                return _aspectFijo;
+            }
+
+            // Automático: relación de la superficie de destino, con protección ante altura 0.
+            float ancho = pixelWidth;
+            float alto = pixelHeight;
+            return alto > 0f ? ancho / alto : 1f;
+        }
+        set
+        {
+            _aspectFijo = value > 0f ? value : 0f;
+        }
+    }
+
+    /// <summary>
+    /// Ancho en píxeles de la superficie donde renderiza la cámara:
+    /// la targetTexture si está puesta; si no, la pantalla.
+    /// </summary>
+    /// <summary>
+    /// Rect de la cámara en píxeles sobre su superficie (targetTexture
+    /// o pantalla): rect normalizado escalado, como en Unity.
+    /// </summary>
+    public Rect pixelRect
+    {
+        get
+        {
+            float anchoSuperficie = _targetTexture != null ? _targetTexture.width : Screen.width;
+            float altoSuperficie = _targetTexture != null ? _targetTexture.height : Screen.height;
+            return new Rect(
+                rect.x * anchoSuperficie,
+                rect.y * altoSuperficie,
+                rect.width * anchoSuperficie,
+                rect.height * altoSuperficie);
+        }
+        set
+        {
+            float anchoSuperficie = _targetTexture != null ? _targetTexture.width : Screen.width;
+            float altoSuperficie = _targetTexture != null ? _targetTexture.height : Screen.height;
+            rect = new Rect(
+                anchoSuperficie != 0f ? value.x / anchoSuperficie : 0f,
+                altoSuperficie != 0f ? value.y / altoSuperficie : 0f,
+                anchoSuperficie != 0f ? value.width / anchoSuperficie : 1f,
+                altoSuperficie != 0f ? value.height / altoSuperficie : 1f);
+        }
+    }
+
+    public float pixelWidth
+    {
+        get
+        {
+            return pixelRect.width;
+        }
+    }
+
+    /// <summary>
+    /// Alto en píxeles de la superficie donde renderiza la cámara:
+    /// la targetTexture si está puesta; si no, la pantalla.
+    /// </summary>
+    public float pixelHeight
+    {
+        get
+        {
+            return pixelRect.height;
+        }
+    }
+
+    /// <summary>
+    /// Pasa un punto de mundo a coordenadas de viewport (0..1 dentro del frustum,
+    /// sin aplicar el rect de la cámara, como en Unity: el rect solo entra en las
+    /// conversiones con pantalla).
+    /// La componente z devuelta es la distancia del punto a lo largo del forward de la cámara
+    /// (espacio local +Z), igual que en Unity.
+    /// </summary>
+    public Vector3 WorldToViewportPoint(Vector3 position)
+    {
+        // A espacio local de cámara: la cámara mira a +Z local (convención de Unity).
+        Vector3 local = Quaternion.Inverse(transform.rotation) * (position - transform.position);
+
+        // Protección: un punto sobre el plano de la cámara (local.z ~ 0) haría dividir por cero.
+        const float epsilon = 1e-6f;
+        float z = local.z;
+        if (z > -epsilon && z < epsilon)
+        {
+            // Conservar el signo: un punto detrás no se proyecta como delante.
+            z = z < 0f ? -epsilon : epsilon;
+        }
+
+        float vx;
+        float vy;
+
+        if (orthographic)
+        {
+            float alturaMedia = orthographicSize > 0f ? orthographicSize : 1f;
+            vx = 0.5f + local.x / (2f * alturaMedia * aspect);
+            vy = 0.5f + local.y / (2f * alturaMedia);
+        }
+        else
+        {
+            float tanMitad = Mathf.Tan(fieldOfView * Mathf.Deg2Rad * 0.5f);
+            float divisorX = 2f * tanMitad * aspect;
+            float divisorY = 2f * tanMitad;
+            vx = 0.5f + (local.x / z) / divisorX;
+            vy = 0.5f + (local.y / z) / divisorY;
+        }
+
+        return new Vector3(vx, vy, local.z);
+    }
+
+    /// <summary>
+    /// Inversa exacta de <see cref="WorldToViewportPoint"/>: convierte un punto de viewport
+    /// (0..1 dentro del frustum, sin rect) a mundo. La componente z de entrada se interpreta como
+    /// distancia a lo largo del forward de la cámara.
+    /// </summary>
+    public Vector3 ViewportToWorldPoint(Vector3 position)
+    {
+        float vx = position.x;
+        float vy = position.y;
+
+        float z = position.z;
+        float xLocal;
+        float yLocal;
+
+        if (orthographic)
+        {
+            float alturaMedia = orthographicSize > 0f ? orthographicSize : 1f;
+            xLocal = (vx - 0.5f) * 2f * alturaMedia * aspect;
+            yLocal = (vy - 0.5f) * 2f * alturaMedia;
+        }
+        else
+        {
+            float tanMitad = Mathf.Tan(fieldOfView * Mathf.Deg2Rad * 0.5f);
+            xLocal = (vx - 0.5f) * 2f * tanMitad * aspect * z;
+            yLocal = (vy - 0.5f) * 2f * tanMitad * z;
+        }
+
+        Vector3 local = new Vector3(xLocal, yLocal, z);
+        return transform.position + transform.rotation * local;
+    }
+
+    /// <summary>
+    /// Pasa un punto de mundo a coordenadas de pantalla en píxeles (origen abajo-izquierda,
+    /// como Unity). La componente z es la distancia a lo largo del forward de la cámara.
+    /// </summary>
+    public Vector3 WorldToScreenPoint(Vector3 position)
+    {
+        Vector3 viewport = WorldToViewportPoint(position);
+        Rect pr = pixelRect;
+        return new Vector3(pr.x + viewport.x * pr.width, pr.y + viewport.y * pr.height, viewport.z);
+    }
+
+    /// <summary>
+    /// Inversa de <see cref="WorldToScreenPoint"/>: convierte un punto de pantalla en píxeles
+    /// a mundo. La componente z se interpreta como distancia a lo largo del forward.
+    /// </summary>
+    public Vector3 ScreenToWorldPoint(Vector3 position)
+    {
+        return ViewportToWorldPoint(ScreenToViewportPoint(position));
+    }
+
+    /// <summary>
+    /// Pasa un punto de pantalla en píxeles a coordenadas de viewport (0..1).
+    /// La componente z se conserva sin cambios.
+    /// </summary>
+    public Vector3 ScreenToViewportPoint(Vector3 position)
+    {
+        Rect pr = pixelRect;
+        float ancho = pr.width != 0f ? pr.width : 1f;
+        float alto = pr.height != 0f ? pr.height : 1f;
+        return new Vector3((position.x - pr.x) / ancho, (position.y - pr.y) / alto, position.z);
+    }
+
+    /// <summary>
+    /// Pasa un punto de viewport (0..1) a coordenadas de pantalla en píxeles.
+    /// La componente z se conserva sin cambios.
+    /// </summary>
+    public Vector3 ViewportToScreenPoint(Vector3 position)
+    {
+        Rect pr = pixelRect;
+        return new Vector3(pr.x + position.x * pr.width, pr.y + position.y * pr.height, position.z);
+    }
+
+    /// <summary>
+    /// Rayo que parte de la cámara y pasa por un punto de pantalla (en píxeles).
+    /// La dirección devuelta está normalizada.
+    /// </summary>
+    public Ray ScreenPointToRay(Vector3 pos)
+    {
+        return ViewportPointToRay(ScreenToViewportPoint(pos));
+    }
+
+    /// <summary>
+    /// Rayo que parte de la cámara y pasa por un punto de viewport (0..1 dentro del frustum).
+    /// La dirección devuelta está normalizada.
+    /// </summary>
+    public Ray ViewportPointToRay(Vector3 pos)
+    {
+        float vx = pos.x;
+        float vy = pos.y;
+
+        if (orthographic)
+        {
+            // En ortográfica la dirección es siempre el forward; el origen se desplaza
+            // lateralmente y se coloca sobre el plano cercano, como hace Unity.
+            float alturaMedia = orthographicSize > 0f ? orthographicSize : 1f;
+            float xLocal = (vx - 0.5f) * 2f * alturaMedia * aspect;
+            float yLocal = (vy - 0.5f) * 2f * alturaMedia;
+            Vector3 origen = transform.position + transform.rotation * new Vector3(xLocal, yLocal, nearClipPlane);
+            return new Ray(origen, transform.forward);
+        }
+        else
+        {
+            float tanMitad = Mathf.Tan(fieldOfView * Mathf.Deg2Rad * 0.5f);
+            Vector3 dirLocal = new Vector3(
+                (vx - 0.5f) * 2f * tanMitad * aspect,
+                (vy - 0.5f) * 2f * tanMitad,
+                1f);
+
+            Vector3 dirMundo = transform.rotation * dirLocal;
+
+            // Normalizar la dirección (Ray de Unity espera un vector unitario).
+            float longitud = (float)System.Math.Sqrt(Vector3.Dot(dirMundo, dirMundo));
+            if (longitud > 0f)
+            {
+                dirMundo = dirMundo / longitud;
+            }
+
+            return new Ray(transform.position, dirMundo);
+        }
+    }
+
+    /// <summary>
+    /// Convierte un campo de visión vertical (grados) al horizontal equivalente para el aspecto dado.
+    /// </summary>
+    public static float VerticalToHorizontalFieldOfView(float verticalFov, float aspect)
+    {
+        float medioVerticalRad = (verticalFov * Mathf.Deg2Rad) * 0.5f;
+        return Mathf.Atan(Mathf.Tan(medioVerticalRad) * aspect) * 2f * Mathf.Rad2Deg;
+    }
+
+    /// <summary>
+    /// Convierte un campo de visión horizontal (grados) al vertical equivalente para el aspecto dado.
+    /// </summary>
+    public static float HorizontalToVerticalFieldOfView(float horizontalFov, float aspect)
+    {
+        float medioHorizontalRad = (horizontalFov * Mathf.Deg2Rad) * 0.5f;
+        return Mathf.Atan(Mathf.Tan(medioHorizontalRad) / aspect) * 2f * Mathf.Rad2Deg;
+    }
+
+    /// <summary>
+    /// Fuerza un render de esta cámara.
+    /// Divergencia v1: el motor ya dibuja la cámara principal cada frame; este método
+    /// todavía no ejecuta un pase de render extra para cámaras sueltas (no-op declarado,
+    /// no silencioso: se deja constancia aquí para no confundirlo con comportamiento real).
+    /// </summary>
+    public void Render()
+    {
+        // v1: no-op. El render de cámaras sueltas bajo demanda aún no está implementado.
+    }
+
+    // Nota de divergencia de tipo: Unity usa Camera.CameraCallback (un delegado propio);
+    // aquí se usa System.Action<Camera> por simplicidad de la fachada.
+    /// <summary>Se invoca antes del culling de esta cámara (mismo punto que Unity).</summary>
+    public static event System.Action<Camera>? onPreCull;
+
+    /// <summary>Se invoca justo antes de que esta cámara empiece a renderizar.</summary>
+    public static event System.Action<Camera>? onPreRender;
+
+    /// <summary>Se invoca justo después de que esta cámara termine de renderizar.</summary>
+    public static event System.Action<Camera>? onPostRender;
+
+    /// <summary>
+    /// Dispara <see cref="onPreCull"/> para la cámara indicada. Uso interno del motor.
+    /// </summary>
+    internal static void DispararOnPreCull(Camera cam)
+    {
+        // Un único try/catch global: si un suscriptor lanza, se corta la cadena para no
+        // romper el frame. Divergencia menor frente a Unity, que aísla cada suscriptor.
+        try
+        {
+            onPreCull?.Invoke(cam);
+        }
+        catch (System.Exception)
+        {
+            // Contenido a propósito: la excepción de un script no debe tumbar el render.
+        }
+    }
+
+    /// <summary>
+    /// Dispara <see cref="onPreRender"/> para la cámara indicada. Uso interno del motor.
+    /// </summary>
+    internal static void DispararOnPreRender(Camera cam)
+    {
+        // Try/catch global (ver comentario en DispararOnPreCull).
+        try
+        {
+            onPreRender?.Invoke(cam);
+        }
+        catch (System.Exception)
+        {
+            // Contenido a propósito.
+        }
+    }
+
+    /// <summary>
+    /// Dispara <see cref="onPostRender"/> para la cámara indicada. Uso interno del motor.
+    /// </summary>
+    internal static void DispararOnPostRender(Camera cam)
+    {
+        // Try/catch global (ver comentario en DispararOnPreCull).
+        try
+        {
+            onPostRender?.Invoke(cam);
+        }
+        catch (System.Exception)
+        {
+            // Contenido a propósito.
+        }
+    }
         public static readonly List<Camera> allCameras = new();
 
         public Camera()
@@ -5730,12 +7237,101 @@ public static class DragDrop
                     esquinaFija.y + pivot.y * nuevoSizeDelta.y);
             }
         }
+/// <summary>
+    /// Rect en espacio local, igual que Unity: origen en el pivot.
+    /// Divergencia declarada: si no hay padre RectTransform no se conoce el tamaño del padre,
+    /// así que el tramo aportado por las anclas se calcula con tamaño de padre 0.
+    /// </summary>
+    public Rect rect
+    {
+        get
+        {
+            float anchoPadre = 0f;
+            float altoPadre = 0f;
+
+            if (parent is RectTransform padreRect)
+            {
+                // Recursivo: el padre resuelve su propio rect con la misma fórmula.
+                Rect rectPadre = padreRect.rect;
+                anchoPadre = rectPadre.width;
+                altoPadre = rectPadre.height;
+            }
+
+            float ancho = sizeDelta.x + (anchorMax.x - anchorMin.x) * anchoPadre;
+            float alto = sizeDelta.y + (anchorMax.y - anchorMin.y) * altoPadre;
+
+            return new Rect(-pivot.x * ancho, -pivot.y * alto, ancho, alto);
+        }
+    }
+
+    /// <summary>
+    /// Esquinas en espacio de mundo: inferior-izquierda, superior-izquierda, superior-derecha, inferior-derecha.
+    /// Unity lanza si el array es inválido; aquí se protege y no se hace nada.
+    /// </summary>
+    public void GetWorldCorners(Vector3[] fourCornersArray)
+    {
+        if (fourCornersArray is null || fourCornersArray.Length < 4) return;
+
+        Rect r = rect;
+        fourCornersArray[0] = TransformPoint(new Vector3(r.xMin, r.yMin, 0f));
+        fourCornersArray[1] = TransformPoint(new Vector3(r.xMin, r.yMax, 0f));
+        fourCornersArray[2] = TransformPoint(new Vector3(r.xMax, r.yMax, 0f));
+        fourCornersArray[3] = TransformPoint(new Vector3(r.xMax, r.yMin, 0f));
+    }
+
+    /// <summary>
+    /// Esquinas en espacio local: inferior-izquierda, superior-izquierda, superior-derecha, inferior-derecha.
+    /// Unity lanza si el array es inválido; aquí se protege y no se hace nada.
+    /// </summary>
+    public void GetLocalCorners(Vector3[] fourCornersArray)
+    {
+        if (fourCornersArray is null || fourCornersArray.Length < 4) return;
+
+        Rect r = rect;
+        fourCornersArray[0] = new Vector3(r.xMin, r.yMin, 0f);
+        fourCornersArray[1] = new Vector3(r.xMin, r.yMax, 0f);
+        fourCornersArray[2] = new Vector3(r.xMax, r.yMax, 0f);
+        fourCornersArray[3] = new Vector3(r.xMax, r.yMin, 0f);
+    }
     }
 
     public class Canvas : Component
     {
         public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
         public RenderMode renderMode { get; set; } = RenderMode.ScreenSpaceOverlay;
+
+private Camera? _worldCamera;
+
+    /// <summary>
+    /// Cámara de render para ScreenSpaceCamera/WorldSpace. Honestidad v1: el render de UI todavía no la
+    /// consulta; se guarda el dato porque es el mecanismo que los scripts leen y escriben.
+    /// </summary>
+    public Camera? worldCamera
+    {
+        get => _worldCamera;
+        set => _worldCamera = value;
+    }
+
+    /// <summary>Factor de escala del canvas. Respaldo local; el render de UI de v1 no lo aplica.</summary>
+    public float scaleFactor { get; set; } = 1f;
+
+    /// <summary>Orden de dibujado entre canvas.</summary>
+    public int sortingOrder { get; set; }
+
+    /// <summary>True si no existe ningún otro Canvas ancestro (este canvas es la raíz).</summary>
+    public bool isRootCanvas
+    {
+        get
+        {
+            Transform? t = transform;
+            if (t is null) return true;
+
+            Transform? padre = t.parent;
+            if (padre is null) return true;
+
+            return padre.GetComponentInParent<Canvas>() is null;
+        }
+    }
     }
 }
 

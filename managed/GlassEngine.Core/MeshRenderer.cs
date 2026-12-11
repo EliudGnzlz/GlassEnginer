@@ -102,7 +102,7 @@ public class MeshRenderer : Renderer
     /// <summary>
     /// Material instanciado del rango 0. Al leerlo se crea la instancia si no existia.
     /// </summary>
-    public Material? material
+    public override Material? material
     {
         get
         {
@@ -143,7 +143,7 @@ public class MeshRenderer : Renderer
     /// <summary>
     /// Materiales instanciados de todos los rangos. Devuelve una copia.
     /// </summary>
-    public Material[] materials
+    public override Material[] materials
     {
         get
         {
@@ -206,7 +206,7 @@ public class MeshRenderer : Renderer
     /// <summary>
     /// Material compartido del rango 0.
     /// </summary>
-    public Material? sharedMaterial
+    public override Material? sharedMaterial
     {
         get
         {
@@ -248,7 +248,7 @@ public class MeshRenderer : Renderer
     /// <summary>
     /// Materiales compartidos de todos los rangos. Devuelve una copia.
     /// </summary>
-    public Material[] sharedMaterials
+    public override Material[] sharedMaterials
     {
         get
         {

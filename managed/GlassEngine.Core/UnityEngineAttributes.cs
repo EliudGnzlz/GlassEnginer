@@ -42,7 +42,8 @@ namespace UnityEngine
     public sealed class SpaceAttribute : Attribute
     {
         public readonly float height;
-        public SpaceAttribute(float height) => this.height = height;
+        // Sin argumento, Unity usa height = 8.
+        public SpaceAttribute(float height = 8f) => this.height = height;
     }
 
     [AttributeUsage(AttributeTargets.Field, Inherited = true, AllowMultiple = false)]
@@ -95,7 +96,8 @@ namespace UnityEngine
     public sealed class MultilineAttribute : Attribute
     {
         public readonly int lines;
-        public MultilineAttribute(int lines) => this.lines = lines;
+        // Sin argumento, Unity usa lines = 3.
+        public MultilineAttribute(int lines = 3) => this.lines = lines;
     }
 
     [AttributeUsage(AttributeTargets.Field)]
@@ -103,7 +105,8 @@ namespace UnityEngine
     {
         public readonly int minLines;
         public readonly int maxLines;
-        public TextAreaAttribute(int minLines, int maxLines)
+        // Sin argumentos, Unity usa minLines = 3 y maxLines = 10.
+        public TextAreaAttribute(int minLines = 3, int maxLines = 10)
         {
             this.minLines = minLines;
             this.maxLines = maxLines;

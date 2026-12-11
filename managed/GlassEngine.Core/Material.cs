@@ -292,6 +292,16 @@ public sealed class Material
         }
     }
 
+/// <summary>
+/// Color principal del material. En Unity corresponde a la propiedad _Color; en esta fachada
+/// se mapea directamente al albedo.
+/// </summary>
+public Color color
+{
+    get => albedo;
+    set => albedo = value;
+}
+
     public string? texture
     {
         get => _texture;
