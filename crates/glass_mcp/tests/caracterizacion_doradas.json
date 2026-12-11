@@ -449,6 +449,14 @@
     "id": "<N>",
     "jsonrpc": "2.0"
   },
+  "glass_nucleo_probe": {
+    "error": {
+      "code": -32008,
+      "message": "glass_nucleo_probe necesita el editor en vivo (el núcleo de fachada corre en el host de scripts de la app)"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
   "glass_particle_emit": {
     "error": {
       "code": -32602,

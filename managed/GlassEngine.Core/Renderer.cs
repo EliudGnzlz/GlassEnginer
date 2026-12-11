@@ -20,4 +20,35 @@ public class Renderer : Component
         get => _enabled;
         set => _enabled = value;
     }
+
+private Material? _material;
+private Material? _sharedMaterial;
+
+/// <summary>Material de instancia del renderer (respaldo local en v1).</summary>
+public virtual Material? material
+{
+    get => _material;
+    set => _material = value;
+}
+
+/// <summary>Material compartido del renderer (respaldo local en v1).</summary>
+public virtual Material? sharedMaterial
+{
+    get => _sharedMaterial;
+    set => _sharedMaterial = value;
+}
+
+/// <summary>Array de materiales de instancia; en v1 expone como máximo un elemento.</summary>
+public virtual Material[] materials
+{
+    get => _material is null ? System.Array.Empty<Material>() : new Material[] { _material };
+    set => _material = (value is { Length: > 0 }) ? value[0] : null;
+}
+
+/// <summary>Array de materiales compartidos; en v1 expone como máximo un elemento.</summary>
+public virtual Material[] sharedMaterials
+{
+    get => _sharedMaterial is null ? System.Array.Empty<Material>() : new Material[] { _sharedMaterial };
+    set => _sharedMaterial = (value is { Length: > 0 }) ? value[0] : null;
+}
 }

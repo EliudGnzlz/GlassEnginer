@@ -405,6 +405,27 @@ namespace UnityEngine
                 set => _sistema._mainStartRotation = value;
             }
 
+            /// <summary>Rotación inicial en X (respaldo; el nativo aún solo lee startRotation).</summary>
+            public MinMaxCurve startRotationX
+            {
+                get => _sistema._mainStartRotationX;
+                set => _sistema._mainStartRotationX = value;
+            }
+
+            /// <summary>Rotación inicial en Y (respaldo; el nativo aún solo lee startRotation).</summary>
+            public MinMaxCurve startRotationY
+            {
+                get => _sistema._mainStartRotationY;
+                set => _sistema._mainStartRotationY = value;
+            }
+
+            /// <summary>Rotación inicial en Z (respaldo; el nativo aún solo lee startRotation).</summary>
+            public MinMaxCurve startRotationZ
+            {
+                get => _sistema._mainStartRotationZ;
+                set => _sistema._mainStartRotationZ = value;
+            }
+
             public MinMaxGradient startColor
             {
                 get => _sistema._mainStartColor;
@@ -600,6 +621,12 @@ namespace UnityEngine
         private MinMaxCurve _mainStartSpeed = new(5f);
         private MinMaxCurve _mainStartSize = new(1f);
         private MinMaxCurve _mainStartRotation = new(0f);
+        // Rotación inicial por eje (frente núcleo): respaldo en el
+        // dueño como el resto del MainModule; el nativo aún solo
+        // lee _mainStartRotation (divergencia declarada).
+        private MinMaxCurve _mainStartRotationX = new(0f);
+        private MinMaxCurve _mainStartRotationY = new(0f);
+        private MinMaxCurve _mainStartRotationZ = new(0f);
         private MinMaxGradient _mainStartColor = new(Color.white);
         private float _mainGravityModifier;
         private ParticleSystemSimulationSpace _mainSimulationSpace = ParticleSystemSimulationSpace.Local;

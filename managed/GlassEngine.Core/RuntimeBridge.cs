@@ -3779,17 +3779,28 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr FindEntitiesByTag;
         public IntPtr FindCameraEntity;
         public IntPtr GetEntityTag;
+        // Frente núcleo: capa y orden entre hermanos (al final de
+        // la tabla, mismo orden que en Rust).
+        public IntPtr GetEntityLayer;
+        public IntPtr SetEntityLayer;
+        public IntPtr SetSiblingIndex;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
     private delegate UIntPtr SceneFindEntitiesByTagDelegate(IntPtr ptr, UIntPtr len, ulong[]? ids, UIntPtr cap);
     private delegate ulong SceneFindCameraEntityDelegate(uint index);
     private delegate int SceneGetEntityTagDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneGetEntityLayerDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneSetEntityLayerDelegate(ulong entityId, IntPtr layerUtf8);
+    private delegate int SceneSetSiblingIndexDelegate(ulong entityId, int index);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
     private static SceneFindCameraEntityDelegate? _sceneFindCameraEntity;
     private static SceneGetEntityTagDelegate? _sceneGetEntityTag;
+    private static SceneGetEntityLayerDelegate? _sceneGetEntityLayer;
+    private static SceneSetEntityLayerDelegate? _sceneSetEntityLayer;
+    private static SceneSetSiblingIndexDelegate? _sceneSetSiblingIndex;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -3808,6 +3819,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneFindCameraEntity = Marshal.GetDelegateForFunctionPointer<SceneFindCameraEntityDelegate>(cb.FindCameraEntity);
         if (cb.GetEntityTag != IntPtr.Zero)
             _sceneGetEntityTag = Marshal.GetDelegateForFunctionPointer<SceneGetEntityTagDelegate>(cb.GetEntityTag);
+        if (cb.GetEntityLayer != IntPtr.Zero)
+            _sceneGetEntityLayer = Marshal.GetDelegateForFunctionPointer<SceneGetEntityLayerDelegate>(cb.GetEntityLayer);
+        if (cb.SetEntityLayer != IntPtr.Zero)
+            _sceneSetEntityLayer = Marshal.GetDelegateForFunctionPointer<SceneSetEntityLayerDelegate>(cb.SetEntityLayer);
+        if (cb.SetSiblingIndex != IntPtr.Zero)
+            _sceneSetSiblingIndex = Marshal.GetDelegateForFunctionPointer<SceneSetSiblingIndexDelegate>(cb.SetSiblingIndex);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -3868,6 +3885,38 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_sceneGetEntityTag is null) return null;
         return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
+    }
+
+    /// <summary>
+    /// El nombre de capa de una entidad (la escena guarda la capa
+    /// como nombre); null si no existe o no hay puente.
+    /// </summary>
+    public static string? GetEntityLayer(ulong entityId)
+    {
+        if (_sceneGetEntityLayer is null) return null;
+        return ReadNativeString((buf, cap) => _sceneGetEntityLayer(entityId, buf, cap));
+    }
+
+    /// <summary>Escribe el nombre de capa de una entidad; false sin puente o si no existe.</summary>
+    public static bool SetEntityLayer(ulong entityId, string layer)
+    {
+        if (_sceneSetEntityLayer is null) return false;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(layer);
+        try
+        {
+            return _sceneSetEntityLayer(entityId, utf8) == 0;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>Reordena la entidad entre sus hermanos; false sin puente o si no existe.</summary>
+    public static bool SetSiblingIndex(ulong entityId, int index)
+    {
+        if (_sceneSetSiblingIndex is null) return false;
+        return _sceneSetSiblingIndex(entityId, index) == 0;
     }
 
     /// <summary>Número de entidades de la escena viva, o -1 sin puente.</summary>
@@ -5822,6 +5871,163 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             // Ninguna excepción cruza [UnmanagedCallersOnly].
             Log(4, $"LifecycleProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>Componente sonda privado de NucleoProbe: destino de Invoke.</summary>
+    private sealed class SondaNucleoComponente : UnityEngine.MonoBehaviour
+    {
+        public SondaNucleoComponente() { }
+        public int invocaciones;
+        private void MetodoInvocado() => invocaciones++;
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_nucleo_probe (frente
+    /// núcleo): ejercita los huecos de fachada núcleo a través de la
+    /// fachada en vivo — GameObject.layer por el puente nativo,
+    /// orden entre hermanos, root/IsChildOf, Plane, Mathf.SmoothDamp,
+    /// Quaternion.Euler(Vector3), proyecciones de Camera con
+    /// round-trip, RectTransform.rect/GetWorldCorners,
+    /// TryGetComponent/CompareTag, TextAsset, flanco de Input y
+    /// registro de Invoke — y devuelve los hechos medidos en JSON.
+    /// Códigos como los vecinos: &gt;0 = bytes del JSON; -3 = error.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "NucleoProbe")]
+    public static int NucleoProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            // Jerarquía y capa por el camino real.
+            var padre = new UnityEngine.GameObject("NucleoProbePadre");
+            var hijoA = new UnityEngine.GameObject("NucleoProbeA");
+            var hijoB = new UnityEngine.GameObject("NucleoProbeB");
+            var hijoC = new UnityEngine.GameObject("NucleoProbeC");
+            hijoA.transform.SetParent(padre.transform, false);
+            hijoB.transform.SetParent(padre.transform, false);
+            hijoC.transform.SetParent(padre.transform, false);
+            int indiceInicialB = hijoB.transform.GetSiblingIndex();
+            hijoA.transform.SetAsLastSibling();
+            int indiceAtras = hijoA.transform.GetSiblingIndex();
+            int indiceBtras = hijoB.transform.GetSiblingIndex();
+            hijoA.transform.SetAsFirstSibling();
+            int indiceArestaurado = hijoA.transform.GetSiblingIndex();
+            bool rootEsPadre = ReferenceEquals(hijoC.transform.root, padre.transform)
+                || hijoC.transform.root.EntityId == padre.EntityId;
+            bool isChildOf = hijoC.transform.IsChildOf(padre.transform)
+                && hijoC.transform.IsChildOf(hijoC.transform)
+                && !padre.transform.IsChildOf(hijoC.transform);
+
+            hijoB.layer = 7;
+            int layerLeida = hijoB.layer;
+            string? layerPuente = GetEntityLayer(hijoB.EntityId);
+            hijoB.layer = 99;
+            int layerAcotada = hijoB.layer;
+            hijoB.tag = "NucleoProbeTag";
+            bool compareTag = hijoB.CompareTag("NucleoProbeTag") && !hijoB.CompareTag("Otra");
+            bool tryGet = hijoB.TryGetComponent<UnityEngine.Transform>(out var tr) && tr is not null;
+            bool tryGetFalso = !hijoB.TryGetComponent<UnityEngine.Camera>(out var camFalsa) && camFalsa is null;
+
+            // Matemática.
+            var plano = new UnityEngine.Plane(new UnityEngine.Vector3(0f, 1f, 0f), new UnityEngine.Vector3(0f, 2f, 0f));
+            float distanciaPlano = plano.GetDistanceToPoint(new UnityEngine.Vector3(0f, 5f, 0f));
+            var cercano = plano.ClosestPointOnPlane(new UnityEngine.Vector3(1f, 5f, 1f));
+            bool raycastPlano = plano.Raycast(
+                new UnityEngine.Ray(new UnityEngine.Vector3(0f, 5f, 0f), new UnityEngine.Vector3(0f, -1f, 0f)),
+                out float enterPlano);
+            float vel = 0f;
+            float suavizado = UnityEngine.Mathf.SmoothDamp(0f, 10f, ref vel, 0.3f, float.PositiveInfinity, 0.016f);
+            var eulerVec = UnityEngine.Quaternion.Euler(new UnityEngine.Vector3(10f, 20f, 30f));
+            var eulerEsc = UnityEngine.Quaternion.Euler(10f, 20f, 30f);
+            float eulerDiff = UnityEngine.Quaternion.Angle(eulerVec, eulerEsc);
+            var v2 = new UnityEngine.Vector2(3f, 4f);
+            UnityEngine.Vector3 v3 = v2;
+            UnityEngine.Vector2 v2b = v3;
+
+            // Camera: proyecciones con round-trip.
+            var camGo = new UnityEngine.GameObject("NucleoProbeCam");
+            var cam = camGo.AddComponent<UnityEngine.Camera>();
+            camGo.transform.position = new UnityEngine.Vector3(0f, 0f, -10f);
+            camGo.transform.rotation = UnityEngine.Quaternion.identity;
+            cam.fieldOfView = 60f;
+            cam.aspect = 16f / 9f;
+            var centro = cam.WorldToViewportPoint(new UnityEngine.Vector3(0f, 0f, 0f));
+            var vuelta = cam.ViewportToWorldPoint(centro);
+            float roundTripError = (vuelta - new UnityEngine.Vector3(0f, 0f, 0f)).magnitude;
+            var rayoCentro = cam.ViewportPointToRay(new UnityEngine.Vector3(0.5f, 0.5f, 0f));
+            bool camaraEsBehaviour = cam is UnityEngine.Behaviour && cam.enabled && cam.isActiveAndEnabled;
+
+            // RectTransform.
+            var rtGo = new UnityEngine.GameObject("NucleoProbeRect");
+            var rt = rtGo.AddComponent<UnityEngine.RectTransform>();
+            rt.sizeDelta = new UnityEngine.Vector2(200f, 100f);
+            rt.pivot = new UnityEngine.Vector2(0.5f, 0.5f);
+            var rect = rt.rect;
+            var esquinas = new UnityEngine.Vector3[4];
+            rt.GetLocalCorners(esquinas);
+
+            // TextAsset, Input, AudioSource, Invoke.
+            var texto = new UnityEngine.TextAsset("hola núcleo");
+            bool textAssetOk = texto.text == "hola núcleo" && texto.bytes.Length > 0;
+            bool flancoConsistente = UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space)
+                == UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space);
+            var audio = hijoC.AddComponent<UnityEngine.AudioSource>();
+            bool audioDefaults = audio.playOnAwake && audio.spatialBlend == 0f && audio.priority == 128;
+            var sonda = hijoC.AddComponent<SondaNucleoComponente>();
+            sonda.Invoke("MetodoInvocado", 60f);
+            bool isInvoking = sonda.IsInvoking("MetodoInvocado") && sonda.IsInvoking();
+            sonda.CancelInvoke("MetodoInvocado");
+            bool cancelado = !sonda.IsInvoking();
+
+            UnityEngine.Object.Destroy(padre);
+            UnityEngine.Object.Destroy(camGo);
+            UnityEngine.Object.Destroy(rtGo);
+
+            string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["is_playing"] = UnityEngine.Application.isPlaying,
+                ["indice_inicial_b"] = indiceInicialB,
+                ["indice_a_tras_last"] = indiceAtras,
+                ["indice_b_tras_last_de_a"] = indiceBtras,
+                ["indice_a_restaurado"] = indiceArestaurado,
+                ["root_es_padre"] = rootEsPadre,
+                ["is_child_of"] = isChildOf,
+                ["layer_leida"] = layerLeida,
+                ["layer_puente"] = layerPuente,
+                ["layer_acotada"] = layerAcotada,
+                ["compare_tag"] = compareTag,
+                ["try_get"] = tryGet,
+                ["try_get_falso"] = tryGetFalso,
+                ["distancia_plano"] = distanciaPlano,
+                ["cercano_plano"] = new[] { cercano.x, cercano.y, cercano.z },
+                ["raycast_plano"] = raycastPlano,
+                ["enter_plano"] = enterPlano,
+                ["smoothdamp"] = suavizado,
+                ["euler_diff_grados"] = eulerDiff,
+                ["v2_a_v3"] = new[] { v3.x, v3.y, v3.z },
+                ["v3_a_v2"] = new[] { v2b.x, v2b.y },
+                ["centro_viewport"] = new[] { centro.x, centro.y, centro.z },
+                ["roundtrip_error"] = roundTripError,
+                ["rayo_centro_dir"] = new[] { rayoCentro.direction.x, rayoCentro.direction.y, rayoCentro.direction.z },
+                ["camara_es_behaviour"] = camaraEsBehaviour,
+                ["rect"] = new[] { rect.x, rect.y, rect.width, rect.height },
+                ["esquina0"] = new[] { esquinas[0].x, esquinas[0].y },
+                ["esquina2"] = new[] { esquinas[2].x, esquinas[2].y },
+                ["textasset_ok"] = textAssetOk,
+                ["flanco_consistente"] = flancoConsistente,
+                ["audio_defaults"] = audioDefaults,
+                ["is_invoking"] = isInvoking,
+                ["invoke_cancelado"] = cancelado,
+            });
+
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"NucleoProbe falló: {ex.Message}");
             return -3;
         }
     }

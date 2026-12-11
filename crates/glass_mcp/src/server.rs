@@ -57,7 +57,7 @@ pub struct McpServer {
 /// `glass_eventsystem_info`): la marca es lo que las enruta por la
 /// Command Queue hasta la app, que es donde vive su estado; sin la
 /// marca, `call_tool` las ejecutaría en el servidor y darían -32008.
-pub const APP_EXEC_TOOLS: [&str; 20] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe", "glass_screenshot_probe", "glass_lifecycle_probe"];
+pub const APP_EXEC_TOOLS: [&str; 21] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe", "glass_screenshot_probe", "glass_lifecycle_probe", "glass_nucleo_probe"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -344,6 +344,7 @@ pub(crate) fn is_mutating_tool(name: &str) -> bool {
             | "glass_destroy_immediate_probe"
             | "glass_screenshot_probe"
             | "glass_lifecycle_probe"
+            | "glass_nucleo_probe"
             | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
@@ -679,6 +680,7 @@ impl McpServer {
                         tools::definicion_por_orden(106),
                         tools::definicion_por_orden(108),
                         tools::definicion_por_orden(109),
+                        tools::definicion_por_orden(110),
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.

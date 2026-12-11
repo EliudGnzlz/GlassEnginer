@@ -767,6 +767,10 @@ type ScreenshotProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// de vida de MonoBehaviour añadidos por código y el clonado de
 /// Instantiate, y escribe el JSON de hechos medidos; -3 = error interno.
 type LifecycleProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// NucleoProbe(búfer, capacidad) -> i32 (frente núcleo): ejercita
+/// los huecos de fachada núcleo y escribe el JSON de hechos
+/// medidos; -3 = error interno.
+type NucleoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// ListScriptClasses(búfer, capacidad) -> i32: misma convención de
 /// búfer; JSON con las clases de script alojables.
 type ListScriptClassesFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -818,6 +822,7 @@ pub struct ScriptHost {
     screenshot_probe_fn: Option<ScreenshotProbeFn>,
     /// Opcional (PS-7): las fachadas sin PS-7 no lo exportan.
     lifecycle_probe_fn: Option<LifecycleProbeFn>,
+    nucleo_probe_fn: Option<NucleoProbeFn>,
     /// Opcional: lista de clases de script para «Añadir Componente».
     list_script_classes_fn: Option<ListScriptClassesFn>,
     /// Opcional: invocación de métodos [ContextMenu].
@@ -858,6 +863,7 @@ impl ScriptHost {
             destroy_immediate_probe_fn: None,
             screenshot_probe_fn: None,
             lifecycle_probe_fn: None,
+            nucleo_probe_fn: None,
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
@@ -2212,6 +2218,21 @@ impl ScriptHost {
             );
         }
         self.lifecycle_probe_fn = lifecycle_probe_fn.map(|f| *f);
+        // Sonda del frente núcleo: opcional; sin el export, la
+        // herramienta MCP glass_nucleo_probe devuelve error y nada
+        // más se rompe.
+        let nucleo_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<NucleoProbeFn>(
+                bridge_type,
+                pdcstr!("NucleoProbe"),
+            )
+            .ok();
+        if nucleo_probe_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta NucleoProbe: la herramienta MCP glass_nucleo_probe no podrá ejercitar el núcleo de fachada."
+            );
+        }
+        self.nucleo_probe_fn = nucleo_probe_fn.map(|f| *f);
         let list_script_classes_fn = loader
             .get_function_with_unmanaged_callers_only::<ListScriptClassesFn>(
                 bridge_type,
@@ -2395,6 +2416,17 @@ impl ScriptHost {
     /// o si el export devolvió su código de error.
     pub fn lifecycle_probe(&mut self) -> Option<String> {
         let f = self.lifecycle_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// Ejecuta la sonda del frente núcleo: capa por puente, orden
+    /// entre hermanos, Plane, SmoothDamp, Euler(Vector3),
+    /// proyecciones de Camera, RectTransform, TryGetComponent,
+    /// TextAsset, flanco de Input y registro de Invoke, devolviendo
+    /// el JSON de hechos medidos. `None` si la fachada no exporta
+    /// NucleoProbe o si el export devolvió su código de error.
+    pub fn nucleo_probe(&mut self) -> Option<String> {
+        let f = self.nucleo_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
