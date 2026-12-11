@@ -932,6 +932,12 @@ impl EditorDockingLayout {
             s.spacing.item_spacing = egui::vec2(6.0, 3.0);
             s.spacing.button_padding = egui::vec2(8.0, 3.0);
             s.spacing.indent = 14.0;
+            // Corrección 2026-12-11: fuera la barra blanca gruesa junto
+            // al Inspector. Era el scrollbar flotante por defecto de
+            // egui (foreground_color: mango claro de 10 px al pasar el
+            // ratón). Queda el fino del tema: 6 px reservados, colores
+            // del tema oscuro, sin mango blanco.
+            s.spacing.scroll = egui::style::ScrollStyle::thin();
         }
 
         // Bug D: banda de aviso de dependencias .NET (sólo ocupa su altura).
@@ -1717,16 +1723,30 @@ impl EditorDockingLayout {
 
             ui.separator();
 
-            ui.separator();
-
-            // 2b. Cámara de escena. «Centrar» se queda aquí; la rejilla
-            // se controla SOLO desde el menú «Gizmos» de la vista de
-            // escena (un solo sitio manda, orden del usuario 2026-11-18).
-            if ui.button("⌖ Centrar").on_hover_text("Centrar cámara de escena").clicked() {
-                self.viewport.editor_cam_center = [3.5, 1.5, 0.0];
-                self.viewport.editor_cam_dist = 10.0;
-                self.viewport.editor_cam_pitch = 0.25;
-                self.viewport.editor_cam_yaw = 0.0;
+            // Corrección 2026-12-11 (modelo Unity, manual oficial: la
+            // toolbar lleva a la izquierda las herramientas de
+            // manipulación de la Scene view, junto a Pivot/Global, y
+            // Play/Pause/Step en el centro). Las seis herramientas van
+            // aquí; la columna de la vista Escena se conserva porque su
+            // visibilidad la manda la primera casilla del menú Gizmos
+            // (campo 4) y apagarla deja esta copia.
+            for (modo, icono, tip) in [
+                (crate::panels::viewport::GizmoMode::View, "✋", "Herramienta Mano [Q]"),
+                (crate::panels::viewport::GizmoMode::Translate, "✥", "Herramienta Mover [W]"),
+                (crate::panels::viewport::GizmoMode::Rotate, "↻", "Herramienta Rotar [E]"),
+                (crate::panels::viewport::GizmoMode::Scale, "⤢", "Herramienta Escalar [R]"),
+                (crate::panels::viewport::GizmoMode::Rect, "⊡", "Herramienta Rect [T]"),
+                (crate::panels::viewport::GizmoMode::Transform, "✦", "Herramienta Transform [Y]"),
+            ] {
+                let resp = ui.add_sized(
+                    egui::vec2(28.0, 24.0),
+                    egui::Button::new(egui::RichText::new(icono).size(15.0))
+                        .selected(self.viewport.gizmo_mode == modo),
+                );
+                if resp.clicked() {
+                    self.viewport.gizmo_mode = modo;
+                }
+                resp.on_hover_text(tip);
             }
 
             ui.separator();
@@ -1762,6 +1782,17 @@ impl EditorDockingLayout {
                     crate::panels::viewport::CoordSpace::Global => crate::panels::viewport::CoordSpace::Local,
                     crate::panels::viewport::CoordSpace::Local => crate::panels::viewport::CoordSpace::Global,
                 };
+            }
+
+            // Cámara de escena. «Centrar» se queda en la barra superior,
+            // tras Pivot/Global; la rejilla se controla SOLO desde el
+            // menú «Gizmos» de la vista de escena (un solo sitio manda,
+            // orden del usuario 2026-11-18).
+            if ui.button("⌖ Centrar").on_hover_text("Centrar cámara de escena").clicked() {
+                self.viewport.editor_cam_center = [3.5, 1.5, 0.0];
+                self.viewport.editor_cam_dist = 10.0;
+                self.viewport.editor_cam_pitch = 0.25;
+                self.viewport.editor_cam_yaw = 0.0;
             }
 
             ui.separator();
