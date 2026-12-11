@@ -3218,6 +3218,9 @@ impl SceneBridge for EngineSceneBridge {
     /// `GameObject.InstantiatePrefab` de Unity) y da cuerpo físico en
     /// Rapier a la raíz y a cada descendiente que traiga datos de
     /// física, con el mismo `body_spec_for` que usa `spawn_entity`.
+    /// Las clases de script de la raíz y sus descendientes se encolan
+    /// en `pending_script_spawns` para que la reconciliación del frame
+    /// cree sus instancias, igual que en `clone_entity`.
     fn instantiate_prefab(&self, path: &str, position: [f32; 3]) -> Option<u64> {
         // Guarda de ruta: nada de rutas absolutas ni de '..' (con '/'
         // o con '\'): un script no puede sacar la carga de prefabs
@@ -3257,9 +3260,10 @@ impl SceneBridge for EngineSceneBridge {
         }
 
         // Fase 1, candado de escena: instanciar el prefab (raíz y
-        // descendientes con ids nuevos) y capturar los body_spec de
-        // todas las entidades con física, antes de soltar el candado.
-        let (root_id, body_specs) = {
+        // descendientes con ids nuevos), capturar los body_spec de
+        // todas las entidades con física y las clases de script del
+        // subárbol, antes de soltar el candado.
+        let (root_id, body_specs, scripts) = {
             let mut state = self.scene_state.lock().ok()?;
             // Prefabs vivos (Fase A): la instancia queda vinculada a su asset.
             let fuente = glass_core::prefab::ruta_fuente_prefab(std::path::Path::new(&resolved_path));
@@ -3295,13 +3299,26 @@ impl SceneBridge for EngineSceneBridge {
                 }
             }
 
-            (root_id, body_specs)
+            // Clases de script del prefab instanciado (raíz primero):
+            // misma regla que usa `clone_entity`.
+            let scripts = scripts_de_subarbol(&state, root_id);
+
+            (root_id, body_specs, scripts)
         };
 
         // Fase 2, candado de física: igual que `spawn_entity`, el
         // cuerpo nace ya en este frame, con el candado de escena suelto.
         for body_spec in body_specs {
             self.create_body(body_spec);
+        }
+        // Los scripts del prefab se encolan para que la reconciliación
+        // del frame cree sus instancias, como en `clone_entity`.
+        if !scripts.is_empty() {
+            let mut pending = self
+                .pending_script_spawns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.extend(scripts);
         }
 
         Some(root_id)
@@ -3365,7 +3382,6 @@ impl SceneBridge for EngineSceneBridge {
             let world_matrices = state.compute_world_matrices();
             let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
             let mut body_specs = Vec::new();
-            let mut scripts: Vec<(u64, String)> = Vec::new();
             let mut stack = vec![root_id];
             while let Some(id) = stack.pop() {
                 let Some(ent) = state.get_entity(id) else {
@@ -3377,18 +3393,10 @@ impl SceneBridge for EngineSceneBridge {
                         body_specs.push(bs);
                     }
                 }
-                // La clase sale de `script_data.class_name`; si está
-                // vacía, del campo `script` heredado.
-                let class = ent
-                    .script_data
-                    .as_ref()
-                    .map(|d| d.class_name.as_str())
-                    .filter(|c| !c.is_empty())
-                    .or_else(|| ent.script.as_deref().filter(|s| !s.is_empty()));
-                if let Some(class) = class {
-                    scripts.push((id, class.to_owned()));
-                }
             }
+            // Las clases de script del subárbol salen del recorrido
+            // compartido con `instantiate_prefab`.
+            let scripts = scripts_de_subarbol(&state, root_id);
             (root_id, body_specs, scripts)
         };
 
@@ -3767,6 +3775,26 @@ fn reconcile_spawned_scripts(
             }
             match script_host.create_instance(entity_id, &class_name) {
                 Ok(handle) => {
+                    // Sobre de datos del script (C0/C0b): nombre, tag,
+                    // activo y campos serializados de la entidad, igual
+                    // que en la carga de escena. Sin esto, un prefab o
+                    // clon instanciado por código nacía con los campos
+                    // por defecto. Si la entidad ya no está viva no hay
+                    // nada que aplicar.
+                    // El sobre se construye con el candado tomado y se
+                    // aplica ya suelto: nunca FFI con el mutex de escena
+                    // retenido (un callback del huésped que consultara
+                    // la escena se bloquearía consigo mismo).
+                    let sobre = scene_state.lock().ok().and_then(|scene| {
+                        scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == entity_id)
+                            .map(sobre_datos_script)
+                    });
+                    if let Some(sobre) = sobre {
+                        let _ = script_host.apply_script_data(handle, &sobre);
+                    }
                     log::info!(
                         "Script spawneado '{class_name}' instanciado para entidad {entity_id} (handle {handle})."
                     );
@@ -3806,6 +3834,59 @@ fn reconcile_spawned_scripts(
         }
     }
     spawned_player
+}
+
+/// Clases de script del subárbol cuya raíz es `root_id`: la raíz
+/// primero y después sus descendientes siguiendo `children`. La clase
+/// sale de `script_data.class_name`; si está vacía, del campo `script`
+/// heredado. Misma regla que usaba `clone_entity`; la comparten el
+/// clonado y la instanciación de prefabs por código.
+fn scripts_de_subarbol(state: &SceneState, root_id: u64) -> Vec<(u64, String)> {
+    let mut scripts = Vec::new();
+    let mut stack = vec![root_id];
+    while let Some(id) = stack.pop() {
+        let Some(ent) = state.get_entity(id) else {
+            continue;
+        };
+        let class = ent
+            .script_data
+            .as_ref()
+            .map(|d| d.class_name.as_str())
+            .filter(|c| !c.is_empty())
+            .or_else(|| ent.script.as_deref().filter(|s| !s.is_empty()));
+        if let Some(class) = class {
+            scripts.push((id, class.to_owned()));
+        }
+        // Pila LIFO: se apilan al revés para que los hijos se
+        // procesen en el orden de `children`, no invertido.
+        stack.extend(ent.children.iter().rev().copied());
+    }
+    scripts
+}
+
+/// Sobre de datos del script (C0/C0b) que se envía al huésped
+/// MonoBehaviour: `v`, `name`, `tag`, `active` y, si la escena los
+/// trae, los `fields` serializados del script. Es exactamente el mismo
+/// JSON que arma `instantiate_scene_scripts` al cargar la escena; lo
+/// comparten la carga de escena y la reconciliación de spawns.
+fn sobre_datos_script(e: &glass_core::scene::EntityData) -> String {
+    let mut sobre = serde_json::json!({
+        "v": 1,
+        "name": e.name,
+        "tag": e.tag,
+        "active": e.active,
+    });
+    if let Some(sd) = &e.script_data {
+        if !sd.campos.is_empty() {
+            sobre["fields"] = serde_json::Value::Object(
+                sd.campos
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+        }
+    }
+    sobre.to_string()
 }
 
 /// Bandera de apagado ordenado.
@@ -10822,28 +10903,17 @@ let resueltos = if body.has_collider {
                     // si la instancia no es un huésped (GlassBehaviour de
                     // siempre) y None si no exporta el símbolo: ambos se
                     // ignoran en silencio.
-                    if let Ok(scene) = self.scene_state.lock() {
-                        if let Some(e) = scene.entities.iter().find(|e| e.id == *entity_id) {
-                            let mut sobre = serde_json::json!({
-                                "v": 1,
-                                "name": e.name,
-                                "tag": e.tag,
-                                "active": e.active,
-                            });
-                            // C0b: los campos serializados del script,
-                            // si la escena los trae.
-                            if let Some(sd) = &e.script_data {
-                                if !sd.campos.is_empty() {
-                                    sobre["fields"] = serde_json::Value::Object(
-                                        sd.campos
-                                            .iter()
-                                            .map(|(k, v)| (k.clone(), v.clone()))
-                                            .collect(),
-                                    );
-                                }
-                            }
-                            let _ = self.script_host.apply_script_data(handle, &sobre.to_string());
-                        }
+                    // Sobre construido con el candado y aplicado ya
+                    // suelto: nunca FFI con el mutex de escena retenido.
+                    let sobre = self.scene_state.lock().ok().and_then(|scene| {
+                        scene
+                            .entities
+                            .iter()
+                            .find(|e| e.id == *entity_id)
+                            .map(sobre_datos_script)
+                    });
+                    if let Some(sobre) = sobre {
+                        let _ = self.script_host.apply_script_data(handle, &sobre);
                     }
                     // El jugador se localiza por clase: es la única forma de
                     // recuperar el handle del `RigidBody` que mueve el controlador
@@ -20130,6 +20200,138 @@ mod spawn_bridge_tests {
         let mut huerfano = spec("cube", glass_scripting::SPAWN_PHYSICS_NONE);
         huerfano.parent_id = 424242;
         assert!(bridge.spawn_entity(&huerfano).is_none());
+    }
+
+    /// El hueco del generador procedural (2026-12-10): un prefab
+    /// instanciado por código salía sin sus scripts. La raíz y cada
+    /// descendiente con clase deben quedar encolados en
+    /// `pending_script_spawns` con sus ids ya reasignados, igual que
+    /// en `clone_entity`.
+    #[test]
+    fn instantiate_prefab_encola_scripts_de_raiz_y_descendientes() {
+        let bridge = make_bridge();
+        let pid = std::process::id();
+        let dir = format!("genproc_test_prefab_{pid}");
+        let dir_path = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir_path).unwrap();
+        // Limpieza también si el test entra en pánico a mitad.
+        struct LimpiaDir(std::path::PathBuf);
+        impl Drop for LimpiaDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _limpia = LimpiaDir(dir_path.to_path_buf());
+        let ruta = format!("{dir}/Pieza.prefab.json");
+        // Formato real .prefab.json: children son ids y los opcionales
+        // sin serde(default) van como null explícito.
+        let json = r#"{
+  "format_version": 1,
+  "name": "Raiz",
+  "root_entity": {
+    "id": 1, "active": true, "name": "Raiz", "tag": "Default", "layer": "Default",
+    "is_static": false, "components": ["Transform", "MeshRenderer", "Script"],
+    "transform": {"position": [0, 0, 0], "scale": [1, 1, 1], "rotation": [0, 0, 0], "rotation_quat": [0, 0, 0, 1]},
+    "mesh": {"color": [1, 1, 1], "wireframe": false, "shader": "", "model": "", "material": "", "shader_properties": {}},
+    "script": "RaizScript",
+    "script_data": {"class_name": "RaizScript", "move_speed": 4.2, "jump_velocity": 7.5, "auto_demo": false, "campos": {"vida": 100}},
+    "physics": null, "parent": null, "children": [2],
+    "audio": null, "particles": null, "camera": null, "light": null, "canvas": null,
+    "rect_transform": null, "ui_text": null, "ui_button": null, "grid_layout_group": null
+  },
+  "descendant_entities": [
+    {
+      "id": 2, "active": true, "name": "Hijo", "tag": "Default", "layer": "Default",
+      "is_static": false, "components": ["Transform", "MeshRenderer", "Script"],
+      "transform": {"position": [1, 0, 0], "scale": [1, 1, 1], "rotation": [0, 0, 0], "rotation_quat": [0, 0, 0, 1]},
+      "mesh": {"color": [1, 1, 1], "wireframe": false, "shader": "", "model": "", "material": "", "shader_properties": {}},
+      "script": "HijoScript",
+      "script_data": null,
+      "physics": null, "parent": 1, "children": [3],
+      "audio": null, "particles": null, "camera": null, "light": null, "canvas": null,
+      "rect_transform": null, "ui_text": null, "ui_button": null, "grid_layout_group": null
+    },
+    {
+      "id": 3, "active": true, "name": "Nieto", "tag": "Default", "layer": "Default",
+      "is_static": false, "components": ["Transform", "MeshRenderer"],
+      "transform": {"position": [2, 0, 0], "scale": [1, 1, 1], "rotation": [0, 0, 0], "rotation_quat": [0, 0, 0, 1]},
+      "mesh": {"color": [1, 1, 1], "wireframe": false, "shader": "", "model": "", "material": "", "shader_properties": {}},
+      "script": null,
+      "script_data": null,
+      "physics": null, "parent": 2, "children": [],
+      "audio": null, "particles": null, "camera": null, "light": null, "canvas": null,
+      "rect_transform": null, "ui_text": null, "ui_button": null, "grid_layout_group": null
+    }
+  ]
+}"#;
+        std::fs::write(&ruta, json).unwrap();
+
+        let root_id = bridge
+            .instantiate_prefab(&ruta, [0.0, 0.0, 0.0])
+            .expect("el prefab debe instanciarse");
+
+        let (raiz_real, hijo_real) = {
+            let state = bridge.scene_state.lock().unwrap();
+            assert!(state.get_entity(root_id).is_some());
+            let raiz = state
+                .entities
+                .iter()
+                .find(|e| e.name == "Raiz")
+                .map(|e| e.id)
+                .expect("la raíz debe seguir viva");
+            let hijo = state
+                .entities
+                .iter()
+                .find(|e| e.name == "Hijo")
+                .map(|e| e.id)
+                .expect("el hijo debe seguir vivo");
+            (raiz, hijo)
+        };
+        // Los ids reales son nuevos, no los 1/2 del archivo original.
+        assert_ne!(raiz_real, 1);
+        assert_ne!(hijo_real, 2);
+        assert_eq!(raiz_real, root_id);
+
+        let pending = bridge.pending_script_spawns.lock().unwrap();
+        assert_eq!(
+            pending.as_slice(),
+            [
+                (raiz_real, "RaizScript".to_string()),
+                (hijo_real, "HijoScript".to_string()),
+            ]
+        );
+        drop(pending);
+
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    #[test]
+    fn sobre_datos_script_lleva_nombre_tag_activo_y_campos() {
+        let mut state = SceneState::new();
+        let id = state.create_entity("Nave".to_string(), vec!["Transform".to_string()]);
+        {
+            let e = state.get_entity_mut(id).expect("entidad recién creada");
+            e.name = "Nave".to_string();
+            e.tag = "Player".to_string();
+            e.active = true;
+            let mut campos = std::collections::BTreeMap::new();
+            campos.insert("vida".to_string(), serde_json::json!(5));
+            e.script_data = Some(glass_core::scene::ScriptComponentData {
+                class_name: "Nave".to_string(),
+                move_speed: 1.0,
+                jump_velocity: 2.0,
+                auto_demo: false,
+                campos,
+            });
+        }
+        let e = state.get_entity(id).expect("entidad viva");
+        let v: serde_json::Value =
+            serde_json::from_str(&sobre_datos_script(e)).expect("JSON válido");
+        assert_eq!(v["v"], serde_json::json!(1));
+        assert_eq!(v["name"], serde_json::json!("Nave"));
+        assert_eq!(v["tag"], serde_json::json!("Player"));
+        assert_eq!(v["active"], serde_json::json!(true));
+        assert_eq!(v["fields"]["vida"], serde_json::json!(5));
     }
 
     /// El ciclo del generador en miniatura: 200 spawns mezclados, todos
