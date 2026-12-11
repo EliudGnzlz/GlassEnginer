@@ -272,6 +272,22 @@ struct PhysicsBridgeCallbacks {
     // caliente).
     character_get_shape: *const c_void,
     character_set_shape: *const c_void,
+    // Añadidos AL FINAL (fachada de física): gravedad del mundo, matriz
+    // de capas ignoradas, enabled de colliders por entidad y consultas
+    // multi-impacto / por forma / solapes con máscara. Misma convención:
+    // un ensamblado anterior no los lee y el lado C# nuevo los tolera a
+    // null si un host viejo no los entrega.
+    get_gravity: *const c_void,
+    set_gravity: *const c_void,
+    get_ignore_layer_collision: *const c_void,
+    set_ignore_layer_collision: *const c_void,
+    set_colliders_enabled: *const c_void,
+    get_colliders_enabled: *const c_void,
+    cast_ray_all: *const c_void,
+    cast_shape: *const c_void,
+    cast_shape_all: *const c_void,
+    overlap_sphere_masked: *const c_void,
+    overlap_capsule: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -1131,6 +1147,17 @@ impl ScriptHost {
     overlap_box: glass_physics::glass_physics_overlap_box as *const c_void,
     character_get_shape: glass_physics::glass_character_get_shape as *const c_void,
     character_set_shape: glass_physics::glass_character_set_shape as *const c_void,
+    get_gravity: glass_physics::glass_physics_get_gravity as *const c_void,
+    set_gravity: glass_physics::glass_physics_set_gravity as *const c_void,
+    get_ignore_layer_collision: glass_physics::glass_physics_get_ignore_layer_collision as *const c_void,
+    set_ignore_layer_collision: glass_physics::glass_physics_set_ignore_layer_collision as *const c_void,
+    set_colliders_enabled: glass_physics::glass_physics_set_colliders_enabled as *const c_void,
+    get_colliders_enabled: glass_physics::glass_physics_get_colliders_enabled as *const c_void,
+    cast_ray_all: glass_physics::glass_physics_cast_ray_all as *const c_void,
+    cast_shape: glass_physics::glass_physics_cast_shape as *const c_void,
+    cast_shape_all: glass_physics::glass_physics_cast_shape_all as *const c_void,
+    overlap_sphere_masked: glass_physics::glass_physics_overlap_sphere_masked as *const c_void,
+    overlap_capsule: glass_physics::glass_physics_overlap_capsule as *const c_void,
             };
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);

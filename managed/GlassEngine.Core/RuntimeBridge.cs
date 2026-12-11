@@ -118,6 +118,18 @@ public static class RuntimeBridge
     private static CharacterBoundsDelegate? _characterBounds;
     private static CharacterGetShapeDelegate? _characterGetShape;
     private static CharacterSetShapeDelegate? _characterSetShape;
+    // Fachada de física: gravedad, matriz de capas, enabled, NonAlloc.
+    private static GetGravityDelegate? _getGravity;
+    private static SetGravityDelegate? _setGravity;
+    private static GetIgnoreLayerCollisionDelegate? _getIgnoreLayerCollision;
+    private static SetIgnoreLayerCollisionDelegate? _setIgnoreLayerCollision;
+    private static SetCollidersEnabledDelegate? _setCollidersEnabled;
+    private static GetCollidersEnabledDelegate? _getCollidersEnabled;
+    private static CastRayAllDelegate? _castRayAll;
+    private static CastShapeDelegate? _castShape;
+    private static CastShapeAllDelegate? _castShapeAll;
+    private static OverlapSphereMaskedDelegate? _overlapSphereMasked;
+    private static OverlapCapsuleDelegate? _overlapCapsule;
     private static AttachCapsuleColliderDelegate? _attachCapsuleCollider;
     private static AttachCylinderColliderDelegate? _attachCylinderCollider;
     private static SetMassDelegate? _setMass;
@@ -615,6 +627,21 @@ public static class RuntimeBridge
         // CharacterController (radio/altura/piel).
         public IntPtr CharacterGetShape;
         public IntPtr CharacterSetShape;
+        // AL FINAL (fachada de física): gravedad del mundo, matriz de
+        // capas ignoradas, enabled de colliders y consultas
+        // multi-impacto / por forma / solapes con máscara. Un host
+        // anterior no los escribe; se toleran a null al inicializar.
+        public IntPtr GetGravity;
+        public IntPtr SetGravity;
+        public IntPtr GetIgnoreLayerCollision;
+        public IntPtr SetIgnoreLayerCollision;
+        public IntPtr SetCollidersEnabled;
+        public IntPtr GetCollidersEnabled;
+        public IntPtr CastRayAll;
+        public IntPtr CastShape;
+        public IntPtr CastShapeAll;
+        public IntPtr OverlapSphereMasked;
+        public IntPtr OverlapCapsule;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -709,6 +736,28 @@ public static class RuntimeBridge
             _characterGetShape = Marshal.GetDelegateForFunctionPointer<CharacterGetShapeDelegate>(callbacks->CharacterGetShape);
         if (callbacks->CharacterSetShape != IntPtr.Zero)
             _characterSetShape = Marshal.GetDelegateForFunctionPointer<CharacterSetShapeDelegate>(callbacks->CharacterSetShape);
+        if (callbacks->GetGravity != IntPtr.Zero)
+            _getGravity = Marshal.GetDelegateForFunctionPointer<GetGravityDelegate>(callbacks->GetGravity);
+        if (callbacks->SetGravity != IntPtr.Zero)
+            _setGravity = Marshal.GetDelegateForFunctionPointer<SetGravityDelegate>(callbacks->SetGravity);
+        if (callbacks->GetIgnoreLayerCollision != IntPtr.Zero)
+            _getIgnoreLayerCollision = Marshal.GetDelegateForFunctionPointer<GetIgnoreLayerCollisionDelegate>(callbacks->GetIgnoreLayerCollision);
+        if (callbacks->SetIgnoreLayerCollision != IntPtr.Zero)
+            _setIgnoreLayerCollision = Marshal.GetDelegateForFunctionPointer<SetIgnoreLayerCollisionDelegate>(callbacks->SetIgnoreLayerCollision);
+        if (callbacks->SetCollidersEnabled != IntPtr.Zero)
+            _setCollidersEnabled = Marshal.GetDelegateForFunctionPointer<SetCollidersEnabledDelegate>(callbacks->SetCollidersEnabled);
+        if (callbacks->GetCollidersEnabled != IntPtr.Zero)
+            _getCollidersEnabled = Marshal.GetDelegateForFunctionPointer<GetCollidersEnabledDelegate>(callbacks->GetCollidersEnabled);
+        if (callbacks->CastRayAll != IntPtr.Zero)
+            _castRayAll = Marshal.GetDelegateForFunctionPointer<CastRayAllDelegate>(callbacks->CastRayAll);
+        if (callbacks->CastShape != IntPtr.Zero)
+            _castShape = Marshal.GetDelegateForFunctionPointer<CastShapeDelegate>(callbacks->CastShape);
+        if (callbacks->CastShapeAll != IntPtr.Zero)
+            _castShapeAll = Marshal.GetDelegateForFunctionPointer<CastShapeAllDelegate>(callbacks->CastShapeAll);
+        if (callbacks->OverlapSphereMasked != IntPtr.Zero)
+            _overlapSphereMasked = Marshal.GetDelegateForFunctionPointer<OverlapSphereMaskedDelegate>(callbacks->OverlapSphereMasked);
+        if (callbacks->OverlapCapsule != IntPtr.Zero)
+            _overlapCapsule = Marshal.GetDelegateForFunctionPointer<OverlapCapsuleDelegate>(callbacks->OverlapCapsule);
         if (callbacks->CharacterSetMinMoveDistance != IntPtr.Zero)
             _characterSetMinMoveDistance = Marshal.GetDelegateForFunctionPointer<CharacterSetMinMoveDistanceDelegate>(callbacks->CharacterSetMinMoveDistance);
         if (callbacks->CharacterGetMinMoveDistance != IntPtr.Zero)
@@ -5003,6 +5052,208 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 int n = _overlapBox(center.X, center.Y, center.Z,
                     halfExtents.X, halfExtents.Y, halfExtents.Z,
                     rotation.X, rotation.Y, rotation.Z, rotation.W,
+                    mask, excludeEntityId,
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
+                if (n <= 0) return Array.Empty<ulong>();
+                if (n < buffer.Length || capacidad >= 65536)
+                {
+                    var result = new ulong[n];
+                    Array.Copy(buffer, result, n);
+                    return result;
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+            capacidad *= 4;
+        }
+    }
+
+    // ── Fachada de física: gravedad, capas, enabled, NonAlloc ──
+
+    /// <summary>Gravedad del mundo físico; false si el host no la entrega.</summary>
+    public static bool GetGravity(out Vector3 gravity)
+    {
+        gravity = new Vector3(0f, -9.81f, 0f);
+        if (_getGravity is null) return false;
+        if (_getGravity(out float x, out float y, out float z) == 0) return false;
+        gravity = new Vector3(x, y, z);
+        return true;
+    }
+
+    public static bool SetGravity(Vector3 gravity)
+        => _setGravity is not null && _setGravity(gravity.X, gravity.Y, gravity.Z) != 0;
+
+    public static bool GetIgnoreLayerCollision(int layer1, int layer2)
+        => _getIgnoreLayerCollision is not null
+           && layer1 >= 0 && layer2 >= 0
+           && _getIgnoreLayerCollision((uint)layer1, (uint)layer2) != 0;
+
+    public static bool SetIgnoreLayerCollision(int layer1, int layer2, bool ignore)
+        => _setIgnoreLayerCollision is not null
+           && layer1 >= 0 && layer2 >= 0
+           && _setIgnoreLayerCollision((uint)layer1, (uint)layer2, ignore ? 1 : 0) != 0;
+
+    /// <summary>Activa/desactiva todos los colliders nativos de la entidad.</summary>
+    public static bool SetCollidersEnabled(ulong entityId, bool enabled)
+        => _setCollidersEnabled is not null
+           && _setCollidersEnabled(entityId, enabled ? 1 : 0) != 0;
+
+    /// <summary>
+    /// Estado enabled de los colliders de la entidad: null si no tiene
+    /// cuerpo/colliders o el host no lo entrega; true solo si todos
+    /// están habilitados.
+    /// </summary>
+    public static bool? GetCollidersEnabled(ulong entityId)
+    {
+        if (_getCollidersEnabled is null) return null;
+        return _getCollidersEnabled(entityId) switch
+        {
+            1 => true,
+            0 => false,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Todos los impactos de un rayo con máscara, ordenados por
+    /// distancia. Mismo patrón de búfer creciente que OverlapSphere.
+    /// </summary>
+    public static PhysicsHitFfi[] CastRayAll(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId)
+    {
+        if (_castRayAll is null) return Array.Empty<PhysicsHitFfi>();
+        int capacidad = 64;
+        while (true)
+        {
+            var buffer = new PhysicsHitFfi[capacidad];
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int n = _castRayAll(origin.X, origin.Y, origin.Z,
+                    direction.X, direction.Y, direction.Z,
+                    maxDistance, mask, excludeEntityId,
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
+                if (n <= 0) return Array.Empty<PhysicsHitFfi>();
+                if (n < buffer.Length || capacidad >= 65536)
+                {
+                    var result = new PhysicsHitFfi[n];
+                    Array.Copy(buffer, result, n);
+                    return result;
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+            capacidad *= 4;
+        }
+    }
+
+    /// <summary>
+    /// Barrido de forma con máscara (kind: 0 esfera, 1 cápsula, 2 caja;
+    /// a/b/radio/cuaternión según la forma, ver PhysicsHitFfi y ffi.rs).
+    /// </summary>
+    public static bool CastShape(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
+        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance)
+    {
+        hitEntityId = 0;
+        hitPoint = default;
+        hitNormal = default;
+        hitDistance = 0f;
+        if (_castShape is null) return false;
+        if (!_castShape(kind,
+                a.X, a.Y, a.Z, b.X, b.Y, b.Z, radius,
+                rotation.X, rotation.Y, rotation.Z, rotation.W,
+                direction.X, direction.Y, direction.Z,
+                maxDistance, mask, excludeEntityId,
+                out hitEntityId,
+                out float px, out float py, out float pz,
+                out float nx, out float ny, out float nz,
+                out hitDistance))
+            return false;
+        hitPoint = new Vector3(px, py, pz);
+        hitNormal = new Vector3(nx, ny, nz);
+        return true;
+    }
+
+    /// <summary>Como CastShape, pero todos los impactos ordenados por distancia.</summary>
+    public static PhysicsHitFfi[] CastShapeAll(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
+        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId)
+    {
+        if (_castShapeAll is null) return Array.Empty<PhysicsHitFfi>();
+        int capacidad = 64;
+        while (true)
+        {
+            var buffer = new PhysicsHitFfi[capacidad];
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int n = _castShapeAll(kind,
+                    a.X, a.Y, a.Z, b.X, b.Y, b.Z, radius,
+                    rotation.X, rotation.Y, rotation.Z, rotation.W,
+                    direction.X, direction.Y, direction.Z,
+                    maxDistance, mask, excludeEntityId,
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
+                if (n <= 0) return Array.Empty<PhysicsHitFfi>();
+                if (n < buffer.Length || capacidad >= 65536)
+                {
+                    var result = new PhysicsHitFfi[n];
+                    Array.Copy(buffer, result, n);
+                    return result;
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+            capacidad *= 4;
+        }
+    }
+
+    /// <summary>Solape de esfera con máscara de capas (la forma de Unity).</summary>
+    public static ulong[] OverlapSphereMasked(Vector3 center, float radius, uint mask, ulong excludeEntityId)
+    {
+        if (_overlapSphereMasked is null) return Array.Empty<ulong>();
+        int capacidad = 256;
+        while (true)
+        {
+            var buffer = new ulong[capacidad];
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int n = _overlapSphereMasked(center.X, center.Y, center.Z, radius,
+                    mask, excludeEntityId,
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
+                if (n <= 0) return Array.Empty<ulong>();
+                if (n < buffer.Length || capacidad >= 65536)
+                {
+                    var result = new ulong[n];
+                    Array.Copy(buffer, result, n);
+                    return result;
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+            capacidad *= 4;
+        }
+    }
+
+    /// <summary>Solape de cápsula entre dos puntos con máscara (OverlapCapsule).</summary>
+    public static ulong[] OverlapCapsule(Vector3 p0, Vector3 p1, float radius, uint mask, ulong excludeEntityId)
+    {
+        if (_overlapCapsule is null) return Array.Empty<ulong>();
+        int capacidad = 256;
+        while (true)
+        {
+            var buffer = new ulong[capacidad];
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int n = _overlapCapsule(p0.X, p0.Y, p0.Z, p1.X, p1.Y, p1.Z, radius,
                     mask, excludeEntityId,
                     handle.AddrOfPinnedObject(), (uint)buffer.Length);
                 if (n <= 0) return Array.Empty<ulong>();
