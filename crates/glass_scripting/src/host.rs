@@ -488,6 +488,10 @@ struct UiBridgeCallbacks {
     // info del botón nativo
     // de una entidad, para materializar su Button en la fachada.
     ui_get_button_info: *const c_void,
+    // AL FINAL (render de malla UI personalizada): mismo orden
+    // en RuntimeBridge.cs.
+    ui_set_custom_mesh: *const c_void,
+    ui_clear_custom_mesh: *const c_void,
 }
 
 type InitUiBridgeFn = unsafe extern "system" fn(*const UiBridgeCallbacks);
@@ -1651,6 +1655,8 @@ impl ScriptHost {
                     ui_set_scroll_rect_normalized_position:
                         crate::bindings::ui_set_scroll_rect_normalized_position as *const c_void,
                     ui_get_button_info: crate::bindings::ui_get_button_info as *const c_void,
+                    ui_set_custom_mesh: crate::bindings::ui_set_custom_mesh as *const c_void,
+                    ui_clear_custom_mesh: crate::bindings::ui_clear_custom_mesh as *const c_void,
                 });
             }
         } else {

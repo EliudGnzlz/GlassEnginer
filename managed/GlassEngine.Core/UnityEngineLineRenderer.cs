@@ -213,6 +213,12 @@ public class LineRenderer : Renderer
     /// <summary>Simplifica la línea (v1: no-op declarado).</summary>
     public void Simplify(float tolerance) { }
 
+    /// <summary>Escala de textura (respaldo v1).</summary>
+    public Vector2 textureScale { get; set; } = Vector2.one;
+
+    /// <summary>Interacción con máscara (respaldo v1).</summary>
+    public Rendering.SpriteMaskInteraction maskInteraction { get; set; }
+
     /// <summary>Fija la posición de un vértice (fuera de rango se ignora).</summary>
     public void SetPosition(int index, Vector3 position)
     {

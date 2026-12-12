@@ -144,6 +144,12 @@ namespace UnityEngine.UI
         public void PopulateUIVertex(ref UIVertex vertex, int index) =>
             vertex = _vertices[index];
 
+        /// <summary>Vértices completos (posición, color, UV).</summary>
+        internal System.Collections.Generic.List<UIVertex> VerticesCompletos => _vertices;
+
+        /// <summary>Índices completos.</summary>
+        internal System.Collections.Generic.List<int> IndicesCompletos => _indices;
+
         /// <summary>Vuelca vértices e índices a un Mesh de verdad.</summary>
         public void FillMesh(Mesh mesh)
         {

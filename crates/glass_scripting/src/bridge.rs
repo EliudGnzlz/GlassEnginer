@@ -420,6 +420,31 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Sube la malla UI personalizada de una entidad
+    /// (Graphic.OnPopulateMesh). Respaldo por defecto: almacén
+    /// global de glass_core, que el pase UI pinta.
+    fn ui_set_custom_mesh(
+        &self,
+        entity_id: u64,
+        vertices: Vec<glass_core::ui_mesh::UiMeshVertex>,
+        indices: Vec<u32>,
+        texture_name: String,
+    ) -> bool {
+        glass_core::ui_mesh::set_custom_mesh(
+            entity_id,
+            glass_core::ui_mesh::UiCustomMesh {
+                vertices,
+                indices,
+                texture_name,
+            },
+        )
+    }
+
+    /// Libera la malla UI personalizada de una entidad.
+    fn ui_clear_custom_mesh(&self, entity_id: u64) -> bool {
+        glass_core::ui_mesh::clear_custom_mesh(entity_id)
+    }
+
     /// Muta el campo `ui_button.colors.highlighted` de la entidad indicada (Button finos).
     /// Devuelve `false` si el puente no está vinculado o la entidad no existe.
     fn ui_set_button_color_highlighted(&self, _entity_id: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> bool {
@@ -2514,5 +2539,28 @@ mod material_handle_tests {
     #[test]
     fn indice_que_no_cabe_en_24_bits_da_cero() {
         assert_eq!(empaquetar_handle(0x0100_0000, 1), 0);
+    }
+}
+
+/// Despacha la subida de malla UI personalizada al puente activo.
+pub(crate) fn ui_set_custom_mesh(
+    entity_id: u64,
+    vertices: Vec<glass_core::ui_mesh::UiMeshVertex>,
+    indices: Vec<u32>,
+    texture_name: String,
+) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_set_custom_mesh(entity_id, vertices, indices, texture_name)
+    } else {
+        false
+    }
+}
+
+/// Despacha la liberación de malla UI personalizada al puente activo.
+pub(crate) fn ui_clear_custom_mesh(entity_id: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.ui_clear_custom_mesh(entity_id)
+    } else {
+        false
     }
 }

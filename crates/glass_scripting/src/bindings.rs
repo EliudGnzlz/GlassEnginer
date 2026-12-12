@@ -4149,3 +4149,82 @@ mod tests {
         assert_eq!((b, c), (-7, -7), "sin puente no se tocan las salidas");
     }
 }
+
+/// Vértice de malla UI en el puente (repr C, 36 bytes con pad).
+#[repr(C)]
+pub struct UiMeshVertexFfi {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+    pub u: f32,
+    pub v: f32,
+    pub _pad: f32,
+}
+
+#[no_mangle]
+/// # Safety
+/// `vertices`/`indices` deben apuntar a `vertex_count`/
+/// `index_count` elementos válidos (o ser nulos con conteo 0);
+/// `texture_name` debe ser una cadena C válida o nula.
+pub unsafe extern "C" fn ui_set_custom_mesh(
+    entity_id: u64,
+    vertices: *const UiMeshVertexFfi,
+    vertex_count: u32,
+    indices: *const u32,
+    index_count: u32,
+    texture_name: *const std::ffi::c_char,
+) -> i32 {
+    let verts: Vec<glass_core::ui_mesh::UiMeshVertex> =
+        if vertices.is_null() || vertex_count == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: el contrato del puente garantiza el rango.
+            let slice = unsafe { std::slice::from_raw_parts(vertices, vertex_count as usize) };
+            slice
+                .iter()
+                .map(|v| glass_core::ui_mesh::UiMeshVertex {
+                    x: v.x,
+                    y: v.y,
+                    r: v.r,
+                    g: v.g,
+                    b: v.b,
+                    a: v.a,
+                    u: v.u,
+                    v: v.v,
+                })
+                .collect()
+        };
+    let idx: Vec<u32> = if indices.is_null() || index_count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: el contrato del puente garantiza el rango.
+        unsafe { std::slice::from_raw_parts(indices, index_count as usize) }.to_vec()
+    };
+    let textura = if texture_name.is_null() {
+        String::new()
+    } else {
+        // SAFETY: cadena C válida según el contrato.
+        unsafe { std::ffi::CStr::from_ptr(texture_name) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    if crate::bridge::ui_set_custom_mesh(entity_id, verts, idx, textura) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# inicializado.
+pub unsafe extern "C" fn ui_clear_custom_mesh(entity_id: u64) -> i32 {
+    if crate::bridge::ui_clear_custom_mesh(entity_id) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}

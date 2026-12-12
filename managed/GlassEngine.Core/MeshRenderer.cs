@@ -307,4 +307,26 @@ public class MeshRenderer : Renderer
             }
         }
     }
+
+    /// <summary>Streams de vértices adicionales (respaldo v1).</summary>
+    public Mesh? additionalVertexStreams { get; set; }
+
+    /// <summary>Escala en el lightmap (respaldo v1).</summary>
+    public float scaleInLightmap { get; set; } = 1f;
+
+    /// <summary>Recibir GI (respaldo v1).</summary>
+    public ReceiveGI receiveGI { get; set; }
+
+    /// <summary>Índice de lightmap (respaldo v1).</summary>
+    public int lightmapIndex { get; set; } = -1;
+
+    /// <summary>Escala/desplazamiento del lightmap (respaldo v1).</summary>
+    public Vector4 lightmapScaleOffset { get; set; } = new Vector4(1f, 1f, 0f, 0f);
+}
+
+/// <summary>Recepción de iluminación global (valores de Unity).</summary>
+public enum ReceiveGI
+{
+    Lightmaps = 1,
+    LightProbes = 2,
 }

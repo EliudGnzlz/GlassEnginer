@@ -64,4 +64,49 @@ public virtual void SetPropertyBlock(MaterialPropertyBlock? properties) =>
 /// <summary>Lee el bloque de propiedades en el destino dado.</summary>
 public virtual void GetPropertyBlock(MaterialPropertyBlock destination) =>
     _propertyBlock?.CopiarA(destination);
+
+/// <summary>Bloque de propiedades por índice de material (respaldo v1).</summary>
+public virtual void SetPropertyBlock(MaterialPropertyBlock? properties, int materialIndex) =>
+    _propertyBlock = properties;
+
+/// <summary>Lee el bloque por índice de material (respaldo v1).</summary>
+public virtual void GetPropertyBlock(MaterialPropertyBlock destination, int materialIndex) =>
+    _propertyBlock?.CopiarA(destination);
+
+/// <summary>Si el renderer está visible (respaldo v1).</summary>
+public virtual bool isVisible => enabled;
+
+/// <summary>Modo de sombras (respaldo v1).</summary>
+public UnityEngine.Rendering.ShadowCastingMode shadowCastingMode { get; set; }
+
+/// <summary>Recibir sombras (respaldo v1).</summary>
+public bool receiveShadows { get; set; } = true;
+
+/// <summary>Orden de dibujo (respaldo v1).</summary>
+public int sortingOrder { get; set; }
+
+/// <summary>Capa de ordenación (respaldo v1).</summary>
+public string sortingLayerName { get; set; } = "Default";
+
+/// <summary>Id de capa de ordenación (respaldo v1).</summary>
+public int sortingLayerID { get; set; }
+
+/// <summary>Prioridad de render (respaldo v1).</summary>
+public int rendererPriority { get; set; }
+
+/// <summary>Sonda de luz (respaldo v1).</summary>
+public UnityEngine.Rendering.LightProbeUsage lightProbeUsage { get; set; }
+
+/// <summary>Sonda de reflexión (respaldo v1).</summary>
+public UnityEngine.Rendering.ReflectionProbeUsage reflectionProbeUsage { get; set; }
+
+/// <summary>Ancla de sondas (respaldo v1).</summary>
+public Transform? probeAnchor { get; set; }
+
+/// <summary>Bounds del renderer (respaldo: transform).</summary>
+public virtual Bounds bounds =>
+    new Bounds(gameObject != null ? transform.position : Vector3.zero, Vector3.one);
+
+/// <summary>Bounds locales (respaldo v1).</summary>
+public virtual Bounds localBounds => new Bounds(Vector3.zero, Vector3.one);
 }

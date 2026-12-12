@@ -467,3 +467,15 @@ public delegate ulong UiGetDropTargetIdDelegate();
 /// escribe 1/0 en <paramref name="interactable"/> si la entidad tiene
 /// componente ui_button en la escena; 0 si no tiene.</summary>
 public delegate int UiGetButtonInfoDelegate(ulong entityId, out int interactable);
+
+/// <summary>Vértice de malla UI en el puente (36 bytes con pad).</summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+public struct UiMeshVertexFfi
+{
+    public float X, Y, R, G, B, A, U, V, Pad;
+}
+
+public delegate int UiSetCustomMeshDelegate(ulong entityId,
+    UiMeshVertexFfi[] vertices, uint vertexCount,
+    uint[] indices, uint indexCount, string textureName);
+public delegate int UiClearCustomMeshDelegate(ulong entityId);
