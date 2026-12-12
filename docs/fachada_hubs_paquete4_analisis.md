@@ -81,3 +81,53 @@ anterior a los paquetes; la remedición dirá). Tras el paquete
 nuevo.
 
 Consumo del análisis: 0 llamadas.
+
+## Ampliación (misma simulación, raíces ronda 2 completas)
+
+Repaso del volcado: las raíces de ronda 2 que quedan tras los
+paquetes 1+2+3 son 11 archivos, no 7. A los 7 de arriba se
+suman, con el mismo carácter de miembro general de Unity:
+
+- `BodyLeanBase.cs` y `BodyTilt.cs`: `Physics.Raycast` de 6
+  argumentos (ya propuesto en el punto 6; desbloquean con él).
+- `BoxShakeZone2D.cs`: `Vector3(x, y)` de 2 argumentos (punto 7).
+- `RigidbodyCarrySystem.cs` además: tipos `SpringJoint` y
+  `FixedJoint` ausentes (el paquete 3 creó `Joint`/`HingeJoint`;
+  faltan estas dos subclases, datos como HingeJoint).
+- `UiStyledButton.cs`: `ColorBlock` ambiguo CS0104, mismo patrón
+  que los duplicados del paquete 3: existe plano en
+  `UnityEngine.cs:6482` (clase, del Button plano) y real en
+  `UnityEngine.UI` (`UnityEngineUI.cs:273`, struct). Arreglo:
+  retirar/mover el plano verificando usos, como en el paquete 3.
+- `SpawnZoneSelectionTab.cs`: operador `Vector2 * Vector2`
+  componente a componente ausente (hoy solo `Vector2 * float` y
+  `Vector2.Scale`).
+
+Corrección al punto 9: `Collision.rigidbody` sí falta en la
+fachada actual. El miembro de `UnityEnginePhysics.cs:33` es
+`RaycastHit.rigidbody`; la clase `Collision`
+(`UnityEngineCollision.cs:388`) expone gameObject, transform,
+collider, otherCollider, contacts, impulse y relativeVelocity,
+sin `rigidbody`. No hay dos tipos Collision: hay que añadirlo
+delegando en la entidad del contacto, como RaycastHit.
+
+Y `Component.CompareTag` (punto 8) también es la raíz real de
+los 9 archivos `Collider` CS1061 del paquete 2
+(CharacterTriggerZone y familia): el error del volcado es
+`'Collider' does not contain 'CompareTag'`, y el paquete 2 no
+añadió CompareTag a Component (solo existe en GameObject). Sin
+ese miembro, esa cadena no desbloquea en la remedición aunque
+el techo 373 la cuente como cubierta por el símbolo Collider.
+
+Techo recalculado con las 11 raíces completas (simulación
+mecánica, mismo método que reproduce 330/373): **488/528
+(+115 sobre 373)**, dejando 40. De esos 40, la mayoría no son
+raíz de fachada: tipos NeoFPS definidos en otro archivo
+(`FirearmDelayType` 7 archivos, `IQuickSlotItem` 4 —su definidor
+es `IQuickslotItem.cs`, que cae por `IWieldable`—, `SprintState`
+4, `InventoryAddResult` 1) y artefactos de cascada CS0115/CS0535
+(override/interfaz cuyo definidor base cayó; p. ej. los
+CS0535 de FpsInventory*Item son miembros de `IQuickSlotItem`
+heredados de `FpsInventoryItemBase`). Esos se resuelven cuando
+su definidor desbloquee, no con fachada nueva; la remedición
+tras el paquete 4 dirá cuántos quedan de verdad.
