@@ -704,6 +704,7 @@ namespace UnityEngine
             }
         }
 
+
         public void AddTorque(Vector3 torque) => AddTorque(torque, ForceMode.Force);
 
         public void AddTorque(Vector3 torque, ForceMode mode)
@@ -728,6 +729,12 @@ namespace UnityEngine
         }
 
         public void AddRelativeTorque(Vector3 torque) => AddRelativeTorque(torque, ForceMode.Force);
+
+        public void AddRelativeTorque(float x, float y, float z, ForceMode mode)
+            => AddRelativeTorque(new Vector3(x, y, z), mode);
+
+        public void AddTorque(float x, float y, float z, ForceMode mode)
+            => AddTorque(new Vector3(x, y, z), mode);
 
         public void AddRelativeTorque(Vector3 torque, ForceMode mode)
         {

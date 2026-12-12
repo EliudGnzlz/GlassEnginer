@@ -155,7 +155,7 @@ public class Rbcc100Probe : GlassBehaviour
         _cc.ExcludeLayers = 0;
 
         // material / sharedMaterial.
-        _cc.SharedMaterial = new PhysicMaterial(0.8f, 0.3f);
+        _cc.SharedMaterial = new GlassEngine.Core.Physics.PhysicMaterial(0.8f, 0.3f);
         Check("CC sharedMaterial", Math.Abs(_cc.SharedMaterial.Friction - 0.8f) < 0.001f
             && Math.Abs(_cc.SharedMaterial.Restitution - 0.3f) < 0.001f);
         Check("CC material instancia", Math.Abs(_cc.Material.Friction - 0.8f) < 0.001f);

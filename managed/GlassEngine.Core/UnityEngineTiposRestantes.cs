@@ -1,0 +1,379 @@
+using System;
+using System.Collections.Generic;
+
+namespace UnityEngine
+{
+    /// <summary>Evento de un clip de animación (datos).</summary>
+    public class AnimationEvent
+    {
+        public float time { get; set; }
+        public string functionName { get; set; } = "";
+        public float floatParameter { get; set; }
+        public int intParameter { get; set; }
+        public string stringParameter { get; set; } = "";
+        public Object? objectReferenceParameter { get; set; }
+    }
+
+    /// <summary>
+    /// Clip de animación como datos. Divergencia v1: el clip no se
+    /// reproduce desde este tipo (el Animator reproduce por nombre);
+    /// los metadatos son fieles.
+    /// </summary>
+    public class AnimationClip : Object
+    {
+        /// <summary>Duración en segundos.</summary>
+        public float length { get; set; }
+
+        /// <summary>Fotogramas por segundo.</summary>
+        public float frameRate { get; set; } = 60f;
+
+        /// <summary>Modo de repetición.</summary>
+        public WrapMode wrapMode { get; set; } = WrapMode.Default;
+
+        /// <summary>Eventos del clip.</summary>
+        public AnimationEvent[] events { get; set; } = Array.Empty<AnimationEvent>();
+
+        /// <summary>Si el clip se repite.</summary>
+        public bool isLooping => wrapMode == WrapMode.Loop || wrapMode == WrapMode.PingPong;
+
+        /// <summary>Si el clip no tiene curvas.</summary>
+        public bool empty => length <= 0f;
+    }
+
+    /// <summary>Controlador de animación en runtime (datos v1).</summary>
+    public class RuntimeAnimatorController : Object
+    {
+        /// <summary>Clips del controlador (vacío en v1).</summary>
+        public virtual AnimationClip[] animationClips => Array.Empty<AnimationClip>();
+    }
+
+    /// <summary>
+    /// Controlador que sobrescribe clips de otro, como en Unity:
+    /// indexador por clip original o por nombre sobre respaldo local.
+    /// </summary>
+    public class AnimatorOverrideController : RuntimeAnimatorController
+    {
+        private readonly Dictionary<string, AnimationClip> _porNombre = new();
+
+        public AnimatorOverrideController()
+        {
+        }
+
+        public AnimatorOverrideController(RuntimeAnimatorController controller)
+        {
+            runtimeAnimatorController = controller;
+        }
+
+        /// <summary>Controlador base sobrescrito.</summary>
+        public RuntimeAnimatorController? runtimeAnimatorController { get; set; }
+
+        /// <summary>Clip que sustituye al indicado por nombre.</summary>
+        public AnimationClip? this[string name]
+        {
+            get => _porNombre.TryGetValue(name, out var clip) ? clip : null;
+            set
+            {
+                if (value is null) _porNombre.Remove(name);
+                else _porNombre[name] = value;
+            }
+        }
+
+        /// <summary>Clip que sustituye al clip original.</summary>
+        public AnimationClip? this[AnimationClip clip]
+        {
+            get => this[clip.name];
+            set => this[clip.name] = value;
+        }
+
+        public override AnimationClip[] animationClips
+        {
+            get
+            {
+                var clips = new AnimationClip[_porNombre.Count];
+                _porNombre.Values.CopyTo(clips, 0);
+                return clips;
+            }
+        }
+    }
+
+    /// <summary>Objetivo IK de un avatar humanoide (valores oficiales).</summary>
+    public enum AvatarIKGoal
+    {
+        LeftFoot = 0,
+        RightFoot = 1,
+        LeftHand = 2,
+        RightHand = 3,
+    }
+
+    /// <summary>Pista IK de un avatar humanoide (valores oficiales).</summary>
+    public enum AvatarIKHint
+    {
+        LeftKnee = 0,
+        RightKnee = 1,
+        LeftElbow = 2,
+        RightElbow = 3,
+    }
+
+    /// <summary>
+    /// Comportamiento de estado del Animator, como en Unity.
+    /// Divergencia v1: los callbacks existen pero el motor aún no
+    /// los invoca (sin máquina de estados scriptable todavía).
+    /// </summary>
+    public class StateMachineBehaviour : ScriptableObject
+    {
+        public virtual void OnStateEnter(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        public virtual void OnStateUpdate(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        public virtual void OnStateExit(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        public virtual void OnStateMove(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        public virtual void OnStateIK(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        public virtual void OnStateMachineEnter(Animator animator, int stateMachinePathHash) { }
+        public virtual void OnStateMachineExit(Animator animator, int stateMachinePathHash) { }
+    }
+
+    /// <summary>
+    /// Bloque de propiedades de material por renderer, como en
+    /// Unity. Divergencia v1: los valores viven en respaldo local
+    /// sin efecto GPU todavía.
+    /// </summary>
+    public class MaterialPropertyBlock
+    {
+        private readonly Dictionary<string, float> _floats = new();
+        private readonly Dictionary<string, int> _ints = new();
+        private readonly Dictionary<string, Color> _colores = new();
+        private readonly Dictionary<string, Vector4> _vectores = new();
+        private readonly Dictionary<string, Texture> _texturas = new();
+
+        /// <summary>Si el bloque no tiene propiedades.</summary>
+        public bool isEmpty =>
+            _floats.Count == 0 && _ints.Count == 0 && _colores.Count == 0 &&
+            _vectores.Count == 0 && _texturas.Count == 0;
+
+        public void Clear()
+        {
+            _floats.Clear(); _ints.Clear(); _colores.Clear();
+            _vectores.Clear(); _texturas.Clear();
+        }
+
+        public void SetFloat(string name, float value) => _floats[name] = value;
+        public float GetFloat(string name) => _floats.TryGetValue(name, out var v) ? v : 0f;
+        public void SetInt(string name, int value) => _ints[name] = value;
+        public int GetInt(string name) => _ints.TryGetValue(name, out var v) ? v : 0;
+        public void SetColor(string name, Color value) => _colores[name] = value;
+        public Color GetColor(string name) =>
+            _colores.TryGetValue(name, out var v) ? v : Color.clear;
+        public void SetVector(string name, Vector4 value) => _vectores[name] = value;
+        public Vector4 GetVector(string name) =>
+            _vectores.TryGetValue(name, out var v) ? v : Vector4.zero;
+        public void SetTexture(string name, Texture value) => _texturas[name] = value;
+        public Texture? GetTexture(string name) =>
+            _texturas.TryGetValue(name, out var v) ? v : null;
+        internal void CopiarA(MaterialPropertyBlock destino)
+        {
+            destino.Clear();
+            foreach (var kv in _floats) destino._floats[kv.Key] = kv.Value;
+            foreach (var kv in _ints) destino._ints[kv.Key] = kv.Value;
+            foreach (var kv in _colores) destino._colores[kv.Key] = kv.Value;
+            foreach (var kv in _vectores) destino._vectores[kv.Key] = kv.Value;
+            foreach (var kv in _texturas) destino._texturas[kv.Key] = kv.Value;
+        }
+
+        public bool HasProperty(string name) =>
+            _floats.ContainsKey(name) || _ints.ContainsKey(name) ||
+            _colores.ContainsKey(name) || _vectores.ContainsKey(name) ||
+            _texturas.ContainsKey(name);
+    }
+
+    /// <summary>
+    /// Estela tras un objeto en movimiento, como en Unity.
+    /// Divergencia v1: datos fieles en respaldo local, sin dibujo.
+    /// </summary>
+    public class TrailRenderer : Renderer
+    {
+        /// <summary>Segundos que vive la estela.</summary>
+        public float time { get; set; } = 5f;
+
+        /// <summary>Ancho al inicio.</summary>
+        public float startWidth { get; set; } = 1f;
+
+        /// <summary>Ancho al final.</summary>
+        public float endWidth { get; set; } = 1f;
+
+        /// <summary>Color al inicio.</summary>
+        public Color startColor { get; set; } = Color.white;
+
+        /// <summary>Color al final.</summary>
+        public Color endColor { get; set; } = Color.white;
+
+        /// <summary>Distancia mínima entre vértices.</summary>
+        public float minVertexDistance { get; set; } = 0.1f;
+
+        /// <summary>Si emite estela.</summary>
+        public bool emitting { get; set; } = true;
+
+        /// <summary>Vacía la estela (v1: sin dibujo, no-op declarado).</summary>
+        public void Clear() { }
+    }
+
+    /// <summary>Recibe callbacks de serialización, como en Unity.</summary>
+    public interface ISerializationCallbackReceiver
+    {
+        void OnBeforeSerialize();
+        void OnAfterDeserialize();
+    }
+
+    /// <summary>Oyente de audio de la escena, como en Unity.</summary>
+    public class AudioListener : Behaviour
+    {
+        /// <summary>Volumen global (respaldo local v1).</summary>
+        public static float volume { get; set; } = 1f;
+
+        /// <summary>Pausa global de audio (respaldo local v1).</summary>
+        public static bool pause { get; set; }
+    }
+
+    /// <summary>Filtro paso-alto de audio (respaldo local v1, sin aplicar).</summary>
+    public class AudioHighPassFilter : Behaviour
+    {
+        public float cutoffFrequency { get; set; } = 5000f;
+        public float highpassResonanceQ { get; set; } = 1f;
+    }
+
+    /// <summary>Filtro paso-bajo de audio (respaldo local v1, sin aplicar).</summary>
+    public class AudioLowPassFilter : Behaviour
+    {
+        public float cutoffFrequency { get; set; } = 5000f;
+        public float lowpassResonanceQ { get; set; } = 1f;
+    }
+
+    /// <summary>Filtro de distorsión de audio (respaldo local v1, sin aplicar).</summary>
+    public class AudioDistortionFilter : Behaviour
+    {
+        public float distortionLevel { get; set; } = 0.5f;
+    }
+
+    /// <summary>Preajustes de reverberación de Unity.</summary>
+    public enum AudioReverbPreset
+    {
+        Off = 0, Generic = 1, PaddedCell = 2, Room = 3, Bathroom = 4,
+        LivingRoom = 5, Stoneroom = 6, Auditorium = 7, Concerthall = 8,
+        Cave = 9, Arena = 10, Hangar = 11, CarpetedHallway = 12,
+        Hallway = 13, StoneCorridor = 14, Alley = 15, Forest = 16,
+        City = 17, Mountains = 18, Quarry = 19, Plain = 20,
+        ParkingLot = 21, SewerPipe = 22, Underwater = 23, Drugged = 24,
+        Dizzy = 25, Psychotic = 26, User = 27,
+    }
+
+    /// <summary>Filtro de reverberación (respaldo local v1, sin aplicar).</summary>
+    public class AudioReverbFilter : Behaviour
+    {
+        public AudioReverbPreset reverbPreset { get; set; } = AudioReverbPreset.Generic;
+        public float decayTime { get; set; } = 1.49f;
+        public float density { get; set; } = 100f;
+        public float diffusion { get; set; } = 100f;
+    }
+
+    /// <summary>Motor de una articulación con bisagra.</summary>
+    public struct JointMotor
+    {
+        public float targetVelocity;
+        public float force;
+        public bool freeSpin;
+    }
+
+    /// <summary>Límites de una articulación.</summary>
+    public struct JointLimits
+    {
+        public float min;
+        public float max;
+        public float bounciness;
+        public float bounceMinVelocity;
+        public float contactDistance;
+    }
+
+    /// <summary>Base de articulaciones físicas (datos v1).</summary>
+    public class Joint : Component
+    {
+        /// <summary>Cuerpo conectado (respaldo local v1).</summary>
+        public Rigidbody? connectedBody { get; set; }
+
+        /// <summary>Ancla local.</summary>
+        public Vector3 anchor { get; set; }
+
+        /// <summary>Fuerza de rotura.</summary>
+        public float breakForce { get; set; } = float.PositiveInfinity;
+
+        /// <summary>Par de rotura.</summary>
+        public float breakTorque { get; set; } = float.PositiveInfinity;
+    }
+
+    /// <summary>Articulación de muelle (datos v1).</summary>
+    public class SpringJoint : Joint
+    {
+        public float spring { get; set; }
+        public float damper { get; set; }
+        public float minDistance { get; set; }
+        public float maxDistance { get; set; }
+        public float tolerance { get; set; } = 0.025f;
+    }
+
+    /// <summary>Articulación fija (datos v1).</summary>
+    public class FixedJoint : Joint
+    {
+    }
+
+    /// <summary>
+    /// Articulación con bisagra (datos v1: el motor aún no simula
+    /// joints desde la fachada).
+    /// </summary>
+    public class HingeJoint : Joint
+    {
+        public Vector3 axis { get; set; } = Vector3.right;
+        public bool useMotor { get; set; }
+        public JointMotor motor { get; set; }
+        public bool useLimits { get; set; }
+        public JointLimits limits { get; set; }
+        public float angle { get; set; }
+        public float velocity { get; set; }
+    }
+}
+
+namespace UnityEngine.Animations
+{
+    /// <summary>Fuente de una restricción de animación.</summary>
+    public struct ConstraintSource
+    {
+        public Transform sourceTransform;
+        public float weight;
+    }
+
+    /// <summary>
+    /// Restricción de padre, como en Unity. Divergencia v1: datos
+    /// en respaldo local, sin aplicar al transform todavía.
+    /// </summary>
+    public class ParentConstraint : Behaviour
+    {
+        private readonly List<ConstraintSource> _fuentes = new();
+
+        /// <summary>Si la restricción está activa.</summary>
+        public bool constraintActive { get; set; }
+
+        /// <summary>Peso de la restricción.</summary>
+        public float weight { get; set; } = 1f;
+
+        /// <summary>Número de fuentes.</summary>
+        public int sourceCount => _fuentes.Count;
+
+        /// <summary>Añade una fuente y devuelve su índice.</summary>
+        public int AddSource(ConstraintSource source)
+        {
+            _fuentes.Add(source);
+            return _fuentes.Count - 1;
+        }
+
+        /// <summary>Fuente por índice.</summary>
+        public ConstraintSource GetSource(int index) => _fuentes[index];
+
+        /// <summary>Fija la fuente por índice.</summary>
+        public void SetSource(int index, ConstraintSource source) => _fuentes[index] = source;
+    }
+}

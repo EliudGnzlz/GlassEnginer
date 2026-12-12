@@ -134,6 +134,103 @@ namespace UnityEngine;
             }
         }
 
+        /// <summary>Distancia de contacto del collider (defecto Unity 0.01; respaldo local v1).</summary>
+        public float contactOffset { get; set; } = 0.01f;
+
+        /// <summary>Si genera contactos para Physics.ContactEvent (respaldo local v1).</summary>
+        public bool providesContacts { get; set; }
+
+        /// <summary>Si sus contactos son modificables (respaldo local v1).</summary>
+        public bool hasModifiableContacts { get; set; }
+
+        /// <summary>Prioridad ante decisiones de capas en conflicto (respaldo local v1).</summary>
+        public int layerOverridePriority { get; set; }
+
+        /// <summary>
+        /// Capas extra incluidas al decidir contactos. Respaldo local
+        /// declarado: conectarlas al filtro nativo es paso aparte.
+        /// </summary>
+        public LayerMask includeLayers { get; set; }
+
+        /// <summary>
+        /// Capas extra excluidas al decidir contactos. Respaldo local
+        /// declarado: conectarlas al filtro nativo es paso aparte.
+        /// </summary>
+        public LayerMask excludeLayers { get; set; }
+
+        /// <summary>
+        /// Material físico compartido. Asignarlo lo aplica de verdad
+        /// al collider nativo (índice 0: la fachada no distingue
+        /// colliders individuales de una misma entidad); null limpia
+        /// al defecto. Leerlo devuelve el material nativo envuelto,
+        /// o null si resuelve por defecto.
+        /// </summary>
+        public PhysicsMaterial? sharedMaterial
+        {
+            get
+            {
+                uint id = GlassEngine.Core.RuntimeBridge.ColliderGetSharedMaterial(EntityId, 0);
+                return id == 0 ? null : new PhysicsMaterial(id);
+            }
+            set
+            {
+                uint id = value?.AsegurarNativo() ?? 0;
+                GlassEngine.Core.RuntimeBridge.ColliderSetSharedMaterial(EntityId, 0, id);
+            }
+        }
+
+        /// <summary>
+        /// Material de instancia: la primera lectura clona el
+        /// material efectivo en el motor y re-apunta el collider
+        /// (después, sharedMaterial devuelve esa instancia);
+        /// escribirlo asigna como compartido.
+        /// </summary>
+        public PhysicsMaterial? material
+        {
+            get
+            {
+                uint id = GlassEngine.Core.RuntimeBridge.ColliderGetMaterial(EntityId, 0);
+                return id == 0 ? null : new PhysicsMaterial(id);
+            }
+            set => sharedMaterial = value;
+        }
+
+        /// <summary>Punto de la caja envolvente más cercano a la posición.</summary>
+        public Vector3 ClosestPointOnBounds(Vector3 position)
+        {
+            Bounds b = bounds;
+            return new Vector3(
+                System.Math.Clamp(position.x, b.min.x, b.max.x),
+                System.Math.Clamp(position.y, b.min.y, b.max.y),
+                System.Math.Clamp(position.z, b.min.z, b.max.z));
+        }
+
+        /// <summary>
+        /// Punto del collider más cercano a la posición. La base cae
+        /// a la caja envolvente; SphereCollider lo calcula exacto.
+        /// Si la posición está dentro, se devuelve tal cual.
+        /// </summary>
+        public virtual Vector3 ClosestPoint(Vector3 position) => ClosestPointOnBounds(position);
+
+        /// <summary>
+        /// Lanza un rayo que solo puede impactar este collider.
+        /// Reutiliza Physics.RaycastAll y filtra por este collider
+        /// (coste de una consulta completa, declarado).
+        /// </summary>
+        public bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance)
+        {
+            foreach (RaycastHit hit in Physics.RaycastAll(ray.origin, ray.direction, maxDistance))
+            {
+                if (hit.collider is not null && hit.collider.EntityId == EntityId)
+                {
+                    hitInfo = hit;
+                    return true;
+                }
+            }
+            hitInfo = default;
+            return false;
+        }
+
         /// <summary>
         /// La caja de mundo del collider. La base no tiene forma:
         /// tamaño cero en la posición. Cada forma la calcula de su
@@ -160,6 +257,19 @@ namespace UnityEngine;
                 return new Bounds(centroMundo, new Vector3(r * 2f, r * 2f, r * 2f));
             }
         }
+
+        /// <summary>Punto exacto de la esfera más cercano a la posición.</summary>
+        public override Vector3 ClosestPoint(Vector3 position)
+        {
+            Bounds b = bounds;
+            Vector3 centro = b.center;
+            float r = b.extents.x;
+            Vector3 delta = position - centro;
+            float distancia = delta.magnitude;
+            if (distancia <= r || distancia == 0f)
+                return position;
+            return centro + delta / distancia * r;
+        }
     }
 
     /// <summary>
@@ -181,7 +291,7 @@ namespace UnityEngine;
         /// Malla compartida. La fachada no tiene tipo Mesh en v1, por eso se
         /// declara como object; se tipará cuando exista UnityEngine.Mesh.
         /// </summary>
-        public object? sharedMesh { get; set; }
+        public Mesh? sharedMesh { get; set; }
 
         /// <summary>Si es true, la malla se trata como envolvente convexa.</summary>
         public bool convex { get; set; }
@@ -295,6 +405,9 @@ public class Collision
 
     /// <summary>El collider golpeado (el de la otra entidad).</summary>
     public Collider? collider => Physics.EnvolverCollider(gameObject.EntityId);
+
+    /// <summary>El rigidbody de la otra entidad, si tiene cuerpo.</summary>
+    public Rigidbody? rigidbody => Physics.EnvolverRigidbody(gameObject.EntityId);
 
     /// <summary>El collider propio (el de la entidad que recibe el mensaje).</summary>
     public Collider? otherCollider => OwnEntityId == 0 ? null : Physics.EnvolverCollider(OwnEntityId);

@@ -344,6 +344,16 @@ namespace UnityEngine.UI
             Animation
         }
 
+        /// <summary>Estado de selección del control (valores de Unity).</summary>
+        public enum SelectionState
+        {
+            Normal = 0,
+            Highlighted = 1,
+            Pressed = 2,
+            Selected = 3,
+            Disabled = 4,
+        }
+
         private Navigation _navigation = Navigation.defaultNavigation;
         private Transition _transition = Transition.ColorTint;
         private ColorBlock _colors = ColorBlock.defaultColorBlock;
@@ -449,88 +459,6 @@ namespace UnityEngine.UI
         }
     }
 
-    public class RawImage : MaskableGraphic
-    {
-        private Texture _texture;
 
-        public Texture texture
-        {
-            get => _texture;
-            set => _texture = value;
-        }
 
-        public Rect uvRect { get; set; } = new Rect(0, 0, 1, 1);
-
-        public override Texture mainTexture => _texture;
-
-        public override void SetNativeSize()
-        {
-        }
-    }
-
-    public class InputField : Selectable
-    {
-        private string _text = string.Empty;
-
-        public string text
-        {
-            get => _text;
-            set => _text = value;
-        }
-
-        public UnityEvent<string> onEndEdit { get; } = new UnityEvent<string>();
-
-        public UnityEvent<string> onValueChanged { get; } = new UnityEvent<string>();
-
-        public Graphic placeholder { get; set; }
-
-        public bool isFocused { get; private set; }
-
-        public float caretBlinkRate { get; set; } = 0.85f;
-
-        public int characterLimit { get; set; }
-
-        public void ActivateInputField()
-        {
-            isFocused = true;
-        }
-
-        public void DeactivateInputField()
-        {
-            isFocused = false;
-            onEndEdit.Invoke(_text);
-        }
-
-        public override void OnPointerClick(PointerEventData eventData)
-        {
-            ActivateInputField();
-        }
-    }
-
-    public class ScrollRect : UIBehaviour
-    {
-        public RectTransform content { get; set; }
-
-        public bool horizontal { get; set; } = true;
-
-        public bool vertical { get; set; } = true;
-
-        public float horizontalNormalizedPosition { get; set; }
-
-        public float verticalNormalizedPosition { get; set; } = 1f;
-
-        public Vector2 normalizedPosition
-        {
-            get => new Vector2(horizontalNormalizedPosition, verticalNormalizedPosition);
-            set
-            {
-                horizontalNormalizedPosition = value.x;
-                verticalNormalizedPosition = value.y;
-            }
-        }
-
-        public UnityEvent<Vector2> onValueChanged { get; } = new UnityEvent<Vector2>();
-
-        public RectTransform viewport { get; set; }
-    }
 }

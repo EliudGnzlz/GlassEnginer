@@ -61,7 +61,20 @@ namespace UnityEngine
     public sealed class RequireComponent : Attribute
     {
         public Type Type { get; }
+        public Type? Type2 { get; }
+        public Type? Type3 { get; }
         public RequireComponent(Type requiredComponent) => Type = requiredComponent;
+        public RequireComponent(Type requiredComponent, Type requiredComponent2)
+        {
+            Type = requiredComponent;
+            Type2 = requiredComponent2;
+        }
+        public RequireComponent(Type requiredComponent, Type requiredComponent2, Type requiredComponent3)
+        {
+            Type = requiredComponent;
+            Type2 = requiredComponent2;
+            Type3 = requiredComponent3;
+        }
     }
 
     [AttributeUsage(AttributeTargets.Class)]

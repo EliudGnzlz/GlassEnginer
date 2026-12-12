@@ -72,6 +72,78 @@ namespace UnityEngine
         /// <summary>En Unity sincroniza los Transform con la física; aquí se guarda el ajuste (v1).</summary>
         public static bool autoSyncTransforms { get; set; } = false;
 
+        /// <summary>
+        /// Sincroniza los Transform con el mundo físico, como en
+        /// Unity. Divergencia v1: el motor ya sincroniza al paso
+        /// de física, así que es un no-op declarado.
+        /// </summary>
+        public static void SyncTransforms() { }
+
+        private static readonly System.Collections.Generic.HashSet<(ulong, ulong)> _paresIgnorados = new();
+
+        /// <summary>
+        /// Ignora (o deja de ignorar) la colisión entre dos
+        /// colliders concretos, como en Unity. Divergencia v1: el
+        /// par se registra en respaldo local; el filtro nativo por
+        /// par aún no existe (la matriz por capas sí).
+        /// </summary>
+        public static void IgnoreCollision(Collider collider1, Collider collider2, bool ignore = true)
+        {
+            if (collider1 is null || collider2 is null) return;
+            var par = collider1.EntityId < collider2.EntityId
+                ? (collider1.EntityId, collider2.EntityId)
+                : (collider2.EntityId, collider1.EntityId);
+            if (ignore) _paresIgnorados.Add(par);
+            else _paresIgnorados.Remove(par);
+        }
+
+        /// <summary>Si el par está registrado como ignorado.</summary>
+        public static bool GetIgnoreCollision(Collider collider1, Collider collider2)
+        {
+            if (collider1 is null || collider2 is null) return false;
+            var par = collider1.EntityId < collider2.EntityId
+                ? (collider1.EntityId, collider2.EntityId)
+                : (collider2.EntityId, collider1.EntityId);
+            return _paresIgnorados.Contains(par);
+        }
+
+        /// <summary>
+        /// Penetración entre dos colliders, como en Unity.
+        /// Divergencia v1: se calcula sobre los bounds de ambos
+        /// (sin forma exacta nativa todavía).
+        /// </summary>
+        public static bool ComputePenetration(
+            Collider colliderA, Vector3 positionA, Quaternion rotationA,
+            Collider colliderB, Vector3 positionB, Quaternion rotationB,
+            out Vector3 direction, out float distance)
+        {
+            direction = Vector3.zero;
+            distance = 0f;
+            if (colliderA is null || colliderB is null) return false;
+            var a = colliderA.bounds;
+            var b = colliderB.bounds;
+            float solapeX = System.Math.Min(a.max.x, b.max.x) - System.Math.Max(a.min.x, b.min.x);
+            float solapeY = System.Math.Min(a.max.y, b.max.y) - System.Math.Max(a.min.y, b.min.y);
+            float solapeZ = System.Math.Min(a.max.z, b.max.z) - System.Math.Max(a.min.z, b.min.z);
+            if (solapeX <= 0f || solapeY <= 0f || solapeZ <= 0f) return false;
+            if (solapeX <= solapeY && solapeX <= solapeZ)
+            {
+                distance = solapeX;
+                direction = a.center.x < b.center.x ? Vector3.right : Vector3.left;
+            }
+            else if (solapeY <= solapeZ)
+            {
+                distance = solapeY;
+                direction = a.center.y < b.center.y ? Vector3.up : Vector3.down;
+            }
+            else
+            {
+                distance = solapeZ;
+                direction = a.center.z < b.center.z ? Vector3.forward : Vector3.back;
+            }
+            return true;
+        }
+
         // El nativo exige distancia finita; el Infinity de Unity se
         // traduce a un alcance enorme pero finito.
         private static float DistanciaFinita(float maxDistance)
@@ -237,6 +309,15 @@ namespace UnityEngine
         {
             return Raycast(ray.origin, ray.direction, out _, maxDistance, layerMask);
         }
+
+        /// <summary>
+        /// Raycast de 6 argumentos de Unity. El
+        /// QueryTriggerInteraction se acepta por firma y de
+        /// momento no cambia el resultado (declarado, FF-2).
+        /// </summary>
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit,
+            float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction)
+            => Raycast(origin, direction, out hit, maxDistance, layerMask);
 
         // --- RaycastAll / RaycastNonAlloc ---
 
