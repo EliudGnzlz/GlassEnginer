@@ -173,6 +173,19 @@ namespace UnityEngine
         }
 
         public void SetFloat(string name, float value) => _floats[name] = value;
+        public void SetFloat(int nameID, float value) => _floats[nameID.ToString()] = value;
+        public float GetFloat(int nameID) => _floats.TryGetValue(nameID.ToString(), out var v) ? v : 0f;
+        public void SetInt(int nameID, int value) => _ints[nameID.ToString()] = value;
+        public int GetInt(int nameID) => _ints.TryGetValue(nameID.ToString(), out var v) ? v : 0;
+        public void SetColor(int nameID, Color value) => _colores[nameID.ToString()] = value;
+        public Color GetColor(int nameID) =>
+            _colores.TryGetValue(nameID.ToString(), out var v) ? v : Color.black;
+        public void SetVector(int nameID, Vector4 value) => _vectores[nameID.ToString()] = value;
+        public Vector4 GetVector(int nameID) =>
+            _vectores.TryGetValue(nameID.ToString(), out var v) ? v : Vector4.zero;
+        public void SetTexture(int nameID, Texture value) => _texturas[nameID.ToString()] = value;
+        public Texture? GetTexture(int nameID) =>
+            _texturas.TryGetValue(nameID.ToString(), out var v) ? v : null;
         public float GetFloat(string name) => _floats.TryGetValue(name, out var v) ? v : 0f;
         public void SetInt(string name, int value) => _ints[name] = value;
         public int GetInt(string name) => _ints.TryGetValue(name, out var v) ? v : 0;

@@ -33,21 +33,20 @@ namespace UnityEngine.UI
 
         public static CanvasUpdateRegistry instance => _instancia;
 
-        /// <summary>Registro estático de layout (compatibilidad).</summary>
-        public static void RegisterCanvasElementForLayoutRebuildStatic(ICanvasElement element) =>
-            _instancia.RegisterCanvasElementForLayoutRebuild(element);
 
-        public void RegisterCanvasElementForLayoutRebuild(ICanvasElement element)
+        // Estáticos como en el ugui de la época; la instancia
+        // sigue existiendo para el ciclo de suciedad.
+        public static void RegisterCanvasElementForLayoutRebuild(ICanvasElement element)
         {
-            if (element != null && !_elementos.Contains(element))
-                _elementos.Add(element);
+            if (element != null && !_instancia._elementos.Contains(element))
+                _instancia._elementos.Add(element);
         }
 
-        public void RegisterCanvasElementForGraphicRebuild(ICanvasElement element) =>
+        public static void RegisterCanvasElementForGraphicRebuild(ICanvasElement element) =>
             RegisterCanvasElementForLayoutRebuild(element);
 
-        public void UnRegisterCanvasElementForRebuild(ICanvasElement element) =>
-            _elementos.Remove(element);
+        public static void UnRegisterCanvasElementForRebuild(ICanvasElement element) =>
+            _instancia._elementos.Remove(element);
 
         public bool IsRebuildingLayout() => false;
         public bool IsRebuildingGraphics() => false;
