@@ -6870,6 +6870,19 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 Log(4, $"Error en MonoBehaviourHost.AfterUpdates: {ex.Message}");
             }
+
+            // Gancho 4: reconstrucción de gráficos UI sucios
+            // (Graphic.OnPopulateMesh) al final del tick, antes
+            // de dibujar el frame: el camino Unity
+            // SetVerticesDirty pinta sin llamada manual.
+            try
+            {
+                UnityEngine.UI.CanvasUpdateRegistry.instance.ReconstruirSucios();
+            }
+            catch (Exception ex)
+            {
+                Log(4, $"Error reconstruyendo gráficos UI sucios: {ex.Message}");
+            }
         }
         finally
         {

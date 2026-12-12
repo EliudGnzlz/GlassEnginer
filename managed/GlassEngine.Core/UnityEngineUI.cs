@@ -172,7 +172,7 @@ namespace UnityEngine.UI
         MaxUpdateValue = 5
     }
 
-    public abstract class Graphic : UIBehaviour
+    public abstract class Graphic : UIBehaviour, ICanvasElement
     {
         // El material gráfico por defecto lo proporciona el motor.
         public static Material defaultGraphicMaterial => null;
@@ -337,6 +337,19 @@ namespace UnityEngine.UI
             c.a = alpha;
             color = c;
         }
+
+        /// <summary>ICanvasElement: layout completado.</summary>
+        public virtual void LayoutComplete()
+        {
+        }
+
+        /// <summary>ICanvasElement: actualización gráfica completada.</summary>
+        public virtual void GraphicUpdateComplete()
+        {
+        }
+
+        /// <summary>ICanvasElement: si el elemento está destruido.</summary>
+        public virtual bool IsDestroyed() => this == null;
 
         /// <summary>La jerarquía del Canvas cambió (gancho).</summary>
         protected virtual void OnCanvasHierarchyChanged()

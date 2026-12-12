@@ -42,8 +42,7 @@ namespace GlassEngine.Core.Scripts
         {
             _grafico = gameObject.AddComponent<GraficoPintado>();
             _grafico.SetVerticesDirty();
-            CanvasUpdateRegistry.instance.ReconstruirSucios();
-            Debug.Log("[SONDA-RM] RESULTADO Subida OK triángulo rojo + quad verde");
+            Debug.Log("[SONDA-RM] RESULTADO Subida OK triángulo rojo + quad verde (sin llamada manual)");
         }
 
         public override void Update()
@@ -54,7 +53,6 @@ namespace GlassEngine.Core.Scripts
                 _cambiado = true;
                 _grafico.ColorActual = Color.blue;
                 _grafico.SetVerticesDirty();
-                CanvasUpdateRegistry.instance.ReconstruirSucios();
                 Debug.Log("[SONDA-RM] RESULTADO Reconstruccion OK triángulo azul");
                 Debug.Log("[SONDA-RM] GLOBAL OK");
             }
