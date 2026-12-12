@@ -250,6 +250,24 @@ namespace UnityEngine.UI
         // Aproximación: el TextGenerator de la fachada no mide glifos reales
         // (usa un ancho fijo de fontSize * 0.5 por carácter). El ancho
         // preferido es el de la línea más ancha según ese modelo.
+        /// <summary>Píxeles por unidad (respaldo v1).</summary>
+        public float pixelsPerUnit => 1f;
+
+        /// <summary>Ancho mínimo estimado.</summary>
+        public virtual float minWidth => preferredWidth;
+
+        /// <summary>Alto mínimo estimado.</summary>
+        public virtual float minHeight => preferredHeight;
+
+        /// <summary>Ancho flexible (respaldo v1).</summary>
+        public virtual float flexibleWidth => -1f;
+
+        /// <summary>Alto flexible (respaldo v1).</summary>
+        public virtual float flexibleHeight => -1f;
+
+        /// <summary>Prioridad de layout (respaldo v1).</summary>
+        public virtual int layoutPriority => 0;
+
         public virtual float preferredWidth
         {
             get

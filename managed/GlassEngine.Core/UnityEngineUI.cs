@@ -64,6 +64,48 @@ namespace UnityEngine
         public Font()
         {
         }
+
+        public Font(string name)
+        {
+            this.name = name;
+        }
+
+        /// <summary>Si la fuente es dinámica (respaldo v1).</summary>
+        public bool dynamic => true;
+
+        /// <summary>Tamaño de fuente (respaldo local).</summary>
+        public int fontSize { get; set; }
+
+        /// <summary>Material de la fuente (respaldo v1).</summary>
+        public Material? material { get; set; }
+
+        /// <summary>Pide caracteres a la textura (respaldo v1).</summary>
+        public void RequestCharactersInTexture(string characters, int size = 0,
+            FontStyle style = FontStyle.Normal)
+        {
+        }
+
+        /// <summary>Info de un carácter (respaldo v1: avance estimado).</summary>
+        public bool GetCharacterInfo(char ch, out CharacterInfo info, int size = 0,
+            FontStyle style = FontStyle.Normal)
+        {
+            info = new CharacterInfo { index = ch, advance = (size > 0 ? size : 14) / 2 };
+            return true;
+        }
+    }
+
+    /// <summary>Info de carácter de fuente (respaldo v1).</summary>
+    public struct CharacterInfo
+    {
+        public int index;
+        public int advance;
+        public int glyphWidth;
+        public int glyphHeight;
+        public int bearing;
+        public int minX;
+        public int maxX;
+        public int minY;
+        public int maxY;
     }
 
     public struct TextGenerationSettings
@@ -146,6 +188,18 @@ namespace UnityEngine
 
             return true;
         }
+
+        /// <summary>Ancho preferido estimado, como en Unity.</summary>
+        public float GetPreferredWidth(string str, TextGenerationSettings settings) =>
+            (str?.Length ?? 0) * settings.fontSize * 0.5f;
+
+        /// <summary>Alto preferido estimado, como en Unity.</summary>
+        public float GetPreferredHeight(string str, TextGenerationSettings settings) =>
+            settings.fontSize;
+
+        /// <summary>Vértices generados (respaldo v1: vacío).</summary>
+        public System.Collections.Generic.List<UnityEngine.UI.UIVertex> verts =>
+            new System.Collections.Generic.List<UnityEngine.UI.UIVertex>();
 
         public void Invalidate()
         {
