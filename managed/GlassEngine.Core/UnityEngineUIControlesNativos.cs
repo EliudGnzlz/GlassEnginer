@@ -13,19 +13,19 @@ namespace UnityEngine.UI
     /// por un rect UV normalizado (x, y, w, h). Sin preserveAspect.</summary>
     public class RawImage : Component
     {
-        private string _texture = "";
+        private Texture? _texture;
         private Color _color = Color.white;
         private Vector4 _uvRect = new(0f, 0f, 1f, 1f);
     
         public RawImage() { }
     
-        public string texture
+        public Texture? texture
         {
             get => _texture;
             set
             {
                 _texture = value;
-                RuntimeBridge.UiSetRawImageTexture(EntityId, value);
+                RuntimeBridge.UiSetRawImageTexture(EntityId, value?.name ?? "");
             }
         }
     
@@ -125,6 +125,25 @@ namespace UnityEngine.UI
                 RuntimeBridge.UiSetInputCharacterLimit(EntityId, value);
             }
         }
+
+        /// <summary>Evento al terminar la edición, como en Unity.</summary>
+        public UnityEngine.Events.UnityEvent<string> onEndEdit { get; } = new();
+
+        /// <summary>Evento al cambiar el valor, como en Unity.</summary>
+        public UnityEngine.Events.UnityEvent<string> onValueChanged { get; } = new();
+
+        /// <summary>Si el campo está enfocado (respaldo local).</summary>
+        public bool isFocused { get; private set; }
+
+        /// <summary>Activa el campo para teclear, como en Unity.</summary>
+        public void ActivateInputField() => isFocused = true;
+
+        /// <summary>Desactiva el campo, como en Unity.</summary>
+        public void DeactivateInputField()
+        {
+            if (isFocused) onEndEdit.Invoke(_text);
+            isFocused = false;
+        }
     }
 
     /// <summary>
@@ -221,7 +240,7 @@ namespace UnityEngine.UI
             }
         }
     
-        public ulong content
+        public ulong content_id
         {
             get => _content;
             set
@@ -259,6 +278,40 @@ namespace UnityEngine.UI
                 _normalizedPosition = value;
                 RuntimeBridge.UiSetScrollRectNormalizedPosition(EntityId, value.x, value.y);
             }
+        }
+
+        /// <summary>Contenido desplazable, como en Unity.</summary>
+        public RectTransform? content
+        {
+            get => _contentRect;
+            set
+            {
+                _contentRect = value;
+                content_id = value?.gameObject?.EntityId ?? 0;
+            }
+        }
+
+        private RectTransform? _contentRect;
+
+        /// <summary>Posición normalizada, como en Unity.</summary>
+        public Vector2 normalizedPosition
+        {
+            get => normalized_position;
+            set => normalized_position = value;
+        }
+
+        /// <summary>Posición horizontal normalizada (0-1).</summary>
+        public float horizontalNormalizedPosition
+        {
+            get => _normalizedPosition.x;
+            set => normalized_position = new Vector2(value, _normalizedPosition.y);
+        }
+
+        /// <summary>Posición vertical normalizada (0-1).</summary>
+        public float verticalNormalizedPosition
+        {
+            get => _normalizedPosition.y;
+            set => normalized_position = new Vector2(_normalizedPosition.x, value);
         }
     }
 }

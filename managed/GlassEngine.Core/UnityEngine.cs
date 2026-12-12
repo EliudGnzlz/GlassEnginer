@@ -4686,6 +4686,30 @@ private int _layer;
         /// <summary>Nombre de capa (v1: Base Layer en 0).</summary>
         public string GetLayerName(int layerIndex) => layerIndex == 0 ? "Base Layer" : "";
 
+        private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, Quaternion> _ikRotaciones = new();
+        private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, float> _ikPesosRotacion = new();
+        private readonly System.Collections.Generic.Dictionary<HumanBodyBones, Quaternion> _rotacionesHueso = new();
+
+        /// <summary>Rotación IK del objetivo (respaldo local).</summary>
+        public void SetIKRotation(AvatarIKGoal goal, Quaternion rotation) =>
+            _ikRotaciones[goal] = rotation;
+
+        /// <summary>Rotación IK guardada.</summary>
+        public Quaternion GetIKRotation(AvatarIKGoal goal) =>
+            _ikRotaciones.TryGetValue(goal, out var q) ? q : Quaternion.identity;
+
+        /// <summary>Peso de rotación IK (respaldo local).</summary>
+        public void SetIKRotationWeight(AvatarIKGoal goal, float value) =>
+            _ikPesosRotacion[goal] = value;
+
+        /// <summary>Rotación local de un hueso (respaldo local).</summary>
+        public void SetBoneLocalRotation(HumanBodyBones humanBoneId, Quaternion rotation) =>
+            _rotacionesHueso[humanBoneId] = rotation;
+
+        /// <summary>Rotación local guardada de un hueso.</summary>
+        public Quaternion GetBoneLocalRotation(HumanBodyBones humanBoneId) =>
+            _rotacionesHueso.TryGetValue(humanBoneId, out var q) ? q : Quaternion.identity;
+
         /// <summary>Parámetros del controlador (v1: vacío).</summary>
         public AnimatorControllerParameter[] parameters =>
             System.Array.Empty<AnimatorControllerParameter>();
@@ -4817,6 +4841,12 @@ private int _layer;
         /// envía convertido a float. Si el hash no tiene nombre registrado o
         /// colisionó, avisa y no hace nada.
         /// </summary>
+        /// <summary>Alias Unity de SetInteger por nombre.</summary>
+        public void SetInt(string name, int value) => SetInteger(name, value);
+
+        /// <summary>Alias Unity de SetInteger por id.</summary>
+        public void SetInt(int id, int value) => SetInteger(id, value);
+
         public void SetInteger(int id, int value)
         {
             if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)

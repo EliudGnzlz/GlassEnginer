@@ -85,6 +85,24 @@ namespace UnityEngine
             set => this[clip.name] = value;
         }
 
+        /// <summary>Aplica sobrescrituras en bloque, como en Unity.</summary>
+        public void ApplyOverrides(
+            List<KeyValuePair<AnimationClip, AnimationClip>> overrides)
+        {
+            foreach (var par in overrides)
+                this[par.Key] = par.Value;
+        }
+
+        /// <summary>Lee las sobrescrituras en bloque, como en Unity.</summary>
+        public void GetOverrides(
+            List<KeyValuePair<AnimationClip, AnimationClip>> overrides)
+        {
+            overrides.Clear();
+            foreach (var par in _porNombre)
+                overrides.Add(new KeyValuePair<AnimationClip, AnimationClip>(
+                    new AnimationClip { name = par.Key }, par.Value));
+        }
+
         public override AnimationClip[] animationClips
         {
             get
@@ -221,8 +239,42 @@ namespace UnityEngine
         public float shadowBias { get; set; }
         public bool autodestruct { get; set; }
 
+        private readonly List<Vector3> _posiciones = new();
+
+        /// <summary>Número de posiciones de la estela.</summary>
+        public int positionCount
+        {
+            get => _posiciones.Count;
+            set
+            {
+                while (_posiciones.Count < value) _posiciones.Add(Vector3.zero);
+                while (_posiciones.Count > value) _posiciones.RemoveAt(_posiciones.Count - 1);
+            }
+        }
+
+        /// <summary>Fija una posición.</summary>
+        public void SetPosition(int index, Vector3 position) => _posiciones[index] = position;
+
+        /// <summary>Lee una posición.</summary>
+        public Vector3 GetPosition(int index) => _posiciones[index];
+
+        /// <summary>Fija todas las posiciones, como en Unity.</summary>
+        public void SetPositions(Vector3[] positions)
+        {
+            _posiciones.Clear();
+            _posiciones.AddRange(positions);
+        }
+
+        /// <summary>Lee todas las posiciones, como en Unity.</summary>
+        public int GetPositions(Vector3[] positions)
+        {
+            int n = System.Math.Min(positions.Length, _posiciones.Count);
+            for (int i = 0; i < n; i++) positions[i] = _posiciones[i];
+            return n;
+        }
+
         /// <summary>Vacía la estela (v1: sin dibujo, no-op declarado).</summary>
-        public void Clear() { }
+        public void Clear() => _posiciones.Clear();
     }
 
     /// <summary>Recibe callbacks de serialización, como en Unity.</summary>
@@ -397,5 +449,8 @@ namespace UnityEngine.Animations
 
         /// <summary>Fija la fuente por índice.</summary>
         public void SetSource(int index, ConstraintSource source) => _fuentes[index] = source;
+
+        /// <summary>Quita la fuente por índice, como en Unity.</summary>
+        public void RemoveSource(int index) => _fuentes.RemoveAt(index);
     }
 }
