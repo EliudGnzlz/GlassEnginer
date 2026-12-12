@@ -406,6 +406,9 @@ public class Collision
     /// <summary>El collider golpeado (el de la otra entidad).</summary>
     public Collider? collider => Physics.EnvolverCollider(gameObject.EntityId);
 
+    /// <summary>El rigidbody de la otra entidad, si tiene cuerpo.</summary>
+    public Rigidbody? rigidbody => Physics.EnvolverRigidbody(gameObject.EntityId);
+
     /// <summary>El collider propio (el de la entidad que recibe el mensaje).</summary>
     public Collider? otherCollider => OwnEntityId == 0 ? null : Physics.EnvolverCollider(OwnEntityId);
 

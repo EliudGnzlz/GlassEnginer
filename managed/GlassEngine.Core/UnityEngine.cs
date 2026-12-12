@@ -33,6 +33,8 @@ namespace UnityEngine
         public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.x + b.x, a.y + b.y);
         public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.x - b.x, a.y - b.y);
         public static Vector2 operator *(Vector2 a, float d) => new(a.x * d, a.y * d);
+        /// <summary>Producto componente a componente (como en Unity).</summary>
+        public static Vector2 operator *(Vector2 a, Vector2 b) => new(a.x * b.x, a.y * b.y);
         public static Vector2 operator /(Vector2 a, float d) => new(a.x / d, a.y / d);
 
         /// <summary>Devuelve el vector opuesto.</summary>
@@ -138,6 +140,8 @@ namespace UnityEngine
         public float z;
 
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+        /// <summary>Vector con z = 0, como en Unity.</summary>
+        public Vector3(float x, float y) { this.x = x; this.y = y; this.z = 0f; }
 
         public static Vector3 zero => new(0f, 0f, 0f);
         public static Vector3 one => new(1f, 1f, 1f);
@@ -962,7 +966,9 @@ namespace UnityEngine
         public static int frameCount { get; internal set; } = 0;
 
         /// <summary>Paso de FixedUpdate (el mismo FixedStep de RuntimeBridge).</summary>
-        public static float fixedDeltaTime { get; internal set; } = 1f / 60f;
+        /// <summary>Paso fijo de física. El setter guarda el valor
+        /// (respaldo declarado: el paso nativo sigue siendo 1/60).</summary>
+        public static float fixedDeltaTime { get; set; } = 1f / 60f;
 
         // --- Completado (huecos finos) ---
         // timeScale escala lo que los scripts leen de Time (el
@@ -2142,6 +2148,13 @@ namespace UnityEngine
         public static void Destroy(Object obj) => DestruirNucleo(obj, allowDestroyingAssets: true, inmediato: false);
 
         /// <summary>
+        /// Destruye tras <paramref name="delay"/> segundos de juego.
+        /// Divergencia v1: sin cola de destrucción diferida todavía,
+        /// actúa en la misma llamada como Destroy (declarado).
+        /// </summary>
+        public static void Destroy(Object obj, float delay) => Destroy(obj);
+
+        /// <summary>
         /// Destruye el objeto EN EL ACTO (como Object.DestroyImmediate de
         /// Unity): a diferencia de Destroy, con un ScriptableObject
         /// compartido exige allowDestroyingAssets=true o lo rechaza, para no
@@ -2357,6 +2370,9 @@ namespace UnityEngine
     {
         public GameObject gameObject { get; internal set; } = null!;
         public Transform transform => gameObject.transform;
+
+        /// <summary>Si la entidad tiene la etiqueta indicada, como en Unity.</summary>
+        public bool CompareTag(string tag) => gameObject != null && gameObject.CompareTag(tag);
         public ulong EntityId => gameObject.EntityId;
 
         /// <summary>La escena del componente: la de su GameObject.</summary>
@@ -6475,21 +6491,6 @@ public class AspectRatioFitter : Component
 
 
 /// <summary>Colores por estado de un Button (Button finos, paquete 5 de
-/// controles): normal, destacado (hover), pulsado, seleccionado y
-/// deshabilitado, más el multiplicador global y la duración del fundido
-/// entre estados. Es un valor: asignar `button.colors = bloque` escribe
-/// los 5 colores + multiplicador + fundido por el puente.</summary>
-public class ColorBlock
-{
-    public Color normalColor = new Color(0.25f, 0.55f, 0.85f, 1f);
-    public Color highlightedColor = new Color(0.35f, 0.65f, 0.95f, 1f);
-    public Color pressedColor = new Color(0.15f, 0.45f, 0.75f, 1f);
-    public Color selectedColor = new Color(0.35f, 0.65f, 0.95f, 1f);
-    public Color disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.5f);
-    public float colorMultiplier = 1f;
-    public float fadeDuration = 0.1f;
-}
-
 public class Button : Component
 {
     private Color _color = new Color(0.25f, 0.55f, 0.85f, 1f);
@@ -6519,8 +6520,17 @@ public class Button : Component
         }
 
         // --- Button finos (paquete 5 de controles) ---
-        private ColorBlock _colors = new ColorBlock();
-        public ColorBlock colors
+        private UI.ColorBlock _colors = new UI.ColorBlock
+        {
+            normalColor = new Color(0.25f, 0.55f, 0.85f, 1f),
+            highlightedColor = new Color(0.35f, 0.65f, 0.95f, 1f),
+            pressedColor = new Color(0.15f, 0.45f, 0.75f, 1f),
+            selectedColor = new Color(0.35f, 0.65f, 0.95f, 1f),
+            disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.5f),
+            colorMultiplier = 1f,
+            fadeDuration = 0.1f,
+        };
+        public UI.ColorBlock colors
         {
             get => _colors;
             set

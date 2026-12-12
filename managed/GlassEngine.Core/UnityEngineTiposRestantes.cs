@@ -306,6 +306,21 @@ namespace UnityEngine
         public float breakTorque { get; set; } = float.PositiveInfinity;
     }
 
+    /// <summary>Articulación de muelle (datos v1).</summary>
+    public class SpringJoint : Joint
+    {
+        public float spring { get; set; }
+        public float damper { get; set; }
+        public float minDistance { get; set; }
+        public float maxDistance { get; set; }
+        public float tolerance { get; set; } = 0.025f;
+    }
+
+    /// <summary>Articulación fija (datos v1).</summary>
+    public class FixedJoint : Joint
+    {
+    }
+
     /// <summary>
     /// Articulación con bisagra (datos v1: el motor aún no simula
     /// joints desde la fachada).
