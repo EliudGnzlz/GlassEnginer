@@ -267,7 +267,18 @@ namespace UnityEngine
     public class AudioReverbFilter : Behaviour
     {
         public AudioReverbPreset reverbPreset { get; set; } = AudioReverbPreset.Generic;
+        public float dryLevel { get; set; }
+        public float room { get; set; } = -1000f;
+        public float roomHF { get; set; } = -100f;
+        public float roomLF { get; set; }
         public float decayTime { get; set; } = 1.49f;
+        public float decayHFRatio { get; set; } = 0.83f;
+        public float reflectionsLevel { get; set; } = -2602f;
+        public float reflectionsDelay { get; set; } = 0.007f;
+        public float reverbLevel { get; set; } = 200f;
+        public float reverbDelay { get; set; } = 0.011f;
+        public float hfReference { get; set; } = 5000f;
+        public float lfReference { get; set; } = 250f;
         public float density { get; set; } = 100f;
         public float diffusion { get; set; } = 100f;
     }

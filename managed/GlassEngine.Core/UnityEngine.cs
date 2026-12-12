@@ -4532,6 +4532,21 @@ private int _layer;
     /// igual que en Unity. Sin llamadas, la entidad con componente
     /// Animator en la escena ya reproduce su clip por defecto sola.
     /// </summary>
+    /// <summary>Avatar humanoide (datos v1).</summary>
+    public class Avatar : Object
+    {
+        public bool isValid => false;
+        public bool isHuman => false;
+    }
+
+    /// <summary>Modo de actualización del Animator (valores de Unity).</summary>
+    public enum AnimatorUpdateMode
+    {
+        Normal = 0,
+        AnimatePhysics = 1,
+        UnscaledTime = 2,
+    }
+
     public class Animator : Behaviour
     {
         /// <summary>Clip aceptado por el último <see cref="Play"/> ("" = ninguno).</summary>
@@ -4558,6 +4573,66 @@ private int _layer;
         /// entidad se anima siempre como con <see cref="AnimatorCullingMode.AlwaysAnimate"/>.
         /// </summary>
         public AnimatorCullingMode cullingMode { get; set; } = AnimatorCullingMode.AlwaysAnimate;
+
+        /// <summary>Controlador asignado (respaldo local v1).</summary>
+        public RuntimeAnimatorController? runtimeAnimatorController { get; set; }
+
+        /// <summary>Avatar asignado (respaldo local v1).</summary>
+        public Avatar? avatar { get; set; }
+
+        /// <summary>Aplicar root motion (respaldo v1: sin extracción todavía).</summary>
+        public bool applyRootMotion { get; set; }
+
+        /// <summary>Modo de actualización (respaldo local v1).</summary>
+        public AnimatorUpdateMode updateMode { get; set; } = AnimatorUpdateMode.Normal;
+
+        /// <summary>Velocidad de reproducción (respaldo local v1).</summary>
+        public float speed { get; set; } = 1f;
+
+        /// <summary>Estabilizar pies (respaldo v1).</summary>
+        public bool stabilizeFeet { get; set; }
+
+        /// <summary>Registrar avisos (respaldo v1).</summary>
+        public bool logWarnings { get; set; } = true;
+
+        /// <summary>Disparar eventos de animación (respaldo v1).</summary>
+        public bool fireEvents { get; set; } = true;
+
+        /// <summary>Conservar estado al desactivar (respaldo v1).</summary>
+        public bool keepAnimatorStateOnDisable { get; set; }
+
+        /// <summary>Escribir valores por defecto al desactivar (respaldo v1).</summary>
+        public bool writeDefaultValuesOnDisable { get; set; }
+
+        /// <summary>Velocidad del root (v1: cero, sin root motion).</summary>
+        public Vector3 velocity => Vector3.zero;
+
+        /// <summary>Velocidad angular del root (v1: cero).</summary>
+        public Vector3 angularVelocity => Vector3.zero;
+
+        /// <summary>Delta de posición del root (v1: cero).</summary>
+        public Vector3 deltaPosition => Vector3.zero;
+
+        /// <summary>Delta de rotación del root (v1: identidad).</summary>
+        public Quaternion deltaRotation => Quaternion.identity;
+
+        private readonly System.Collections.Generic.Dictionary<int, float> _pesosCapa = new();
+
+        /// <summary>Índice de capa por nombre (v1: -1 si no es Base Layer).</summary>
+        public int GetLayerIndex(string layerName) => layerName == "Base Layer" ? 0 : -1;
+
+        /// <summary>Si existe el estado (v1: respaldo, false).</summary>
+        public bool HasState(int layerIndex, int stateID) => false;
+
+        /// <summary>Revincula el Animator (v1: no-op declarado).</summary>
+        public void Rebind() { }
+
+        /// <summary>Avanza el Animator a mano (v1: no-op declarado).</summary>
+        public void Update(float deltaTime) { }
+
+        /// <summary>Parámetros del controlador (v1: vacío).</summary>
+        public AnimatorControllerParameter[] parameters =>
+            System.Array.Empty<AnimatorControllerParameter>();
 
         /// <summary>
         /// True si el rig es humanoide. v1: el motor no tiene sistema
@@ -5211,8 +5286,33 @@ private int _layer;
     /// (<see cref="SetGlobalTexture"/>) se identifican por modelo GLB e
     /// índice de imagen; sin publicar o tras ClearGlobal se leen blancas.
     /// </summary>
-    public static class Shader
+    public class Shader : Object
     {
+        /// <summary>Busca un shader por nombre (v1: envoltorio con el nombre).</summary>
+        public static Shader? Find(string name) =>
+            string.IsNullOrEmpty(name) ? null : new Shader { name = name };
+
+        /// <summary>Id de una propiedad por nombre (hash estable).</summary>
+        public static int PropertyToID(string name) => Animator.StringToHash(name);
+
+        /// <summary>Si el shader está soportado (v1: true).</summary>
+        public bool isSupported => true;
+
+        /// <summary>LOD máximo del shader (respaldo v1).</summary>
+        public int maximumLOD { get; set; }
+
+        /// <summary>LOD máximo global (respaldo v1).</summary>
+        public static int globalMaximumLOD { get; set; }
+
+        /// <summary>Activa una keyword global (respaldo v1).</summary>
+        public static void EnableKeyword(string keyword) { }
+
+        /// <summary>Desactiva una keyword global (respaldo v1).</summary>
+        public static void DisableKeyword(string keyword) { }
+
+        /// <summary>Publica un global entero (respaldo: como float).</summary>
+        public static void SetGlobalInt(string name, int value) => SetGlobalFloat(name, value);
+
         /// <summary>
         /// Publica el punto de interacción de este frame con huella
         /// ESFÉRICA: un disco del radio dado alrededor de la posición.
