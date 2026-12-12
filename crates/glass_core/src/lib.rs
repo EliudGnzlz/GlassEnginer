@@ -18,6 +18,7 @@ pub mod portal;
 pub mod probes;
 pub mod proceso;
 pub mod scene;
+pub mod ui_mesh;
 pub mod particle_stats;
 pub mod physics_material;
 pub mod transform_stats;

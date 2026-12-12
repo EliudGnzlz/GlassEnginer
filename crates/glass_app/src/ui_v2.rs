@@ -833,6 +833,29 @@ pub fn build_canvas_batch_v2_documento_con_estados(
         let lote = segmento_mut(&mut segs, kind);
         push_segmento(lote, atlas, seg, &uv_imagen);
     }
+    // Mallas UI personalizadas (Graphic.OnPopulateMesh): triángulos
+    // con color por vértice en el rect colocado de su entidad, en
+    // orden de nodos del documento. Capacidad general del motor.
+    let rects = glass_ui::api::rects_colocados(doc, &colocado);
+    for nodo in &doc.nodos {
+        let Some(malla) = glass_core::ui_mesh::custom_mesh(nodo.entidad) else {
+            continue;
+        };
+        let Some(r) = rects.get(&nodo.entidad) else {
+            continue;
+        };
+        let lote = segmento_mut(&mut segs, UiAtlasKind::Font);
+        for tri in malla.indices.chunks_exact(3) {
+            let mut pos = [[0.0f32; 2]; 3];
+            let mut color = [[0.0f32; 4]; 3];
+            for (i, &idx) in tri.iter().enumerate() {
+                let v = &malla.vertices[idx as usize];
+                pos[i] = [r[0] + v.x, r[1] + v.y];
+                color[i] = [v.r * v.a, v.g * v.a, v.b * v.a, v.a];
+            }
+            lote.push_triangulo_color(pos, color);
+        }
+    }
     segs
 }
 

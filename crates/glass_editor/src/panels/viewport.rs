@@ -3553,6 +3553,29 @@ impl ViewportPanel {
                     egui::vec2(r[2], r[3]),
                 );
 
+                // Malla UI personalizada (Graphic.OnPopulateMesh):
+                // se pinta en su posición de jerarquía, con color
+                // por vértice, recortada al rect del juego.
+                if let Some(malla) = glass_core::ui_mesh::custom_mesh(ent.id) {
+                    let mut mesh = egui::Mesh::default();
+                    for v in &malla.vertices {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: egui::pos2(elem_rect.left() + v.x, elem_rect.top() + v.y),
+                            uv: egui::pos2(v.u, v.v),
+                            color: egui::Color32::from_rgba_unmultiplied(
+                                (v.r.clamp(0.0, 1.0) * 255.0) as u8,
+                                (v.g.clamp(0.0, 1.0) * 255.0) as u8,
+                                (v.b.clamp(0.0, 1.0) * 255.0) as u8,
+                                (v.a.clamp(0.0, 1.0) * 255.0) as u8,
+                            ),
+                        });
+                    }
+                    mesh.indices = malla.indices.clone();
+                    ui.painter()
+                        .with_clip_rect(game_rect)
+                        .add(egui::Shape::mesh(mesh));
+                }
+
                 if ent.ui_button.is_some() {
                     // U9-P1: el fondo efectivo respeta el style_extra
                     // (background-color manda sobre el tinte).

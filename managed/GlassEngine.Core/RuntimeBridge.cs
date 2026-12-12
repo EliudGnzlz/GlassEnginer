@@ -2234,6 +2234,10 @@ public struct UiBridgeCallbacks
         // nativo de una entidad. Un host anterior no lo escribe y un
         // managed anterior no lo lee; ningún offset se mueve.
         public IntPtr GetButtonInfo;
+        // AL FINAL (render de malla UI personalizada): mismo
+        // orden que UiBridgeCallbacks en Rust.
+        public IntPtr SetCustomMesh;
+        public IntPtr ClearCustomMesh;
 }
 
 private static UiSetTextDelegate? _uiSetText;
@@ -2320,6 +2324,8 @@ private static UiSetScrollRectNormalizedPositionDelegate? _uiSetScrollRectNormal
     private static UiGetDraggedIdDelegate? _uiGetDraggedId;
     private static UiGetDropTargetIdDelegate? _uiGetDropTargetId;
     private static UiGetButtonInfoDelegate? _uiGetButtonInfo;
+private static UiSetCustomMeshDelegate? _uiSetCustomMesh;
+private static UiClearCustomMeshDelegate? _uiClearCustomMesh;
 
 public static bool UiBridgeAvailable => _uiSetText != null;
 
@@ -2496,6 +2502,10 @@ public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
             _uiGetDropTargetId = Marshal.GetDelegateForFunctionPointer<UiGetDropTargetIdDelegate>(callbacks->GetDropTargetId);
         if (callbacks->GetButtonInfo != IntPtr.Zero)
             _uiGetButtonInfo = Marshal.GetDelegateForFunctionPointer<UiGetButtonInfoDelegate>(callbacks->GetButtonInfo);
+        if (callbacks->SetCustomMesh != IntPtr.Zero)
+            _uiSetCustomMesh = Marshal.GetDelegateForFunctionPointer<UiSetCustomMeshDelegate>(callbacks->SetCustomMesh);
+        if (callbacks->ClearCustomMesh != IntPtr.Zero)
+            _uiClearCustomMesh = Marshal.GetDelegateForFunctionPointer<UiClearCustomMeshDelegate>(callbacks->ClearCustomMesh);
 
     Log(2, "GlassEngine.Core UiBridge inicializado exitosamente desde Rust.");
 }
@@ -3129,6 +3139,23 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         if (found == 0) return false;
         interactable = raw != 0;
         return true;
+    }
+
+    /// <summary>Sube la malla UI personalizada de una entidad
+    /// (Graphic.OnPopulateMesh) para que el pase UI la pinte.</summary>
+    public static bool UiSetCustomMesh(ulong entityId,
+        UiMeshVertexFfi[] vertices, uint[] indices, string textureName)
+    {
+        if (_uiSetCustomMesh is null) return false;
+        return _uiSetCustomMesh(entityId, vertices, (uint)vertices.Length,
+            indices, (uint)indices.Length, textureName ?? "") == 0;
+    }
+
+    /// <summary>Libera la malla UI personalizada de una entidad.</summary>
+    public static bool UiClearCustomMesh(ulong entityId)
+    {
+        if (_uiClearCustomMesh is null) return false;
+        return _uiClearCustomMesh(entityId) == 0;
     }
 
     // Punto de entrada del despachador de eventos de puntero (F10):

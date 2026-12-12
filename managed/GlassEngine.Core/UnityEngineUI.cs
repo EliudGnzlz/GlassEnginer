@@ -212,6 +212,28 @@ namespace UnityEngine.UI
 
         public void SetVerticesDirty()
         {
+            CanvasUpdateRegistry.instance.RegistrarSucio(this);
+        }
+
+        /// <summary>Sube la malla al pase UI nativo para pintarla.</summary>
+        private void SubirMallaNativa(VertexHelper vh)
+        {
+            ulong entityId = gameObject != null ? gameObject.EntityId : 0;
+            if (entityId == 0) return;
+            var verts = new GlassEngine.Core.Interop.UiMeshVertexFfi[vh.VerticesCompletos.Count];
+            for (int i = 0; i < verts.Length; i++)
+            {
+                var v = vh.VerticesCompletos[i];
+                verts[i] = new GlassEngine.Core.Interop.UiMeshVertexFfi
+                {
+                    X = v.position.x, Y = v.position.y,
+                    R = v.color.r, G = v.color.g, B = v.color.b, A = v.color.a,
+                    U = v.uv0.x, V = v.uv0.y,
+                };
+            }
+            var idx = new uint[vh.IndicesCompletos.Count];
+            for (int i = 0; i < idx.Length; i++) idx[i] = (uint)vh.IndicesCompletos[i];
+            GlassEngine.Core.RuntimeBridge.UiSetCustomMesh(entityId, verts, idx, "");
         }
 
         public void SetMaterialDirty()
@@ -265,6 +287,7 @@ namespace UnityEngine.UI
                 var mesh = new Mesh();
                 vh.FillMesh(mesh);
                 canvasRenderer.SetMesh(mesh);
+                SubirMallaNativa(vh);
             }
         }
 

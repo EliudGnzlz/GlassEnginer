@@ -47,5 +47,27 @@ namespace UnityEngine.UI
 
         public bool IsRebuildingLayout() => false;
         public bool IsRebuildingGraphics() => false;
+
+        private readonly System.Collections.Generic.List<Graphic> _sucios = new();
+
+        /// <summary>Marca un gráfico para reconstrucción.</summary>
+        internal void RegistrarSucio(Graphic grafico)
+        {
+            if (grafico != null && !_sucios.Contains(grafico))
+                _sucios.Add(grafico);
+        }
+
+        /// <summary>
+        /// Reconstruye solo los gráficos sucios (ciclo de
+        /// suciedad): OnPopulateMesh + subida al pase UI.
+        /// </summary>
+        public void ReconstruirSucios()
+        {
+            if (_sucios.Count == 0) return;
+            var copia = _sucios.ToArray();
+            _sucios.Clear();
+            foreach (var g in copia)
+                g.Rebuild(CanvasUpdate.PreRender);
+        }
     }
 }

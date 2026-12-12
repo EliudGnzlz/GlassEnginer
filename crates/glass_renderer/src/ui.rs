@@ -183,6 +183,26 @@ impl UiBatch {
             .extend_from_slice(&[tl, bl, tr, tr, bl, br]);
     }
 
+    /// Triángulo de color por vértice (malla UI personalizada de
+    /// Graphic.OnPopulateMesh): posiciones en píxeles de pantalla,
+    /// color RGBA premultiplicado por vértice.
+    pub fn push_triangulo_color(
+        &mut self,
+        pos: [[f32; 2]; 3],
+        color: [[f32; 4]; 3],
+    ) {
+        for i in 0..3 {
+            self.vertices.push(UiVertex::nuevo(
+                pos[i],
+                [0.0, 0.0],
+                color[i],
+                pos[i],
+                [1.0, 1.0],
+                MODO_COLOR,
+            ));
+        }
+    }
+
     /// Rectángulo de color plano (paneles y fondos de botón).
     pub fn push_solid(&mut self, atlas: &SdfAtlas, rect: [f32; 4], color: [f32; 4]) {
         let [u, v] = atlas.solid_uv;
