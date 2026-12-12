@@ -109,4 +109,7 @@ public virtual Bounds bounds =>
 
 /// <summary>Bounds locales (respaldo v1).</summary>
 public virtual Bounds localBounds => new Bounds(Vector3.zero, Vector3.one);
+
+/// <summary>Oclusión dinámica permitida (respaldo v1).</summary>
+public bool allowOcclusionWhenDynamic { get; set; } = true;
 }

@@ -16,7 +16,15 @@ public class Mesh : Object
     private Vector3[] _normals = Array.Empty<Vector3>();
     private Vector2[] _uv = Array.Empty<Vector2>();
     private int[] _triangles = Array.Empty<int>();
+    private Color32[] _colors32 = Array.Empty<Color32>();
     private Bounds _bounds;
+
+    /// <summary>Colores por vértice (32 bits), como en Unity.</summary>
+    public Color32[] colors32
+    {
+        get => _colors32;
+        set => _colors32 = value ?? Array.Empty<Color32>();
+    }
 
     /// <summary>Posiciones de los vértices.</summary>
     public Vector3[] vertices
