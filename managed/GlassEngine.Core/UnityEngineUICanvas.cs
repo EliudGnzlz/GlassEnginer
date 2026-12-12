@@ -9,7 +9,12 @@ namespace UnityEngine.UI
         void Rebuild(CanvasUpdate executing);
         void LayoutComplete();
         void GraphicUpdateComplete();
-        bool IsDestroyed();
+        // Implementación por defecto (DIM): el ugui de la época de
+        // algunos paquetes no tenía este miembro y sus
+        // implementadores no lo definen. Divergencia declarada
+        // frente a Unity, donde es obligatorio: quien no lo define
+        // se trata como vivo; Graphic conserva su valor real.
+        bool IsDestroyed() => false;
     }
 
     /// <summary>
