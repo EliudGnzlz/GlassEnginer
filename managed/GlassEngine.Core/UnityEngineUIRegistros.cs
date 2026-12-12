@@ -33,6 +33,10 @@ namespace UnityEngine.UI
 
         public static CanvasUpdateRegistry instance => _instancia;
 
+        /// <summary>Registro estático de layout (compatibilidad).</summary>
+        public static void RegisterCanvasElementForLayoutRebuildStatic(ICanvasElement element) =>
+            _instancia.RegisterCanvasElementForLayoutRebuild(element);
+
         public void RegisterCanvasElementForLayoutRebuild(ICanvasElement element)
         {
             if (element != null && !_elementos.Contains(element))
