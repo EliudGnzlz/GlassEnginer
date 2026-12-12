@@ -463,7 +463,7 @@ layout(set = 2, binding = 2) uniform samplerCubeArray u_point_shadow_cubes;
 /// del `main` (sin `kD`, como el PBR).
 ///
 /// Lo que NO incluye, a propósito: niebla, lightmaps y los uniforms
-/// `has_light` / `material_params` (un grafo no interpreta `material_params`).
+/// `has_sun` / `material_params` (un grafo no interpreta `material_params`).
 /// Tampoco repite las declaraciones del set 2: van en `shadow_ubo_glsl`, que
 /// la plantilla inserta aparte. Da por declarados fuera `v_world_pos`,
 /// `u_push`, `u_point_lights` y el set 2.

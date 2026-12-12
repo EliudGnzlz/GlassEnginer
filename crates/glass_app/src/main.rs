@@ -14211,9 +14211,9 @@ for name in wanted {
 
                         // ITERACIÓN 4: la presencia de luz se deriva de la escena,
                         // no de `light_color.w`. Ese componente quedó reservado
-                        // (sin uso) al unificar `has_light` en `material_params.w`,
+                        // (sin uso) al unificar `has_sun` en `material_params.w`,
                         // así que leerlo era depender de un valor muerto.
-                        let has_light = if scene.main_light().is_some() { 1.0 } else { 0.0 };
+                        let has_sun = if scene.main_light().is_some() { 1.0 } else { 0.0 };
 
                         // Lotes de dibujo de la entidad (color, parámetros
                         // de material, set de textura y rango de índices
@@ -14405,7 +14405,7 @@ for name in wanted {
                                     // y blanco (defecto histórico que la rama original evitaba).
                                     draw_items.push((
                                         obj_col,
-                                        [0.15, 0.45, 1.0, has_light],
+                                        [0.15, 0.45, 1.0, has_sun],
                                         cache
                                             .set_for_image(None, None)
                                             .unwrap_or(vk::DescriptorSet::null()),
@@ -14434,7 +14434,7 @@ for name in wanted {
                                     }
                                     draw_items.push((
                                         mat.albedo,
-                                        [mat.metallic, mat.roughness, 1.0, has_light],
+                                        [mat.metallic, mat.roughness, 1.0, has_sun],
                                         tex_set,
                                         (range.first_index, range.index_count),
                                         [
@@ -14450,9 +14450,9 @@ for name in wanted {
                                 }
                                 let mat = range.material.and_then(|i| materials.and_then(|ms| ms.get(i)));
                                 let (c, mp) = if let Some(m) = mat {
-                                    (m.base_color_factor, [m.metallic, m.roughness, 1.0, has_light])
+                                    (m.base_color_factor, [m.metallic, m.roughness, 1.0, has_sun])
                                 } else {
-                                    (obj_col, [0.15, 0.45, 1.0, has_light])
+                                    (obj_col, [0.15, 0.45, 1.0, has_sun])
                                 };
                                 let tex_set = cache
                                     .set_for_image(Some(key), mat.and_then(|m| m.base_color_image))
@@ -14517,7 +14517,7 @@ for name in wanted {
                                 let extra_mat = extra_de_activo(&cache, renderer, &mat);
                                 (
                                     mat.albedo,
-                                    [mat.metallic, mat.roughness, 1.0, has_light],
+                                    [mat.metallic, mat.roughness, 1.0, has_sun],
                                     tex_set,
                                     [
                                         mat.emissive[0],
@@ -14535,7 +14535,7 @@ for name in wanted {
                                     .unwrap_or(vk::DescriptorSet::null());
                                 (
                                     obj_col,
-                                    [0.15, 0.45, 1.0, has_light],
+                                    [0.15, 0.45, 1.0, has_sun],
                                     tex_set,
                                     [0.0, 0.0, 0.0, 0.0],
                                     [1.0, 1.0, 0.0, 0.0],
@@ -14544,12 +14544,12 @@ for name in wanted {
                             } else {
                                 let (c, mp) = if using_model {
                                     if let Some(mat) = model_key.and_then(|k| cache.primary_materials.get(k)) {
-                                        (mat.base_color_factor, [mat.metallic, mat.roughness, 1.0, has_light])
+                                        (mat.base_color_factor, [mat.metallic, mat.roughness, 1.0, has_sun])
                                     } else {
-                                        (obj_col, [0.15, 0.45, 1.0, has_light])
+                                        (obj_col, [0.15, 0.45, 1.0, has_sun])
                                     }
                                 } else {
-                                    (obj_col, [0.15, 0.45, 1.0, has_light])
+                                    (obj_col, [0.15, 0.45, 1.0, has_sun])
                                 };
                                 let primary_image = if using_model {
                                     model_key
