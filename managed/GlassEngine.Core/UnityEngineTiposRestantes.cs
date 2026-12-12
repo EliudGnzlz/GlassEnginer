@@ -210,6 +210,17 @@ namespace UnityEngine
         /// <summary>Si emite estela.</summary>
         public bool emitting { get; set; } = true;
 
+        public float widthMultiplier { get; set; } = 1f;
+        public AnimationCurve widthCurve { get; set; } = AnimationCurve.Linear(0f, 1f, 1f, 1f);
+        public Gradient colorGradient { get; set; } = new Gradient();
+        public LineTextureMode textureMode { get; set; } = LineTextureMode.Stretch;
+        public LineAlignment alignment { get; set; } = LineAlignment.View;
+        public int numCornerVertices { get; set; }
+        public int numCapVertices { get; set; }
+        public bool generateLightingData { get; set; }
+        public float shadowBias { get; set; }
+        public bool autodestruct { get; set; }
+
         /// <summary>Vacía la estela (v1: sin dibujo, no-op declarado).</summary>
         public void Clear() { }
     }

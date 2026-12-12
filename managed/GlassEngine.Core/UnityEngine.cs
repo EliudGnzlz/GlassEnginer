@@ -4539,6 +4539,17 @@ private int _layer;
         public bool isHuman => false;
     }
 
+    /// <summary>Objetivo IK de avatar (valores de Unity).</summary>
+    public enum AvatarTarget
+    {
+        Root = 0,
+        Body = 1,
+        LeftFoot = 2,
+        RightFoot = 3,
+        LeftHand = 4,
+        RightHand = 5,
+    }
+
     /// <summary>Modo de actualización del Animator (valores de Unity).</summary>
     public enum AnimatorUpdateMode
     {
@@ -4629,6 +4640,51 @@ private int _layer;
 
         /// <summary>Avanza el Animator a mano (v1: no-op declarado).</summary>
         public void Update(float deltaTime) { }
+
+        /// <summary>Posición objetivo IK (respaldo v1).</summary>
+        public Vector3 targetPosition { get; private set; }
+
+        /// <summary>Rotación objetivo IK (respaldo v1).</summary>
+        public Quaternion targetRotation { get; private set; } = Quaternion.identity;
+
+        /// <summary>Fija el objetivo IK (respaldo v1).</summary>
+        public void SetTarget(AvatarTarget target, float targetNormalizedTime) { }
+
+        /// <summary>Comportamientos de estado (v1: vacío).</summary>
+        public T[] GetBehaviours<T>() where T : StateMachineBehaviour =>
+            System.Array.Empty<T>();
+
+        /// <summary>Comportamiento de estado (v1: null).</summary>
+        public T? GetBehaviour<T>() where T : StateMachineBehaviour => null;
+
+        /// <summary>Pivote de pies activo (respaldo v1).</summary>
+        public float feetPivotActive { get; set; }
+
+        /// <summary>Posición del pivote (respaldo v1).</summary>
+        public Vector3 pivotPosition => transform != null ? transform.position : Vector3.zero;
+
+        /// <summary>Peso del pivote (respaldo v1).</summary>
+        public float pivotWeight { get; set; }
+
+        /// <summary>Posición del cuerpo (respaldo v1).</summary>
+        public Vector3 bodyPosition
+        {
+            get => transform != null ? transform.position : Vector3.zero;
+            set { }
+        }
+
+        /// <summary>Rotación del cuerpo (respaldo v1).</summary>
+        public Quaternion bodyRotation
+        {
+            get => transform != null ? transform.rotation : Quaternion.identity;
+            set { }
+        }
+
+        /// <summary>Si hay estado siguiente (respaldo v1).</summary>
+        public bool HasState(int layerIndex, string stateName) => false;
+
+        /// <summary>Nombre de capa (v1: Base Layer en 0).</summary>
+        public string GetLayerName(int layerIndex) => layerIndex == 0 ? "Base Layer" : "";
 
         /// <summary>Parámetros del controlador (v1: vacío).</summary>
         public AnimatorControllerParameter[] parameters =>
