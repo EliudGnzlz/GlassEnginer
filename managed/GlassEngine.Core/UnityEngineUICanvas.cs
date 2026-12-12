@@ -38,8 +38,50 @@ namespace UnityEngine.UI
         public Material? GetMaterial(int index) =>
             index >= 0 && index < _materiales.Count ? _materiales[index] : null;
 
-        /// <summary>Vacía la malla del elemento (v1: no-op declarado).</summary>
-        public void Clear() { }
+        private Mesh? _mesh;
+        private Texture? _texture;
+        private Color _color = Color.white;
+
+        /// <summary>Guarda la malla del elemento (recuperable).</summary>
+        public void SetMesh(Mesh mesh) => _mesh = mesh;
+
+        /// <summary>La malla guardada, si hay.</summary>
+        public Mesh? GetMesh() => _mesh;
+
+        /// <summary>Textura del elemento (respaldo local).</summary>
+        public void SetTexture(Texture texture) => _texture = texture;
+
+        /// <summary>Color del elemento (respaldo local).</summary>
+        public void SetColor(Color color) => _color = color;
+
+        /// <summary>Color guardado.</summary>
+        public Color GetColor() => _color;
+
+        /// <summary>Alfa del elemento (respaldo local).</summary>
+        public void SetAlpha(float alpha)
+        {
+            var c = _color;
+            c.a = alpha;
+            _color = c;
+        }
+
+        /// <summary>Alfa guardado.</summary>
+        public float GetAlpha() => _color.a;
+
+        /// <summary>Materiales emergentes (respaldo v1: 0).</summary>
+        public int popMaterialCount => 0;
+
+        /// <summary>Si se movió desde el último frame (respaldo v1).</summary>
+        public bool hasMoved => false;
+
+        /// <summary>Si tiene instrucción emergente (respaldo v1).</summary>
+        public bool hasPopInstruction => false;
+
+        /// <summary>Profundidad absoluta (respaldo v1).</summary>
+        public int absoluteDepth => 0;
+
+        /// <summary>Vacía la malla del elemento.</summary>
+        public void Clear() => _mesh = null;
     }
 
     /// <summary>Vértice de UI, con los campos de Unity.</summary>
@@ -101,6 +143,49 @@ namespace UnityEngine.UI
 
         public void PopulateUIVertex(ref UIVertex vertex, int index) =>
             vertex = _vertices[index];
+
+        /// <summary>Vuelca vértices e índices a un Mesh de verdad.</summary>
+        public void FillMesh(Mesh mesh)
+        {
+            if (mesh is null) return;
+            var verts = new Vector3[_vertices.Count];
+            var uvs = new Vector2[_vertices.Count];
+            for (int i = 0; i < _vertices.Count; i++)
+            {
+                verts[i] = _vertices[i].position;
+                uvs[i] = new Vector2(_vertices[i].uv0.x, _vertices[i].uv0.y);
+            }
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = _indices.ToArray();
+        }
+
+        /// <summary>Añade un quad de 4 vértices (2 triángulos).</summary>
+        public void AddUIVertexQuad(UIVertex[] verts)
+        {
+            int start = _vertices.Count;
+            foreach (var v in verts) _vertices.Add(v);
+            AddTriangle(start, start + 1, start + 2);
+            AddTriangle(start + 2, start + 3, start);
+        }
+
+        /// <summary>Añade vértices e índices desde streams.</summary>
+        public void AddUIVertexStream(
+            System.Collections.Generic.List<UIVertex> verts,
+            System.Collections.Generic.List<int> indices)
+        {
+            int start = _vertices.Count;
+            _vertices.AddRange(verts);
+            foreach (var i in indices) _indices.Add(start + i);
+        }
+
+        /// <summary>Lee vértices e índices a streams.</summary>
+        public void GetUIVertexStream(
+            System.Collections.Generic.List<UIVertex> stream)
+        {
+            stream.Clear();
+            foreach (var i in _indices) stream.Add(_vertices[i]);
+        }
 
         public void SetUIVertex(UIVertex vertex, int index) => _vertices[index] = vertex;
     }

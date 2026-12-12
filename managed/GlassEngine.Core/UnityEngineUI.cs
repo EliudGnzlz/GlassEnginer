@@ -258,9 +258,65 @@ namespace UnityEngine.UI
 
         public virtual void Rebuild(CanvasUpdate update)
         {
+            if (update == CanvasUpdate.PreRender)
+            {
+                var vh = new VertexHelper();
+                OnPopulateMesh(vh);
+                var mesh = new Mesh();
+                vh.FillMesh(mesh);
+                canvasRenderer.SetMesh(mesh);
+            }
         }
 
         public virtual void SetNativeSize()
+        {
+        }
+
+        private CanvasRenderer? _canvasRenderer;
+
+        /// <summary>Renderer del Canvas de este elemento.</summary>
+        public CanvasRenderer canvasRenderer =>
+            _canvasRenderer ??= GetComponent<CanvasRenderer>() ?? gameObject.AddComponent<CanvasRenderer>();
+
+        /// <summary>Material con el que se dibuja (respaldo: el material).</summary>
+        public virtual Material materialForRendering => material;
+
+        /// <summary>
+        /// Gancho de malla personalizada, como en Unity: rellena el
+        /// VertexHelper y Rebuild lo vuelca a un Mesh que guarda el
+        /// CanvasRenderer. Divergencia declarada: el render UI
+        /// nativo aún no pinta esa malla (paso de render pendiente).
+        /// </summary>
+        protected virtual void OnPopulateMesh(VertexHelper vh)
+        {
+        }
+
+        /// <summary>Marca todo sucio: vértices, material y layout.</summary>
+        public virtual void SetAllDirty()
+        {
+            SetVerticesDirty();
+            SetMaterialDirty();
+            SetLayoutDirty();
+        }
+
+        /// <summary>Fundido de color (respaldo v1: aplica el destino).</summary>
+        public virtual void CrossFadeColor(Color targetColor, float duration,
+            bool ignoreTimeScale, bool useAlpha)
+        {
+            color = useAlpha ? targetColor
+                : new Color(targetColor.r, targetColor.g, targetColor.b, color.a);
+        }
+
+        /// <summary>Fundido de alfa (respaldo v1: aplica el destino).</summary>
+        public virtual void CrossFadeAlpha(float alpha, float duration, bool ignoreTimeScale)
+        {
+            var c = color;
+            c.a = alpha;
+            color = c;
+        }
+
+        /// <summary>La jerarquía del Canvas cambió (gancho).</summary>
+        protected virtual void OnCanvasHierarchyChanged()
         {
         }
     }
@@ -457,6 +513,29 @@ namespace UnityEngine.UI
         protected override void OnDisable()
         {
         }
+        private SelectionState _estadoSeleccion = SelectionState.Normal;
+
+        /// <summary>Estado de selección actual.</summary>
+        protected SelectionState currentSelectionState => _estadoSeleccion;
+
+        /// <summary>Transición de estado visual (respaldo: guarda el estado).</summary>
+        protected virtual void DoStateTransition(SelectionState state, bool instant)
+        {
+            _estadoSeleccion = state;
+        }
+
+        /// <summary>Limpia el estado al instante, como en Unity.</summary>
+        public void InstantClearState()
+        {
+            _estadoSeleccion = SelectionState.Normal;
+        }
+
+        /// <summary>Selecciona el control, como en Unity.</summary>
+        public virtual void Select()
+        {
+            _estadoSeleccion = SelectionState.Selected;
+        }
+
     }
 
 

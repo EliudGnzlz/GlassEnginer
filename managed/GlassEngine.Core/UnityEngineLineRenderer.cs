@@ -194,6 +194,25 @@ public class LineRenderer : Renderer
     /// <summary>Gradiente de color a lo largo de la línea.</summary>
     public Gradient colorGradient { get; set; } = new Gradient();
 
+    /// <summary>Multiplicador global del ancho.</summary>
+    public float widthMultiplier { get; set; } = 1f;
+
+    /// <summary>Generar datos de iluminación (respaldo v1).</summary>
+    public bool generateLightingData { get; set; }
+
+    /// <summary>Sesgo de sombra (respaldo v1).</summary>
+    public float shadowBias { get; set; }
+
+    /// <summary>Hornea la línea en una malla (v1: vértices de la línea).</summary>
+    public void BakeMesh(Mesh mesh, bool useTransform = false)
+    {
+        if (mesh is null) return;
+        mesh.vertices = _posiciones.ToArray();
+    }
+
+    /// <summary>Simplifica la línea (v1: no-op declarado).</summary>
+    public void Simplify(float tolerance) { }
+
     /// <summary>Fija la posición de un vértice (fuera de rango se ignora).</summary>
     public void SetPosition(int index, Vector3 position)
     {
