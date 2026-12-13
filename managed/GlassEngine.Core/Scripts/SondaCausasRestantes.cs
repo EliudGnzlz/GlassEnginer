@@ -28,6 +28,17 @@ namespace GlassEngine.Core.Scripts
                 bloque.GetFloat(id) == 2.5f && bloque.GetInt(id + 1) == 7,
                 $"brillo={bloque.GetFloat(id)} entero={bloque.GetInt(id + 1)}");
 
+            var alias = new MaterialPropertyBlock();
+            alias.SetFloat("_Brillo", 9.5f);
+            float porId = alias.GetFloat(Shader.PropertyToID("_Brillo"));
+            alias.SetFloat(Shader.PropertyToID("_Brillo"), 3.75f);
+            float porNombre = alias.GetFloat("_Brillo");
+            Resultado("AliasNombreId",
+                porId == 9.5f && porNombre == 3.75f &&
+                alias.HasProperty("_Brillo") &&
+                alias.HasProperty(Shader.PropertyToID("_Brillo")),
+                $"porId={porId} porNombre={porNombre}");
+
             var elemento = gameObject.AddComponent<UnityEngine.UI.Image>();
             CanvasUpdateRegistry.RegisterCanvasElementForLayoutRebuild(elemento);
             CanvasUpdateRegistry.UnRegisterCanvasElementForRebuild(elemento);
