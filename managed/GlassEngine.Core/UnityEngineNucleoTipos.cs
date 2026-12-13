@@ -211,6 +211,9 @@ namespace UnityEngine
         /// </summary>
         public bool isScrollWheel => type == EventType.ScrollWheel;
 
+        /// <summary>Tipo de evento para un control, como en Unity.</summary>
+        public EventType GetTypeForControl(int controlID) => type;
+
         /// <summary>Derivado de modifiers: Alt.</summary>
         public bool alt
         {

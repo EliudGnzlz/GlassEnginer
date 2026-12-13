@@ -172,19 +172,32 @@ namespace UnityEngine
             _vectores.Clear(); _texturas.Clear();
         }
 
-        public void SetFloat(string name, float value) => _floats[name] = value;
-        public float GetFloat(string name) => _floats.TryGetValue(name, out var v) ? v : 0f;
-        public void SetInt(string name, int value) => _ints[name] = value;
-        public int GetInt(string name) => _ints.TryGetValue(name, out var v) ? v : 0;
-        public void SetColor(string name, Color value) => _colores[name] = value;
+        public void SetFloat(string name, float value) => _floats[Clave(name)] = value;
+        public void SetFloat(int nameID, float value) => _floats[nameID.ToString()] = value;
+        public float GetFloat(int nameID) => _floats.TryGetValue(nameID.ToString(), out var v) ? v : 0f;
+        public void SetInt(int nameID, int value) => _ints[nameID.ToString()] = value;
+        public int GetInt(int nameID) => _ints.TryGetValue(nameID.ToString(), out var v) ? v : 0;
+        public void SetColor(int nameID, Color value) => _colores[nameID.ToString()] = value;
+        public Color GetColor(int nameID) =>
+            _colores.TryGetValue(nameID.ToString(), out var v) ? v : Color.clear;
+        public void SetVector(int nameID, Vector4 value) => _vectores[nameID.ToString()] = value;
+        public Vector4 GetVector(int nameID) =>
+            _vectores.TryGetValue(nameID.ToString(), out var v) ? v : Vector4.zero;
+        public void SetTexture(int nameID, Texture value) => _texturas[nameID.ToString()] = value;
+        public Texture? GetTexture(int nameID) =>
+            _texturas.TryGetValue(nameID.ToString(), out var v) ? v : null;
+        public float GetFloat(string name) => _floats.TryGetValue(Clave(name), out var v) ? v : 0f;
+        public void SetInt(string name, int value) => _ints[Clave(name)] = value;
+        public int GetInt(string name) => _ints.TryGetValue(Clave(name), out var v) ? v : 0;
+        public void SetColor(string name, Color value) => _colores[Clave(name)] = value;
         public Color GetColor(string name) =>
-            _colores.TryGetValue(name, out var v) ? v : Color.clear;
-        public void SetVector(string name, Vector4 value) => _vectores[name] = value;
+            _colores.TryGetValue(Clave(name), out var v) ? v : Color.clear;
+        public void SetVector(string name, Vector4 value) => _vectores[Clave(name)] = value;
         public Vector4 GetVector(string name) =>
-            _vectores.TryGetValue(name, out var v) ? v : Vector4.zero;
-        public void SetTexture(string name, Texture value) => _texturas[name] = value;
+            _vectores.TryGetValue(Clave(name), out var v) ? v : Vector4.zero;
+        public void SetTexture(string name, Texture value) => _texturas[Clave(name)] = value;
         public Texture? GetTexture(string name) =>
-            _texturas.TryGetValue(name, out var v) ? v : null;
+            _texturas.TryGetValue(Clave(name), out var v) ? v : null;
         internal void CopiarA(MaterialPropertyBlock destino)
         {
             destino.Clear();
@@ -195,10 +208,20 @@ namespace UnityEngine
             foreach (var kv in _texturas) destino._texturas[kv.Key] = kv.Value;
         }
 
-        public bool HasProperty(string name) =>
-            _floats.ContainsKey(name) || _ints.ContainsKey(name) ||
-            _colores.ContainsKey(name) || _vectores.ContainsKey(name) ||
-            _texturas.ContainsKey(name);
+        // Nombre e id son la misma propiedad, como en Unity:
+        // la clave interna es siempre el id.
+        private static string Clave(string name) =>
+            Shader.PropertyToID(name).ToString();
+
+        public bool HasProperty(string name) => HasProperty(Shader.PropertyToID(name));
+
+        public bool HasProperty(int nameID)
+        {
+            string clave = nameID.ToString();
+            return _floats.ContainsKey(clave) || _ints.ContainsKey(clave) ||
+                _colores.ContainsKey(clave) || _vectores.ContainsKey(clave) ||
+                _texturas.ContainsKey(clave);
+        }
     }
 
     /// <summary>
