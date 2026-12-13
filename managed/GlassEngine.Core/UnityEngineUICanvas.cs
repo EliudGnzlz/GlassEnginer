@@ -114,12 +114,15 @@ namespace UnityEngine.UI
     /// Ayudante para construir mallas de UI: vértices y triángulos
     /// en listas locales, como en Unity.
     /// </summary>
-    public class VertexHelper
+    public class VertexHelper : System.IDisposable
     {
         private readonly List<UIVertex> _vertices = new();
         private readonly List<int> _indices = new();
 
         public int currentVertCount => _vertices.Count;
+
+        /// <summary>Libera los vértices (using, como en Unity).</summary>
+        public void Dispose() => Clear();
         public int currentIndexCount => _indices.Count;
 
         public void Clear()

@@ -18,6 +18,7 @@ namespace UnityEngine
         public float y;
 
         public Vector2(float x, float y) { this.x = x; this.y = y; }
+        public Vector2(float value) : this(value, value) { }
 
         public static Vector2 zero => new(0f, 0f);
         public static Vector2 one => new(1f, 1f);
