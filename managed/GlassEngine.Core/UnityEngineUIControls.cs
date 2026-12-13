@@ -250,6 +250,21 @@ namespace UnityEngine.UI
         // Aproximación: el TextGenerator de la fachada no mide glifos reales
         // (usa un ancho fijo de fontSize * 0.5 por carácter). El ancho
         // preferido es el de la línea más ancha según ese modelo.
+        /// <summary>La textura de la fuente cambió (respaldo v1).</summary>
+        public void FontTextureChanged() => SetVerticesDirty();
+
+        /// <summary>Callback de vértices sucios (respaldo v1).</summary>
+        public void RegisterDirtyVerticesCallback(System.Action action) { }
+
+        /// <summary>Quita el callback (respaldo v1).</summary>
+        public void UnregisterDirtyVerticesCallback(System.Action action) { }
+
+        /// <summary>Callback de layout sucio (respaldo v1).</summary>
+        public void RegisterDirtyLayoutCallback(System.Action action) { }
+
+        /// <summary>Quita el callback (respaldo v1).</summary>
+        public void UnregisterDirtyLayoutCallback(System.Action action) { }
+
         /// <summary>Píxeles por unidad (respaldo v1).</summary>
         public float pixelsPerUnit => 1f;
 
