@@ -70,6 +70,9 @@ namespace UnityEngine
             this.name = name;
         }
 
+        /// <summary>Callback de reconstrucción de textura (respaldo v1).</summary>
+        public static System.Action<Font>? textureRebuildCallback;
+
         /// <summary>Si la fuente es dinámica (respaldo v1).</summary>
         public bool dynamic => true;
 
@@ -196,6 +199,16 @@ namespace UnityEngine
         /// <summary>Alto preferido estimado, como en Unity.</summary>
         public float GetPreferredHeight(string str, TextGenerationSettings settings) =>
             settings.fontSize;
+
+        /// <summary>Caracteres como array, como en Unity.</summary>
+        public UICharInfo[] GetCharactersArray() => _characters;
+
+        /// <summary>Líneas como array, como en Unity.</summary>
+        public UILineInfo[] GetLinesArray() => _lines;
+
+        /// <summary>Vértices como array (respaldo v1: vacío).</summary>
+        public UnityEngine.UI.UIVertex[] GetVerticesArray() =>
+            new UnityEngine.UI.UIVertex[0];
 
         /// <summary>Vértices generados (respaldo v1: vacío).</summary>
         public System.Collections.Generic.List<UnityEngine.UI.UIVertex> verts =>
