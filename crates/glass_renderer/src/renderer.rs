@@ -194,7 +194,7 @@ pub struct MeshPushConstants {
     pub model: [f32; 16],
     pub light_dir: [f32; 4],       // xyz = dirección hacia la luz, w = ambiente
     pub light_color: [f32; 4],     // xyz = color * intensidad, w = banderas del material (M2: entero 0..31 como float)
-    pub material_params: [f32; 4], // x=metallic, y=roughness, z=ao, w=has_light (fuente única)
+    pub material_params: [f32; 4], // x=metallic, y=roughness, z=ao, w=has_sun (fuente única)
     pub object_color: [f32; 4],    // rgb = albedo, a = opacidad
     pub camera_pos: [f32; 4],      // xyz = posición de la cámara en mundo, w = alpha_cutoff (M2)
     pub lm_params: [f32; 4],       // x = índice en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas px, z = normal_scale (M2), w = occlusion_strength (M2)

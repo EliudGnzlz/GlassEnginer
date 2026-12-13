@@ -11,7 +11,7 @@ layout(push_constant) uniform PushConstants {
     mat4 model;              // 64 bytes (offset 64): matriz de modelo
     vec4 light_dir;          // 16 bytes (offset 128): xyz = light_dir, w = ambient
     vec4 light_color;        // 16 bytes (offset 144): xyz = color*intensidad, w = banderas del material
-    vec4 material_params;    // 16 bytes (offset 160): x = metallic, y = roughness, z = ao, w = has_light
+    vec4 material_params;    // 16 bytes (offset 160): x = metallic, y = roughness, z = ao, w = has_sun
     vec4 object_color;       // 16 bytes (offset 176): rgb = albedo, a = opacity
     vec4 camera_pos;         // 16 bytes (offset 192): xyz = posición de cámara en mundo, w = alpha cutoff
     vec4 lm_params;          // 16 bytes (offset 208): z = normal_scale, w = occlusion_strength; mantiene los offsets del bloque común
@@ -323,7 +323,7 @@ void main() {
     float metallic = clamp(u_push.material_params.x, 0.0, 1.0);
     float roughness = clamp(u_push.material_params.y, 0.05, 1.0);
     float ao = clamp(u_push.material_params.z, 0.0, 1.0);
-    float has_light = u_push.material_params.w;
+    float has_sun = u_push.material_params.w;
 
     // MR: los escalares se modulan por el mapa antes del clamp final
     // (canales glTF: G = roughness, B = metallic).
@@ -382,13 +382,13 @@ void main() {
         * (preservar_especular ? 1.0 / max(alfa_final, 0.05) : 1.0);
 
     // Iluminación directa solar
-    vec3 radiance = u_push.light_color.rgb * has_light;
+    vec3 radiance = u_push.light_color.rgb * has_sun;
     vec3 Lo = (kD * albedo + specular * espec_factor) * radiance * NdotL;
     // La sombra del sol atenúa SOLO la luz directa: el ambiente
     // hemisférico sigue llegando (es luz rebotada/difusa del cielo).
     // Sin la bandera de sombras el factor vale 1.0 (ni se evalúa).
     float sun_shadow = recibe_sombras ? shadow_factor(v_world_pos, N) : 1.0;
-    Lo *= sun_shadow * has_light + (1.0 - has_light);
+    Lo *= sun_shadow * has_sun + (1.0 - has_sun);
 
     // Iluminación ambiental hemisférica ponderada por AO: las caras
     // hacia el cielo reciben más ambiente (con un tinte frío) que las
@@ -529,7 +529,9 @@ void main() {
         Lo_env = env_spec * F_env * u_ibl.params.x * espec_factor;
     }
 
-    vec3 final_color = ambient + Lo + Lo_env + Lo_points * has_light;
+    // Lo_points NO se gatea con has_sun: Spot/Point/Area alumbran
+    // también sin direccional (has_sun solo gatea el término de sol).
+    vec3 final_color = ambient + Lo + Lo_env + Lo_points;
 
     // Niebla analítica lineal (Fase 2): mezcla hacia el color de niebla
     // entre la distancia de inicio y la total, con la distancia al ojo.

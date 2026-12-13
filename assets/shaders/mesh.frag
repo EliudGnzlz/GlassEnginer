@@ -19,12 +19,12 @@ void main() {
     vec3 N = normalize(v_normal);
     vec3 L = normalize(u_push.light_dir.xyz);
     float ambient = u_push.light_dir.w;
-    // has_light vive en material_params.w (convención PBR). Antes se leía de
+    // has_sun vive en material_params.w (convención PBR). Antes se leía de
     // light_color.w, que duplicaba el mismo bit: dos fuentes para un dato es
     // una desincronización esperando a ocurrir.
-    float has_light = u_push.material_params.w;
+    float has_sun = u_push.material_params.w;
 
-    float diff = max(dot(N, L), 0.0) * has_light;
+    float diff = max(dot(N, L), 0.0) * has_sun;
     vec3 light_contrib = u_push.light_color.xyz * diff;
     vec3 final_color = u_push.object_color.xyz * (ambient + light_contrib);
 
