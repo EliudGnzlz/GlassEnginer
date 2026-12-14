@@ -64,6 +64,10 @@ namespace UnityEngine
 
         // Igualdad aproximada como en Unity (F7).
         public static bool operator ==(Vector2 a, Vector2 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
+        public static bool operator ==(Vector2 a, Vector3 b) => a == (Vector2)b;
+        public static bool operator !=(Vector2 a, Vector3 b) => !(a == b);
+        public static bool operator ==(Vector3 a, Vector2 b) => (Vector2)a == b;
+        public static bool operator !=(Vector3 a, Vector2 b) => !(a == b);
         public static bool operator !=(Vector2 a, Vector2 b) => !(a == b);
         public override bool Equals(object obj) => obj is Vector2 v && x == v.x && y == v.y;
         public override int GetHashCode() => x.GetHashCode() ^ (y.GetHashCode() << 2);
