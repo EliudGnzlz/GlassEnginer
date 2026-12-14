@@ -19,7 +19,7 @@ namespace GlassEngine.Core.Scripts
 
         public override void Start()
         {
-            var slider = gameObject.AddComponent<UnityEngine.UI.Slider>();
+            var slider = gameObject.AddComponent<Slider>();
             float recibido = -1f;
             slider.onValueChanged.AddListener(v => recibido = v);
             slider.minValue = 0f;
@@ -30,11 +30,11 @@ namespace GlassEngine.Core.Scripts
                 slider.normalizedValue == 0.75f,
                 $"valor={slider.value} normalizado={slider.normalizedValue}");
 
-            var toggle = gameObject.AddComponent<UnityEngine.UI.Toggle>();
+            var toggle = gameObject.AddComponent<Toggle>();
             toggle.isOn = true;
-            var barra = gameObject.AddComponent<UnityEngine.UI.Scrollbar>();
+            var barra = gameObject.AddComponent<Scrollbar>();
             barra.value = 0.4f;
-            var desplegable = gameObject.AddComponent<UnityEngine.UI.Dropdown>();
+            var desplegable = gameObject.AddComponent<Dropdown>();
             desplegable.AddOptions(new System.Collections.Generic.List<string>
                 { "Uno", "Dos" });
             desplegable.value = 1;
