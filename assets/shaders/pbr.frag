@@ -513,9 +513,11 @@ void main() {
             atten = area_rect / (3.14159265 * (d * d + area_rect / 3.14159265));
             atten *= corte * corte;
         } else {
+            // Semántica Unity clásico: la caída depende de d/range,
+            // sin divisor físico 1/d² (Intensidad 1 alumbra a 8,7 m
+            // con rango 20; con candelas harían falta decenas).
             atten = clamp(1.0 - pow(d / range, 4.0), 0.0, 1.0);
             atten *= atten;
-            atten /= (d * d + 1.0);
         }
 
         vec3 Hp = normalize(V + Lp);

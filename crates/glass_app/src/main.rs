@@ -14221,7 +14221,9 @@ for name in wanted {
                         // el modelo es un glTF importado con rangos; si no,
                         // un único lote con la malla entera, el material
                         // principal y, en su defecto, el color plano de la
-                        // entidad y los valores históricos (0.15 / 0.45).
+                        // entidad y valores mate tipo Unity (metallic 0 / roughness 0.9:
+                        // el histórico 0.15/0.45 daba la mancha arcoíris
+                        // especular+IBL sobre planos grandes).
                         // El shader PBR siempre muestrea, así que cada lote
                         // lleva un set válido (el de su imagen o el blanco).
                         let mut draw_items: Vec<UiDrawItem> = Vec::new();
@@ -14405,7 +14407,7 @@ for name in wanted {
                                     // y blanco (defecto histórico que la rama original evitaba).
                                     draw_items.push((
                                         obj_col,
-                                        [0.15, 0.45, 1.0, has_sun],
+                                        [0.0, 0.9, 1.0, has_sun],
                                         cache
                                             .set_for_image(None, None)
                                             .unwrap_or(vk::DescriptorSet::null()),
@@ -14452,7 +14454,7 @@ for name in wanted {
                                 let (c, mp) = if let Some(m) = mat {
                                     (m.base_color_factor, [m.metallic, m.roughness, 1.0, has_sun])
                                 } else {
-                                    (obj_col, [0.15, 0.45, 1.0, has_sun])
+                                    (obj_col, [0.0, 0.9, 1.0, has_sun])
                                 };
                                 let tex_set = cache
                                     .set_for_image(Some(key), mat.and_then(|m| m.base_color_image))
@@ -14535,7 +14537,7 @@ for name in wanted {
                                     .unwrap_or(vk::DescriptorSet::null());
                                 (
                                     obj_col,
-                                    [0.15, 0.45, 1.0, has_sun],
+                                    [0.0, 0.9, 1.0, has_sun],
                                     tex_set,
                                     [0.0, 0.0, 0.0, 0.0],
                                     [1.0, 1.0, 0.0, 0.0],
@@ -14546,10 +14548,10 @@ for name in wanted {
                                     if let Some(mat) = model_key.and_then(|k| cache.primary_materials.get(k)) {
                                         (mat.base_color_factor, [mat.metallic, mat.roughness, 1.0, has_sun])
                                     } else {
-                                        (obj_col, [0.15, 0.45, 1.0, has_sun])
+                                        (obj_col, [0.0, 0.9, 1.0, has_sun])
                                     }
                                 } else {
-                                    (obj_col, [0.15, 0.45, 1.0, has_sun])
+                                    (obj_col, [0.0, 0.9, 1.0, has_sun])
                                 };
                                 let primary_image = if using_model {
                                     model_key
@@ -15450,7 +15452,7 @@ for name in wanted {
                             empujar_draw_portal(&mut game_portal_draws, &mut scene_portal_draws, mesh, range, world_a, vp_game, vp_scene, vp_virt_a, 0, [1.0, 0.45, 0.08, 1.0], mitad_local(&modelo_a));
                         }
                         if let Some((mesh, range)) = sup_b {
-                            empujar_draw_portal(&mut game_portal_draws, &mut scene_portal_draws, mesh, range, world_b, vp_game, vp_scene, vp_virt_b, 1, [0.15, 0.45, 1.0, 1.0], mitad_local(&modelo_b));
+                            empujar_draw_portal(&mut game_portal_draws, &mut scene_portal_draws, mesh, range, world_b, vp_game, vp_scene, vp_virt_b, 1, [0.0, 0.9, 1.0, 1.0], mitad_local(&modelo_b));
                         }
 
                         // Fuera de los lotes normales (la

@@ -290,7 +290,7 @@ pub fn modelo_esfera_preview(albedo: [f32; 4]) -> LoadedModel {
         name: "preview".to_string(),
         base_color_factor: albedo,
         metallic: 0.0,
-        roughness: 0.45,
+        roughness: 0.9,
         base_color_image: None,
         emissive_factor: [0.0, 0.0, 0.0],
         emissive_image: None,

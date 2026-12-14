@@ -9474,7 +9474,7 @@ mod tests_material {
         assert_eq!(m.albedo, [1.0, 0.5, 0.25, 1.0]);
         assert_eq!(m.metallic, 1.0);
         // Campos no informados: defaults del motor.
-        assert_eq!(m.roughness, 0.45);
+        assert_eq!(m.roughness, 0.9);
         assert_eq!(m.tiling, [1.0, 1.0]);
         assert!(!m.transparent);
         assert_eq!(m.texture, "");
