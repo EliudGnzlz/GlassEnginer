@@ -5,7 +5,7 @@
 
 use serde_yaml::{Mapping, Number, Value};
 
-use crate::{MetaAsset, RipperError, SubObjeto, TexturaInfo};
+use crate::{ClipAnimacion, MetaAsset, RipperError, SubObjeto, TexturaInfo};
 
 /// Claves de nivel superior que nunca contienen el bloque del importer.
 const CLAVES_NO_IMPORTER: [&str; 4] = ["fileFormatVersion", "guid", "timeCreated", "licenseType"];
@@ -55,6 +55,7 @@ pub fn parsear_meta(guid: &str, texto: &str) -> Result<MetaAsset, RipperError> {
                 global_scale: None,
                 use_file_scale: None,
                 textura: None,
+                clips: Vec::new(),
             });
         }
     };
@@ -84,6 +85,12 @@ pub fn parsear_meta(guid: &str, texto: &str) -> Result<MetaAsset, RipperError> {
         None
     };
 
+    let clips = if importer == "ModelImporter" {
+        clips_modelo(bloque)
+    } else {
+        Vec::new()
+    };
+
     Ok(MetaAsset {
         guid: guid_final,
         importer,
@@ -91,6 +98,7 @@ pub fn parsear_meta(guid: &str, texto: &str) -> Result<MetaAsset, RipperError> {
         global_scale,
         use_file_scale,
         textura,
+        clips,
     })
 }
 
@@ -141,6 +149,58 @@ fn sub_objetos_modelo(bloque: &Mapping) -> Vec<SubObjeto> {
     }
 
     Vec::new()
+}
+
+/// Extrae los clips de `ModelImporter.animations.clipAnimations`.
+///
+/// Las entradas sin `name` o con `lastFrame < firstFrame` se descartan.
+fn clips_modelo(bloque: &Mapping) -> Vec<ClipAnimacion> {
+    let animaciones = match campo(bloque, "animations").and_then(Value::as_mapping) {
+        Some(m) => m,
+        None => return Vec::new(),
+    };
+
+    let lista = match campo(animaciones, "clipAnimations").and_then(Value::as_sequence) {
+        Some(l) => l,
+        None => return Vec::new(),
+    };
+
+    lista.iter().filter_map(entrada_clip).collect()
+}
+
+/// Convierte una entrada de `clipAnimations` en `ClipAnimacion`.
+/// Cualquier entrada sin nombre o con rango inválido se descarta.
+fn entrada_clip(entrada: &Value) -> Option<ClipAnimacion> {
+    let entrada = sin_etiqueta(entrada).as_mapping()?;
+
+    let name = campo(entrada, "name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    let take_name = campo(entrada, "takeName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let first_frame = campo(entrada, "firstFrame").and_then(a_i64).unwrap_or(0);
+    let last_frame = campo(entrada, "lastFrame").and_then(a_i64).unwrap_or(0);
+
+    if last_frame < first_frame {
+        return None;
+    }
+
+    let loop_time = campo(entrada, "loopTime")
+        .and_then(a_bool)
+        .unwrap_or(false);
+
+    Some(ClipAnimacion {
+        name,
+        take_name,
+        first_frame,
+        last_frame,
+        loop_time,
+    })
 }
 
 /// Convierte una entrada `{first: {<class_id>: <file_id>}, second: <nombre>}`.
@@ -425,6 +485,47 @@ guid: e1f2a3b4c5d64e7f8a9b0c1d2e3f4a5b
 FolderAsset: {}
 "#;
 
+    const META_MODELO_CLIPS: &str = r#"fileFormatVersion: 2
+guid: a1111111111111111111111111111111
+ModelImporter:
+  animations:
+    clipAnimations:
+      - name: Walk
+        takeName: WalkTake
+        firstFrame: 0
+        lastFrame: 24
+        loopTime: 1
+      - name: Idle
+        firstFrame: 0
+        lastFrame: 12
+"#;
+
+    const META_MODELO_CLIPS_VACIO: &str = r#"fileFormatVersion: 2
+guid: b2222222222222222222222222222222
+ModelImporter:
+  animations:
+    clipAnimations: []
+"#;
+
+    const META_MODELO_CLIPS_INVALIDOS: &str = r#"fileFormatVersion: 2
+guid: c3333333333333333333333333333333
+ModelImporter:
+  animations:
+    clipAnimations:
+      - name: Bueno
+        firstFrame: 0
+        lastFrame: 5
+      - takeName: SinNombre
+        firstFrame: 0
+        lastFrame: 10
+      - name: ""
+        firstFrame: 0
+        lastFrame: 10
+      - name: Invertido
+        firstFrame: 10
+        lastFrame: 5
+"#;
+
     #[test]
     fn modelo_20200_usa_internal_id_to_name_table() {
         let meta = parsear("respaldo", META_MODELO_20200);
@@ -490,5 +591,40 @@ FolderAsset: {}
     fn texto_basura_es_error() {
         let resultado = parsear_meta("abc", "esto no es: [yaml");
         assert!(matches!(resultado, Err(RipperError::Meta { .. })));
+    }
+
+    #[test]
+    fn modelo_clips_parsea_dos_animaciones() {
+        let meta = parsear("respaldo", META_MODELO_CLIPS);
+        assert_eq!(meta.importer, "ModelImporter");
+        assert_eq!(meta.clips.len(), 2);
+
+        assert_eq!(meta.clips[0].name, "Walk");
+        assert_eq!(meta.clips[0].take_name, "WalkTake");
+        assert_eq!(meta.clips[0].first_frame, 0);
+        assert_eq!(meta.clips[0].last_frame, 24);
+        assert!(meta.clips[0].loop_time);
+
+        assert_eq!(meta.clips[1].name, "Idle");
+        assert_eq!(meta.clips[1].take_name, "");
+        assert_eq!(meta.clips[1].first_frame, 0);
+        assert_eq!(meta.clips[1].last_frame, 12);
+        assert!(!meta.clips[1].loop_time);
+    }
+
+    #[test]
+    fn modelo_clips_vacio() {
+        let meta = parsear("respaldo", META_MODELO_CLIPS_VACIO);
+        assert_eq!(meta.importer, "ModelImporter");
+        assert!(meta.clips.is_empty());
+    }
+
+    #[test]
+    fn modelo_clips_descarta_entrada_invalida() {
+        let meta = parsear("respaldo", META_MODELO_CLIPS_INVALIDOS);
+        assert_eq!(meta.clips.len(), 1);
+        assert_eq!(meta.clips[0].name, "Bueno");
+        assert_eq!(meta.clips[0].first_frame, 0);
+        assert_eq!(meta.clips[0].last_frame, 5);
     }
 }

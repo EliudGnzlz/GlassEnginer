@@ -10,6 +10,17 @@ const MAX_JOINTS: usize = 256;
 type ClaveEsquina = (u32, [u32; 3], [u32; 2]);
 
 pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, crate::FbxError> {
+    leer_escena_con_recortes(ruta, &[])
+}
+
+/// Como [`leer_escena`], pero los stacks reclamados por `recortes` se
+/// emiten recortados por frames (un clip por recorte, con su nombre)
+/// en vez de enteros: es el mecanismo con el que Unity expone los
+/// clips de `clipAnimations`.
+pub fn leer_escena_con_recortes(
+    ruta: &std::path::Path,
+    recortes: &[crate::RecorteClip],
+) -> Result<crate::modelo::EscenaIr, crate::FbxError> {
     use crate::modelo::{
         AnimIr, CanalIr, EscenaIr, MaterialIr, MallaIr, NodoIr, PielIr, PrimitivaIr,
     };
@@ -596,12 +607,45 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
     } else {
         30.0
     };
+
+    // Nombres duplicados de recorte: se emite el primero y se avisa por los demás.
+    let mut nombres_recorte = HashSet::<&str>::new();
+    let mut recortes_unicos = Vec::<&crate::RecorteClip>::new();
+    for recorte in recortes.iter() {
+        if !nombres_recorte.insert(recorte.nombre.as_str()) {
+            avisos.push(format!(
+                "Recorte '{}' duplicado: se omite (se emite el primero).",
+                recorte.nombre
+            ));
+            continue;
+        }
+        recortes_unicos.push(recorte);
+    }
+    let mut recortes_reclamados = vec![false; recortes_unicos.len()];
+
     let mut animaciones = Vec::<AnimIr>::new();
 
     for (indice_stack, stack_ref) in escena.anim_stacks.iter().enumerate() {
         let stack = stack_ref.as_ref();
+        let nombre_stack = stack.element.name.to_string();
+
         if stack.time_end <= stack.time_begin {
             continue;
+        }
+
+        // Cada recorte lo reclama UN solo stack: el primero que
+        // coincide por take (take vacío coincide con el primero que
+        // lo ve). Si no, el mismo clip se emitiría una vez por stack
+        // coincidente, con el mismo nombre y sin aviso.
+        let mut recortes_stack = Vec::<&crate::RecorteClip>::new();
+        for (i, recorte) in recortes_unicos.iter().enumerate() {
+            if recortes_reclamados[i] {
+                continue;
+            }
+            if recorte.take.is_empty() || recorte.take == nombre_stack {
+                recortes_reclamados[i] = true;
+                recortes_stack.push(*recorte);
+            }
         }
 
         let mut ids_animados = HashSet::<u32>::new();
@@ -611,72 +655,170 @@ pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, cr
             }
         }
 
-        let paso = 1.0 / fps;
-        let mut instantes = vec![stack.time_begin];
-        let mut instante = stack.time_begin;
-        loop {
-            instante += paso;
-            if !instante.is_finite() || instante >= stack.time_end {
-                break;
+        if recortes_stack.is_empty() {
+            // Emisión entera actual, sin cambios.
+            let paso = 1.0 / fps;
+            let mut instantes = vec![stack.time_begin];
+            let mut instante = stack.time_begin;
+            loop {
+                instante += paso;
+                if !instante.is_finite() || instante >= stack.time_end {
+                    break;
+                }
+                instantes.push(instante);
             }
-            instantes.push(instante);
-        }
-        instantes.push(stack.time_end);
+            instantes.push(stack.time_end);
 
-        let tiempos = instantes
-            .iter()
-            .map(|instante| (instante - stack.time_begin) as f32)
-            .collect::<Vec<_>>();
-        let mut canales = Vec::<CanalIr>::new();
+            let tiempos = instantes
+                .iter()
+                .map(|instante| (instante - stack.time_begin) as f32)
+                .collect::<Vec<_>>();
+            let mut canales = Vec::<CanalIr>::new();
 
-        for nodo_ref in escena.nodes.iter() {
-            let nodo = nodo_ref.as_ref();
-            if !ids_animados.contains(&nodo.element.element_id) {
+            for nodo_ref in escena.nodes.iter() {
+                let nodo = nodo_ref.as_ref();
+                if !ids_animados.contains(&nodo.element.element_id) {
+                    continue;
+                }
+                let Some(indice_nodo) = indices_nodos.get(&nodo.element.element_id).copied() else {
+                    continue;
+                };
+
+                let mut traslaciones = Vec::with_capacity(instantes.len());
+                let mut rotaciones = Vec::with_capacity(instantes.len());
+                let mut escalas = Vec::with_capacity(instantes.len());
+                for &instante in &instantes {
+                    let transformada =
+                        ufbx::evaluate_transform(stack.anim.as_ref(), nodo, instante);
+                    let t = vec3_f32(&transformada.translation);
+                    traslaciones.push([
+                        t[0] * escala_unidades,
+                        t[1] * escala_unidades,
+                        t[2] * escala_unidades,
+                    ]);
+                    rotaciones.push([
+                        transformada.rotation.x as f32,
+                        transformada.rotation.y as f32,
+                        transformada.rotation.z as f32,
+                        transformada.rotation.w as f32,
+                    ]);
+                    escalas.push(vec3_f32(&transformada.scale));
+                }
+
+                canales.push(CanalIr {
+                    nodo: indice_nodo,
+                    tiempos: tiempos.clone(),
+                    traslaciones: Some(traslaciones),
+                    rotaciones: Some(rotaciones),
+                    escalas: Some(escalas),
+                });
+            }
+
+            if canales.is_empty() {
                 continue;
             }
-            let Some(indice_nodo) = indices_nodos.get(&nodo.element.element_id).copied() else {
-                continue;
-            };
-
-            let mut traslaciones = Vec::with_capacity(instantes.len());
-            let mut rotaciones = Vec::with_capacity(instantes.len());
-            let mut escalas = Vec::with_capacity(instantes.len());
-            for &instante in &instantes {
-                let transformada =
-                    ufbx::evaluate_transform(stack.anim.as_ref(), nodo, instante);
-                let t = vec3_f32(&transformada.translation);
-                traslaciones.push([
-                    t[0] * escala_unidades,
-                    t[1] * escala_unidades,
-                    t[2] * escala_unidades,
-                ]);
-                rotaciones.push([
-                    transformada.rotation.x as f32,
-                    transformada.rotation.y as f32,
-                    transformada.rotation.z as f32,
-                    transformada.rotation.w as f32,
-                ]);
-                escalas.push(vec3_f32(&transformada.scale));
+            let mut nombre = nombre_stack;
+            if nombre.is_empty() {
+                nombre = format!("Animación {}", indice_stack + 1);
             }
-
-            canales.push(CanalIr {
-                nodo: indice_nodo,
-                tiempos: tiempos.clone(),
-                traslaciones: Some(traslaciones),
-                rotaciones: Some(rotaciones),
-                escalas: Some(escalas),
-            });
-        }
-
-        if canales.is_empty() {
+            if animaciones.iter().any(|a| a.nombre == nombre) {
+                avisos.push(format!(
+                    "El stack '{nombre}' se omite: ya hay un clip con ese nombre."
+                ));
+                continue;
+            }
+            if !recortes_unicos.is_empty() {
+                avisos.push(format!(
+                    "El stack '{nombre}' no tiene recortes declarados; se emite entero."
+                ));
+            }
+            animaciones.push(AnimIr { nombre, canales });
             continue;
         }
-        let mut nombre = stack.element.name.to_string();
-        if nombre.is_empty() {
-            nombre = format!("Animación {}", indice_stack + 1);
+
+        // El stack tiene recortes: NO se emite entero; se emite uno por recorte.
+        for recorte in recortes_stack {
+            let instantes = instantes_recorte(
+                recorte.primer_frame,
+                recorte.ultimo_frame,
+                fps,
+                stack.time_begin,
+                stack.time_end,
+            );
+            if instantes.is_empty() {
+                avisos.push(format!(
+                    "El recorte '{}' del take '{}' no tiene instantes válidos (frames {}..={}); se omite.",
+                    recorte.nombre, recorte.take, recorte.primer_frame, recorte.ultimo_frame
+                ));
+                continue;
+            }
+
+            let base = instantes[0];
+            let tiempos = instantes
+                .iter()
+                .map(|instante| (instante - base) as f32)
+                .collect::<Vec<_>>();
+            let mut canales = Vec::<CanalIr>::new();
+
+            for nodo_ref in escena.nodes.iter() {
+                let nodo = nodo_ref.as_ref();
+                if !ids_animados.contains(&nodo.element.element_id) {
+                    continue;
+                }
+                let Some(indice_nodo) = indices_nodos.get(&nodo.element.element_id).copied() else {
+                    continue;
+                };
+
+                let mut traslaciones = Vec::with_capacity(instantes.len());
+                let mut rotaciones = Vec::with_capacity(instantes.len());
+                let mut escalas = Vec::with_capacity(instantes.len());
+                for &instante in &instantes {
+                    let transformada =
+                        ufbx::evaluate_transform(stack.anim.as_ref(), nodo, instante);
+                    let t = vec3_f32(&transformada.translation);
+                    traslaciones.push([
+                        t[0] * escala_unidades,
+                        t[1] * escala_unidades,
+                        t[2] * escala_unidades,
+                    ]);
+                    rotaciones.push([
+                        transformada.rotation.x as f32,
+                        transformada.rotation.y as f32,
+                        transformada.rotation.z as f32,
+                        transformada.rotation.w as f32,
+                    ]);
+                    escalas.push(vec3_f32(&transformada.scale));
+                }
+
+                canales.push(CanalIr {
+                    nodo: indice_nodo,
+                    tiempos: tiempos.clone(),
+                    traslaciones: Some(traslaciones),
+                    rotaciones: Some(rotaciones),
+                    escalas: Some(escalas),
+                });
+            }
+
+            if canales.is_empty() {
+                continue;
+            }
+            animaciones.push(AnimIr {
+                nombre: recorte.nombre.clone(),
+                canales,
+            });
         }
-        animaciones.push(AnimIr { nombre, canales });
     }
+
+    // Recortes que ningún stack reclamó (take inexistente o sin stacks).
+    for (i, recorte) in recortes_unicos.iter().enumerate() {
+        if !recortes_reclamados[i] {
+            avisos.push(format!(
+                "El recorte '{}' hace referencia al take '{}' que no coincide con ningún stack; se omite.",
+                recorte.nombre, recorte.take
+            ));
+        }
+    }
+
 
     let nombre = ruta
         .file_stem()
@@ -1079,5 +1221,96 @@ mod pruebas {
                 "la matriz de piel en reposo de «{nombre}» debe ser identidad"
             );
         }
+    }
+}
+
+/// Instantes absolutos (segundos del take) de un recorte por frames:
+/// `frame / fps` — los frames de `clipAnimations` son frames de la
+/// línea de tiempo del take (un take que empieza en el frame 1 tiene
+/// `time_begin = 1/fps` y su primer clip empieza en `firstFrame: 1`),
+/// no relativos al inicio del stack — para cada frame del rango que
+/// cae dentro de
+/// `[time_begin, time_end]`, con los extremos clampados al rango.
+/// Sin duplicados (el input de un sampler glTF debe crecer
+/// estrictamente) y acotado por la duración del stack, no por el
+/// rango de frames declarado. Vacío si nada del recorte cae dentro.
+pub fn instantes_recorte(
+    primer_frame: i64,
+    ultimo_frame: i64,
+    fps: f64,
+    time_begin: f64,
+    time_end: f64,
+) -> Vec<f64> {
+    if ultimo_frame < primer_frame
+        || !(fps > 0.0)
+        || !fps.is_finite()
+        || !time_begin.is_finite()
+        || !time_end.is_finite()
+        || time_end < time_begin
+    {
+        return Vec::new();
+    }
+    // Frames cuyo instante puede caer en el stack (con el clamp de
+    // extremos, un frame justo fuera aporta el extremo).
+    let desde = primer_frame.max((time_begin * fps).floor() as i64);
+    let hasta = ultimo_frame.min((time_end * fps).ceil() as i64);
+    if hasta < desde {
+        return Vec::new();
+    }
+    let mut instantes: Vec<f64> = Vec::new();
+    for frame in desde..=hasta {
+        let t = (frame as f64 / fps).clamp(time_begin, time_end);
+        if instantes.last().is_none_or(|&u| t > u + 1e-9) {
+            instantes.push(t);
+        }
+    }
+    instantes
+}
+
+#[cfg(test)]
+mod tests_recorte {
+    use super::instantes_recorte;
+
+    #[test]
+    fn rango_normal_0_a_30_a_30_fps() {
+        let v = instantes_recorte(0, 30, 30.0, 0.0, 1.0);
+        assert_eq!(v.len(), 31);
+        assert!((v[0]).abs() < 1e-9);
+        assert!((v[30] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clamp_por_arriba_sin_duplicados() {
+        // Declarado hasta el frame 60 pero el stack acaba en 1 s:
+        // 31 instantes, el último exactamente 1.0 y sin repetir.
+        let v = instantes_recorte(0, 60, 30.0, 0.0, 1.0);
+        assert_eq!(v.len(), 31);
+        assert!((v[30] - 1.0).abs() < 1e-9);
+        assert!(v.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn fuera_de_rango_vacio() {
+        assert!(instantes_recorte(31, 60, 30.0, 0.0, 1.0).is_empty());
+        assert!(instantes_recorte(10, 5, 30.0, 0.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn take_que_no_empieza_en_cero() {
+        // Take de los frames 30..=90 a 30 fps (time_begin = 1 s): el
+        // clip declarado 30..=60 muestrea 1.0..=2.0 s absolutos.
+        let v = instantes_recorte(30, 60, 30.0, 1.0, 3.0);
+        assert_eq!(v.len(), 31);
+        assert!((v[0] - 1.0).abs() < 1e-9);
+        assert!((v[30] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn recorte_interior() {
+        // Frames 31..=46 a 30 fps dentro de un take de 0..4 s.
+        let v = instantes_recorte(31, 46, 30.0, 0.0, 4.0);
+        assert_eq!(v.len(), 16);
+        assert!((v[0] - 31.0 / 30.0).abs() < 1e-9);
+        assert!((v[15] - 46.0 / 30.0).abs() < 1e-9);
     }
 }

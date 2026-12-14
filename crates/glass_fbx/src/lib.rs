@@ -16,6 +16,17 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Recorte de un clip de animación dentro de un take del FBX.
+/// `primer_frame` y `ultimo_frame` son frames absolutos del take
+/// (inclusive).
+#[derive(Debug, Clone)]
+pub struct RecorteClip {
+    pub nombre: String,
+    pub take: String,
+    pub primer_frame: i64,
+    pub ultimo_frame: i64,
+}
+
 /// Errores del convertidor. Los mensajes van en español y con contexto:
 /// acaban en la consola del editor tal cual.
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +79,17 @@ struct Sidecar<'a> {
 /// sidecar al lado. No toca la fuente. Si algo falla, no deja un GLB a
 /// medias: primero se genera todo en memoria y solo entonces se escribe.
 pub fn convertir_fbx(fuente: &Path, destino_glb: &Path) -> Result<InformeConversion, FbxError> {
-    let escena = lector::leer_escena(fuente)?;
+    convertir_fbx_con_recortes(fuente, destino_glb, &[])
+}
+
+/// Igual que [`convertir_fbx`], aplicando recortes de clips sobre los
+/// stacks de animación del FBX.
+pub fn convertir_fbx_con_recortes(
+    fuente: &Path,
+    destino_glb: &Path,
+    recortes: &[RecorteClip],
+) -> Result<InformeConversion, FbxError> {
+    let escena = lector::leer_escena_con_recortes(fuente, recortes)?;
     let bytes_glb = escritor::escribir_glb(&escena);
 
     let conteos = Conteos {

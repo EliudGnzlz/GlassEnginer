@@ -102,6 +102,17 @@ pub struct TexturaInfo {
     pub wrap_v: String,
 }
 
+/// Clip de animación declarado en `ModelImporter.animations.clipAnimations`:
+/// Unity recorta el take del FBX por frames y lo expone con este nombre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipAnimacion {
+    pub name: String,
+    pub take_name: String,
+    pub first_frame: i64,
+    pub last_frame: i64,
+    pub loop_time: bool,
+}
+
 /// El `.meta` de un asset, parseado.
 #[derive(Debug, Clone)]
 pub struct MetaAsset {
@@ -116,6 +127,8 @@ pub struct MetaAsset {
     pub use_file_scale: Option<bool>,
     /// Solo TextureImporter.
     pub textura: Option<TexturaInfo>,
+    /// Solo ModelImporter: `animations.clipAnimations`.
+    pub clips: Vec<ClipAnimacion>,
 }
 
 /// Estado de una entrada en el informe de importación.

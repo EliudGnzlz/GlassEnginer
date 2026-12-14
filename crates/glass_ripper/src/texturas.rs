@@ -119,6 +119,7 @@ mod tests {
             global_scale: None,
             use_file_scale: None,
             textura: Some(textura),
+            clips: Vec::new(),
         }
     }
 

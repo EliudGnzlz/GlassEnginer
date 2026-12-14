@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use glass_fbx::{convertir_fbx, InformeConversion};
+use glass_fbx::{convertir_fbx_con_recortes, InformeConversion, RecorteClip};
 use serde_json::Value;
 
 use crate::{MetaAsset, RipperError};
@@ -35,12 +35,44 @@ pub fn convertir_modelo(
             ),
         });
     }
-    let informe = convertir_fbx(fuente, destino_glb).map_err(|e| RipperError::Conversion {
-        ruta: fuente.display().to_string(),
-        motivo: e.to_string(),
-    })?;
+    // clipAnimations del ModelImporter: Unity recorta el take por
+    // frames y expone cada clip con su nombre; el conversor hace lo
+    // mismo para que el Animator encuentre la pose de cada estado.
+    // `loop_time` no se propaga: el bucle lo manda el estado del
+    // AnimatorController, como en el resto del motor.
+    let recortes: Vec<RecorteClip> = meta
+        .map(|m| {
+            m.clips
+                .iter()
+                .map(|c| RecorteClip {
+                    nombre: c.name.clone(),
+                    take: c.take_name.clone(),
+                    primer_frame: c.first_frame,
+                    ultimo_frame: c.last_frame,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let informe =
+        convertir_fbx_con_recortes(fuente, destino_glb, &recortes).map_err(|e| {
+            RipperError::Conversion {
+                ruta: fuente.display().to_string(),
+                motivo: e.to_string(),
+            }
+        })?;
 
     let mut avisos = informe.avisos.clone();
+    if !recortes.is_empty() {
+        avisos.push(format!(
+            "{} clip(s) declarados en clipAnimations: {}",
+            recortes.len(),
+            recortes
+                .iter()
+                .map(|r| r.nombre.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if matches!(meta.and_then(|m| m.use_file_scale), Some(false)) {
         avisos.push(
             "useFileScale desactivado en Unity: la vía del motor normaliza siempre las unidades del FBX a metros, el tamaño puede diferir del de Unity si el archivo no está en metros"
