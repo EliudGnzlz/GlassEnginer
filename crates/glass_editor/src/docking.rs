@@ -22,6 +22,18 @@ pub enum EditorTab {
     CanvasView,
 }
 
+/// Barras de desplazamiento del cuerpo de cada pestaña (egui_dock envuelve
+/// el cuerpo en un `ScrollArea` con ambas barras por defecto). Las vistas
+/// de viewport (Escena, Juego y Canvas) no se desplazan con barras, como
+/// en Unity: sin barras nunca (orden 2026-12-13). El resto conserva las
+/// suyas; sus paneles ya gestionan su propio desplazamiento interno.
+fn scroll_bars_pestana(tab: EditorTab) -> [bool; 2] {
+    match tab {
+        EditorTab::SceneView | EditorTab::GameView | EditorTab::CanvasView => [false, false],
+        _ => [true, true],
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutPreset {
     Default,
@@ -2671,10 +2683,37 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
         true
     }
 
+    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
+        // Sin esto egui_dock envuelve Escena/Juego en un ScrollArea con
+        // ambas barras y el viewport las muestra al sobresalir un píxel.
+        scroll_bars_pestana(*tab)
+    }
+
 }
 
 #[cfg(test)]
 mod tests_puerta_herramienta_3d {
+    #[test]
+    fn vistas_viewport_sin_scroll_bars() {
+        // Escena, Juego y Canvas: ninguna barra, nunca (orden 2026-12-13).
+        for tab in [
+            super::EditorTab::SceneView,
+            super::EditorTab::GameView,
+            super::EditorTab::CanvasView,
+        ] {
+            assert_eq!(super::scroll_bars_pestana(tab), [false, false], "{tab:?}");
+        }
+        // El resto de paneles conserva las suyas.
+        for tab in [
+            super::EditorTab::Hierarchy,
+            super::EditorTab::Inspector,
+            super::EditorTab::Console,
+            super::EditorTab::Project,
+        ] {
+            assert_eq!(super::scroll_bars_pestana(tab), [true, true], "{tab:?}");
+        }
+    }
+
     #[test]
     fn paneles_se_muestran_y_se_ocultan_desde_window() {
         let mut layout = super::EditorDockingLayout::new();
