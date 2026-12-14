@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.91-beta**.
+Versión actual: **0.10.25.92-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.91-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.91-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.90-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.90-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.92-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.92-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.91-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.91-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.91-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.91-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.91-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.92-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.92-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.92-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -158,6 +158,7 @@ Sistemas implementados hoy, verificados en el código:
 - El foco Spot alumbra de verdad (0.10.25.91): la luz principal es solo la direccional, el cono usa el semiángulo como en Unity y la luz de Spot/Point/Area ya no se anula en escenas sin sol. Esta release trae además todo lo acumulado desde la .90: serialización completa, refactor del MCP, hubs de fachada, render de malla UI y la cuarentena de NeoFPS en 13.
 - Causas restantes del slider (sin publicar): MaterialPropertyBlock por id con alias nombre e id como en Unity, registro estático de CanvasUpdateRegistry y Event.GetTypeForControl. Censo NeoFPS 975/969/969, cuarentena 13 → 7.
 - Raíz de la cuarentena 7 (sin publicar): Font.textureRebuildCallback, TextGenerator GetCharactersArray/GetLinesArray/GetVerticesArray y Text FontTextureChanged con callbacks dirty. Censo NeoFPS 975/969/969, cuarentena 7 (la raíz cae por la siguiente capa: Event.isPointer/pointerType).
+- El Spot llega y sin arcoíris (0.10.25.92): la atenuación de Spot/Point cae solo por rango como en Unity clásico (intensidad 1 y rango 20 alumbran a 8,7 m) y el material por defecto es mate tipo Unity, sin la mancha iridiscente en la Escena.
 - Convertidor de scripts C# con garantía real: la comprobación compila por rondas hasta que el conjunto convertido compila él solo dentro del motor, y lo que queda fuera lo explica en claro — qué sistema de Unity aún no tiene el motor, o qué scripts convertidos le faltan. Medido sobre NeoFPS completo (1.453 scripts, 477 de editor): **378 convertidos como conjunto cerrado** (punto fijo de la cascada de dependencias, 20 rondas: el conjunto que compila él solo dentro del motor), 926 que enlazan sin error propio (ronda 0) y 642 a ronda 8, la cifra histórica comparable con las mediciones anteriores. La cifra titular cambió porque la cascada cortaba a 8 rondas y la foto oscilaba entre paquetes aunque la fachada solo mejorara; ahora el instrumento itera hasta converger y el punto fijo es la cifra que manda.
 - Carga de escenas rápida: los modelos que la escena necesita entran en bloque y se parsean en paralelo (ya no de uno en uno por frame), la caché queda caliente tras importar un paquete, y al cambiar de escena con cambios sin guardar el editor pregunta antes de perderlos. Si a una entidad le falta su modelo, el cubo de respaldo se pinta **magenta** y la consola avisa con el nombre del modelo y de la entidad.
 - Hub más ligero: fuera la descarga de Blender portable y las actualizaciones al mínimo, con una banda de avisos descartables (por sesión o para siempre). Nada se descarga ni se instala sin un clic del usuario.
