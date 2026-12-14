@@ -743,6 +743,7 @@ mod tests {
             mesh: None,
             script: None,
             script_data: None,
+            scripts: Vec::new(),
             physics: None,
             character: None,
             audio: None,

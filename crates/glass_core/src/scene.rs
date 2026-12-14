@@ -1193,6 +1193,29 @@ mod migrate_post_tests {
         EntityData::new(id, nombre.to_string(), vec!["Transform".to_string()])
     }
 
+
+    #[test]
+    fn multi_script_entidad_lleva_n_scripts() {
+        let mut e = EntityData::new(1, "Personaje".into(), vec!["Transform".into()]);
+        for clase in ["MouseAndGamepadAimController", "MotionController", "NeoCharacterController"] {
+            e.add_script(ScriptComponentData {
+                class_name: clase.into(),
+                ..ScriptComponentData::default()
+            });
+        }
+        assert_eq!(e.script_classes().len(), 3);
+        assert_eq!(e.script.as_deref(), Some("MouseAndGamepadAimController"));
+        // Ida y vuelta JSON: la lista viaja entera.
+        let json = serde_json::to_string(&e).unwrap();
+        let mut vuelta: EntityData = serde_json::from_str(&json).unwrap();
+        vuelta.normalize_scripts();
+        assert_eq!(vuelta.script_classes(), e.script_classes());
+        // Escena vieja sin `scripts`: el singular sigue valiendo.
+        let mut vieja = e.clone();
+        vieja.scripts.clear();
+        assert_eq!(vieja.script_classes(), vec!["MouseAndGamepadAimController"]);
+    }
+
     #[test]
     fn migrate_adds_carrier() {
         let mut entidades = vec![entidad_base(1, "Main Camera"), entidad_base(2, "Directional Light")];
@@ -3967,6 +3990,13 @@ pub struct EntityData {
     pub mesh: Option<MeshData>,
     pub script: Option<String>,
     pub script_data: Option<ScriptComponentData>,
+    /// Todos los scripts de la entidad, como Unity (multi-script):
+    /// una entidad lleva N MonoBehaviour. Aditivo: las escenas viejas
+    /// no traen el campo y el singular (`script`/`script_data`, que
+    /// espeja el primero) sigue cargando. Con skip si vacío, las
+    /// escenas de un solo script no cambian de forma.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptComponentData>,
     pub physics: Option<PhysicsData>,
     /// Character Controller autorado en el editor (se crea en la física al entrar en Play).
     #[serde(default)]
@@ -4108,6 +4138,69 @@ pub struct EntityData {
 }
 
 impl EntityData {
+
+    /// Todos los scripts de la entidad en orden: la lista
+    /// multi-script si existe; si no, el singular heredado
+    /// (`script_data`, o `script` a secas como clase sin datos).
+    pub fn all_scripts(&self) -> Vec<ScriptComponentData> {
+        if !self.scripts.is_empty() {
+            return self.scripts.clone();
+        }
+        if let Some(d) = &self.script_data {
+            return vec![d.clone()];
+        }
+        match &self.script {
+            Some(c) if !c.is_empty() => vec![ScriptComponentData {
+                class_name: c.clone(),
+                ..ScriptComponentData::default()
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Clases de todos los scripts, en orden (spawn por entidad+clase).
+    pub fn script_classes(&self) -> Vec<String> {
+        self.all_scripts()
+            .into_iter()
+            .map(|d| d.class_name)
+            .filter(|c| !c.is_empty())
+            .collect()
+    }
+
+    pub fn has_scripts(&self) -> bool {
+        !self.scripts.is_empty() || self.script_data.is_some() || self.script.is_some()
+    }
+
+    /// Fija la lista completa y espeja el primero en el singular
+    /// heredado, para que el resto del motor y las escenas viejas
+    /// sigan viendo un script válido.
+    pub fn set_scripts(&mut self, scripts: Vec<ScriptComponentData>) {
+        self.script_data = scripts.first().cloned();
+        self.script = scripts
+            .first()
+            .map(|d| d.class_name.rsplit('.').next().unwrap_or(&d.class_name).to_string());
+        self.scripts = scripts;
+        if self.has_scripts() && !self.components.iter().any(|c| c == "Script") {
+            self.components.push("Script".to_string());
+        }
+    }
+
+    /// Añade un script sin tirar los que ya había (como AddComponent).
+    pub fn add_script(&mut self, data: ScriptComponentData) {
+        let mut todos = self.all_scripts();
+        todos.push(data);
+        self.set_scripts(todos);
+    }
+
+    /// Normaliza tras deserializar: lista desde el singular si falta,
+    /// espejo singular desde la lista si sobra.
+    pub fn normalize_scripts(&mut self) {
+        let todos = self.all_scripts();
+        if !todos.is_empty() {
+            self.set_scripts(todos);
+        }
+    }
+
     /// `style_extra` de la componente que posee el estilo efectivo
     /// (prioridad: imagen > texto > botón). Devuelve `None` si la
     /// entidad no tiene ninguna componente de UI.
@@ -4356,7 +4449,8 @@ impl EntityData {
             transform: TransformData::default(),
             mesh,
             script,
-            script_data,
+            script_data: script_data.clone(),
+            scripts: script_data.into_iter().collect(),
             physics,
             character: None,
             audio,
@@ -5434,10 +5528,39 @@ impl SceneState {
 
     pub fn modify_script(&mut self, id: u64, script_name: Option<String>) -> bool {
         if let Some(entity) = self.get_entity_mut(id) {
-            entity.script = script_name;
-            if entity.script.is_some() && !entity.components.iter().any(|c| c == "Script") {
-                entity.components.push("Script".to_string());
+            match script_name {
+                Some(nombre) => {
+                    let mut todos = entity.all_scripts();
+                    if let Some(primero) = todos.first_mut() {
+                        primero.class_name = nombre;
+                    } else {
+                        todos.push(ScriptComponentData {
+                            class_name: nombre,
+                            ..ScriptComponentData::default()
+                        });
+                    }
+                    entity.set_scripts(todos);
+                }
+                None => entity.set_scripts(Vec::new()),
             }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Fija todos los scripts de la entidad (multi-script, MCP).
+    pub fn set_entity_scripts(&mut self, id: u64, clases: Vec<String>) -> bool {
+        if let Some(entity) = self.get_entity_mut(id) {
+            entity.set_scripts(
+                clases
+                    .into_iter()
+                    .map(|c| ScriptComponentData {
+                        class_name: c,
+                        ..ScriptComponentData::default()
+                    })
+                    .collect(),
+            );
             true
         } else {
             false

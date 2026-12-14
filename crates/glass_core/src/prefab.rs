@@ -443,9 +443,9 @@ impl PrefabOverrides {
 const PATHS_TRANSFORM: [&str; 3] = ["transform.position", "transform.rotation", "transform.scale"];
 
 /// Campos de primer nivel que se comparan y escriben por JSON.
-const PATHS_JSON: [&str; 26] = [
+const PATHS_JSON: [&str; 27] = [
     "name", "active", "tag", "layer", "is_static", "components",
-    "mesh", "script", "script_data", "physics", "character", "audio",
+    "mesh", "script", "script_data", "scripts", "physics", "character", "audio",
     "particles", "camera", "light", "light_profile", "fog", "canvas",
     "rect_transform", "ui_text", "ui_button", "ui_image", "layout_group",
     "ui_drag", "animator", "portal",
@@ -650,6 +650,7 @@ pub fn huella_subarbol<'a>(
                 v(&e.mesh),
                 v(&e.script),
                 v(&e.script_data),
+                v(&e.scripts),
                 v(&e.physics),
                 v(&e.character),
                 v(&e.audio),
@@ -978,11 +979,11 @@ mod tests {
     #[test]
     fn paths_comparables_excluye_lo_de_la_raiz() {
         let todos = paths_comparables(false);
-        assert_eq!(todos.len(), 29);
+        assert_eq!(todos.len(), 30);
         assert!(todos.contains(&"transform.rotation"));
         assert!(todos.contains(&"name"));
         let raiz = paths_comparables(true);
-        assert_eq!(raiz.len(), 23);
+        assert_eq!(raiz.len(), 24);
         for p in ["transform.position", "transform.rotation", "transform.scale", "name", "tag", "layer"] {
             assert!(!raiz.contains(&p));
         }

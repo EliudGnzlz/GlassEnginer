@@ -253,14 +253,7 @@ impl SceneManager {
         let scripted: Vec<(u64, String)> = scene
             .entities
             .iter()
-            .filter_map(|e| {
-                let class = e
-                    .script_data
-                    .as_ref()
-                    .map(|s| s.class_name.clone())
-                    .or_else(|| e.script.clone())?;
-                Some((e.id, class))
-            })
+            .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
             .collect();
 
         self.active_name = short_scene_name(&key);

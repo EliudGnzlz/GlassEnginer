@@ -3215,10 +3215,10 @@ impl SceneBridge for EngineSceneBridge {
                     // por defecto del editor en el campo heredado: se
                     // limpia y manda `script_data.class_name`, la misma
                     // precedencia que usa la carga de escenas.
-                    ent.script = None;
-                    ent.script_data
-                        .get_or_insert_with(Default::default)
-                        .class_name = spec.script.clone();
+                    ent.set_scripts(vec![glass_core::ScriptComponentData {
+                        class_name: spec.script.clone(),
+                        ..Default::default()
+                    }]);
                 }
                 if spec.parent_id != 0 {
                     ent.parent = Some(spec.parent_id);
@@ -3864,7 +3864,7 @@ fn reconcile_spawned_scripts(
                             .entities
                             .iter()
                             .find(|e| e.id == entity_id)
-                            .map(sobre_datos_script)
+                            .map(|e| sobre_datos_script_clase(e, Some(&class_name), 0))
                     });
                     if let Some(sobre) = sobre {
                         let _ = script_host.apply_script_data(handle, &sobre);
@@ -3922,14 +3922,8 @@ fn scripts_de_subarbol(state: &SceneState, root_id: u64) -> Vec<(u64, String)> {
         let Some(ent) = state.get_entity(id) else {
             continue;
         };
-        let class = ent
-            .script_data
-            .as_ref()
-            .map(|d| d.class_name.as_str())
-            .filter(|c| !c.is_empty())
-            .or_else(|| ent.script.as_deref().filter(|s| !s.is_empty()));
-        if let Some(class) = class {
-            scripts.push((id, class.to_owned()));
+        for class in ent.script_classes() {
+            scripts.push((id, class));
         }
         // Pila LIFO: se apilan al revés para que los hijos se
         // procesen en el orden de `children`, no invertido.
@@ -3943,14 +3937,34 @@ fn scripts_de_subarbol(state: &SceneState, root_id: u64) -> Vec<(u64, String)> {
 /// trae, los `fields` serializados del script. Es exactamente el mismo
 /// JSON que arma `instantiate_scene_scripts` al cargar la escena; lo
 /// comparten la carga de escena y la reconciliación de spawns.
+#[cfg(test)]
 fn sobre_datos_script(e: &glass_core::scene::EntityData) -> String {
+    sobre_datos_script_clase(e, None, 0)
+}
+
+/// Sobre con los campos del script concreto (multi-script): busca la
+/// ocurrencia `ocurrencia` de `clase` en la lista de la entidad.
+fn sobre_datos_script_clase(
+    e: &glass_core::scene::EntityData,
+    clase: Option<&str>,
+    ocurrencia: usize,
+) -> String {
     let mut sobre = serde_json::json!({
         "v": 1,
         "name": e.name,
         "tag": e.tag,
         "active": e.active,
     });
-    if let Some(sd) = &e.script_data {
+    let todos = e.all_scripts();
+    let elegido = match clase {
+        Some(c) => todos
+            .iter()
+            .filter(|d| d.class_name == c || d.class_name.rsplit('.').next() == Some(c))
+            .nth(ocurrencia)
+            .or_else(|| todos.first()),
+        None => todos.first(),
+    };
+    if let Some(sd) = elegido {
         if !sd.campos.is_empty() {
             sobre["fields"] = serde_json::Value::Object(
                 sd.campos
@@ -8821,7 +8835,7 @@ fn lanzar_hub_al_salir() {
                 let mut v: Vec<String> = scene
                     .entities
                     .iter()
-                    .filter_map(|e| e.script.clone())
+                    .flat_map(|e| e.script_classes())
                     .collect();
                 v.sort();
                 v.dedup();
@@ -8893,51 +8907,51 @@ fn lanzar_hub_al_salir() {
             return;
         }
         let deseadas: Vec<(u64, String)> = match self.scene_state.lock() {
-            Ok(scene) => scene
-                .entities
-                .iter()
-                .filter(|e| e.active)
-                .filter_map(|e| {
-                    let clase = e.script.as_ref()?;
-                    let desc = self
-                        .editor_layout
-                        .inspector
-                        .descriptores_script
-                        .get(clase)?;
-                    if desc.execute_always || desc.execute_in_edit_mode {
-                        Some((e.id, clase.clone()))
-                    } else {
-                        None
+            Ok(scene) => {
+                let mut out = Vec::new();
+                for e in scene.entities.iter().filter(|e| e.active) {
+                    for clase in e.script_classes() {
+                        if let Some(desc) = self
+                            .editor_layout
+                            .inspector
+                            .descriptores_script
+                            .get(&clase)
+                        {
+                            if desc.execute_always || desc.execute_in_edit_mode {
+                                out.push((e.id, clase));
+                            }
+                        }
                     }
-                })
-                .collect(),
+                }
+                out
+            }
             Err(_) => return,
         };
         if deseadas.is_empty() {
             return;
         }
-        let vivas: std::collections::HashMap<u64, i32> = self
+        let vivas: std::collections::HashMap<(u64, String), i32> = self
             .script_host
             .instance_entities()
             .into_iter()
-            .map(|(h, e, _)| (e, h))
+            .map(|(h, e, c)| ((e, c), h))
             .collect();
         let faltantes: Vec<(u64, String)> = deseadas
             .iter()
-            .filter(|(id, _)| !vivas.contains_key(id))
+            .filter(|(id, clase)| !vivas.contains_key(&(*id, clase.clone())))
             .cloned()
             .collect();
         if !faltantes.is_empty() {
             self.instantiate_scene_scripts(&faltantes);
         }
-        let vivas: std::collections::HashMap<u64, i32> = self
+        let vivas: std::collections::HashMap<(u64, String), i32> = self
             .script_host
             .instance_entities()
             .into_iter()
-            .map(|(h, e, _)| (e, h))
+            .map(|(h, e, c)| ((e, c), h))
             .collect();
-        for (id, _) in &deseadas {
-            if let Some(handle) = vivas.get(id) {
+        for (id, clase) in &deseadas {
+            if let Some(handle) = vivas.get(&(*id, clase.clone())) {
                 self.script_host.update_instance(*handle, 0.016667);
             }
         }
@@ -8963,17 +8977,15 @@ fn lanzar_hub_al_salir() {
                     let Some(ent) = scene.entities.iter().find(|e| e.id == id) else {
                         break;
                     };
-                    if let Some(clase) = &ent.script {
-                        if self
-                            .editor_layout
+                    if ent.script_classes().iter().any(|clase| {
+                        self.editor_layout
                             .inspector
                             .descriptores_script
                             .get(clase)
                             .is_some_and(|d| d.selection_base)
-                        {
-                            encontrado = Some(id);
-                            break;
-                        }
+                    }) {
+                        encontrado = Some(id);
+                        break;
                     }
                     match ent.parent {
                         Some(padre) => id = padre,
@@ -10523,14 +10535,7 @@ fn lanzar_hub_al_salir() {
             let scripted = scene
                 .entities
                 .iter()
-                .filter_map(|e| {
-                    let class = e
-                        .script_data
-                        .as_ref()
-                        .map(|s| s.class_name.clone())
-                        .or_else(|| e.script.clone())?;
-                    Some((e.id, class))
-                })
+                .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
                 .collect();
             (scripted, scene.entities.len())
         };
@@ -10839,14 +10844,7 @@ let resueltos = if body.has_collider {
             scene
                 .entities
                 .iter()
-                .filter_map(|e| {
-                    let class = e
-                        .script_data
-                        .as_ref()
-                        .map(|s| s.class_name.clone())
-                        .or_else(|| e.script.clone())?;
-                    Some((e.id, class))
-                })
+                .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
                 .collect()
         };
         self.rebuild_physics_from_scene();
@@ -10969,14 +10967,24 @@ let resueltos = if body.has_collider {
         // tienen instancia viva (su estado no se reinicia); no se crea
         // otra encima. En el resto de vías (arranque, Stop) no hay
         // instancias vivas y el mapa sale vacío, sin cambiar nada.
-        let vivas: std::collections::HashMap<u64, i32> = self
+        let vivas: std::collections::HashMap<(u64, String), i32> = self
             .script_host
             .instance_entities()
             .into_iter()
-            .map(|(h, e, _)| (e, h))
+            .map(|(h, e, c)| ((e, c), h))
             .collect();
+        let mut ocurrencias: std::collections::HashMap<(u64, String), usize> =
+            std::collections::HashMap::new();
         for (entity_id, class_name) in scripted {
-            if let Some(&handle) = vivas.get(entity_id) {
+            let ocurrencia = {
+                let n = ocurrencias
+                    .entry((*entity_id, class_name.clone()))
+                    .or_insert(0);
+                let actual = *n;
+                *n += 1;
+                actual
+            };
+            if let Some(&handle) = vivas.get(&(*entity_id, class_name.clone())) {
                 // La instancia ya vive: solo se repone el handle del
                 // jugador si la superviviente es él (su cuerpo se recreó
                 // en el rebuild de física del cambio de escena).
@@ -11003,7 +11011,9 @@ let resueltos = if body.has_collider {
                             .entities
                             .iter()
                             .find(|e| e.id == *entity_id)
-                            .map(sobre_datos_script)
+                            .map(|e| {
+                                sobre_datos_script_clase(e, Some(class_name), ocurrencia)
+                            })
                     });
                     if let Some(sobre) = sobre {
                         let _ = self.script_host.apply_script_data(handle, &sobre);
@@ -20289,7 +20299,8 @@ mod spawn_bridge_tests {
                 ent.script_data.as_ref().map(|s| s.class_name.as_str()),
                 Some("MiGenerador")
             );
-            assert!(ent.script.is_none(), "el campo heredado no debe apuntar al PlayerController");
+            assert_eq!(ent.script.as_deref(), Some("MiGenerador"), "el espejo heredado apunta al primer script");
+            assert_eq!(ent.script_classes(), vec!["MiGenerador"]);
         }
         let pending = bridge.pending_script_spawns.lock().unwrap();
         assert_eq!(pending.as_slice(), [(id, "MiGenerador".to_string())]);
