@@ -576,6 +576,16 @@ impl AnimatorData {
         // Acumulador de eventos de animación disparados en este frame.
         let mut eventos: Vec<FiredAnimEvent> = Vec::new();
         let prev_state_time = self.state_time;
+        // Tiempo del ciclo en curso SIN envolver por la duración del
+        // clip: con exit_time = 1,0 y estado en loop, la fracción
+        // envuelta nunca llega a 1 y la transición no dispararía
+        // jamás (Draw de NeoFPS, clip real de 0,5 s). El cruce del
+        // final del ciclo es lo que dispara, como en Unity.
+        let tiempo_ciclo = prev_state_time
+            + dt * controller
+                .state(&self.current_state)
+                .map(|s| s.speed)
+                .unwrap_or(1.0);
         let prev_blend_times = self.blend_times.clone();
         // 1) Avanzar el tiempo del estado actual (× speed; clamp si no-loop).
         let (cur_speed, cur_loop) = controller
@@ -763,7 +773,7 @@ impl AnimatorData {
                     }
                 }
                 if fired.is_none() {
-                    fired = self.eval_transitions(controller, &clip_duration);
+                    fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
                 }
                 if let Some((to, fade)) = fired {
                     self.fade_from_state = None;
@@ -783,7 +793,7 @@ impl AnimatorData {
                 }
             }
             if fired.is_none() {
-                fired = self.eval_transitions(controller, &clip_duration);
+                fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
             }
             if let Some((to, fade)) = fired {
                 self.start_fade(to, fade);
@@ -874,6 +884,7 @@ impl AnimatorData {
         &mut self,
         controller: &AnimatorController,
         clip_duration: &F,
+        tiempo_ciclo: f32,
     ) -> Option<(String, f32)>
     where
         F: Fn(&str) -> Option<f32>,
@@ -924,7 +935,9 @@ impl AnimatorData {
                             .map(|s| s.r#loop)
                             .unwrap_or(true);
                         let fraccion = if en_loop {
-                            (state_time % d) / d
+                            // Sin envolver: puede pasar de 1 el frame
+                            // que cruza el final del ciclo.
+                            tiempo_ciclo / d
                         } else {
                             state_time / d
                         };
@@ -1139,6 +1152,29 @@ mod fsm_tests {
 
         // Al agotar la duración (exit_time 1,0) vuelve a Idle.
         a.advance(0.6, &c, clip_duration);
+        assert_eq!(a.current_state, "Idle");
+    }
+
+    #[test]
+    fn exit_time_uno_en_loop_dispara_al_cruzar_el_ciclo() {
+        // Draw de NeoFPS: estado en loop, clip real de 0,5 s y salida
+        // por exit_time 1,0. La fracción envuelta nunca llega a 1:
+        // debe disparar el frame que cruza el final del ciclo.
+        let mut c = controller();
+        c.default_state = "Draw".to_string();
+        c.states.push(state("Draw", "draw", true));
+        c.transitions
+            .push(transition("Draw", "Idle", vec![], 0.0, Some(1.0)));
+        let dur = |clip: &str| match clip {
+            "draw" => Some(0.5),
+            otro => clip_duration(otro),
+        };
+        let mut a = animator();
+        a.advance(0.0, &c, dur);
+        assert_eq!(a.current_state, "Draw");
+        a.advance(0.4, &c, dur);
+        assert_eq!(a.current_state, "Draw");
+        a.advance(0.2, &c, dur);
         assert_eq!(a.current_state, "Idle");
     }
 
