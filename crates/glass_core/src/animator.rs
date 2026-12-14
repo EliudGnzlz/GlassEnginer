@@ -932,7 +932,16 @@ impl AnimatorData {
                             continue;
                         }
                     }
-                    _ => continue,
+                    // Clip sin duración conocida (p. ej. controlador
+                    // importado cuyo clip aún no existe en el modelo):
+                    // la fracción se mide contra 1 s de referencia, de
+                    // modo que la máquina sigue avanzando en vez de
+                    // quedar clavada en el estado para siempre.
+                    _ => {
+                        if state_time < et {
+                            continue;
+                        }
+                    }
                 }
             }
             // Triggers referenciados por la transición (se consumen al disparar).
@@ -1130,6 +1139,25 @@ mod fsm_tests {
 
         // Al agotar la duración (exit_time 1,0) vuelve a Idle.
         a.advance(0.6, &c, clip_duration);
+        assert_eq!(a.current_state, "Idle");
+    }
+
+    #[test]
+    fn exit_time_sin_duracion_conocida_no_clava_el_estado() {
+        // Controlador importado: el clip del estado no existe en el
+        // modelo (duración desconocida). La salida por exit_time debe
+        // disparar al cumplirse el tiempo de referencia (1 s), no
+        // quedarse en Jump para siempre.
+        let c = controller();
+        let mut a = animator();
+        let sin_duracion = |_: &str| -> Option<f32> { None };
+        a.advance(0.0, &c, sin_duracion);
+        a.params.insert("jump".to_string(), 1.0);
+        a.advance(0.01, &c, sin_duracion);
+        assert_eq!(a.current_state, "Jump");
+        a.advance(0.5, &c, sin_duracion);
+        assert_eq!(a.current_state, "Jump");
+        a.advance(0.6, &c, sin_duracion);
         assert_eq!(a.current_state, "Idle");
     }
 

@@ -248,6 +248,30 @@ fn handler_glass_audio_buses(ctx: &mut ToolCtx<'_>) -> McpResponse {
     )
 }
 
+fn cargar_controlador_animator(
+    name: &str,
+) -> Result<glass_core::animator::AnimatorController, String> {
+    let ruta_clasica = format!("assets/animators/{name}.animator.json");
+    match glass_core::animator::AnimatorController::load_from_file(&ruta_clasica) {
+        Ok(ctrl) => return Ok(ctrl),
+        Err(err) => {
+            let error_clasico = err.to_string();
+            let alternativas = [
+                format!("Assets/animators/{name}.animator.json"),
+                format!("assets/Assets/animators/{name}.animator.json"),
+            ];
+            for path in &alternativas {
+                if let Ok(ctrl) =
+                    glass_core::animator::AnimatorController::load_from_file(path)
+                {
+                    return Ok(ctrl);
+                }
+            }
+            return Err(error_clasico);
+        }
+    }
+}
+
 fn handler_glass_animator_state(ctx: &mut ToolCtx<'_>) -> McpResponse {
     let entity_id = match ctx.args.get("entity_id").and_then(|n| n.as_u64()) {
         Some(v) => v,
@@ -266,10 +290,7 @@ fn handler_glass_animator_state(ctx: &mut ToolCtx<'_>) -> McpResponse {
     let mut blend_json = serde_json::Value::Null;
     let mut root_motion = false;
     if !anim.controller.is_empty() {
-        let path = format!("assets/animators/{}.animator.json", anim.controller);
-        if let Ok(ctrl) =
-            glass_core::animator::AnimatorController::load_from_file(&path)
-        {
+        if let Ok(ctrl) = cargar_controlador_animator(&anim.controller) {
             if let Some(st) = ctrl.state(&anim.current_state) {
                 root_motion = st.root_motion;
                 if let Some(tree) = &st.blend {

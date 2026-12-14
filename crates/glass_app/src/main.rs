@@ -789,6 +789,42 @@ fn adjuntar_colliders_autorados(
     via_mesh
 }
 
+/// Carga un controlador de Animator por nombre buscando en las
+/// raíces de assets (proyecto abierto primero, como los materiales)
+/// y, como compatibilidad, en las rutas relativas clásicas. Sin
+/// esto, un proyecto importado lanzado desde fuera de su carpeta
+/// nunca encontraba sus `animators/<nombre>.animator.json`.
+fn cargar_controlador_animator(
+    name: &str,
+    raices: &[std::path::PathBuf],
+) -> Result<glass_core::animator::AnimatorController, String> {
+    let mut candidatos: Vec<std::path::PathBuf> = raices
+        .iter()
+        .map(|r| r.join(format!("animators/{name}.animator.json")))
+        .collect();
+    candidatos.push(std::path::PathBuf::from(format!(
+        "assets/animators/{name}.animator.json"
+    )));
+    candidatos.push(std::path::PathBuf::from(format!(
+        "Assets/animators/{name}.animator.json"
+    )));
+    candidatos.push(std::path::PathBuf::from(format!(
+        "assets/Assets/animators/{name}.animator.json"
+    )));
+    let mut primer_error = String::new();
+    for (i, path) in candidatos.iter().enumerate() {
+        match glass_core::animator::AnimatorController::load_from_file(path) {
+            Ok(ctrl) => return Ok(ctrl),
+            Err(err) => {
+                if i == 0 {
+                    primer_error = err;
+                }
+            }
+        }
+    }
+    Err(primer_error)
+}
+
 impl EngineSceneBridge {
     /// Controlador de Animator por nombre, con caché de sesión (PE-2/3/4).
     /// Carga perezosa desde `assets/animators/{name}.animator.json`, el
@@ -805,10 +841,8 @@ impl EngineSceneBridge {
                 return cached.clone();
             }
         }
-        let path = format!("assets/animators/{name}.animator.json");
-        let loaded = glass_core::animator::AnimatorController::load_from_file(&path)
-            .ok()
-            .map(Arc::new);
+        let raices = raices_assets_busqueda(None, &self.scene_manager, std::path::Path::new("."));
+        let loaded = cargar_controlador_animator(name, &raices).ok().map(Arc::new);
         if let Ok(mut cache) = self.animator_controllers.lock() {
             cache.insert(name.to_string(), loaded.clone());
         }
@@ -3642,6 +3676,7 @@ fn avanzar_animadores_fsm(
     scene: &mut SceneState,
     cache: &glass_renderer::AssetCache,
     dt: f32,
+    raices: &[std::path::PathBuf],
 ) -> SalidaAvanceAnimadores {
     est.pose.clear();
     est.root_pin.clear();
@@ -3666,8 +3701,7 @@ fn avanzar_animadores_fsm(
         if !anim.controller.is_empty() {
             let name = anim.controller.clone();
             if !est.controllers.contains_key(&name) {
-                let path = format!("assets/animators/{name}.animator.json");
-                match glass_core::animator::AnimatorController::load_from_file(&path) {
+                match cargar_controlador_animator(&name, raices) {
                     Ok(c) => {
                         est.controllers.insert(name.clone(), c);
                     }
@@ -13825,6 +13859,12 @@ for name in wanted {
         let mut eventos_anim: Vec<(u64, glass_core::animator::FiredAnimEvent)> = Vec::new();
         let mut cambios_anim: Vec<(u64, glass_core::animator::StateChangeEvent)> = Vec::new();
         if let Ok(mut scene) = self.scene_state.lock() {
+            #[cfg(feature = "editor")]
+            let raiz_proyecto_anim = self.raiz_proyecto_actual.as_deref();
+            #[cfg(not(feature = "editor"))]
+            let raiz_proyecto_anim: Option<&std::path::Path> = None;
+            let raices_anim =
+                raices_assets_busqueda(raiz_proyecto_anim, &self.scene_manager, &self.raiz_motor);
             (eventos_anim, cambios_anim) = avanzar_animadores_fsm(
                 &mut EstadoAnimadores {
                     controllers: &mut self.animator_controllers,
@@ -13837,6 +13877,7 @@ for name in wanted {
                 &mut scene,
                 &cache,
                 anim_dt,
+                &raices_anim,
             );
         }
         // Eventos de animación del frame: telemetría MCP y entrega a C#.

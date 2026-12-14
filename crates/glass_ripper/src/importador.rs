@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::controladores::convertir_controlador;
 use crate::escenas::{
     convertir_escena, convertir_prefab, convertir_scriptableobject, ContextoEscena,
     PrefabConvertido,
@@ -70,6 +71,7 @@ pub fn importar_paquete(
     imp.fase_modelos();
     imp.fase_scripts();
     imp.fase_scriptableobjects();
+    imp.fase_controladores();
     imp.fase_prefabs();
     imp.fase_escenas();
     imp.fase_resto();
@@ -95,6 +97,7 @@ enum Tipo {
     Escena,
     Script,
     ScriptableObject,
+    Controlador,
     AudioWav,
     AudioOtro,
     YamlSinConversor,
@@ -286,6 +289,7 @@ impl<'v> Importador<'v> {
                 Tipo::Prefab => con_extension(esp, "prefab.json"),
                 Tipo::Escena => con_extension(esp, "scene.json"),
                 Tipo::ScriptableObject => con_extension(esp, "so.json"),
+                Tipo::Controlador => format!("animators/{}.animator.json", stem(ruta)),
                 Tipo::Script | Tipo::AudioWav | Tipo::Copia => esp.to_string(),
                 _ => continue,
             };
@@ -642,6 +646,63 @@ impl<'v> Importador<'v> {
         }
     }
 
+    /// Fase de controladores de Animator: cada `.controller` convierte a
+    /// `animators/{stem}.animator.json`. Corre antes de prefabs y escenas.
+    fn fase_controladores(&mut self) {
+        let sub_objetos: HashMap<String, Vec<(i64, String)>> = self
+            .metas
+            .iter()
+            .map(|(guid, meta)| {
+                (
+                    guid.clone(),
+                    meta.sub_objetos
+                        .iter()
+                        .map(|s| (s.file_id, s.nombre.clone()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let resolver = |guid: &str, file_id: i64| -> Option<String> {
+            sub_objetos
+                .get(guid)
+                .and_then(|lista| lista.iter().find(|(id, _)| *id == file_id))
+                .map(|(_, nombre)| nombre.to_string())
+        };
+        for i in self.indices(Tipo::Controlador) {
+            let e = &self.lectura.entradas[i];
+            let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
+                continue;
+            };
+            let texto = match texto_de(e) {
+                Ok(t) => t,
+                Err(m) => {
+                    self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
+                    continue;
+                }
+            };
+            match convertir_controlador(&texto, &resolver) {
+                Ok((controlador, avisos)) => match serde_json::to_string_pretty(&controlador) {
+                    Ok(json) => {
+                        self.salida
+                            .escribir(&e.guid, ruta, destino, json.as_bytes(), None, &avisos);
+                    }
+                    Err(err) => self.salida.linea(
+                        &e.guid,
+                        Some(ruta),
+                        EstadoInforme::NoConvertido,
+                        &format!("no se pudo serializar: {err}"),
+                    ),
+                },
+                Err(err) => self.salida.linea(
+                    &e.guid,
+                    Some(ruta),
+                    EstadoInforme::NoConvertido,
+                    &err,
+                ),
+            }
+        }
+    }
+
     /// Fase g: prefabs en orden de dependencias. Los ciclos se saltan.
     fn fase_prefabs(&mut self) {
         let indices = self.indices(Tipo::Prefab);
@@ -957,6 +1018,7 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
         "unity" => Tipo::Escena,
         "cs" => Tipo::Script,
         "asset" => Tipo::ScriptableObject,
+        "controller" => Tipo::Controlador,
         "wav" => Tipo::AudioWav,
         "mp3" | "ogg" | "flac" | "aif" | "aiff" => Tipo::AudioOtro,
         _ => {
@@ -1293,26 +1355,31 @@ mod tests {
     }
 
     #[test]
-    fn yaml_sin_conversor_no_se_escribe() {
+    fn controlador_se_convierte_a_animators() {
+        // Antes el `.controller` caía en «YAML sin conversor»; ahora se
+        // convierte a `animators/<nombre>.animator.json`, la ruta que
+        // el runtime busca por nombre de controlador.
         let d = dir_temporal("yaml");
         let paquete = d.join("p.unitypackage");
         let raiz = d.join("assets");
         let ctrl = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!91 &9100000\n\
-                    AnimatorController:\n  m_Name: Jugador\n";
+                    AnimatorController:\n  m_Name: Jugador\n  m_AnimatorParameters: []\n  \
+                    m_AnimatorLayers:\n  - m_Name: Base Layer\n    m_StateMachine: {fileID: 110700000}\n\
+                    --- !u!1107 &110700000\nAnimatorStateMachine:\n  m_Name: Base Layer\n  \
+                    m_ChildStates:\n  - m_State: {fileID: 110200000}\n  m_DefaultState: {fileID: 110200000}\n\
+                    --- !u!1102 &110200000\nAnimatorState:\n  m_Name: Idle\n  m_Speed: 1\n  \
+                    m_Motion: {fileID: 0}\n";
         let mut b = nuevo_tar();
         entrada(&mut b, G_CTRL, R_CTRL, "NativeFormatImporter", Some(ctrl.as_bytes()));
         cerrar_tar(b, &paquete);
 
         let informe = importar_paquete(&paquete, &raiz, false, None).unwrap();
 
-        assert!(hay_linea(
-            &informe.a_texto(),
-            G_CTRL,
-            R_CTRL,
-            "asset YAML sin conversor en v1"
-        ));
+        let destino = raiz.join("animators/Jugador.animator.json");
+        assert!(destino.exists(), "informe: {}", informe.a_texto());
+        let json = fs::read_to_string(&destino).unwrap();
+        assert!(json.contains("\"Idle\""), "json: {json}");
         assert!(!raiz.join("Synty/Anim/Jugador.controller").exists());
-        assert!(!raiz.join("Synty/Anim").exists());
 
         let lectura = leer_paquete(&paquete).unwrap();
         assert!(informe.faltantes(&lectura).is_empty());
