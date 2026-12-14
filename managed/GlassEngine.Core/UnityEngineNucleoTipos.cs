@@ -138,6 +138,14 @@ namespace UnityEngine
     /// <summary>
     /// Evento IMGUI. En Unity lo fija el sistema IMGUI; aquí es un dato que algo debe fijar.
     /// </summary>
+    /// <summary>Tipo de puntero de Event (valores de Unity).</summary>
+    public enum PointerType
+    {
+        Mouse = 0,
+        Touch = 1,
+        Pen = 2,
+    }
+
     public sealed class Event
     {
         /// <summary>
@@ -210,6 +218,12 @@ namespace UnityEngine
         /// Verdadero si el evento es la rueda de scroll.
         /// </summary>
         public bool isScrollWheel => type == EventType.ScrollWheel;
+
+        /// <summary>Si es evento de puntero, como en Unity.</summary>
+        public bool isPointer => isMouse;
+
+        /// <summary>Tipo de puntero (respaldo v1: Mouse).</summary>
+        public PointerType pointerType { get; set; } = PointerType.Mouse;
 
         /// <summary>Tipo de evento para un control, como en Unity.</summary>
         public EventType GetTypeForControl(int controlID) => type;
