@@ -922,6 +922,11 @@ public static class RuntimeBridge
         Log(2, "GlassEngine.Core PhysicsBridge inicializado exitosamente desde Rust.");
     }
 
+    // Marcador de generación FFI de entrada (Input v3): su presencia le
+    // dice al host que InputData reserva 376 bytes y puede escribirlos.
+    [UnmanagedCallersOnly(EntryPoint = "InputV3Marker")]
+    public static int InputV3Marker() => 3;
+
     [UnmanagedCallersOnly(EntryPoint = "InitInputBridge")]
     public static void InitInputBridge(IntPtr getInputFn)
     {

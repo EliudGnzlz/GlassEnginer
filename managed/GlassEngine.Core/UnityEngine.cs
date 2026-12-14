@@ -1235,70 +1235,18 @@ namespace UnityEngine
 
         public static bool GetKey(KeyCode key)
         {
-            // Los botones del ratón van por su propio camino.
             if (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6)
                 return GlassEngine.Core.Input.GetMouseButton((int)key - (int)KeyCode.Mouse0);
-            return key switch
-            {
-                KeyCode.W => GlassEngine.Core.Input.GetKey("w"),
-                KeyCode.S => GlassEngine.Core.Input.GetKey("s"),
-                KeyCode.A => GlassEngine.Core.Input.GetKey("a"),
-                KeyCode.D => GlassEngine.Core.Input.GetKey("d"),
-                KeyCode.Space => GlassEngine.Core.Input.GetKey("space"),
-                KeyCode.LeftShift or KeyCode.RightShift => GlassEngine.Core.Input.GetKey("shift"),
-                KeyCode.UpArrow => GlassEngine.Core.Input.GetKey("up"),
-                KeyCode.DownArrow => GlassEngine.Core.Input.GetKey("down"),
-                KeyCode.LeftArrow => GlassEngine.Core.Input.GetKey("left"),
-                KeyCode.RightArrow => GlassEngine.Core.Input.GetKey("right"),
-                KeyCode.V => GlassEngine.Core.Input.GetKey("v"),
-                // El resto de teclas se pregunta por su nombre de
-                // Unity; el muestreador nativo hoy solo trae las de
-                // arriba y para las demás responde false.
-                _ => GlassEngine.Core.Input.GetKey(NombreDeTecla(key)),
-            };
+            return GlassEngine.Core.Input.GetKey(key);
         }
 
-        /// <summary>Nombre de Unity de una tecla (para GetKey(string)).</summary>
-        private static string NombreDeTecla(KeyCode key)
-        {
-            if (key >= KeyCode.A && key <= KeyCode.Z)
-                return ((char)('a' + ((int)key - (int)KeyCode.A))).ToString();
-            if (key >= KeyCode.Alpha0 && key <= KeyCode.Alpha9)
-                return ((char)('0' + ((int)key - (int)KeyCode.Alpha0))).ToString();
-            if (key >= KeyCode.F1 && key <= KeyCode.F15)
-                return "f" + (1 + ((int)key - (int)KeyCode.F1)).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            return key switch
-            {
-                KeyCode.Return or KeyCode.KeypadEnter => "return",
-                KeyCode.Escape => "escape",
-                KeyCode.Tab => "tab",
-                KeyCode.Backspace => "backspace",
-                KeyCode.Delete => "delete",
-                KeyCode.Insert => "insert",
-                KeyCode.Home => "home",
-                KeyCode.End => "end",
-                KeyCode.PageUp => "page up",
-                KeyCode.PageDown => "page down",
-                KeyCode.LeftControl => "left ctrl",
-                KeyCode.RightControl => "right ctrl",
-                KeyCode.LeftAlt => "left alt",
-                KeyCode.RightAlt => "right alt",
-                KeyCode.CapsLock => "capslock",
-                KeyCode.Numlock => "numlock",
-                _ => key.ToString().ToLowerInvariant(),
-            };
-        }
-
-        public static float GetAxis(string axisName)
-        {
-            if (axisName == "Horizontal") return GlassEngine.Core.Input.GetAxisHorizontal();
-            if (axisName == "Vertical") return GlassEngine.Core.Input.GetAxisVertical();
-            return 0f;
-        }
+        public static float GetAxis(string axisName) => GlassEngine.Core.Input.GetAxis(axisName);
 
         public static bool GetButton(string buttonName) => GlassEngine.Core.Input.GetButton(buttonName);
 
         public static Vector2 mousePosition => GlassEngine.Core.Input.mousePosition;
+
+        public static Vector2 mouseScrollDelta => GlassEngine.Core.Input.mouseScrollDelta;
 
         public static bool GetMouseButton(int button) => GlassEngine.Core.Input.GetMouseButton(button);
 
@@ -1306,127 +1254,28 @@ namespace UnityEngine
 
         public static bool GetMouseButtonUp(int button) => GlassEngine.Core.Input.GetMouseButtonUp(button);
 
-// --- Estado de flanco por nombre de tecla ---
-    private static readonly System.Collections.Generic.Dictionary<string, bool> _estadoNombre = new System.Collections.Generic.Dictionary<string, bool>();
-    private static readonly System.Collections.Generic.Dictionary<string, int> _frameNombre = new System.Collections.Generic.Dictionary<string, int>();
-    private static readonly System.Collections.Generic.Dictionary<string, bool> _downNombre = new System.Collections.Generic.Dictionary<string, bool>();
-    private static readonly System.Collections.Generic.Dictionary<string, bool> _upNombre = new System.Collections.Generic.Dictionary<string, bool>();
+        public static float GetAxisRaw(string axisName) => GlassEngine.Core.Input.GetAxisRaw(axisName);
 
-    // --- Estado de flanco por KeyCode ---
-    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _estadoKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
-    private static readonly System.Collections.Generic.Dictionary<KeyCode, int> _frameKey = new System.Collections.Generic.Dictionary<KeyCode, int>();
-    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _downKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
-    private static readonly System.Collections.Generic.Dictionary<KeyCode, bool> _upKey = new System.Collections.Generic.Dictionary<KeyCode, bool>();
+        public static bool GetButtonDown(string buttonName) => GlassEngine.Core.Input.GetButtonDown(buttonName);
 
-    // --- Estado de anyKey ---
-    private static bool _anyKeyEstado;
-    private static int _anyKeyFrame = -1;
-    private static bool _anyKeyDownFlanco;
+        public static bool GetButtonUp(string buttonName) => GlassEngine.Core.Input.GetButtonUp(buttonName);
 
-    /// <summary>
-    /// Devuelve el valor crudo del eje, sin suavizado. Delega en el núcleo, que ya
-    /// resuelve Horizontal/Vertical y devuelve 0 para el resto.
-    /// </summary>
-    public static float GetAxisRaw(string axisName)
-    {
-        return GlassEngine.Core.Input.GetAxisRaw(axisName);
-    }
+    public static bool GetKeyDown(string name) => GlassEngine.Core.Input.GetKeyDown(name);
 
-    /// <summary>
-    /// Verdadero solo en el frame en que se pulsó el botón. Delega en el núcleo,
-    /// que conoce los botones configurables.
-    /// </summary>
-    public static bool GetButtonDown(string buttonName)
-    {
-        return GlassEngine.Core.Input.GetButtonDown(buttonName);
-    }
+    public static bool GetKeyUp(string name) => GlassEngine.Core.Input.GetKeyUp(name);
 
-    /// <summary>
-    /// Verdadero solo en el frame en que se soltó el botón. Delega en el núcleo.
-    /// </summary>
-    public static bool GetButtonUp(string buttonName)
-    {
-        return GlassEngine.Core.Input.GetButtonUp(buttonName);
-    }
-
-    // Calcula el flanco por nombre usando el mecanismo de frame descrito.
-    private static bool FlancoNombre(string name, bool esDown)
-    {
-        int frame = Time.frameCount;
-        bool actual = GetKey(name);
-
-        if (!_frameNombre.TryGetValue(name, out int frameGuardado) || frameGuardado != frame)
-        {
-            // Primer muestreo: estado anterior inicial false.
-            bool anterior = _estadoNombre.TryGetValue(name, out bool prev) ? prev : false;
-            _estadoNombre[name] = actual;
-            _frameNombre[name] = frame;
-            _downNombre[name] = actual && !anterior;
-            _upNombre[name] = !actual && anterior;
-        }
-
-        _downNombre.TryGetValue(name, out bool down);
-        _upNombre.TryGetValue(name, out bool up);
-        return esDown ? down : up;
-    }
-
-    // Calcula el flanco por KeyCode usando el mecanismo de frame descrito.
-    private static bool FlancoKey(KeyCode key, bool esDown)
-    {
-        int frame = Time.frameCount;
-        bool actual = GetKey(key);
-
-        if (!_frameKey.TryGetValue(key, out int frameGuardado) || frameGuardado != frame)
-        {
-            // Primer muestreo: estado anterior inicial false.
-            bool anterior = _estadoKey.TryGetValue(key, out bool prev) ? prev : false;
-            _estadoKey[key] = actual;
-            _frameKey[key] = frame;
-            _downKey[key] = actual && !anterior;
-            _upKey[key] = !actual && anterior;
-        }
-
-        _downKey.TryGetValue(key, out bool down);
-        _upKey.TryGetValue(key, out bool up);
-        return esDown ? down : up;
-    }
-
-    /// <summary>
-    /// Verdadero solo el primer frame en que la tecla (por nombre) está pulsada.
-    /// Divergencia declarada: si nadie consulta durante varios frames, el flanco se
-    /// evalúa contra el último estado muestreado, no contra el frame real de la pulsación.
-    /// Las llamadas repetidas en el mismo frame devuelven el mismo valor.
-    /// </summary>
-    public static bool GetKeyDown(string name)
-    {
-        return FlancoNombre(name, true);
-    }
-
-    /// <summary>
-    /// Verdadero solo el primer frame en que la tecla (por nombre) se suelta tras estar
-    /// pulsada. Misma divergencia de muestreo perezoso que GetKeyDown.
-    /// </summary>
-    public static bool GetKeyUp(string name)
-    {
-        return FlancoNombre(name, false);
-    }
-
-    /// <summary>
-    /// Verdadero solo el primer frame en que la tecla (por KeyCode) está pulsada.
-    /// Misma divergencia de muestreo perezoso que GetKeyDown(string).
-    /// </summary>
     public static bool GetKeyDown(KeyCode key)
     {
-        return FlancoKey(key, true);
+        if (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6)
+            return GlassEngine.Core.Input.GetMouseButtonDown((int)key - (int)KeyCode.Mouse0);
+        return GlassEngine.Core.Input.GetKeyDown(key);
     }
 
-    /// <summary>
-    /// Verdadero solo el primer frame en que la tecla (por KeyCode) se suelta tras estar
-    /// pulsada. Misma divergencia de muestreo perezoso que GetKeyDown(string).
-    /// </summary>
     public static bool GetKeyUp(KeyCode key)
     {
-        return FlancoKey(key, false);
+        if (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6)
+            return GlassEngine.Core.Input.GetMouseButtonUp((int)key - (int)KeyCode.Mouse0);
+        return GlassEngine.Core.Input.GetKeyUp(key);
     }
 
     /// <summary>
@@ -1470,39 +1319,9 @@ namespace UnityEngine
     /// </summary>
     public static bool simulateMouseWithTouches { get; set; } = true;
 
-    /// <summary>
-    /// Aproximación honesta de "hay alguna entrada pulsada": comprueba botones de ratón
-    /// y un conjunto conocido de teclas (WASD, espacio, shift, flechas, V) vía GetKey.
-    /// Divergencia declarada: no cubre todo el teclado.
-    /// </summary>
-    public static bool anyKey =>
-        GetMouseButton(0) || GetMouseButton(1) || GetMouseButton(2) ||
-        GetKey(KeyCode.W) || GetKey(KeyCode.A) || GetKey(KeyCode.S) || GetKey(KeyCode.D) ||
-        GetKey(KeyCode.Space) ||
-        GetKey(KeyCode.LeftShift) || GetKey(KeyCode.RightShift) ||
-        GetKey(KeyCode.UpArrow) || GetKey(KeyCode.DownArrow) ||
-        GetKey(KeyCode.LeftArrow) || GetKey(KeyCode.RightArrow) ||
-        GetKey(KeyCode.V);
+    public static bool anyKey => GlassEngine.Core.Input.anyKey;
 
-    /// <summary>
-    /// Verdadero solo el primer frame en que anyKey pasa a verdadero. Usa el mismo
-    /// mecanismo de frame que GetKeyDown.
-    /// </summary>
-    public static bool anyKeyDown
-    {
-        get
-        {
-            int frame = Time.frameCount;
-            if (_anyKeyFrame != frame)
-            {
-                bool actual = anyKey;
-                _anyKeyDownFlanco = actual && !_anyKeyEstado;
-                _anyKeyEstado = actual;
-                _anyKeyFrame = frame;
-            }
-            return _anyKeyDownFlanco;
-        }
-    }
+    public static bool anyKeyDown => GlassEngine.Core.Input.anyKeyDown;
     }
 
     public static class Debug

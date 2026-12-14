@@ -2003,6 +2003,31 @@ impl ScriptHost {
             );
         }
 
+        // Marcador de Input v3: un managed anterior a este bloque no exporta
+        // `InputV3Marker` y su `InputData` reserva solo 296 bytes. Se reutiliza
+        // el alias del puntero porque solo interesa la presencia del símbolo
+        // (no se invoca).
+        let input_v3_marker = loader
+            .get_function_with_unmanaged_callers_only::<InvokeButtonClickFn>(
+                bridge_type,
+                pdcstr!("InputV3Marker"),
+            )
+            .ok();
+        if input_v3_marker.is_some() {
+            crate::bindings::set_input_v3_layout(true);
+        } else {
+            crate::bindings::set_input_v3_layout(false);
+            if !crate::bindings::is_legacy_input_layout() {
+                log::warn!(
+                    "Puente de input en modo v2: el ensamblado managed no exporta \
+                     InputV3Marker; se serviran solo los primeros {} bytes de \
+                     InputDataFfi (sin delta de raton, rueda ni mascaras de teclas) \
+                     hasta recompilar GlassEngine.Core.",
+                    crate::bindings::V2_INPUT_DATA_LEN
+                );
+            }
+        }
+
         // Tick por lotes e Init del lote de transforms (bloque «FFI
         // por lotes»): resolución tolerante como el resto de
         // opcionales. Un ensamblado anterior a este bloque no los
