@@ -9,6 +9,7 @@
 
 pub mod compilacion;
 pub mod compresor_texturas;
+pub mod controladores;
 pub mod convertidor;
 pub mod documentos;
 pub mod ejes;
