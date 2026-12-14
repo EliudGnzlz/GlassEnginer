@@ -51,7 +51,7 @@ pub fn defs_propiedades_pbr() -> Vec<PropertyDef> {
         PropertyDef {
             name: "roughness".to_string(),
             kind: PropertyKind::Float,
-            default: PropertyValue::Float(0.45),
+            default: PropertyValue::Float(0.9),
             label: Some("Rugosidad".to_string()),
             min: Some(0.0),
             max: Some(1.0),
@@ -132,7 +132,8 @@ pub struct MaterialData {
     pub texture: String,
     #[serde(default)]
     pub metallic: f32,
-    /// 0.45 es el histórico del motor cuando no hay material.
+    /// 0.9 mate tipo Unity cuando no hay material (el histórico
+    /// 0.45 daba mancha arcoíris especular+IBL en planos grandes).
     #[serde(default = "default_material_roughness")]
     pub roughness: f32,
     /// Color emisivo (rgb); se suma tal cual × intensidad (HDR:
@@ -209,9 +210,9 @@ fn default_material_albedo() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
 
-/// Rugosidad histórica del motor (0.45).
+/// Rugosidad por defecto mate tipo Unity (0.9).
 fn default_material_roughness() -> f32 {
-    0.45
+    0.9
 }
 
 /// Tiling por defecto: sin repetición.
