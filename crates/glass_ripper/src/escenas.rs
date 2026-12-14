@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    AnimatorData, CameraData, LightData, MeshData, ScriptComponentData, TransformData,
+    AnimatorData, AudioSourceData, CameraData, CanvasData, LightData, MeshData,
+    ParticleEmitterData, ScriptComponentData, TransformData,
 };
 use glass_core::{EntityData, Prefab};
 use serde_yaml::Value;
@@ -57,8 +58,8 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 15] = [
-    4, 20, 23, 33, 54, 64, 65, 95, 108, 114, 135, 136, 137, 143, 224,
+const CLASES_COMPONENTE: [i32; 20] = [
+    4, 20, 23, 33, 54, 64, 65, 82, 95, 108, 114, 135, 136, 137, 143, 198, 199, 222, 223, 224,
 ];
 
 /// Claves estándar de un MonoBehaviour (no son campos del script).
@@ -367,6 +368,26 @@ fn refs_modificacion(m: &Value, clave: &str) -> Vec<i64> {
 
 /// Nombre que la conversión escribe en `components` para un documento
 /// de componente (None: Transform/RectTransform o clase sin conversión).
+fn minmax(v: Option<&Value>, def: [f32; 2]) -> [f32; 2] {
+    let Some(v) = v else { return def; };
+    let estado = entero_de(v, "minMaxState").unwrap_or(0);
+    let scalar = flotante(v, "scalar");
+    if estado == 3 {
+        let a = flotante(v, "minScalar").or(scalar).unwrap_or(def[0]);
+        let b = scalar.unwrap_or(def[1]);
+        if a.is_finite() && b.is_finite() {
+            if a <= b { [a, b] } else { [b, a] }
+        } else {
+            def
+        }
+    } else {
+        match scalar {
+            Some(s) if s.is_finite() => [s, s],
+            _ => def,
+        }
+    }
+}
+
 fn nombre_componente(clase: i32) -> Option<&'static str> {
     Some(match clase {
         20 => "Camera",
@@ -376,6 +397,10 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         54 => "RigidBody",
         64 | 65 | 135 | 136 => "Collider",
         143 => "CharacterController",
+        82 => "AudioSource",
+        198 | 199 => "ParticleEmitter",
+        222 => "CanvasRenderer",
+        223 => "Canvas",
         114 => "Script",
         _ => return None,
     })
@@ -615,7 +640,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 95 | 108 => {
+                20 | 82 | 95 | 108 | 198 | 199 | 222 | 223 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {
                         anadir_componente(&mut e, nombre);
@@ -699,6 +724,35 @@ impl<'c, 'a> Estado<'c, 'a> {
                 e.camera = Some(self.camara(v, &tag));
             }
             108 => e.light = Some(self.luz(v)),
+            82 => {
+                if e.audio.is_some() {
+                    self.avisos.sumar(
+                        "GameObject con varios AudioSource: se usa el último".to_string(),
+                    );
+                }
+                e.audio = Some(self.audio_source(v));
+            }
+            198 => {
+                if e.particles.is_some() {
+                    self.avisos.sumar(
+                        "GameObject con varios ParticleSystem: se usa el último".to_string(),
+                    );
+                }
+                e.particles = Some(self.particulas(v));
+            }
+            199 => {
+                // ParticleSystemRenderer: compañero del ParticleSystem;
+                // si llega solo, el emisor existe con valores por defecto.
+                if e.particles.is_none() {
+                    e.particles = Some(ParticleEmitterData::default());
+                }
+            }
+            222 => {
+                // CanvasRenderer: marcador de dibujo UI; el gráfico lo
+                // aportan Text/Image/etc. Sin dato propio v1 (se pierde
+                // m_CullTransparentMesh, declarado).
+            }
+            223 => e.canvas = Some(self.canvas(v)),
             95 => e.animator = Some(self.animator(v)),
             114 => {
                 // `monobehaviour` añade "Script"; se deshace si no estaba.
@@ -736,6 +790,240 @@ impl<'c, 'a> Estado<'c, 'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+
+    fn audio_source(&mut self, v: &Value) -> AudioSourceData {
+        let enabled = entero_de(v, "m_Enabled").map_or(false, |x| x != 0);
+        let play_on_awake = entero_de(v, "m_PlayOnAwake").map_or(false, |x| x != 0);
+        let mute = entero_de(v, "Mute").map_or(false, |x| x != 0);
+    
+        let mut clip_name = String::new();
+        if let Some(clip) = campo(v, "m_audioClip") {
+            if let Some(r) = referencia(clip) {
+                if r.file_id != 0 {
+                    if let Some(guid) = r.guid.as_deref() {
+                        if let Some(ruta) = (self.ctx.rutas)(guid) {
+                            clip_name = nombre_modelo(&ruta);
+                        }
+                    }
+                }
+            }
+        }
+    
+        let mut volume = flotante(v, "m_Volume").map_or(1.0, |x| x.clamp(0.0, 1.0));
+        if mute {
+            volume = 0.0;
+        }
+        let pitch = flotante(v, "m_Pitch").map_or(1.0, |x| x.clamp(0.1, 3.0));
+    
+        AudioSourceData {
+            clip_name,
+            volume,
+            pitch,
+            is_playing: enabled && play_on_awake,
+            bus: String::from("sfx"),
+        }
+    }
+
+    fn canvas(&mut self, v: &Value) -> CanvasData {
+        let render_mode = match entero_de(v, "m_RenderMode").unwrap_or(0) {
+            1 => "ScreenSpaceCamera".to_string(),
+            2 => "WorldSpace".to_string(),
+            _ => "ScreenSpaceOverlay".to_string(),
+        };
+    
+        let plane_distance = if render_mode == "ScreenSpaceCamera" {
+            flotante(v, "m_PlaneDistance").filter(|d| *d > 0.0)
+        } else {
+            None
+        };
+    
+        let sorting_order = entero_de(v, "m_SortingOrder").unwrap_or(0) as i32;
+    
+        CanvasData {
+            render_mode,
+            reference_resolution: [1920.0, 1080.0],
+            match_width_or_height: 0.5,
+            camera: None,
+            plane_distance,
+            sorting_order,
+        }
+    }
+
+    fn particulas(&mut self, v: &Value) -> ParticleEmitterData {
+        let sane = |x: f32, def: f32, min: f32, max: f32| -> f32 {
+            if x.is_finite() { x.clamp(min, max) } else { def }
+        };
+        let clamp_pair = |p: [f32; 2], def: [f32; 2], min: f32, max: f32| -> [f32; 2] {
+            let a = sane(p[0], def[0], min, max);
+            let b = sane(p[1], def[1], min, max);
+            if a <= b { [a, b] } else { [b, a] }
+        };
+    
+        let init = campo(v, "InitialModule");
+    
+        let max_particles = init
+            .and_then(|i| entero_de(i, "maxNumParticles"))
+            .unwrap_or(2000)
+            .clamp(1, 1_000_000) as usize;
+    
+        let rate = match campo(v, "EmissionModule") {
+            Some(em) => {
+                let enabled = campo(em, "enabled")
+                    .map(|_| booleano(em, "enabled"))
+                    .unwrap_or(true);
+                if !enabled {
+                    0.0
+                } else {
+                    let r = campo(em, "rateOverTime")
+                        .and_then(|rt| {
+                            flotante(rt, "scalar")
+                                .or_else(|| flotante(rt, "minScalar"))
+                        })
+                        .unwrap_or(700.0);
+                    sane(r, 700.0, 0.0, 1_000_000.0)
+                }
+            }
+            None => 700.0,
+        };
+    
+        let lifetime = clamp_pair(
+            minmax(init.and_then(|i| campo(i, "startLifetime")), [1.6, 2.8]),
+            [1.6, 2.8],
+            0.01,
+            1000.0,
+        );
+        let start_speed = clamp_pair(
+            minmax(init.and_then(|i| campo(i, "startSpeed")), [1.2, 2.4]),
+            [1.2, 2.4],
+            0.0,
+            1000.0,
+        );
+        let start_size = clamp_pair(
+            minmax(init.and_then(|i| campo(i, "startSize")), [0.35, 0.6]),
+            [0.35, 0.6],
+            0.0,
+            1000.0,
+        );
+    
+        let gravity = match init
+            .and_then(|i| campo(i, "gravityModifier"))
+            .and_then(|g| flotante(g, "scalar"))
+        {
+            Some(m) if m.is_finite() => [0.0, sane(9.81 * m, 1.2, -1000.0, 1000.0), 0.0],
+            _ => [0.0, 1.2, 0.0],
+        };
+    
+        let shape_module = campo(v, "ShapeModule");
+        let (shape, shape_radius, shape_extents, cone_angle) = match shape_module {
+            Some(sm) => {
+                let enabled = campo(sm, "enabled")
+                    .map(|_| booleano(sm, "enabled"))
+                    .unwrap_or(true);
+                let shape = if !enabled {
+                    "point".to_string()
+                } else {
+                    match entero_de(sm, "type").unwrap_or(2) {
+                        2 => "cone".to_string(),
+                        3 => "box".to_string(),
+                        0 | 1 => "sphere".to_string(),
+                        _ => "point".to_string(),
+                    }
+                };
+                let radius = sane(
+                    flotante(sm, "radius").unwrap_or(0.45),
+                    0.45,
+                    0.0,
+                    10000.0,
+                );
+                let angle = sane(
+                    flotante(sm, "angle").unwrap_or(18.0),
+                    18.0,
+                    0.0,
+                    180.0,
+                );
+                let mut ext = campo(sm, "boxThickness").and_then(vec3)
+                    .or_else(|| campo(sm, "scale").and_then(vec3))
+                    .unwrap_or([0.5, 0.5, 0.5]);
+                for e in &mut ext {
+                    *e = sane(*e, 0.5, 0.0, 10000.0);
+                }
+                (shape, radius, ext, angle)
+            }
+            None => ("cone".to_string(), 0.45, [0.5, 0.5, 0.5], 18.0),
+        };
+    
+        let parse_color = |c: &Value, def: [f32; 4]| -> [f32; 4] {
+            let raw = campo(c, "color").and_then(color)
+                .or_else(|| campo(c, "minColor").and_then(color))
+                .or_else(|| campo(c, "maxColor").and_then(color))
+                .or_else(|| {
+                    let r = flotante(c, "r");
+                    let g = flotante(c, "g");
+                    let b = flotante(c, "b");
+                    let a = flotante(c, "a");
+                    match (r, g, b, a) {
+                        (Some(r), Some(g), Some(b), Some(a)) => Some([r, g, b, a]),
+                        _ => None,
+                    }
+                })
+                .unwrap_or(def);
+            let mut out = raw;
+            for i in 0..3 {
+                out[i] = sane(out[i], def[i], 0.0, 10.0);
+            }
+            out[3] = sane(out[3], def[3], 0.0, 1.0);
+            out
+        };
+    
+        let color_start = init
+            .and_then(|i| campo(i, "startColor"))
+            .map(|sc| parse_color(sc, [1.0, 0.55, 0.12, 0.85]))
+            .unwrap_or([1.0, 0.55, 0.12, 0.85]);
+    
+        let color_end = [0.75, 0.08, 0.02, 0.0];
+    
+        let seed_i = entero_de(v, "randomSeed")
+            .or_else(|| init.and_then(|i| entero_de(i, "randomSeed")))
+            .unwrap_or(1);
+        let seed = if seed_i <= 0 {
+            1
+        } else {
+            seed_i.min(u32::MAX as i64) as u32
+        };
+    
+        let playing = campo(v, "playOnAwake")
+            .map(|_| booleano(v, "playOnAwake"))
+            .unwrap_or(true);
+    
+        let local_space = init
+            .and_then(|i| entero_de(i, "simulationSpace"))
+            .unwrap_or(0)
+            == 0;
+    
+        ParticleEmitterData {
+            max_particles,
+            rate,
+            lifetime,
+            start_speed,
+            start_size,
+            gravity,
+            drag: 0.0,
+            shape,
+            shape_radius,
+            shape_extents,
+            cone_angle,
+            local_space,
+            color_start,
+            color_end,
+            size_end_factor: 0.25,
+            rotation_speed: [-1.2, 1.2],
+            stretched: false,
+            stretch_factor: 0.08,
+            seed,
+            playing,
         }
     }
 
@@ -2239,6 +2527,7 @@ Transform:
         match g {
             G_MALLA => Some("Assets/Models/Casa.glb".to_string()),
             G_MAT => Some("Assets/Materiales/Madera.material.json".to_string()),
+            "bbbbccccddddeeeeffff000011112222" => Some("Audio/disparo.wav".to_string()),
             _ => None,
         }
     }
@@ -2417,6 +2706,109 @@ Transform:
         assert!(casi(p[0], 1.0) && casi(p[1], 2.0) && casi(p[2], -5.0));
         assert_eq!(ents[2].parent, Some(2));
         assert!(avisos.iter().any(|a| a.contains("expandida sin vínculo vivo")));
+    }
+
+
+    #[test]
+    fn audio_particulas_canvasrenderer_y_canvas_importan() {
+        let texto = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1
+GameObject:
+  m_Component:
+  - component: {fileID: 2}
+  - component: {fileID: 82}
+  - component: {fileID: 198}
+  - component: {fileID: 199}
+  - component: {fileID: 222}
+  - component: {fileID: 223}
+  m_Layer: 5
+  m_Name: HUD
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &2
+Transform:
+  m_GameObject: {fileID: 1}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!82 &82
+AudioSource:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_audioClip: {fileID: 8300000, guid: bbbbccccddddeeeeffff000011112222, type: 3}
+  m_PlayOnAwake: 1
+  m_Volume: 0.5
+  m_Pitch: 1.5
+  Loop: 0
+  Mute: 0
+--- !u!198 &198
+ParticleSystem:
+  m_GameObject: {fileID: 1}
+  lengthInSec: 2
+  looping: 1
+  playOnAwake: 1
+  randomSeed: 42
+  InitialModule:
+    enabled: 1
+    startLifetime: {minMaxState: 3, scalar: 2, minScalar: 1}
+    startSpeed: {minMaxState: 0, scalar: 5}
+    startSize: {minMaxState: 0, scalar: 0.3}
+    startColor: {minMaxState: 0, color: {r: 1, g: 0.5, b: 0, a: 1}}
+    gravityModifier: {minMaxState: 0, scalar: 1}
+    maxNumParticles: 500
+    simulationSpace: 1
+  EmissionModule:
+    enabled: 1
+    rateOverTime: {minMaxState: 0, scalar: 120}
+  ShapeModule:
+    enabled: 1
+    type: 2
+    radius: 0.2
+    angle: 25
+--- !u!199 &199
+ParticleSystemRenderer:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+--- !u!222 &222
+CanvasRenderer:
+  m_GameObject: {fileID: 1}
+  m_CullTransparentMesh: 0
+--- !u!223 &223
+Canvas:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_RenderMode: 1
+  m_Camera: {fileID: 0}
+  m_PlaneDistance: 10
+  m_SortingOrder: 3
+"#;
+        let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        assert_eq!(ents.len(), 1);
+        let e = &ents[0];
+        let audio = e.audio.as_ref().expect("AudioSource importado");
+        assert_eq!(audio.clip_name, "disparo");
+        assert!(casi(audio.volume, 0.5) && casi(audio.pitch, 1.5) && audio.is_playing);
+        let p = e.particles.as_ref().expect("ParticleSystem importado");
+        assert_eq!(p.max_particles, 500);
+        assert!(casi(p.rate, 120.0) && casi(p.lifetime[0], 1.0) && casi(p.lifetime[1], 2.0));
+        assert!(casi(p.start_speed[0], 5.0) && casi(p.gravity[1], 9.81));
+        assert_eq!(p.shape, "cone");
+        assert_eq!(p.seed, 42);
+        assert!(p.playing && !p.local_space);
+        let c = e.canvas.as_ref().expect("Canvas importado");
+        assert_eq!(c.render_mode, "ScreenSpaceCamera");
+        assert_eq!(c.plane_distance, Some(10.0));
+        assert_eq!(c.sorting_order, 3);
+        for nombre in ["AudioSource", "ParticleEmitter", "CanvasRenderer", "Canvas"] {
+            assert!(e.components.iter().any(|x| x == nombre), "falta {nombre}");
+        }
+        assert!(
+            !avisos.iter().any(|a| a.contains("documentos omitidos")),
+            "avisos: {avisos:?}"
+        );
     }
 
     #[test]
