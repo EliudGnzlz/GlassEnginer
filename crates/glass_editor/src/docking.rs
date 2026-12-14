@@ -1232,6 +1232,28 @@ impl EditorDockingLayout {
         self.viewport.assets_root = self.project.assets_root.clone();
 
         // --- 1. BARRA DE MENÚS PRINCIPAL ESTILO UNITY / UNREAL ---
+        // Fondo de la parte de arriba (pulido visual 2026-12-13): la
+        // franja de menús + barra de Play se pinta con el gris neutro
+        // del tema oscuro (panel_fill), armonizada con el resto de
+        // paneles. Antes quedaba el color de fondo azulado de la
+        // ventana, que desentonaba con el editor.
+        {
+            let rect_disp = ui.available_rect_before_wrap();
+            let alto = if espacio == EspacioTrabajo::Editor { 64.0 } else { 30.0 };
+            let rect_fondo = egui::Rect::from_min_size(
+                rect_disp.min,
+                egui::vec2(rect_disp.width(), alto),
+            );
+            ui.painter().rect_filled(
+                rect_fondo,
+                0.0,
+                egui::Color32::from_rgb(56, 56, 56),
+            );
+            ui.painter().line_segment(
+                [rect_fondo.left_bottom(), rect_fondo.right_bottom()],
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(31, 31, 31)),
+            );
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.menu_button("File", |ui| {
@@ -1714,7 +1736,7 @@ impl EditorDockingLayout {
             // 0. Botón de acceso al Hub / Lanzador de Proyectos
             if self.hub_disponible
                 && ui
-                    .button(egui::RichText::new("🏠 Hub").strong().color(egui::Color32::from_rgb(80, 210, 255)))
+                    .button(egui::RichText::new("🏠 Hub").strong().color(egui::Color32::from_rgb(217, 217, 217)))
                     .on_hover_text("Regresar al Lanzador de Proyectos y Escenas de Ejemplo (Hub)")
                     .clicked()
             {

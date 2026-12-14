@@ -49,6 +49,30 @@ const ANCHO_JERARQUIA_CANVAS: f32 = 200.0;
 const ALTURA_BARRA_ESCENA: f32 = 28.0;
 const FONDO_BARRA_ESCENA: egui::Color32 = egui::Color32::from_rgb(56, 56, 56);
 
+/// Marco de la mini ventana emergente de herramientas (Escena y Juego,
+/// pulido visual 2026-12-13): fondo y borde del tema oscuro estilo
+/// Unity, esquinas redondeadas y margen interior simétrico. Sin ancho
+/// mínimo forzado: el panel abraza los botones, que quedan centrados
+/// con el mismo aire a izquierda y derecha (antes un `set_min_width`
+/// mayor que el botón dejaba hueco a la derecha y sobresalía).
+fn marco_mini_ventana() -> egui::Frame {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(48, 48, 48))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(25, 25, 25)))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(5))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 10,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(90),
+        })
+}
+
+/// Tamaño uniforme y cuadrado de cada botón de herramienta de la mini
+/// ventana: todos iguales, icono centrado.
+const TAM_BOTON_HERRAMIENTA: egui::Vec2 = egui::vec2(32.0, 32.0);
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -952,11 +976,9 @@ impl ViewportPanel {
                     .show(ui.ctx(), |ui| {
                         // Mini ventana emergente flotante estilo Unity:
                         // una sola copia de las herramientas, con fondo.
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(36.0);
-                        ui.add_space(4.0);
+                        marco_mini_ventana().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        let btn_size = egui::vec2(28.0, 24.0);
+                        let btn_size = TAM_BOTON_HERRAMIENTA;
                         // Punto de campo modo Canvas (2026-12-08): en
                         // modo Canvas la columna cambia a las herramientas
                         // de UI; fuera de él, las 6 de 3D de siempre. Sin
@@ -975,7 +997,9 @@ impl ViewportPanel {
                                     let selected = self.gizmo_mode == mode;
                                     let resp = ui.add_sized(
                                         btn_size,
-                                        egui::Button::new(egui::RichText::new(icon).size(15.0)).selected(selected),
+                                        egui::Button::new(egui::RichText::new(icon).size(16.0))
+                                            .corner_radius(egui::CornerRadius::same(4))
+                                            .selected(selected),
                                     );
                                     if resp.clicked() {
                                         self.gizmo_mode = mode;
@@ -991,7 +1015,6 @@ impl ViewportPanel {
                                 tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
                             }
                         }
-                        ui.add_space(4.0);
                         });
                     });
                 }
@@ -3331,9 +3354,7 @@ impl ViewportPanel {
             egui::Area::new(egui::Id::new("tools_juego"))
                 .fixed_pos(game_rect.left_top() + egui::vec2(8.0, 8.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(36.0);
-                        ui.add_space(4.0);
+                    marco_mini_ventana().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         for (modo, icono, tip) in [
                             (GizmoMode::View, "✋", "Herramienta Mano [Q]"),
@@ -3344,8 +3365,9 @@ impl ViewportPanel {
                             (GizmoMode::Transform, "✦", "Herramienta Transform [Y]"),
                         ] {
                             let resp = ui.add_sized(
-                                egui::vec2(28.0, 24.0),
-                                egui::Button::new(egui::RichText::new(icono).size(15.0))
+                                TAM_BOTON_HERRAMIENTA,
+                                egui::Button::new(egui::RichText::new(icono).size(16.0))
+                                    .corner_radius(egui::CornerRadius::same(4))
                                     .selected(self.gizmo_mode == modo),
                             );
                             if resp.clicked() {
@@ -3353,7 +3375,6 @@ impl ViewportPanel {
                             }
                             resp.on_hover_text(tip);
                         }
-                        ui.add_space(4.0);
                     });
                 });
 
