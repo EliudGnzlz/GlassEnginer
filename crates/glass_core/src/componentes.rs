@@ -25,6 +25,7 @@ const COMPONENTES: &[&str] = &[
     "Script",
     "AudioSource",
     "Canvas",
+    "CanvasRenderer",
     "RectTransform",
     "Text",
     "Button",
@@ -89,6 +90,13 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         }
         "AudioSource" => get_opt(&ent.audio, n),
         "Canvas" => get_opt(&ent.canvas, n),
+        "CanvasRenderer" => {
+            if ent.components.iter().any(|c| c == "CanvasRenderer") {
+                a_json(&serde_json::json!({ "present": true }), n).map(Some)
+            } else {
+                Ok(None)
+            }
+        }
         "RectTransform" => get_opt(&ent.rect_transform, n),
         "Text" => get_opt(&ent.ui_text, n),
         "Button" => get_opt(&ent.ui_button, n),
@@ -143,6 +151,12 @@ pub fn aplicar_componente(ent: &mut EntityData, nombre: &str, parcial: &Value) -
         "Script" => set_script(ent, n, parcial),
         "AudioSource" => set_opt(&mut ent.audio, &mut ent.components, n, parcial),
         "Canvas" => set_opt(&mut ent.canvas, &mut ent.components, n, parcial),
+        "CanvasRenderer" => {
+            if !ent.components.iter().any(|c| c == n) {
+                ent.components.push(n.to_string());
+            }
+            Ok(())
+        }
         "RectTransform" => set_opt(&mut ent.rect_transform, &mut ent.components, n, parcial),
         "Text" => set_opt(&mut ent.ui_text, &mut ent.components, n, parcial),
         "Button" => set_opt(&mut ent.ui_button, &mut ent.components, n, parcial),
