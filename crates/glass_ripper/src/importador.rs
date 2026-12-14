@@ -9,6 +9,7 @@
 //! no poder cargar o guardar el registro. Cualquier problema de un asset
 //! concreto se anota como línea del informe y la importación sigue.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -364,7 +365,7 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            match convertir_material_fisico(ruta, texto) {
+            match convertir_material_fisico(ruta, &texto) {
                 Ok((pm, avisos)) => match serde_json::to_string_pretty(&pm) {
                     Ok(json) => {
                         self.salida
@@ -410,7 +411,7 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            match convertir_material(ruta, texto, &resolver) {
+            match convertir_material(ruta, &texto, &resolver) {
                 Ok((md, avisos)) => match serde_json::to_string_pretty(&md) {
                     Ok(json) => {
                         self.salida
@@ -618,7 +619,7 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            match convertir_scriptableobject(&e.guid, texto, &clase) {
+            match convertir_scriptableobject(&e.guid, &texto, &clase) {
                 Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
                     Ok(json) => {
                         self.salida
@@ -654,7 +655,7 @@ impl<'v> Importador<'v> {
             match texto_de(e) {
                 Ok(t) => {
                     por_guid.insert(e.guid.clone(), i);
-                    nodos.push((e.guid.clone(), dependencias_prefab(t)));
+                    nodos.push((e.guid.clone(), dependencias_prefab(&t)));
                 }
                 Err(m) => self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m),
             }
@@ -711,7 +712,7 @@ impl<'v> Importador<'v> {
             let resultado = convertir_prefab(
                 &e.guid,
                 ruta,
-                texto,
+                &texto,
                 &ctx,
                 &self.prefabs,
                 &mut self.salida.informe,
@@ -781,7 +782,7 @@ impl<'v> Importador<'v> {
             let resultado = convertir_escena(
                 &e.guid,
                 ruta,
-                texto,
+                &texto,
                 &ctx,
                 &self.prefabs,
                 &mut self.salida.informe,
@@ -969,15 +970,51 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
     }
 }
 
-/// Bytes del asset como texto UTF-8, sin BOM.
-fn texto_de(e: &EntradaPaquete) -> Result<&str, String> {
+/// Bytes del asset como texto, sin BOM.
+///
+/// Unity acepta scripts y YAML guardados en Windows-1252/Latin-1
+/// (p. ej. un «©» suelto en un comentario) y los compila igual; el
+/// importador hacía lo contrario: rechazaba el asset entero y un
+/// solo script así tumbaba la compilación de TODOS los scripts del
+/// proyecto en Play (NeoFPS: `AudioEffectsPreset.cs`, 1 byte no
+/// UTF-8 en el índice 902). Si los bytes no son UTF-8 válido se
+/// decodifican como Windows-1252, que es la codificación con la
+/// que esos archivos se escribieron en Windows.
+fn texto_de(e: &EntradaPaquete) -> Result<Cow<'_, str>, String> {
     let bytes = e
         .asset
         .as_deref()
         .ok_or_else(|| "la entrada no trae bytes del asset".to_string())?;
-    std::str::from_utf8(bytes)
-        .map(|t| t.trim_start_matches('\u{feff}'))
-        .map_err(|err| format!("el asset no es texto UTF-8: {err}"))
+    match std::str::from_utf8(bytes) {
+        Ok(t) => Ok(Cow::Borrowed(t.trim_start_matches('\u{feff}'))),
+        Err(_) => Ok(Cow::Owned(
+            decodificar_windows_1252(bytes)
+                .trim_start_matches('\u{feff}')
+                .to_string(),
+        )),
+    }
+}
+
+/// Decodifica Windows-1252 (superconjunto práctico de Latin-1 para
+/// texto de Windows): 0x00..=0x7F y 0xA0..=0xFF coinciden con el
+/// codepoint Unicode del mismo valor; 0x80..=0x9F usa la tabla
+/// CP1252 (los huecos sin asignar caen al control C1 homólogo).
+fn decodificar_windows_1252(bytes: &[u8]) -> String {
+    const TABLA_80_9F: [char; 32] = [
+        '\u{20ac}', '\u{0081}', '\u{201a}', '\u{0192}', '\u{201e}', '\u{2026}',
+        '\u{2020}', '\u{2021}', '\u{02c6}', '\u{2030}', '\u{0160}', '\u{2039}',
+        '\u{0152}', '\u{008d}', '\u{017d}', '\u{008f}', '\u{0090}', '\u{2018}',
+        '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02dc}', '\u{2122}', '\u{0161}', '\u{203a}', '\u{0153}', '\u{009d}',
+        '\u{017e}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9f => TABLA_80_9F[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
 }
 
 /// Quita el prefijo `Assets/` o `Packages/` de una ruta de Unity.
@@ -1281,5 +1318,32 @@ mod tests {
         assert!(informe.faltantes(&lectura).is_empty());
 
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn texto_windows_1252_no_rechaza_el_asset() {
+        // «©» y «ñ» en CP1252 (0xA9, 0xF1) y comillas tipográficas
+        // 0x93/0x94: bytes no UTF-8 que Unity acepta en un script.
+        let bytes: &[u8] = b"// \xa9 NeoFPS \xf1 \x93hola\x94\npublic class A {}";
+        assert_eq!(
+            decodificar_windows_1252(bytes),
+            "// \u{a9} NeoFPS \u{f1} \u{201c}hola\u{201d}\npublic class A {}"
+        );
+        // UTF-8 válido no se toca (Cow prestado, sin BOM).
+        let e = EntradaPaquete {
+            guid: "g".to_string(),
+            ruta: Some("Assets/A.cs".to_string()),
+            es_carpeta: false,
+            asset: Some("\u{feff}public class A {}".as_bytes().to_vec()),
+            meta_texto: None,
+            preview: None,
+        };
+        assert_eq!(texto_de(&e).unwrap(), "public class A {}");
+        // Y el mismo script en CP1252 llega como texto, no como error.
+        let e2 = EntradaPaquete {
+            asset: Some(bytes.to_vec()),
+            ..e
+        };
+        assert!(texto_de(&e2).unwrap().contains("public class A"));
     }
 }
