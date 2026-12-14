@@ -922,6 +922,12 @@ impl EditorDockingLayout {
         scene_state: &Arc<Mutex<SceneState>>,
         scene_manager: &Arc<Mutex<SceneManager>>,
     ) {
+        // Toda notificación de estado va a la Consola (modelo Unity):
+        // la barra superior no lleva escrito de estado.
+        if let Some((msg, _)) = self.status_message.take() {
+            let nivel = if msg.contains("No se pudo") || msg.contains("❌") || msg.contains("bloqueado") { "ERROR" } else { "INFO" };
+            self.empujar_consola(msg, nivel);
+        }
         // El editor trabaja en tema oscuro (el Launcher, en claro): cada
         // modo fija sus visuales al empezar a dibujarse.
         ui.ctx().set_visuals(crate::unity_visuals());
@@ -1689,13 +1695,7 @@ impl EditorDockingLayout {
                 self.espacio = EspacioTrabajo::Herramientas;
             }
 
-            // Feedback de estado en la barra superior
-            if let Some((msg, time)) = &self.status_message {
-                if time.elapsed().as_secs() < 6 {
-                    ui.separator();
-                    ui.label(egui::RichText::new(msg).italics().color(egui::Color32::from_rgb(100, 220, 160)));
-                }
-            }
+            // Notificaciones: a la Consola, nunca a la barra (orden 2026-12-13).
         });
 
         ui.separator();
@@ -1723,77 +1723,15 @@ impl EditorDockingLayout {
 
             ui.separator();
 
-            // Corrección 2026-12-11 (modelo Unity, manual oficial: la
-            // toolbar lleva a la izquierda las herramientas de
-            // manipulación de la Scene view, junto a Pivot/Global, y
-            // Play/Pause/Step en el centro). Las seis herramientas van
-            // aquí; la columna de la vista Escena se conserva porque su
-            // visibilidad la manda la primera casilla del menú Gizmos
-            // (campo 4) y apagarla deja esta copia.
-            for (modo, icono, tip) in [
-                (crate::panels::viewport::GizmoMode::View, "✋", "Herramienta Mano [Q]"),
-                (crate::panels::viewport::GizmoMode::Translate, "✥", "Herramienta Mover [W]"),
-                (crate::panels::viewport::GizmoMode::Rotate, "↻", "Herramienta Rotar [E]"),
-                (crate::panels::viewport::GizmoMode::Scale, "⤢", "Herramienta Escalar [R]"),
-                (crate::panels::viewport::GizmoMode::Rect, "⊡", "Herramienta Rect [T]"),
-                (crate::panels::viewport::GizmoMode::Transform, "✦", "Herramienta Transform [Y]"),
-            ] {
-                let resp = ui.add_sized(
-                    egui::vec2(28.0, 24.0),
-                    egui::Button::new(egui::RichText::new(icono).size(15.0))
-                        .selected(self.viewport.gizmo_mode == modo),
-                );
-                if resp.clicked() {
-                    self.viewport.gizmo_mode = modo;
-                }
-                resp.on_hover_text(tip);
-            }
+            // Herramientas SIN duplicar (orden 2026-12-13, modelo Unity):
+            // viven solo en la mini ventana emergente flotante de cada
+            // vista (Escena y Juego); fuera la copia de esta barra.
 
             ui.separator();
 
-            // Punto 2: copia ÚNICA de Pivot/Global en la parte superior del
-            // editor (orden del usuario 2026-12-05, dos veces): no salen en
-            // ninguna escena ni ventana. Son los mismos dos botones del Area
-            // tool_settings_escena eliminada (d0f03b1), trasladados aquí.
-            let pivot_label = match self.viewport.pivot_mode {
-                crate::panels::viewport::PivotMode::Pivot => "🌐 Pivot",
-                crate::panels::viewport::PivotMode::Center => "🌐 Center",
-            };
-            if ui
-                .add_sized(egui::vec2(88.0, 24.0), egui::Button::new(pivot_label))
-                .on_hover_text("Alternar punto de pivote (Pivot / Center)")
-                .clicked()
-            {
-                self.viewport.pivot_mode = match self.viewport.pivot_mode {
-                    crate::panels::viewport::PivotMode::Pivot => crate::panels::viewport::PivotMode::Center,
-                    crate::panels::viewport::PivotMode::Center => crate::panels::viewport::PivotMode::Pivot,
-                };
-            }
-            let space_label = match self.viewport.coord_space {
-                crate::panels::viewport::CoordSpace::Global => "🧭 Global",
-                crate::panels::viewport::CoordSpace::Local => "🧭 Local",
-            };
-            if ui
-                .add_sized(egui::vec2(88.0, 24.0), egui::Button::new(space_label))
-                .on_hover_text("Alternar espacio de coordenadas (Global / Local)")
-                .clicked()
-            {
-                self.viewport.coord_space = match self.viewport.coord_space {
-                    crate::panels::viewport::CoordSpace::Global => crate::panels::viewport::CoordSpace::Local,
-                    crate::panels::viewport::CoordSpace::Local => crate::panels::viewport::CoordSpace::Global,
-                };
-            }
-
-            // Cámara de escena. «Centrar» se queda en la barra superior,
-            // tras Pivot/Global; la rejilla se controla SOLO desde el
-            // menú «Gizmos» de la vista de escena (un solo sitio manda,
-            // orden del usuario 2026-11-18).
-            if ui.button("⌖ Centrar").on_hover_text("Centrar cámara de escena").clicked() {
-                self.viewport.editor_cam_center = [3.5, 1.5, 0.0];
-                self.viewport.editor_cam_dist = 10.0;
-                self.viewport.editor_cam_pitch = 0.25;
-                self.viewport.editor_cam_yaw = 0.0;
-            }
+            // Pivot/Global/Centrar viven en la mini ventana emergente
+            // de cada vista, a un lado de las herramientas (orden
+            // 2026-12-13, modelo Unity; sustituye la de 2026-12-07).
 
             ui.separator();
 
@@ -1821,10 +1759,10 @@ impl EditorDockingLayout {
                     + 2.0 * ui.spacing().button_padding.x
             };
             let separacion = ui.spacing().item_spacing.x;
-            let ancho_grupo = ancho_boton(ui, "▶ Jugar")
-                + ancho_boton(ui, "⏸ Pausar")
-                + ancho_boton(ui, "⏹ Detenido")
-                + ancho_boton(ui, "⏭ Paso")
+            let ancho_grupo = ancho_boton(ui, "▶")
+                + ancho_boton(ui, "❚❚")
+                + ancho_boton(ui, "⏹")
+                + ancho_boton(ui, "⏭")
                 + 3.0 * separacion;
             // El cursor ya apunta `item_spacing` más allá del último hijo;
             // `add_space` avanza solo el hueco, sin añadir otro
@@ -1835,15 +1773,15 @@ impl EditorDockingLayout {
             ui.add_space(espacio);
 
             if ui
-                .add(egui::Button::new("▶ Jugar").selected(is_playing))
-                .on_hover_text("Iniciar simulación del juego")
+                .add(egui::Button::new("▶").selected(is_playing))
+                .on_hover_text("Jugar: iniciar simulación del juego")
                 .clicked()
             {
                 self.viewport.play_state = PlayState::Playing;
             }
 
             if ui
-                .add(egui::Button::new("⏸ Pausar").selected(is_paused))
+                .add(egui::Button::new("❚❚").selected(is_paused))
                 .on_hover_text("Pausar / Reanudar la simulación")
                 .clicked()
             {
@@ -1855,8 +1793,8 @@ impl EditorDockingLayout {
             }
 
             if ui
-                .button("⏹ Detenido")
-                .on_hover_text("Detener simulación y reiniciar jugador")
+                .button("⏹")
+                .on_hover_text("Detenido: detener simulación y reiniciar jugador")
                 .clicked()
             {
                 self.viewport.play_state = PlayState::Edit;
@@ -1864,8 +1802,8 @@ impl EditorDockingLayout {
 
             // Paso único: avanza un frame de simulación estando en pausa.
             if ui
-                .add_enabled(is_paused, egui::Button::new("⏭ Paso"))
-                .on_hover_text("Avanzar un frame de simulación")
+                .add_enabled(is_paused, egui::Button::new("⏭"))
+                .on_hover_text("Paso: avanzar un frame de simulación")
                 .clicked()
             {
                 self.viewport.step_once_requested = true;

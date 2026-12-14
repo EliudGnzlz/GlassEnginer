@@ -650,6 +650,59 @@ struct ContextoArrastreUi<'a> {
 }
 
 impl ViewportPanel {
+    /// Grupo izquierdo de la barra de la vista Escena (modelo Unity,
+    /// captura de D3m3tr10 2026-12-13): Center/Pivot, Local/Global,
+    /// rejilla e imán, todo iconos y sin duplicar con la mini ventana
+    /// de herramientas. Sustituye la orden 2026-12-07 (Pivot/Global
+    /// solo en la barra superior) por la de hoy: como Unity.
+    fn opciones_barra_escena(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let pivot = match self.pivot_mode {
+                PivotMode::Pivot => "◎ Pivot ▾",
+                PivotMode::Center => "◉ Center ▾",
+            };
+            if ui.button(pivot).on_hover_text("Punto de pivote: Pivot / Center").clicked() {
+                self.pivot_mode = match self.pivot_mode {
+                    PivotMode::Pivot => PivotMode::Center,
+                    PivotMode::Center => PivotMode::Pivot,
+                };
+            }
+            let espacio = match self.coord_space {
+                CoordSpace::Global => "🌐 Global ▾",
+                CoordSpace::Local => "🧭 Local ▾",
+            };
+            if ui.button(espacio).on_hover_text("Espacio de coordenadas: Global / Local").clicked() {
+                self.coord_space = match self.coord_space {
+                    CoordSpace::Global => CoordSpace::Local,
+                    CoordSpace::Local => CoordSpace::Global,
+                };
+            }
+            ui.separator();
+            let antes = self.gizmos.clone();
+            if ui.add(egui::Button::new("▦").selected(self.gizmos.show_grid))
+                .on_hover_text("Rejilla").clicked() {
+                self.gizmos.show_grid = !self.gizmos.show_grid;
+            }
+            if ui.add(egui::Button::new("🧲").selected(self.gizmos.snap_enabled))
+                .on_hover_text("Imán (snap)").clicked() {
+                self.gizmos.snap_enabled = !self.gizmos.snap_enabled;
+            }
+            ui.add(egui::DragValue::new(&mut self.gizmos.grid_size).speed(0.1).range(0.1..=10.0))
+                .on_hover_text("Tamaño de rejilla");
+            if self.gizmos != antes {
+                let _ = self.gizmos.save();
+            }
+            ui.separator();
+            if ui.button("⌖").on_hover_text("Centrar cámara de escena").clicked() {
+                self.editor_cam_center = [3.5, 1.5, 0.0];
+                self.editor_cam_dist = 10.0;
+                self.editor_cam_pitch = 0.25;
+                self.editor_cam_yaw = 0.0;
+            }
+        });
+    }
+
     pub fn is_playing(&self) -> bool {
         self.play_state == PlayState::Playing
     }
@@ -730,6 +783,15 @@ impl ViewportPanel {
         );
         ui.painter().rect_filled(rect_barra, 0.0, FONDO_BARRA_ESCENA);
         let gizmos_antes = self.gizmos.clone();
+        {
+            // Grupo izquierdo estilo Unity: Center/Local + rejilla/imán.
+            let mut ui_izq = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect_barra)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            self.opciones_barra_escena(&mut ui_izq);
+        }
         {
             let mut ui_barra = ui.new_child(
                 egui::UiBuilder::new()
@@ -816,6 +878,19 @@ impl ViewportPanel {
                             ui.end_row();
                         });
                 });
+            // Grupo derecho estilo Unity: opciones de vista + Gizmos.
+            // (Sombreado/2D/luz/audio/efectos no existen aún como
+            // subsistemas: no se ponen botones muertos.)
+            ui_barra.separator();
+            let total_ms = glass_core::profiling::frame_timing_snapshot().total.avg_us / 1000.0;
+            ui_barra.menu_button(format!("⏱ {total_ms:.2} ms ▾"), |ui| {
+                menu_estadisticas_frame(ui);
+            });
+            let texto = if self.ortho { "Orto" } else { "Persp" };
+            if ui_barra.button(texto)
+                .on_hover_text("Perspectiva / ortográfica").clicked() {
+                self.ortho = !self.ortho;
+            }
         }
         if self.gizmos != gizmos_antes {
             let _ = self.gizmos.save();
@@ -862,37 +937,9 @@ impl ViewportPanel {
             // el tiempo del frame como desplegable con todas las
             // estadísticas dentro, incluidos los polígonos (P8; sustituye
             // a la antigua pestaña Frametime).
-            let total_ms_boton =
-                glass_core::profiling::frame_timing_snapshot().total.avg_us / 1000.0;
-            egui::Area::new(egui::Id::new("ortho_escena"))
-                .fixed_pos(rect.right_top() + egui::vec2(-330.0, 6.0))
-                .show(ui.ctx(), |ui| {
-                    // Sin esto, egui parte el texto en dos líneas.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    let texto = if self.ortho { "Orto" } else { "Persp" };
-                    let hover = if self.ortho {
-                        "Vista ortográfica: clic para pasar a perspectiva"
-                    } else {
-                        "Vista en perspectiva: clic para pasar a ortográfica"
-                    };
-                    if ui.button(texto).on_hover_text(hover).clicked() {
-                        self.ortho = !self.ortho;
-                        ui.ctx().request_repaint();
-                    }                });
-            egui::Area::new(egui::Id::new("frame_stats_escena"))
-                .fixed_pos(rect.right_top() + egui::vec2(-226.0, 6.0))
-                .show(ui.ctx(), |ui| {
-                    // La etiqueta lleva el valor («⏱ 3405.34 ms ▾» con el
-                    // motor frío): sin esto, egui la parte en dos líneas.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.menu_button(format!("⏱ {total_ms_boton:.2} ms ▾"), |ui| {
-                        menu_estadisticas_frame(ui);
-                    });
-                });
-
             // Gizmo de orientación de ejes (estilo Unity): esquina superior derecha, debajo de «Gizmos».
             if self.overlays_visibles {
-                let (pos_tools, _, pos_rejilla) =
+                let (pos_tools, _, _) =
                     posiciones_overlays_scene(rect.width(), rect.height());
 
                 // Campo 4: la columna de botones de herramientas se oculta
@@ -903,6 +950,9 @@ impl ViewportPanel {
                 egui::Area::new(egui::Id::new("tools_escena"))
                     .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
                     .show(ui.ctx(), |ui| {
+                        // Mini ventana emergente flotante estilo Unity:
+                        // una sola copia de las herramientas, con fondo.
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_min_width(36.0);
                         ui.add_space(4.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -942,36 +992,10 @@ impl ViewportPanel {
                             }
                         }
                         ui.add_space(4.0);
-                    });
-                }
-
-
-
-                let rejilla_antes = self.gizmos.clone();
-                egui::Area::new(egui::Id::new("grid_snap_escena"))
-                    .fixed_pos(rect.right_top() + egui::vec2(pos_rejilla[0] - rect.width(), pos_rejilla[1]))                    .show(ui.ctx(), |ui| {
-                        ui.vertical(|ui| {
-                            ui.add_sized(
-                                egui::vec2(150.0, 24.0),
-                                egui::Checkbox::new(&mut self.gizmos.show_grid, "Rejilla"),
-                            );
-                            ui.add_sized(
-                                egui::vec2(150.0, 24.0),
-                                egui::Checkbox::new(&mut self.gizmos.snap_enabled, "Imán"),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label("Tamaño");
-                                ui.add(
-                                    egui::DragValue::new(&mut self.gizmos.grid_size)
-                                        .speed(0.1)
-                                        .range(0.1..=10.0),
-                                );
-                            });
                         });
                     });
-                if self.gizmos != rejilla_antes {
-                    let _ = self.gizmos.save();
                 }
+
             }
 
             egui::Area::new(egui::Id::new("gizmo_ejes_escena"))
@@ -3299,6 +3323,39 @@ impl ViewportPanel {
                 // el aviso). Crear una cámara se hace desde Jerarquía
                 // (+ Create) o el menú GameObject.
             }
+
+            // Mini ventana emergente flotante estilo Unity (orden
+            // 2026-12-13): las mismas herramientas, una sola copia en
+            // esta vista, para ver cámara y modificaciones sin barras
+            // duplicadas. Cambian el mismo gizmo_mode de la Escena.
+            egui::Area::new(egui::Id::new("tools_juego"))
+                .fixed_pos(game_rect.left_top() + egui::vec2(8.0, 8.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(36.0);
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for (modo, icono, tip) in [
+                            (GizmoMode::View, "✋", "Herramienta Mano [Q]"),
+                            (GizmoMode::Translate, "✥", "Herramienta Mover [W]"),
+                            (GizmoMode::Rotate, "↻", "Herramienta Rotar [E]"),
+                            (GizmoMode::Scale, "⤢", "Herramienta Escalar [R]"),
+                            (GizmoMode::Rect, "⊡", "Herramienta Rect [T]"),
+                            (GizmoMode::Transform, "✦", "Herramienta Transform [Y]"),
+                        ] {
+                            let resp = ui.add_sized(
+                                egui::vec2(28.0, 24.0),
+                                egui::Button::new(egui::RichText::new(icono).size(15.0))
+                                    .selected(self.gizmo_mode == modo),
+                            );
+                            if resp.clicked() {
+                                self.gizmo_mode = modo;
+                            }
+                            resp.on_hover_text(tip);
+                        }
+                        ui.add_space(4.0);
+                    });
+                });
 
             // Borde fino del viewport del juego
             ui.painter().rect_stroke(game_rect, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(45, 45, 55)), egui::StrokeKind::Outside);
