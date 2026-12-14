@@ -459,6 +459,17 @@ namespace UnityEngine.UI
         public Sprite disabledSprite;
     }
 
+    /// <summary>Disparadores de animación de Selectable (Unity).</summary>
+    [System.Serializable]
+    public class AnimationTriggers
+    {
+        public string normalTrigger { get; set; } = "Normal";
+        public string highlightedTrigger { get; set; } = "Highlighted";
+        public string pressedTrigger { get; set; } = "Pressed";
+        public string selectedTrigger { get; set; } = "Selected";
+        public string disabledTrigger { get; set; } = "Disabled";
+    }
+
     public struct Navigation
     {
         public enum Mode
@@ -555,6 +566,18 @@ namespace UnityEngine.UI
             get => _targetGraphic;
             set => _targetGraphic = value;
         }
+
+        private AnimationTriggers _animationTriggers = new AnimationTriggers();
+
+        /// <summary>Disparadores de animación, como en Unity.</summary>
+        public AnimationTriggers animationTriggers
+        {
+            get => _animationTriggers;
+            set => _animationTriggers = value;
+        }
+
+        /// <summary>Imagen objetivo si es Image, como en Unity.</summary>
+        public Image? image => _targetGraphic as Image;
 
         // Semántica Unity: solo es interactuable si además está activo
         // y habilitado (IsActive de UIBehaviour). Los CanvasGroup padres
