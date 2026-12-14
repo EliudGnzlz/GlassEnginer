@@ -449,6 +449,7 @@ fn entidad_vacia(id: u64) -> EntityData {
         mesh: None,
         script: None,
         script_data: None,
+        scripts: Vec::new(),
         physics: None,
         character: None,
         audio: None,
@@ -949,13 +950,6 @@ impl<'c, 'a> Estado<'c, 'a> {
             ));
             return;
         };
-        if e.script.is_some() {
-            self.avisos.sumar(format!(
-                "varios scripts en {}: solo se conserva el primero",
-                e.name
-            ));
-            return;
-        }
         // C0b: los campos serializados del script ya tienen hueco
         // (ScriptComponentData.campos) y viajan a la escena convertida.
         // Las referencias a objetos de Unity ({fileID: ...}) viajan como
@@ -995,8 +989,8 @@ impl<'c, 'a> Estado<'c, 'a> {
             class_name: clase,
             campos,
         };
-        e.script = Some(corto);
-        e.script_data = Some(datos);
+        let _ = corto;
+        e.add_script(datos);
         anadir_componente(e, "Script");
     }
 }

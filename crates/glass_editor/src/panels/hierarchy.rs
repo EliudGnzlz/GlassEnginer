@@ -1070,8 +1070,7 @@ impl HierarchyPanel {
                                 new_ent.transform = orig.transform.clone();
                                 new_ent.transform.position[0] += 1.0;
                                 new_ent.mesh = orig.mesh.clone();
-                                new_ent.script = orig.script.clone();
-                                new_ent.script_data = orig.script_data.clone();
+                                new_ent.set_scripts(orig.all_scripts());
                                 new_ent.physics = orig.physics.clone();
                                 new_ent.audio = orig.audio.clone();
                                 new_ent.camera = orig.camera.clone();

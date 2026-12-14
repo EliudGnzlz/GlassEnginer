@@ -8120,8 +8120,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                     }
 
                     if remove_script {
-                        entity.script = None;
-                        entity.script_data = None;
+                        entity.set_scripts(Vec::new());
                         entity.components.retain(|c| c != "Script");
                         if let Some(otras) = multi_entities.as_mut() {
                             for e in otras.iter_mut() {
@@ -8187,6 +8186,16 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         .as_deref()
                         .and_then(|nombre| self.descriptores_script.get(nombre))
                         .cloned();
+                    // Multi-script: los demás scripts de la entidad,
+                    // visibles en su tarjeta (el primero se edita abajo).
+                    let clases_todas = entity.script_classes();
+                    if clases_todas.len() > 1 {
+                        ui.label(format!(
+                            "§ {} scripts: {}",
+                            clases_todas.len(),
+                            clases_todas.join(", ")
+                        ));
+                    }
                     if let Some(ref mut script_name) = entity.script {
                         seccion_componente_ext(ui, "script", "§ Script", TipoComponente::Script, true, self.portapapeles.as_ref(), &mut accion_script, desc_script.as_ref().map(|d| d.context_menu.as_slice()).unwrap_or(&[]), &mut metodo_contexto, |ui| {
                             egui::Grid::new(format!("script_grid_{}", entity.id))
@@ -8289,8 +8298,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         self.ejecutar_accion_cabecera(entity, TipoComponente::Script, accion_script);
                     }
                     if remove_script {
-                        entity.script = None;
-                        entity.script_data = None;
+                        entity.set_scripts(Vec::new());
                         entity.components.retain(|c| c != "Script");
                     }
                 }
@@ -14646,10 +14654,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         }
 
                         categoria(ui, "Scripts", &["Script"]);
-                        if coincide("Script") && entity.script.is_none() && ui.button("§ Script").clicked() {
-                            entity.script = Some("GlassEngine.Core.Scripts.PlayerController".into());
-                            entity.script_data = Some(ScriptComponentData::default());
-                            entity.components.push("Script".into());
+                        if coincide("Script") && ui.button("§ Script").clicked() {
+                            entity.add_script(ScriptComponentData::default());
                             self.show_add_component_menu = false;
                         }
 
@@ -14657,9 +14663,9 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         // fachada, agrupadas por su [AddComponentMenu]
                         // (sin atributo: «Scripts/<Clase>»). La entidad
                         // admite un solo script: con uno puesto, estas
-                        // entradas no salen (así [DisallowMultipleComponent]
-                        // también queda garantizado por construcción).
-                        if entity.script.is_none() && !self.clases_script.is_empty() {
+                        // entradas siempre salen: multi-script como
+                        // Unity, añadir anexa sin tirar los demás.
+                        if !self.clases_script.is_empty() {
                             let mut clases: Vec<&crate::panels::script_fields::ClaseScriptMenu> =
                                 self.clases_script.iter().collect();
                             clases.sort_by(|a, b| {
@@ -14677,12 +14683,10 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     .unwrap_or_else(|| format!("Scripts/{}", clase.name));
                                 if coincide(&clase.name) || coincide(&ruta) {
                                     if ui.button(format!("§ {ruta}")).clicked() {
-                                        entity.script = Some(clase.full_name.clone());
-                                        entity.script_data = Some(ScriptComponentData {
+                                        entity.add_script(ScriptComponentData {
                                             class_name: clase.full_name.clone(),
                                             ..ScriptComponentData::default()
                                         });
-                                        entity.components.push("Script".into());
                                         self.show_add_component_menu = false;
                                     }
                                 }

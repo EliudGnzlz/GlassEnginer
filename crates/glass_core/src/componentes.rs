@@ -81,7 +81,7 @@ pub fn componente_json(ent: &EntityData, nombre: &str) -> Result<Option<Value>, 
         "Camera" => get_opt(&ent.camera, n),
         "Light" => get_opt(&ent.light, n),
         "Script" => {
-            if ent.script.is_none() && ent.script_data.is_none() {
+            if !ent.has_scripts() {
                 Ok(None)
             } else {
                 foto_script(ent).map(Some)
@@ -382,15 +382,25 @@ fn foto_script(ent: &EntityData) -> Result<Value, String> {
     let mut mapa = Map::new();
     mapa.insert("script".into(), a_json(&ent.script, "Script")?);
     mapa.insert("data".into(), a_json(&ent.script_data, "Script")?);
+    mapa.insert("scripts".into(), a_json(&ent.all_scripts(), "Script")?);
     Ok(Value::Object(mapa))
 }
 
 fn set_script(ent: &mut EntityData, nombre: &str, parcial: &Value) -> Result<(), String> {
     let fusion = preparar(nombre, foto_script(ent)?, parcial)?;
-    let script = desde_json(fusion.get("script").cloned().unwrap_or(Value::Null), nombre)?;
-    let data = desde_json(fusion.get("data").cloned().unwrap_or(Value::Null), nombre)?;
-    ent.script = script;
-    ent.script_data = data;
+    let scripts: Vec<crate::scene::ScriptComponentData> =
+        desde_json(fusion.get("scripts").cloned().unwrap_or(Value::Null), nombre)
+            .unwrap_or_default();
+    if !scripts.is_empty() {
+        ent.set_scripts(scripts);
+    } else {
+        let script = desde_json(fusion.get("script").cloned().unwrap_or(Value::Null), nombre)?;
+        let data = desde_json(fusion.get("data").cloned().unwrap_or(Value::Null), nombre)?;
+        ent.script = script;
+        ent.script_data = data;
+        ent.scripts.clear();
+        ent.normalize_scripts();
+    }
     registrar(&mut ent.components, nombre);
     Ok(())
 }

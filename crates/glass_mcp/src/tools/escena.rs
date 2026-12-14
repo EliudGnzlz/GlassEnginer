@@ -69,6 +69,11 @@ pub(crate) fn schema_glass_modify_component() -> Value {
             "script": {
                 "type": "string",
                 "description": "Nombre de clase C# para vincular componente Script"
+            },
+            "scripts": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Lista completa de clases C# de la entidad (multi-script, como Unity); sustituye a script"
             }
         },
         "required": ["entity_id"]
@@ -361,7 +366,13 @@ pub(crate) fn handler_glass_modify_component(ctx: &mut ToolCtx<'_>) -> McpRespon
     if let Some(col) = color {
         modified |= ctx.scene.modify_material(entity_id, col, wireframe);
     }
-    if let Some(script_name) = script_opt {
+    if let Some(clases) = ctx.args.get("scripts").and_then(|v| v.as_array()) {
+        let clases: Vec<String> = clases
+            .iter()
+            .filter_map(|c| c.as_str().map(|s| s.to_string()))
+            .collect();
+        modified |= ctx.scene.set_entity_scripts(entity_id, clases);
+    } else if let Some(script_name) = script_opt {
         modified |= ctx.scene.modify_script(entity_id, Some(script_name));
     }
 
