@@ -561,6 +561,20 @@ pub struct InputDataFfi {
     pub buttons_down: u32,
     /// Bit i = el botón del eje i se soltó ESTE frame.
     pub buttons_up: u32,
+    // Input v3 (append-only tras buttons_up): delta de ratón/rueda,
+    // botones con bordes y máscaras de teclas. Offsets fijados por
+    // contrato (ver test de layout).
+    pub mouse_delta_x: f32,
+    pub mouse_delta_y: f32,
+    pub mouse_scroll_x: f32,
+    pub mouse_scroll_y: f32,
+    pub mouse_buttons: u32,
+    pub mouse_buttons_down: u32,
+    pub mouse_buttons_up: u32,
+    // 4 bytes de relleno implícito hasta keys_held (offset 328)
+    pub keys_held: [u64; 2],
+    pub keys_down: [u64; 2],
+    pub keys_up: [u64; 2],
 }
 
 static GLOBAL_INPUT: Mutex<InputDataFfi> = Mutex::new(InputDataFfi {
@@ -580,6 +594,16 @@ static GLOBAL_INPUT: Mutex<InputDataFfi> = Mutex::new(InputDataFfi {
     buttons: 0,
     buttons_down: 0,
     buttons_up: 0,
+    mouse_delta_x: 0.0,
+    mouse_delta_y: 0.0,
+    mouse_scroll_x: 0.0,
+    mouse_scroll_y: 0.0,
+    mouse_buttons: 0,
+    mouse_buttons_down: 0,
+    mouse_buttons_up: 0,
+    keys_held: [0; 2],
+    keys_down: [0; 2],
+    keys_up: [0; 2],
 });
 
 pub fn set_input_state(input: InputDataFfi) {
@@ -614,10 +638,30 @@ pub fn set_legacy_input_layout(legacy: bool) {
     LEGACY_INPUT_LAYOUT.store(legacy, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Tamaño del `InputData` de C# anterior a ESTE bloque (input v2):
+/// incluye ratón/ejes, pero no delta de ratón, rueda ni máscaras de teclas.
+pub const V2_INPUT_DATA_LEN: usize = 296;
+
+/// Activo cuando el managed exporta `InputV3Marker` (mismo bloque que los
+/// campos nuevos). Por defecto es `false`: se escribe solo el prefijo v2
+/// de 296 bytes, que es lo que reserva un managed sin el marcador.
+static INPUT_V3_LAYOUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_input_v3_layout(v3: bool) {
+    INPUT_V3_LAYOUT.store(v3, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_legacy_input_layout() -> bool {
+    LEGACY_INPUT_LAYOUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Cuántos bytes escribe `get_input` según la generación del managed.
 fn input_write_len() -> usize {
     if LEGACY_INPUT_LAYOUT.load(std::sync::atomic::Ordering::Relaxed) {
         LEGACY_INPUT_DATA_LEN
+    } else if !INPUT_V3_LAYOUT.load(std::sync::atomic::Ordering::Relaxed) {
+        V2_INPUT_DATA_LEN
     } else {
         std::mem::size_of::<InputDataFfi>()
     }
@@ -3980,7 +4024,18 @@ mod tests {
         assert_eq!(offset_of!(InputDataFfi, mouse_left_held), 20);
         assert_eq!(offset_of!(InputDataFfi, mouse_left_down), 21);
         assert_eq!(offset_of!(InputDataFfi, mouse_left_up), 22);
-        assert_eq!(size_of::<InputDataFfi>(), 296);
+        assert_eq!(offset_of!(InputDataFfi, buttons_up), 292);
+        assert_eq!(offset_of!(InputDataFfi, mouse_delta_x), 296);
+        assert_eq!(offset_of!(InputDataFfi, mouse_delta_y), 300);
+        assert_eq!(offset_of!(InputDataFfi, mouse_scroll_x), 304);
+        assert_eq!(offset_of!(InputDataFfi, mouse_scroll_y), 308);
+        assert_eq!(offset_of!(InputDataFfi, mouse_buttons), 312);
+        assert_eq!(offset_of!(InputDataFfi, mouse_buttons_down), 316);
+        assert_eq!(offset_of!(InputDataFfi, mouse_buttons_up), 320);
+        assert_eq!(offset_of!(InputDataFfi, keys_held), 328);
+        assert_eq!(offset_of!(InputDataFfi, keys_down), 344);
+        assert_eq!(offset_of!(InputDataFfi, keys_up), 360);
+        assert_eq!(size_of::<InputDataFfi>(), 376);
     }
 
     /// Con el layout heredado activo, `get_input` escribe SOLO el prefijo
@@ -4044,17 +4099,92 @@ mod tests {
             ..Default::default()
         });
         set_legacy_input_layout(false);
-        // El buffer destino es el struct COMPLETO actual (296 B):
-        // con el layout moderno get_input escribe el tamaño entero.
-        let mut buf = [0u8; 296];
+        set_input_v3_layout(true);
+        let mut buf = [0u8; std::mem::size_of::<InputDataFfi>()];
         let rc = unsafe { get_input(buf.as_mut_ptr() as *mut InputDataFfi) };
+        set_input_v3_layout(false);
         set_input_state(previo);
         assert_eq!(rc, BRIDGE_OK);
-        let written = unsafe { *(buf.as_ptr() as *const InputDataFfi) };
+        let written = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputDataFfi) };
         assert_eq!(written.mouse_x, 800.0);
         assert_eq!(written.mouse_y, 500.0);
         assert_eq!(written.mouse_left_held, 1);
         assert_eq!(written.mouse_left_up, 1);
+    }
+
+    /// Sin marcador v3, `get_input` escribe SOLO el prefijo v2 de 296 bytes:
+    /// un managed de la generación anterior reserva exactamente ese tamaño.
+    #[test]
+    fn get_input_v2_escribe_solo_el_prefijo_de_296() {
+        let _g = FFI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previo = get_input_state();
+        set_input_state(InputDataFfi {
+            move_x: 0.0,
+            move_z: 0.0,
+            jump: 0,
+            run: 0,
+            camera: 0,
+            mouse_x: 800.0,
+            mouse_y: 500.0,
+            mouse_left_held: 1,
+            mouse_left_down: 0,
+            mouse_left_up: 1,
+            ..Default::default()
+        });
+        set_legacy_input_layout(false);
+        set_input_v3_layout(false);
+        let mut buf = [0xAAu8; std::mem::size_of::<InputDataFfi>()];
+        let rc = unsafe { get_input(buf.as_mut_ptr() as *mut InputDataFfi) };
+        set_input_state(previo);
+        assert_eq!(rc, BRIDGE_OK);
+        assert!(
+            buf[V2_INPUT_DATA_LEN..].iter().all(|&b| b == 0xAA),
+            "sin marcador v3 get_input escribió más allá de los {V2_INPUT_DATA_LEN} bytes"
+        );
+        let written = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputDataFfi) };
+        assert_eq!(written.mouse_x, 800.0);
+        assert_eq!(written.mouse_y, 500.0);
+        assert_eq!(written.mouse_left_held, 1);
+        assert_eq!(written.mouse_left_up, 1);
+    }
+
+    /// Con `InputV3Marker` presente, `get_input` escribe el struct completo
+    /// de 376 bytes con los campos nuevos.
+    #[test]
+    fn get_input_v3_escribe_el_struct_completo() {
+        let _g = FFI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previo = get_input_state();
+        set_input_state(InputDataFfi {
+            mouse_delta_x: 12.5,
+            mouse_delta_y: -7.25,
+            mouse_scroll_x: 1.0,
+            mouse_scroll_y: -2.0,
+            mouse_buttons: 5,
+            mouse_buttons_down: 1,
+            mouse_buttons_up: 4,
+            keys_held: [0x1122_3344_5566_7788, 0x99AA],
+            keys_down: [0x1, 0x2],
+            keys_up: [0x3, 0x4],
+            ..Default::default()
+        });
+        set_legacy_input_layout(false);
+        set_input_v3_layout(true);
+        let mut buf = [0u8; std::mem::size_of::<InputDataFfi>()];
+        let rc = unsafe { get_input(buf.as_mut_ptr() as *mut InputDataFfi) };
+        set_input_v3_layout(false);
+        set_input_state(previo);
+        assert_eq!(rc, BRIDGE_OK);
+        let written = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputDataFfi) };
+        assert_eq!(written.mouse_delta_x, 12.5);
+        assert_eq!(written.mouse_delta_y, -7.25);
+        assert_eq!(written.mouse_scroll_x, 1.0);
+        assert_eq!(written.mouse_scroll_y, -2.0);
+        assert_eq!(written.mouse_buttons, 5);
+        assert_eq!(written.mouse_buttons_down, 1);
+        assert_eq!(written.mouse_buttons_up, 4);
+        assert_eq!(written.keys_held, [0x1122_3344_5566_7788, 0x99AA]);
+        assert_eq!(written.keys_down, [0x1, 0x2]);
+        assert_eq!(written.keys_up, [0x3, 0x4]);
     }
 
     /// El FFI del punto de interacción publica y limpia el global que la

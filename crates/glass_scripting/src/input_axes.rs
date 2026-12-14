@@ -2,7 +2,10 @@
 //!
 //! El módulo separa los datos (`InputAxisDef`, serializable) del estado
 //! (`AxisBank`, que suaviza los valores frame a frame y calcula los bordes
-//! de botón).
+//! de botón). Incluye además:
+//! - Ejes de ratón (`mouse = "x" | "y" | "scroll"`): respuesta directa
+//!   `delta * sensitivity`, sin clamp ni suavizado.
+//! - Nombres canónicos de tecla (80 bits) y máscaras held/down/up para FFI.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +28,8 @@ pub struct InputAxisDef {
     #[serde(default = "d_sensitivity")] pub sensitivity: f32,
     #[serde(default)] pub snap: bool,
     #[serde(default)] pub invert: bool,
+    /// Fuente de ratón: `""` (eje normal), `"x"`, `"y"` o `"scroll"`.
+    #[serde(default)] pub mouse: String,
 }
 
 impl InputAxisDef {
@@ -47,6 +52,7 @@ impl InputAxisDef {
             sensitivity: 3.0,
             snap: false,
             invert: false,
+            mouse: String::new(),
         }
     }
 
@@ -63,11 +69,31 @@ impl InputAxisDef {
             sensitivity: 1000.0,
             snap: false,
             invert: false,
+            mouse: String::new(),
+        }
+    }
+
+    /// Eje de ratón con los valores por defecto de Unity para ejes nuevos:
+    /// sensibilidad 0.1, dead 0 y gravity 0 (sin suavizado ni clamp).
+    pub fn mouse_axis(name: &str, mouse: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            positive: String::new(),
+            negative: String::new(),
+            alt_positive: String::new(),
+            alt_negative: String::new(),
+            gravity: 0.0,
+            dead: 0.0,
+            sensitivity: 0.1,
+            snap: false,
+            invert: false,
+            mouse: mouse.to_string(),
         }
     }
 }
 
-/// Conjunto clásico de ejes de Unity adaptado a nombres de tecla canónicos.
+/// Conjunto clásico de ejes de Unity adaptado a nombres de tecla canónicos,
+/// más los ejes de ratón nuevos por defecto.
 pub fn default_input_axes() -> Vec<InputAxisDef> {
     vec![
         InputAxisDef::key("Horizontal", "d", "a", "right", "left"),
@@ -78,7 +104,19 @@ pub fn default_input_axes() -> Vec<InputAxisDef> {
         InputAxisDef::button("Fire3", "mouse2", ""),
         InputAxisDef::button("Submit", "return", ""),
         InputAxisDef::button("Cancel", "escape", ""),
+        InputAxisDef::mouse_axis("Mouse X", "x"),
+        InputAxisDef::mouse_axis("Mouse Y", "y"),
+        InputAxisDef::mouse_axis("Mouse ScrollWheel", "scroll"),
     ]
+}
+
+/// Delta de ratón/rueda de un frame, en el espacio que entrega la app
+/// (píxeles de ventana para dx/dy, líneas para scroll_y).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseDelta {
+    pub dx: f32,
+    pub dy: f32,
+    pub scroll_y: f32,
 }
 
 /// Estado resultante de un frame de evaluación del banco de ejes.
@@ -158,10 +196,13 @@ impl AxisBank {
     }
 
     /// Como `update`, con dos fuentes más del MANDO (gamepad):
-    /// `pad_axis(i)` se suma al objetivo antes del clamp ( el
+    /// `pad_axis(i)` se suma al objetivo antes del clamp (el
     /// llamante decide el signo, p. ej. el stick izquierdo para
     /// Horizontal/Vertical) y `pad_button(i)` se suma al botón
     /// del eje (p. ej. el botón A para Jump).
+    ///
+    /// Conserva la firma histórica: delega en `update_full` con delta
+    /// de ratón cero.
     pub fn update_with_pad(
         &mut self,
         dt: f32,
@@ -169,6 +210,27 @@ impl AxisBank {
         analog: &dyn Fn(usize) -> f32,
         pad_button: &dyn Fn(usize) -> bool,
         pad_axis: &dyn Fn(usize) -> f32,
+    ) -> AxisFrame {
+        self.update_full(
+            dt,
+            down,
+            analog,
+            pad_button,
+            pad_axis,
+            MouseDelta::default(),
+        )
+    }
+
+    /// Versión completa: además del mando recibe el delta de ratón/rueda
+    /// del frame para los ejes `mouse = "x" | "y" | "scroll"`.
+    pub fn update_full(
+        &mut self,
+        dt: f32,
+        down: &dyn Fn(&str) -> bool,
+        analog: &dyn Fn(usize) -> f32,
+        pad_button: &dyn Fn(usize) -> bool,
+        pad_axis: &dyn Fn(usize) -> f32,
+        mouse: MouseDelta,
     ) -> AxisFrame {
         let n = self.defs.len();
         let mut frame = AxisFrame {
@@ -181,6 +243,33 @@ impl AxisBank {
 
         for i in 0..n {
             let def = &self.defs[i];
+
+            // Ejes de ratón: valor directo delta*sensitivity, sin dead,
+            // sin clamp a [-1,1], sin suavizado y con botón siempre falso.
+            if !def.mouse.is_empty() {
+                let mut v = if def.mouse.eq_ignore_ascii_case("x") {
+                    mouse.dx * def.sensitivity
+                } else if def.mouse.eq_ignore_ascii_case("y") {
+                    // dy positivo es hacia abajo en ventana; Unity usa Y
+                    // positiva hacia arriba.
+                    -mouse.dy * def.sensitivity
+                } else if def.mouse.eq_ignore_ascii_case("scroll") {
+                    mouse.scroll_y * def.sensitivity
+                } else {
+                    0.0
+                };
+                if def.invert {
+                    v = -v;
+                }
+                self.values[i] = v;
+                self.prev_buttons[i] = false;
+                frame.values[i] = v;
+                frame.raw[i] = v;
+                frame.buttons[i] = false;
+                frame.buttons_down[i] = false;
+                frame.buttons_up[i] = false;
+                continue;
+            }
 
             // Lado positivo / negativo del eje (teclas o botones)
             let pos = (!def.positive.is_empty() && down(&def.positive))
@@ -232,6 +321,57 @@ impl AxisBank {
 
         frame
     }
+}
+
+// --- Nombres canónicos de tecla y máscaras de 80 bits ---
+
+/// Número de teclas canónicas publicadas por FFI.
+pub const KEY_COUNT: usize = 80;
+
+/// Orden EXACTO de bits del contrato FFI de teclado.
+pub const KEY_NAMES: [&str; KEY_COUNT] = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "space", "return", "escape", "tab", "backspace", "delete", "insert",
+    "home", "end", "pageup", "pagedown",
+    "up", "down", "left", "right",
+    "shift_left", "shift_right", "ctrl_left", "ctrl_right",
+    "alt_left", "alt_right",
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    "comma", "period", "minus", "equals", "semicolon", "apostrophe",
+    "lbracket", "rbracket", "backslash", "slash", "grave",
+];
+
+/// Índice de bit (0..80) de un nombre canónico de tecla.
+pub fn key_bit_index(name: &str) -> Option<u32> {
+    KEY_NAMES
+        .iter()
+        .position(|&n| n == name)
+        .map(|i| i as u32)
+}
+
+/// Nombre canónico de la tecla en el índice de bit dado.
+pub fn key_name_for_index(index: usize) -> Option<&'static str> {
+    KEY_NAMES.get(index).copied()
+}
+
+static PREV_KEYS_HELD: std::sync::Mutex<[u64; 2]> = std::sync::Mutex::new([0, 0]);
+
+/// Calcula los bordes down/up de las máscaras de teclado respecto al
+/// frame anterior y actualiza el estado previo global.
+pub fn key_masks(held: [u64; 2]) -> ([u64; 2], [u64; 2], [u64; 2]) {
+    let mut prev = PREV_KEYS_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let down = [held[0] & !prev[0], held[1] & !prev[1]];
+    let up = [prev[0] & !held[0], prev[1] & !held[1]];
+    *prev = held;
+    (held, down, up)
+}
+
+/// Reinicia el estado previo de las máscaras (útil en tests).
+pub fn reset_key_masks() {
+    let mut prev = PREV_KEYS_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    *prev = [0, 0];
 }
 
 // --- Registro global de definiciones ---
@@ -379,5 +519,124 @@ mod tests {
         assert!(def.negative.is_empty());
         assert!(!def.snap);
         assert!(!def.invert);
+        assert!(def.mouse.is_empty());
+    }
+
+    #[test]
+    fn ejes_de_raton_por_defecto() {
+        let defs = default_input_axes();
+        let mx = defs.iter().find(|d| d.name == "Mouse X").unwrap();
+        let my = defs.iter().find(|d| d.name == "Mouse Y").unwrap();
+        let ms = defs.iter().find(|d| d.name == "Mouse ScrollWheel").unwrap();
+        assert_eq!(mx.mouse, "x");
+        assert_eq!(my.mouse, "y");
+        assert_eq!(ms.mouse, "scroll");
+        for d in [mx, my, ms] {
+            assert!((d.sensitivity - 0.1).abs() < 1e-6);
+            assert_eq!(d.dead, 0.0);
+            assert_eq!(d.gravity, 0.0);
+        }
+    }
+
+    #[test]
+    fn ejes_de_raton_sin_suavizado_ni_clamp() {
+        let mut bank = banco_default();
+        let ix = bank.index_of("Mouse X").unwrap();
+        let iy = bank.index_of("Mouse Y").unwrap();
+        let is = bank.index_of("Mouse ScrollWheel").unwrap();
+
+        let f = bank.update_full(
+            0.016,
+            &|_| false,
+            &|_| 0.0,
+            &|_| false,
+            &|_| 0.0,
+            MouseDelta { dx: 10.0, dy: 10.0, scroll_y: 2.0 },
+        );
+        assert!((f.values[ix] - 1.0).abs() < 1e-6);
+        // dy hacia abajo en ventana => Mouse Y negativa (arriba positivo)
+        assert!((f.values[iy] + 1.0).abs() < 1e-6);
+        assert!((f.values[is] - 0.2).abs() < 1e-6);
+        assert!(!f.buttons[ix] && !f.buttons_down[ix] && !f.buttons_up[ix]);
+
+        // Sin clamp a [-1,1]: 100 px * 0.1 = 10 en un solo frame
+        let f = bank.update_full(
+            0.016,
+            &|_| false,
+            &|_| 0.0,
+            &|_| false,
+            &|_| 0.0,
+            MouseDelta { dx: 100.0, dy: 0.0, scroll_y: 0.0 },
+        );
+        assert!((f.values[ix] - 10.0).abs() < 1e-5);
+
+        // update_with_pad delega con delta cero: los ejes de ratón no se mueven
+        let f = bank.update_with_pad(0.016, &|_| false, &|_| 0.0, &|_| false, &|_| 0.0);
+        assert_eq!(f.values[ix], 0.0);
+        assert_eq!(f.values[iy], 0.0);
+    }
+
+    #[test]
+    fn eje_de_raton_invertido() {
+        let mut def = InputAxisDef::mouse_axis("Mouse X Inv", "x");
+        def.invert = true;
+        let mut bank = AxisBank::new(vec![def]);
+        let f = bank.update_full(
+            0.016,
+            &|_| false,
+            &|_| 0.0,
+            &|_| false,
+            &|_| 0.0,
+            MouseDelta { dx: 10.0, dy: 0.0, scroll_y: 0.0 },
+        );
+        assert!((f.values[0] + 1.0).abs() < 1e-6);
+        assert!(!f.buttons[0]);
+    }
+
+    #[test]
+    fn nombres_canonicos_de_tecla() {
+        assert_eq!(key_bit_index("a"), Some(0));
+        assert_eq!(key_bit_index("z"), Some(25));
+        assert_eq!(key_bit_index("0"), Some(26));
+        assert_eq!(key_bit_index("9"), Some(35));
+        assert_eq!(key_bit_index("space"), Some(36));
+        assert_eq!(key_bit_index("pagedown"), Some(46));
+        assert_eq!(key_bit_index("up"), Some(47));
+        assert_eq!(key_bit_index("right"), Some(50));
+        assert_eq!(key_bit_index("shift_left"), Some(51));
+        assert_eq!(key_bit_index("alt_right"), Some(56));
+        assert_eq!(key_bit_index("f1"), Some(57));
+        assert_eq!(key_bit_index("f12"), Some(68));
+        assert_eq!(key_bit_index("comma"), Some(69));
+        assert_eq!(key_bit_index("grave"), Some(79));
+        assert_eq!(key_bit_index("nope"), None);
+        for (i, name) in KEY_NAMES.iter().enumerate() {
+            assert_eq!(key_bit_index(name), Some(i as u32));
+            assert_eq!(key_name_for_index(i), Some(*name));
+        }
+        assert_eq!(key_name_for_index(KEY_COUNT), None);
+    }
+
+    #[test]
+    fn mascaras_de_teclas_con_bordes() {
+        reset_key_masks();
+        // "a" = bit 0 (palabra 0); "f12" = bit 68 => palabra 1, bit 4
+        let a = 1u64;
+        let f12 = 1u64 << (68 - 64);
+
+        let (held, down, up) = key_masks([a, 0]);
+        assert_eq!(held, [a, 0]);
+        assert_eq!(down, [a, 0]);
+        assert_eq!(up, [0, 0]);
+
+        let (_, down, up) = key_masks([a, f12]);
+        assert_eq!(down, [0, f12]);
+        assert_eq!(up, [0, 0]);
+
+        let (_, down, up) = key_masks([0, 0]);
+        assert_eq!(down, [0, 0]);
+        assert_eq!(up, [a, f12]);
+
+        reset_key_masks();
     }
 }

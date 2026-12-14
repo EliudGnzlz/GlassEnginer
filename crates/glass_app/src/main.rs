@@ -4250,7 +4250,7 @@ fn key_name(code: KeyCode) -> Option<&'static str> {
         ControlLeft => "ctrl_left", ControlRight => "ctrl_right",
         AltLeft => "alt_left", AltRight => "alt_right",
         Enter => "return", Escape => "escape", Tab => "tab",
-        Backspace => "backspace", Delete => "delete",
+        Backspace => "backspace", Delete => "delete", Insert => "insert",
         Home => "home", End => "end",
         PageUp => "pageup", PageDown => "pagedown",
         F1 => "f1", F2 => "f2", F3 => "f3", F4 => "f4", F5 => "f5",
@@ -11848,6 +11848,31 @@ let resueltos = if body.has_collider {
                 if i.key_down(egui::Key::Space) { down_names.insert("space"); }
                 if i.key_down(egui::Key::V) { down_names.insert("v"); }
                 if i.modifiers.shift { down_names.insert("shift"); }
+
+                const LETRAS: [(egui::Key, &'static str); 26] = [
+                    (egui::Key::A, "a"), (egui::Key::B, "b"), (egui::Key::C, "c"),
+                    (egui::Key::D, "d"), (egui::Key::E, "e"), (egui::Key::F, "f"),
+                    (egui::Key::G, "g"), (egui::Key::H, "h"), (egui::Key::I, "i"),
+                    (egui::Key::J, "j"), (egui::Key::K, "k"), (egui::Key::L, "l"),
+                    (egui::Key::M, "m"), (egui::Key::N, "n"), (egui::Key::O, "o"),
+                    (egui::Key::P, "p"), (egui::Key::Q, "q"), (egui::Key::R, "r"),
+                    (egui::Key::S, "s"), (egui::Key::T, "t"), (egui::Key::U, "u"),
+                    (egui::Key::V, "v"), (egui::Key::W, "w"), (egui::Key::X, "x"),
+                    (egui::Key::Y, "y"), (egui::Key::Z, "z"),
+                ];
+                const DIGITOS: [(egui::Key, &'static str); 10] = [
+                    (egui::Key::Num0, "0"), (egui::Key::Num1, "1"),
+                    (egui::Key::Num2, "2"), (egui::Key::Num3, "3"),
+                    (egui::Key::Num4, "4"), (egui::Key::Num5, "5"),
+                    (egui::Key::Num6, "6"), (egui::Key::Num7, "7"),
+                    (egui::Key::Num8, "8"), (egui::Key::Num9, "9"),
+                ];
+                for (k, n) in LETRAS {
+                    if i.key_down(k) { down_names.insert(n); }
+                }
+                for (k, n) in DIGITOS {
+                    if i.key_down(k) { down_names.insert(n); }
+                }
             });
         }
 
@@ -11859,6 +11884,15 @@ let resueltos = if body.has_collider {
         if self.mouse.right_held { down_names.insert("mouse1"); }
         if self.mouse.middle_held { down_names.insert("mouse2"); }
 
+        // Estado del ratón de ESTE frame (consumo único): deltas del frame,
+        // rueda y bordes/máscara de los tres botones.
+        let mouse_frame = self.mouse.take_frame();
+        let mouse_axis_delta = glass_scripting::input_axes::MouseDelta {
+            dx: mouse_frame.delta_x,
+            dy: mouse_frame.delta_y,
+            scroll_y: mouse_frame.scroll_y,
+        };
+
         // Fuentes del mando por eje, resueltas ANTES de la
         // llamada (el banco se toma prestado mutable en ella).
         let pad_src: Vec<(bool, f32)> = self
@@ -11867,12 +11901,13 @@ let resueltos = if body.has_collider {
             .iter()
             .map(|d| (pad_button_for(&d.name, &pad), pad_axis_for(&d.name, &pad)))
             .collect();
-        let axis_frame = self.axis_bank.update_with_pad(
+        let axis_frame = self.axis_bank.update_full(
             0.016667,
             &|n: &str| down_names.contains(n),
             &|_i: usize| 0.0,
             &|i: usize| pad_src.get(i).is_some_and(|t| t.0),
             &|i: usize| pad_src.get(i).map_or(0.0, |t| t.1),
+            mouse_axis_delta,
         );
         let move_x = self.axis_bank.value_of("Horizontal");
         let move_z = self.axis_bank.value_of("Vertical");
@@ -11888,7 +11923,8 @@ let resueltos = if body.has_collider {
         // entre ambos al presentar), así que la conversión se hace aquí,
         // donde se conocen los dos tamaños. Los bordes de pulsación y
         // liberación se consumen una sola vez por frame.
-        let (mouse_down_edge, mouse_up_edge) = self.mouse.take_edges();
+        let mouse_down_edge = (mouse_frame.down & 1) != 0;
+        let mouse_up_edge = (mouse_frame.up & 1) != 0;
         let win_size = window.inner.inner_size();
         let (off_w, off_h) = (
             renderer.offscreen.extent.width as f32,
@@ -11945,6 +11981,25 @@ let resueltos = if body.has_collider {
             if *u { btn_up |= 1 << i; }
         }
 
+        // Máscaras de teclado canónicas (80 bits en dos u64).
+        let mut keys_held = [0u64; 2];
+        for key in &self.keys_pressed {
+            if let PhysicalKey::Code(code) = key {
+                if let Some(name) = key_name(*code) {
+                    if let Some(bit) = glass_scripting::input_axes::key_bit_index(name) {
+                        keys_held[(bit / 64) as usize] |= 1u64 << (bit % 64);
+                    }
+                }
+            }
+        }
+        for name in &down_names {
+            if let Some(bit) = glass_scripting::input_axes::key_bit_index(name) {
+                keys_held[(bit / 64) as usize] |= 1u64 << (bit % 64);
+            }
+        }
+        let (keys_held, keys_down, keys_up) =
+            glass_scripting::input_axes::key_masks(keys_held);
+
         glass_scripting::set_input_state(glass_scripting::InputDataFfi {
             move_x,
             move_z,
@@ -11953,7 +12008,7 @@ let resueltos = if body.has_collider {
             camera: camera_val,
             mouse_x: mouse_render_x,
             mouse_y: mouse_render_y,
-            mouse_left_held: self.mouse.left_held as u8,
+            mouse_left_held: (mouse_frame.held & 1) as u8,
             mouse_left_down: mouse_down_edge as u8,
             mouse_left_up: mouse_up_edge as u8,
             axis_count: axis_frame.values.len() as u32,
@@ -11962,6 +12017,16 @@ let resueltos = if body.has_collider {
             buttons: btn,
             buttons_down: btn_down,
             buttons_up: btn_up,
+            mouse_delta_x: mouse_frame.delta_x,
+            mouse_delta_y: mouse_frame.delta_y,
+            mouse_scroll_x: mouse_frame.scroll_x,
+            mouse_scroll_y: mouse_frame.scroll_y,
+            mouse_buttons: mouse_frame.held,
+            mouse_buttons_down: mouse_frame.down,
+            mouse_buttons_up: mouse_frame.up,
+            keys_held,
+            keys_down,
+            keys_up,
         });
 
         // Clics sobre botones del Canvas: activos en el standalone y en el
@@ -18206,14 +18271,12 @@ impl ApplicationHandler for GlassEngineApp {
                 if let Some(egui_winit) = &mut self.egui_winit {
                     // Capturar WASD/Space ANTES de egui para que nunca sean bloqueadas
                     if let WindowEvent::KeyboardInput { event: ref key_ev, .. } = event {
-                        if let PhysicalKey::Code(
-                            KeyCode::KeyW | KeyCode::KeyS | KeyCode::KeyA | KeyCode::KeyD | KeyCode::Space
-                            | KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight
-                            | KeyCode::ShiftLeft | KeyCode::ShiftRight | KeyCode::KeyV,
-                        ) = key_ev.physical_key {
-                            match key_ev.state {
-                                ElementState::Pressed => { self.keys_pressed.insert(key_ev.physical_key); }
-                                ElementState::Released => { self.keys_pressed.remove(&key_ev.physical_key); }
+                        if let PhysicalKey::Code(code) = key_ev.physical_key {
+                            if key_name(code).is_some() {
+                                match key_ev.state {
+                                    ElementState::Pressed => { self.keys_pressed.insert(key_ev.physical_key); }
+                                    ElementState::Released => { self.keys_pressed.remove(&key_ev.physical_key); }
+                                }
                             }
                         }
                     }
@@ -18301,17 +18364,15 @@ impl ApplicationHandler for GlassEngineApp {
             // conjunto, `run` y `camera` nunca podían valer 1 en el
             // binario puro (en el editor las cubría la vía de egui).
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(
-                    KeyCode::KeyW | KeyCode::KeyS | KeyCode::KeyA | KeyCode::KeyD | KeyCode::Space
-                    | KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight
-                    | KeyCode::ShiftLeft | KeyCode::ShiftRight | KeyCode::KeyV,
-                ) = event.physical_key {
-                    match event.state {
-                        ElementState::Pressed => {
-                            self.keys_pressed.insert(event.physical_key);
-                        }
-                        ElementState::Released => {
-                            self.keys_pressed.remove(&event.physical_key);
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    if key_name(code).is_some() {
+                        match event.state {
+                            ElementState::Pressed => {
+                                self.keys_pressed.insert(event.physical_key);
+                            }
+                            ElementState::Released => {
+                                self.keys_pressed.remove(&event.physical_key);
+                            }
                         }
                     }
                 }
@@ -18336,16 +18397,17 @@ impl ApplicationHandler for GlassEngineApp {
             // y la consume el bloque de ScrollRect en render_frame. No
             // consume el evento: egui-winit ya recibió su copia.
             WindowEvent::MouseWheel { delta, .. } => {
-                match delta {
-                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
-                        self.rueda_acumulada[0] += x;
-                        self.rueda_acumulada[1] += y;
-                    }
+                let (sx, sy) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => (x, y),
                     winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        self.rueda_acumulada[0] += pos.x as f32 / 16.0;
-                        self.rueda_acumulada[1] += pos.y as f32 / 16.0;
+                        (pos.x as f32 / 16.0, pos.y as f32 / 16.0)
                     }
-                }
+                };
+                // ScrollRect conserva su acumulador; input lee una copia
+                // acumulada aparte en MouseState.
+                self.rueda_acumulada[0] += sx;
+                self.rueda_acumulada[1] += sy;
+                self.mouse.on_scroll(sx, sy);
             }
             WindowEvent::Resized(physical_size) => {
                 if let (Some(renderer), Some(vk_ctx)) = (&mut self.renderer, &self.vulkan_context) {
