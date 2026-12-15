@@ -26,3 +26,11 @@ Escena MinimalCharacter completa en Play: W sostenida con
 posición antes/después de DemoMinimalCharacter (975),
 disparo por ruta real del arma con impacto/munición,
 HUD, inventario, daño. Evidencia: logs y capturas.
+
+## Veredicto prueba real NeoFPS 2026-12-15
+
+Importación: 8.662 convertidos, escena MinimalCharacter
+981 entidades. Play: proceso vivo, jerarquía cargada,
+sin segfault ni excepciones; viewport oscuro en captura
+(hueco de render/iluminación por declarar). Movimiento/
+disparo de corpus no medidos por posición en esta corrida.
