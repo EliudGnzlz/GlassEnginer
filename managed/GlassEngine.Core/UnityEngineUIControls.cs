@@ -308,10 +308,10 @@ namespace UnityEngine.UI
                 TextGenerator generador = cachedTextGeneratorForLayout;
                 generador.Populate(m_Text, GetGenerationSettings(new Vector2(0f, 0f)));
 
-                UILineInfo[] lineas = generador.lines;
+                var lineas = generador.lines;
                 UICharInfo[] caracteres = generador.characters;
                 float maximo = 0f;
-                for (int i = 0; i < lineas.Length; i++)
+                for (int i = 0; i < lineas.Count; i++)
                 {
                     float ancho = 0f;
                     int fin = lineas[i].endCharIdx < caracteres.Length ? lineas[i].endCharIdx : caracteres.Length;
@@ -334,9 +334,9 @@ namespace UnityEngine.UI
                 TextGenerator generador = cachedTextGeneratorForLayout;
                 generador.Populate(m_Text, GetGenerationSettings(new Vector2(0f, 0f)));
 
-                UILineInfo[] lineas = generador.lines;
+                var lineas = generador.lines;
                 float alto = 0f;
-                for (int i = 0; i < lineas.Length; i++)
+                for (int i = 0; i < lineas.Count; i++)
                     alto += lineas[i].height * (i == 0 ? 1f : m_LineSpacing);
                 return alto;
             }
