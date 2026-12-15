@@ -170,6 +170,12 @@ internal static class SerializedFields
         // referencias a objetos de Unity sigue rechazado.
         if (typeof(ScriptableObject).IsAssignableFrom(tipo))
             return null;
+        // Referencia a objeto de la escena (Transform, GameObject,
+        // componente o script): el ripper anota la entidad convertida
+        // en el $ref ("entity") y Convertir la materializa.
+        if (tipo == typeof(GameObject) || typeof(Component).IsAssignableFrom(tipo)
+            || tipo == typeof(UnityEngine.Object))
+            return null;
         if (EsReferenciaUnity(tipo))
             return "referencia a objeto de Unity (no soportada en v1)";
         if (EsDeSystemOUnity(tipo))
@@ -194,6 +200,11 @@ internal static class SerializedFields
     // valor es null o {"$ref": …}, y en arrays/List<> lo son por elemento.
     private static string? RazonNoConvertible(Type tipo, JsonElement valor, bool conResolver)
     {
+        // Campo interfaz (p. ej. IAimController) con referencia de
+        // escena: se resuelve por la entidad anotada igual que un
+        // componente; sin $ref sigue la regla general.
+        if (tipo.IsInterface && TieneRef(valor))
+            return null;
         if (!conResolver)
             return RazonNoConvertible(tipo);
         if (EsReferenciaPorGuid(tipo))
@@ -265,7 +276,22 @@ internal static class SerializedFields
             }
             if (typeof(ScriptableObject).IsAssignableFrom(tipo))
                 return ScriptableObject.ResolverReferencia(referencia, warnOnce);
-            throw new FormatException("referencia a objeto de Unity sin resolver para este tipo de campo");
+            // Referencia local de escena: el ripper anotó la entidad
+            // convertida ("entity"). Sin anotación (escena vieja o
+            // referencia irresoluble marcada null) el campo queda
+            // null con aviso, como una referencia rota en Unity.
+            if (referencia.TryGetProperty("entity", out JsonElement entidadJson)
+                && entidadJson.TryGetUInt64(out ulong entidad) && entidad != 0)
+            {
+                GameObject go = GameObject.MaterializarDeEscena(entidad);
+                if (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object))
+                    return go;
+                if (typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface)
+                    return go.GetComponent(tipo);
+            }
+            warnOnce($"fields|ref-escena|{tipo.FullName}",
+                $"referencia de escena sin entidad resuelta para {tipo.Name}; se deja en null");
+            return null;
         }
 
         if (tipo.IsEnum)

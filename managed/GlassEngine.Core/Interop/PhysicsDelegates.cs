@@ -705,3 +705,7 @@ public delegate int OverlapCapsuleDelegate(
     ulong excludeEntityId,
     IntPtr outEntities,
     uint capacity);
+
+// Forma del primer collider (causa segfault).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int GetColliderShapeDelegate(ulong entityId, IntPtr outCode, IntPtr outSize, IntPtr outOffset);

@@ -1903,7 +1903,9 @@ namespace UnityEngine
         // FindObjectOfType: primera instancia en orden de creación, o null.
 
         public static T FindObjectOfType<T>() where T : Object
-            => (T)PrimeroEnvuelto(typeof(T), false)!;
+        {
+            return (T)PrimeroEnvuelto(typeof(T), false)!;
+        }
 
         public static T FindObjectOfType<T>(bool includeInactive) where T : Object
             => (T)PrimeroEnvuelto(typeof(T), includeInactive)!;
@@ -2371,8 +2373,12 @@ namespace UnityEngine
 
         private static void RecogerEnDescendientes(
             ulong entityId, bool includeInactive, System.Type type,
-            System.Collections.Generic.List<Component> lista)
+            System.Collections.Generic.List<Component> lista,
+            System.Collections.Generic.HashSet<ulong>? visitados = null)
         {
+            visitados ??= new System.Collections.Generic.HashSet<ulong>();
+            if (!visitados.Add(entityId) || visitados.Count > 512)
+                return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)
                 lista.AddRange(go.GetComponents(type));
@@ -2381,7 +2387,7 @@ namespace UnityEngine
             {
                 ulong hijo = RuntimeBridge.GetChild(entityId, i);
                 if (hijo != 0)
-                    RecogerEnDescendientes(hijo, includeInactive, type, lista);
+                    RecogerEnDescendientes(hijo, includeInactive, type, lista, visitados);
             }
         }
 /// <summary>Intenta obtener un componente del GameObject de este componente; false si no existe.</summary>
@@ -3582,12 +3588,43 @@ private int _layer;
             // que se materializa como BoxCollider (declarado); el
             // material, enabled y las consultas sí van contra el
             // collider nativo real de la entidad.
-            if ((type == typeof(Collider) || type == typeof(BoxCollider))
-                && RuntimeBridge.GetCollidersEnabled(EntityId) is not null)
+            if (typeof(Collider).IsAssignableFrom(type)
+                && RuntimeBridge.GetColliderShape(EntityId, out int codigo, out float[] tam, out float[] off))
             {
-                var bc = new BoxCollider { gameObject = this, name = typeof(BoxCollider).Name };
-                AddComponentInternal(bc);
-                return bc;
+                System.Type? forma = codigo switch
+                {
+                    0 => typeof(BoxCollider),
+                    1 => typeof(SphereCollider),
+                    2 => typeof(CapsuleCollider),
+                    3 => typeof(MeshCollider),
+                    _ => null,
+                };
+                if (forma is not null && (type == typeof(Collider) || type == forma))
+                {
+                    var bc = (Collider)System.Activator.CreateInstance(forma)!;
+                    bc.gameObject = this;
+                    bc.name = forma.Name;
+                    var centro = new Vector3(off[0], off[1], off[2]);
+                    switch (bc)
+                    {
+                        case BoxCollider caja:
+                            caja.center = centro;
+                            caja.size = new Vector3(tam[0] * 2f, tam[1] * 2f, tam[2] * 2f);
+                            break;
+                        case SphereCollider esfera:
+                            esfera.center = centro;
+                            esfera.radius = tam[0];
+                            break;
+                        case CapsuleCollider capsula:
+                            capsula.center = centro;
+                            capsula.radius = tam[1];
+                            capsula.height = tam[0] * 2f + tam[1] * 2f;
+                            break;
+                    }
+                    AddComponentInternal(bc);
+                    return bc;
+                }
+                return null;
             }
             return null;
         }

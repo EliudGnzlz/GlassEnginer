@@ -1,5 +1,5 @@
 use crate::documentos::{campo, referencia, texto_de};
-use crate::escenas::PrefabConvertido;
+use crate::escenas::{anotar_refs_entidad, PrefabConvertido};
 use crate::ejes::{convertir_cuaternion, convertir_escala, convertir_posicion};
 use glass_core::scene::EntityData;
 use serde_yaml::Value;
@@ -472,6 +472,18 @@ pub fn expandir_instancia(
         avisos.push(format!(
             "RemovedComponents quitados solo de `components`, campo de datos sin tocar (sin mapeo nombre→campo en este módulo): {solo_components}"
         ));
+    }
+
+    // Referencias locales de campos: las del prefab apuntan a sus
+    // fileID/entidades; en el clon deben apuntar al clon. Lo que no
+    // resuelve en el prefab queda marcado null para que la escena no
+    // lo case por colisión de fileID. Los añadidos (refs de escena)
+    // se anotan después, en el núcleo de escenas.
+    {
+        let resolver = |fid: i64| entidad_por_fileid.get(&fid).copied();
+        for clon in &mut clones {
+            anotar_refs_entidad(clon, &resolver, Some(&viejo_a_nuevo), true);
+        }
     }
 
     // Added: tras los Removed. Los añadidos no llevan vínculo al prefab.

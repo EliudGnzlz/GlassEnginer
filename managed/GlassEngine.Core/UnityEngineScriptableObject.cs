@@ -91,6 +91,39 @@ namespace UnityEngine
         internal static ScriptableObject? ResolverDesdeJson(string guid, long fileId, JsonElement raiz,
             Func<JsonElement, Type, object?>? resolverReferencias, Action<string, string> warnOnce)
         {
+            // Sin resolver del llamante, las $ref del propio asset se
+            // resuelven aquí: en Unity un .asset trae sub-objetos que se
+            // referencian entre sí con fileID local y sin guid (el grafo
+            // de movimiento de NeoFPS: contenedor → nodo raíz → estados,
+            // conexiones y condiciones, todos en el mismo asset). Sin
+            // esto cada referencia intra-asset quedaba null y el grafo
+            // nacía vacío. Una $ref con otro guid va al registro
+            // compartido, igual que en Resources.Load.
+            if (resolverReferencias is null)
+            {
+                Func<JsonElement, Type, object?>? local = null;
+                local = (valor, tipoCampo) =>
+                {
+                    if (valor.ValueKind != JsonValueKind.Object
+                        || !valor.TryGetProperty("$ref", out JsonElement referencia)
+                        || referencia.ValueKind != JsonValueKind.Object)
+                        return null;
+                    long refFileId = referencia.TryGetProperty("fileID", out JsonElement rf)
+                        && rf.TryGetInt64(out long rv) ? rv : 0;
+                    if (refFileId == 0)
+                        return null;
+                    string? refGuid = referencia.TryGetProperty("guid", out JsonElement rg)
+                        && rg.ValueKind == JsonValueKind.String ? rg.GetString() : null;
+                    ScriptableObject? resuelto = string.IsNullOrWhiteSpace(refGuid)
+                        || string.Equals(refGuid.Trim(), guid, StringComparison.OrdinalIgnoreCase)
+                        ? ResolverDesdeJson(guid, refFileId, raiz, local, warnOnce)
+                        : ResolverReferencia(referencia, warnOnce);
+                    return resuelto is not null && tipoCampo.IsInstanceOfType(resuelto)
+                        ? resuelto
+                        : null;
+                };
+                resolverReferencias = local;
+            }
             lock (s_bloqueoCompartidos)
             {
                 var clave = (guid, fileId);

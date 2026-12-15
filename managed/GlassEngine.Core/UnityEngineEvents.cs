@@ -147,7 +147,10 @@ namespace UnityEngine.Events
             if (Persistentes.Count == 0)
                 return;
             foreach (LlamadaPersistente llamada in Persistentes.ToArray())
-                llamada.Invocar(args);
+            {
+                try { llamada.Invocar(args); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
+            }
         }
     }
 
@@ -179,7 +182,8 @@ namespace UnityEngine.Events
             if (_oyentes.Count == 0)
                 return;
             foreach (UnityAction oyente in _oyentes.ToArray())
-                oyente();
+                try { oyente(); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
         }
     }
 
@@ -211,7 +215,8 @@ namespace UnityEngine.Events
             if (_oyentes.Count == 0)
                 return;
             foreach (UnityAction<T0> oyente in _oyentes.ToArray())
-                oyente(arg0);
+                try { oyente(arg0); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
         }
     }
 
@@ -243,7 +248,8 @@ namespace UnityEngine.Events
             if (_oyentes.Count == 0)
                 return;
             foreach (UnityAction<T0, T1> oyente in _oyentes.ToArray())
-                oyente(arg0, arg1);
+                try { oyente(arg0, arg1); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
         }
     }
 
@@ -275,7 +281,8 @@ namespace UnityEngine.Events
             if (_oyentes.Count == 0)
                 return;
             foreach (UnityAction<T0, T1, T2> oyente in _oyentes.ToArray())
-                oyente(arg0, arg1, arg2);
+                try { oyente(arg0, arg1, arg2); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
         }
     }
 
@@ -307,7 +314,8 @@ namespace UnityEngine.Events
             if (_oyentes.Count == 0)
                 return;
             foreach (UnityAction<T0, T1, T2, T3> oyente in _oyentes.ToArray())
-                oyente(arg0, arg1, arg2, arg3);
+                try { oyente(arg0, arg1, arg2, arg3); }
+                catch (System.Exception ex) { Debug.LogError($"Error en UnityEvent: {ex.Message}"); }
         }
     }
 }

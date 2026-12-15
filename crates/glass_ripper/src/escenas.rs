@@ -346,6 +346,88 @@ fn valor_json(v: &Value) -> Option<serde_json::Value> {
     }
 }
 
+
+/// Anota las referencias locales (`$ref` sin guid) de un valor JSON de
+/// campos con la entidad convertida (`"entity"`), para que el runtime
+/// resuelva Transform/GameObject/componente de la escena (en Unity una
+/// referencia sin guid apunta a un objeto del mismo archivo). Con
+/// `remapear` (expansión de prefab) una `entity` ya anotada en el
+/// espacio del prefab pasa al id del clon; sin ella se resuelve el
+/// fileID con `resolver`. Lo irresoluble con `marcar_nulo` queda
+/// `"entity": null`: marca explícita para que una pasada posterior con
+/// otro mapa no lo case por colisión de fileID.
+pub(crate) fn anotar_refs_locales(
+    valor: &mut serde_json::Value,
+    resolver: &dyn Fn(i64) -> Option<u64>,
+    remapear: Option<&HashMap<u64, u64>>,
+    marcar_nulo: bool,
+) {
+    match valor {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                anotar_refs_locales(item, resolver, remapear, marcar_nulo);
+            }
+        }
+        serde_json::Value::Object(mapa) => {
+            let es_ref_local = mapa.get("$ref").is_some_and(|r| {
+                r.get("guid").is_none_or(|g| g.is_null())
+            });
+            if es_ref_local {
+                if let Some(r) = mapa.get_mut("$ref").and_then(|r| r.as_object_mut()) {
+                    match r.get("entity").and_then(|e| e.as_u64()) {
+                        Some(vieja) => {
+                            if let Some(nueva) =
+                                remapear.and_then(|m| m.get(&vieja).copied())
+                            {
+                                r.insert("entity".to_string(), serde_json::json!(nueva));
+                            }
+                        }
+                        None if !r.contains_key("entity") => {
+                            let fid = r.get("fileID").and_then(|f| f.as_i64()).unwrap_or(0);
+                            match resolver(fid) {
+                                Some(ent) => {
+                                    r.insert("entity".to_string(), serde_json::json!(ent));
+                                }
+                                None if marcar_nulo => {
+                                    r.insert("entity".to_string(), serde_json::Value::Null);
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                return;
+            }
+            for v in mapa.values_mut() {
+                anotar_refs_locales(v, resolver, remapear, marcar_nulo);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Anota las referencias locales de los campos de script de una entidad.
+pub(crate) fn anotar_refs_entidad(
+    e: &mut EntityData,
+    resolver: &dyn Fn(i64) -> Option<u64>,
+    remapear: Option<&HashMap<u64, u64>>,
+    marcar_nulo: bool,
+) {
+    if e.scripts.is_empty() && e.script_data.is_none() {
+        return;
+    }
+    let mut scripts = e.all_scripts();
+    for sd in &mut scripts {
+        for v in sd.campos.values_mut() {
+            anotar_refs_locales(v, resolver, remapear, marcar_nulo);
+        }
+    }
+    if !scripts.is_empty() {
+        e.set_scripts(scripts);
+    }
+}
+
 /// fileIDs de una lista de `m_Modification` (`m_AddedGameObjects`,
 /// `m_AddedComponents`): referencias `{fileID}` o, en versiones
 /// recientes, entradas con `addedObject: {fileID}`. Sin ceros.
@@ -1740,6 +1822,23 @@ fn ejecutar_nucleo(
             .sumar(format!("ClassID {clase} ({nombre}): {n} documentos omitidos"));
     }
 
+    // Referencias locales de campos (Transform/GameObject/componente
+    // de la escena): se anota la entidad convertida. Los clones ya
+    // traen la suya de la expansión (o la marca null); aquí se
+    // resuelven las planas y las de añadidos contra el mapa del
+    // archivo (GameObjects, componentes y anclajes stripped).
+    {
+        let resolver = |fid: i64| {
+            por_fileid
+                .get(&fid)
+                .or_else(|| anclajes.get(&fid))
+                .copied()
+        };
+        for e in &mut entidades {
+            anotar_refs_entidad(e, &resolver, None, false);
+        }
+    }
+
     Nucleo {
         entidades,
         planas,
@@ -2510,6 +2609,66 @@ Transform:
         )
         .expect("se convierte por el camino normal");
         assert!(convertido.prefab.variant_of.is_none());
+    }
+
+
+    /// Referencia local de escena en un campo (Transform de otro
+    /// objeto, sin guid): el $ref sale anotado con la entidad
+    /// convertida para que el runtime lo resuelva.
+    #[test]
+    fn referencia_local_de_escena_anota_entidad() {
+        let texto = r#"%YAML 1.1
+--- !u!1 &100
+GameObject:
+  m_Component:
+  - component: {fileID: 400}
+  - component: {fileID: 11400}
+  m_Name: Jugador
+  m_IsActive: 1
+--- !u!4 &400
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!114 &11400
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: aaaabbbbccccddddeeeeffff00001111, type: 3}
+  objetivo: {fileID: 401}
+  roto: {fileID: 999}
+--- !u!1 &101
+GameObject:
+  m_Component:
+  - component: {fileID: 401}
+  m_Name: Camara
+  m_IsActive: 1
+--- !u!4 &401
+Transform:
+  m_GameObject: {fileID: 101}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 1, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+"#;
+        let (entidades, _) =
+            convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        let jugador = entidades.iter().find(|e| e.name == "Jugador").unwrap();
+        let camara = entidades.iter().find(|e| e.name == "Camara").unwrap();
+        let campos = &jugador.all_scripts()[0].campos;
+        assert_eq!(
+            campos.get("objetivo"),
+            Some(&serde_json::json!({"$ref": {"guid": null, "fileID": 401, "type": 0, "entity": camara.id}}))
+        );
+        // Irresoluble en escena plana: sin anotación (el runtime avisa).
+        assert_eq!(
+            campos.get("roto"),
+            Some(&serde_json::json!({"$ref": {"guid": null, "fileID": 999, "type": 0}}))
+        );
     }
 
     const G_MALLA: &str = "0123456789abcdef0123456789abcdef";

@@ -21,6 +21,9 @@ internal enum HostState
 
     /// <summary>Destruido o desenganchado: no reenvía nada más.</summary>
     Destroyed,
+
+    /// <summary>Awake lanzó: sin DeliverEnable/Start/Update con estado parcial.</summary>
+    Faulted,
 }
 
 /// <summary>
@@ -368,7 +371,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             }
             catch (Exception ex)
             {
-                LogError($"Error interno despertando '{h._type.Name}': {ex}");
+                LogError($"Error interno despertando '{h._type.Name}': {ex.GetType().Name}: {ex.Message}");
             }
         }
         s_pending.RemoveAll(static h => h.State != HostState.Bound);
@@ -383,7 +386,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             }
             catch (Exception ex)
             {
-                LogError($"Error interno en Start de '{h._type.Name}': {ex}");
+                LogError($"Error interno en Start de '{h._type.Name}': {ex.GetType().Name}: {ex.Message}");
             }
         }
 
@@ -394,7 +397,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         }
         catch (Exception ex)
         {
-            LogError($"Error interno en FlushStart de ciclo de vida: {ex}");
+            LogError($"Error interno en FlushStart de ciclo de vida: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -431,7 +434,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             }
             catch (Exception ex)
             {
-                LogError($"Error interno en LateUpdate de '{h._type.Name}': {ex}");
+                LogError($"Error interno en LateUpdate de '{h._type.Name}': {ex.GetType().Name}: {ex.Message}");
             }
         }
     }
@@ -578,6 +581,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         catch (Exception ex)
         {
             ReportException(what, ex);
+            if (what == "Awake")
+                State = HostState.Faulted;
             return null;
         }
     }
@@ -617,7 +622,10 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             {
                 // Primera aparición: se emite completa y se abre la ventana de resumen.
                 s_errors[key] = new ErrorStat { Count = 0, LastSummaryTimestamp = now };
-                message = $"[{typeName}] excepción en {what}: {ex}";
+                // Sin stack: formatearlo tumbaba el proceso (segfault
+                // NeoFPS); tipo y mensaje bastan para el aviso y la
+                // excepción queda capturada, no cruza el FFI.
+                message = $"[{typeName}] excepción en {what}: {ex.GetType().Name}: {ex.Message}";
             }
             else
             {
