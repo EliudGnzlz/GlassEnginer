@@ -9,6 +9,7 @@
 use glass_core::scene::MaterialData;
 use serde_yaml::Value;
 
+use crate::documentos::DocumentoUnity;
 use crate::RipperError;
 
 /// GUID de los recursos extra integrados de Unity (shader Standard).
@@ -32,9 +33,28 @@ pub fn convertir_material(
     texto: &str,
     resolver: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
-    let (material, mut avisos) = documento_raiz(ruta, texto, "Material")?;
-    let shader = Shader::detectar(ruta, &material)?;
-    let propiedades = Propiedades::leer(&material, &mut avisos);
+    let (material, avisos) = documento_raiz(ruta, texto, "Material")?;
+    convertir_material_valor(ruta, &material, avisos, resolver)
+}
+
+/// Convierte un `.mat` ya parseado a documentos (YAML o binario).
+pub fn convertir_material_docs(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    resolver: &dyn Fn(&str) -> Option<String>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let (material, avisos) = documento_raiz_docs(ruta, docs, "Material")?;
+    convertir_material_valor(ruta, &material, avisos, resolver)
+}
+
+fn convertir_material_valor(
+    ruta: &str,
+    material: &Value,
+    mut avisos: Vec<String>,
+    resolver: &dyn Fn(&str) -> Option<String>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let shader = Shader::detectar(ruta, material)?;
+    let propiedades = Propiedades::leer(material, &mut avisos);
     let mut datos = MaterialData::default();
     aplicar(&mut datos, shader, &propiedades, resolver, &mut avisos);
     Ok((datos, avisos))
@@ -550,6 +570,18 @@ pub(crate) fn error_conversion(ruta: &str, motivo: impl Into<String>) -> RipperE
         ruta: ruta.to_string(),
         motivo: motivo.into(),
     }
+}
+
+/// Busca en documentos ya parseados el documento con nombre `clave`.
+pub(crate) fn documento_raiz_docs(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    clave: &str,
+) -> Result<(Value, Vec<String>), RipperError> {
+    docs.iter()
+        .find(|d| d.nombre == clave)
+        .map(|d| (d.valor.clone(), Vec::new()))
+        .ok_or_else(|| error_conversion(ruta, format!("no se encontró el documento {clave}")))
 }
 
 /// Busca, en un archivo UnityYAML posiblemente multidocumento, el
