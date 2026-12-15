@@ -82,6 +82,9 @@ namespace UnityEngine
         /// <summary>Material de la fuente (respaldo v1).</summary>
         public Material? material { get; set; }
 
+        /// <summary>Si la fuente tiene el carácter, como en Unity.</summary>
+        public bool HasCharacter(char c) => true;
+
         /// <summary>Pide caracteres a la textura (respaldo v1).</summary>
         public void RequestCharactersInTexture(string characters, int size = 0,
             FontStyle style = FontStyle.Normal)
@@ -193,6 +196,9 @@ namespace UnityEngine
         }
 
         /// <summary>Ancho preferido estimado, como en Unity.</summary>
+        /// <summary>Extents del rectángulo generado, como en Unity.</summary>
+        public Rect rectExtents { get; set; }
+
         public float GetPreferredWidth(string str, TextGenerationSettings settings) =>
             (str?.Length ?? 0) * settings.fontSize * 0.5f;
 
@@ -261,6 +267,9 @@ namespace UnityEngine.UI
         }
 
         public bool raycastTarget { get; set; } = true;
+
+        /// <summary>Ajusta un punto a píxel, como en Unity.</summary>
+        public virtual Vector2 PixelAdjustPoint(Vector2 point) => point;
 
         public Vector4 raycastPadding { get; set; }
 

@@ -228,6 +228,15 @@ namespace UnityEngine
         /// <summary>Tipo de evento para un control, como en Unity.</summary>
         public EventType GetTypeForControl(int controlID) => type;
 
+        /// <summary>Tipo crudo del evento, como en Unity.</summary>
+        public EventType rawType => type;
+
+        /// <summary>
+        /// Saca el siguiente evento IMGUI, como en Unity. Respaldo v1:
+        /// sin cola IMGUI devuelve false.
+        /// </summary>
+        public static bool PopEvent(Event outEvent) => false;
+
         /// <summary>Derivado de modifiers: Alt.</summary>
         public bool alt
         {

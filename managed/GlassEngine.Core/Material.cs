@@ -207,6 +207,21 @@ public sealed class Material
     }
 
     public string name { get; }
+
+    private readonly System.Collections.Generic.Dictionary<string, UnityEngine.Texture>
+        _texturasRespaldo = new System.Collections.Generic.Dictionary<string, UnityEngine.Texture>();
+
+    /// <summary>Fija textura por nombre, como en Unity (respaldo v1).</summary>
+    public void SetTexture(string name, UnityEngine.Texture value) =>
+        _texturasRespaldo[name] = value;
+
+    /// <summary>Fija textura por id, como en Unity (respaldo v1).</summary>
+    public void SetTexture(int nameID, UnityEngine.Texture value) =>
+        _texturasRespaldo[nameID.ToString()] = value;
+
+    /// <summary>Lee textura por nombre, como en Unity.</summary>
+    public UnityEngine.Texture GetTexture(string name) =>
+        _texturasRespaldo.TryGetValue(name, out var t) ? t : null;
     internal string? BaseName { get; }
     internal uint Handle { get; }
     internal bool IsInstance { get; }

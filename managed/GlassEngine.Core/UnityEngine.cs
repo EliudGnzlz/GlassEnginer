@@ -62,6 +62,12 @@ namespace UnityEngine
             return new Vector3(v.x, v.y, 0f);
         }
 
+        /// <summary>Convierte un Vector2 en Vector4 con z = w = 0.</summary>
+        public static implicit operator Vector4(Vector2 v)
+        {
+            return new Vector4(v.x, v.y, 0f, 0f);
+        }
+
         // Igualdad aproximada como en Unity (F7).
         public static bool operator ==(Vector2 a, Vector2 b) => (a - b).sqrMagnitude < 9.99999944E-11f;
         public static bool operator ==(Vector2 a, Vector3 b) => a == (Vector2)b;
@@ -6861,7 +6867,6 @@ public static class DragDrop
 
     public class Canvas : Component
     {
-        public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
         public RenderMode renderMode { get; set; } = RenderMode.ScreenSpaceOverlay;
 
 private Camera? _worldCamera;
