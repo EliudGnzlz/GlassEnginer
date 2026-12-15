@@ -49,3 +49,8 @@ comprobación: marcar principal y re-capturar. (2) Luz
 direccional intensidad 0.75 sin ambiental/skybox.
 (3) Materiales/shader importados. (4) Culling/capas.
 Reproducción mínima: escena con cámara no principal.
+
+Datos: AimerPitch activa, cadena activa, mundo
+(0,1.75,4), near 0.01 far 1000. Luz direccional
+blanca 0.75. Hipótesis (1) refutada por Rayo.
+Superviviente: materiales/ambiental por discriminar.
