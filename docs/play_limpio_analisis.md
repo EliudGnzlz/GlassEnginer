@@ -58,3 +58,9 @@ Superviviente: materiales/ambiental por discriminar.
 Control negativo: cámara is_main=False + suelo + sol,
 brillo medio 115.5 en captura: se ve. Hipótesis (1)
 muerta con evidencia.
+
+Materiales: 918 mallas color cian, shader triangle,
+modelo Environment_Prototyping (no encontrado en
+medición anterior): mallas sin geometría = oscuro.
+Capas: Default 909, Layer10 49, Layer9 19, UI 2.
+Ambiental hemisférico en renderer.rs light_dir.w.
