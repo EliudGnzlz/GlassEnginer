@@ -7,6 +7,7 @@
 
 use serde_yaml::Value;
 
+use crate::binario;
 use crate::materiales::{deduplicar_claves, entrecomillar_guids};
 
 /// Un documento de un archivo UnityYAML.
@@ -193,6 +194,121 @@ pub fn texto_de(v: &Value, clave: &str) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+/// Decodifica un asset serializado de Unity a documentos: YAML (UTF-8 o
+/// Windows-1252) vía el parser existente, o binario SerializedFile vía
+/// `binario.rs`.
+pub fn documentos_de_bytes(bytes: &[u8]) -> Result<Vec<DocumentoUnity>, String> {
+    let sin_bom = quitar_bom(bytes);
+    if sin_bom.starts_with(b"%YAML") {
+        let texto = decodificar_texto(bytes);
+        return Ok(partir_documentos(&texto));
+    }
+    if binario::es_serialized_file(bytes) {
+        return binario::documentos_binarios(bytes);
+    }
+    if parece_serialized_file(bytes) {
+        // Cabecera con forma de SerializedFile (p.ej. versión no soportada):
+        // delegamos para obtener el error claro en vez de tratarlo como texto.
+        return binario::documentos_binarios(bytes);
+    }
+    let texto = decodificar_texto(bytes);
+    Ok(partir_documentos(&texto))
+}
+
+fn quitar_bom(bytes: &[u8]) -> &[u8] {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        &bytes[3..]
+    } else {
+        bytes
+    }
+}
+
+/// Detecta una cabecera con forma de SerializedFile aunque la versión no esté
+/// soportada, para devolver un error claro en lugar de intentar decodificar
+/// binario como texto.
+fn parece_serialized_file(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 {
+        return false;
+    }
+    let version = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if !(1..=999).contains(&version) {
+        return false;
+    }
+    let len = bytes.len() as u64;
+    if version >= 22 {
+        if bytes.len() < 48 {
+            return false;
+        }
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&bytes[16..24]);
+        let meta = i64::from_be_bytes(a);
+        a.copy_from_slice(&bytes[24..32]);
+        let file = i64::from_be_bytes(a);
+        a.copy_from_slice(&bytes[32..40]);
+        let data = i64::from_be_bytes(a);
+        meta >= 0
+            && file >= 0
+            && data >= 0
+            && (meta as u64) <= len
+            && (data as u64) <= len
+            && (data as u64) >= 48
+    } else {
+        let meta = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+        let file = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as u64;
+        let data = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as u64;
+        (file == len || data <= len) && data >= 20 && meta <= len
+    }
+}
+
+fn decodificar_texto(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            let mut salida = String::with_capacity(bytes.len());
+            for &b in bytes {
+                salida.push(byte_win1252(b));
+            }
+            salida
+        }
+    }
+}
+
+/// Tabla mínima Windows-1252 para 0x80..0x9F; los bytes no definidos se
+/// sustituyen por U+FFFD para no introducir caracteres de control en YAML.
+fn byte_win1252(b: u8) -> char {
+    match b {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
+        0x00..=0x7F => b as char,
+        _ => '\u{FFFD}',
     }
 }
 
