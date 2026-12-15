@@ -21,6 +21,9 @@ internal enum HostState
 
     /// <summary>Destruido o desenganchado: no reenvía nada más.</summary>
     Destroyed,
+
+    /// <summary>Awake lanzó: sin DeliverEnable/Start/Update con estado parcial.</summary>
+    Faulted,
 }
 
 /// <summary>
@@ -582,6 +585,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         catch (Exception ex)
         {
             ReportException(what, ex);
+            if (what == "Awake")
+                State = HostState.Faulted;
             return null;
         }
     }

@@ -2371,8 +2371,12 @@ namespace UnityEngine
 
         private static void RecogerEnDescendientes(
             ulong entityId, bool includeInactive, System.Type type,
-            System.Collections.Generic.List<Component> lista)
+            System.Collections.Generic.List<Component> lista,
+            System.Collections.Generic.HashSet<ulong>? visitados = null)
         {
+            visitados ??= new System.Collections.Generic.HashSet<ulong>();
+            if (!visitados.Add(entityId))
+                return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)
                 lista.AddRange(go.GetComponents(type));
@@ -2381,7 +2385,7 @@ namespace UnityEngine
             {
                 ulong hijo = RuntimeBridge.GetChild(entityId, i);
                 if (hijo != 0)
-                    RecogerEnDescendientes(hijo, includeInactive, type, lista);
+                    RecogerEnDescendientes(hijo, includeInactive, type, lista, visitados);
             }
         }
 /// <summary>Intenta obtener un componente del GameObject de este componente; false si no existe.</summary>

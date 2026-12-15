@@ -6806,10 +6806,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     [UnmanagedCallersOnly(EntryPoint = "TickAllScripts")]
     public static void TickAllScripts(float deltaTime)
     {
-        TransformCache.BeginFrame();
-
         try
         {
+            TransformCache.BeginFrame();
             KeyValuePair<int, GlassBehaviour>[] instances;
             // Los mismos valores de la foto, para los ganchos del huésped (§3).
             List<GlassBehaviour> snapshot;
