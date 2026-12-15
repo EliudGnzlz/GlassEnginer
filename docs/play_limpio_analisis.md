@@ -19,3 +19,10 @@ Respaldo declarado: layout UI, Event.PopEvent, dibujo
 Line/Trail, IK Animator, máscaras malla UI.
 Falta: paquetes Lu (STP, Military (2), World Streamer 2)
 pendientes de confirmación; Play corpus completo de Rayo.
+
+## Plan prueba real NeoFPS (al recibir paquete)
+
+Escena MinimalCharacter completa en Play: W sostenida con
+posición antes/después de DemoMinimalCharacter (975),
+disparo por ruta real del arma con impacto/munición,
+HUD, inventario, daño. Evidencia: logs y capturas.
