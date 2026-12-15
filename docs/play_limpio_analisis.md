@@ -64,3 +64,9 @@ modelo Environment_Prototyping (no encontrado en
 medición anterior): mallas sin geometría = oscuro.
 Capas: Default 909, Layer10 49, Layer9 19, UI 2.
 Ambiental hemisférico en renderer.rs light_dir.w.
+
+Causa raíz: 918/918 mallas modelo único
+Environment_Prototyping; el .glb SÍ existe en la
+importación, pero el editor busca en assets del repo:
+resolvedor no mira la raíz importada. Capacidad
+general: resolver modelos en raíz del proyecto.
