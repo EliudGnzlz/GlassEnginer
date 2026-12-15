@@ -7,7 +7,8 @@ use glass_core::animator::{
 use serde_yaml::Value;
 
 use crate::documentos::{
-    booleano, campo, entero_de, flotante, partir_documentos, referencia, texto_de, RefUnity,
+    booleano, campo, entero_de, flotante, partir_documentos, referencia, texto_de, DocumentoUnity,
+    RefUnity,
 };
 
 const MAX_BLEND_DEPTH: usize = 16;
@@ -742,8 +743,16 @@ pub fn convertir_controlador(
     resolver_clip: &dyn Fn(&str, i64) -> Option<String>,
 ) -> Result<(AnimatorController, Vec<String>), String> {
     let docs = partir_documentos(texto);
+    convertir_controlador_docs(&docs, resolver_clip)
+}
+
+/// Convierte un `.controller` ya parseado a documentos (YAML o binario).
+pub fn convertir_controlador_docs(
+    docs: &[DocumentoUnity],
+    resolver_clip: &dyn Fn(&str, i64) -> Option<String>,
+) -> Result<(AnimatorController, Vec<String>), String> {
     let mut valores: HashMap<(i32, i64), &Value> = HashMap::new();
-    for d in &docs {
+    for d in docs {
         valores.insert((d.clase, d.file_id), &d.valor);
     }
 

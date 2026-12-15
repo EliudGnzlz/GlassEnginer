@@ -1,4 +1,4 @@
-use crate::documentos::{campo, referencia, texto_de};
+use crate::documentos::{campo, referencia, texto_de, DocumentoUnity};
 use crate::escenas::{anotar_refs_entidad, PrefabConvertido};
 use crate::ejes::{convertir_cuaternion, convertir_escala, convertir_posicion};
 use glass_core::scene::EntityData;
@@ -603,6 +603,24 @@ pub fn dependencias_prefab(texto: &str) -> Vec<String> {
         }
     }
 
+    salida
+}
+
+/// Guids de prefabs fuente (`m_SourcePrefab`) en documentos ya parseados.
+pub fn dependencias_prefab_docs(docs: &[DocumentoUnity]) -> Vec<String> {
+    let mut salida = Vec::new();
+    let mut vistos = HashSet::new();
+    for d in docs.iter().filter(|d| d.clase == 1001) {
+        let Some(guid) = campo(&d.valor, "m_SourcePrefab")
+            .and_then(referencia)
+            .and_then(|r| r.guid)
+        else {
+            continue;
+        };
+        if vistos.insert(guid.clone()) {
+            salida.push(guid);
+        }
+    }
     salida
 }
 

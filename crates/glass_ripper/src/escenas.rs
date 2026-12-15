@@ -229,9 +229,17 @@ pub(crate) fn convertir_scriptableobject(
     clase_de_script: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(AssetScriptable, Vec<String>), String> {
     let docs = partir_documentos(texto);
+    convertir_scriptableobject_docs(guid, &docs, clase_de_script)
+}
+
+pub(crate) fn convertir_scriptableobject_docs(
+    guid: &str,
+    docs: &[DocumentoUnity],
+    clase_de_script: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AssetScriptable, Vec<String>), String> {
     let mut avisos = Vec::new();
     let mut objects = Vec::new();
-    for doc in &docs {
+    for doc in docs {
         if doc.clase != 114 {
             continue;
         }
@@ -1867,7 +1875,15 @@ fn convertir_escena_con_resumen(
     prefabs: &HashMap<String, PrefabConvertido>,
 ) -> (Vec<EntityData>, Vec<String>, Vec<(String, ResumenPrefab)>) {
     let docs = partir_documentos(texto);
-    let n = ejecutar_nucleo(&docs, ctx, prefabs, true, true);
+    convertir_escena_con_resumen_docs(&docs, ctx, prefabs)
+}
+
+fn convertir_escena_con_resumen_docs(
+    docs: &[DocumentoUnity],
+    ctx: &ContextoEscena,
+    prefabs: &HashMap<String, PrefabConvertido>,
+) -> (Vec<EntityData>, Vec<String>, Vec<(String, ResumenPrefab)>) {
+    let n = ejecutar_nucleo(docs, ctx, prefabs, true, true);
     let avisos = n.avisos.lineas();
     (n.entidades, avisos, n.resumen)
 }
@@ -1891,11 +1907,22 @@ fn convertir_prefab_interno(
     ctx: &ContextoEscena,
     prefabs: &HashMap<String, PrefabConvertido>,
 ) -> Result<(PrefabConvertido, Vec<String>), String> {
+    let docs = partir_documentos(texto);
+    convertir_prefab_interno_docs(guid, &docs, ctx, prefabs)
+}
+
+fn convertir_prefab_interno_docs(
+    guid: &str,
+    docs: &[DocumentoUnity],
+    ctx: &ContextoEscena,
+    prefabs: &HashMap<String, PrefabConvertido>,
+) -> Result<(PrefabConvertido, Vec<String>), String> {
     // La cabecera legada se aparta antes del núcleo: dentro del propio
     // prefab no es una instancia (el aviso de instancia legada queda
     // para las escenas) y solo aporta la raíz señalada.
-    let (cabeceras, docs): (Vec<_>, Vec<_>) = partir_documentos(texto)
-        .into_iter()
+    let (cabeceras, docs): (Vec<_>, Vec<_>) = docs
+        .iter()
+        .cloned()
         .partition(es_cabecera_legada);
     let raiz_legada = cabeceras
         .first()
@@ -2004,7 +2031,22 @@ pub fn convertir_prefab(
     prefabs: &HashMap<String, PrefabConvertido>,
     informe: &mut InformeImportacion,
 ) -> Result<PrefabConvertido, RipperError> {
-    match convertir_prefab_interno(guid, texto, ctx, prefabs) {
+    let docs = partir_documentos(texto);
+    convertir_prefab_docs(guid, ruta, &docs, ctx, prefabs, informe)
+}
+
+/// Como `convertir_prefab`, con documentos ya parseados (YAML o binario).
+/// En error NO anota línea en el informe: la anota quien llama (antes se
+/// duplicaba entre conversor e importador).
+pub fn convertir_prefab_docs(
+    guid: &str,
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    ctx: &ContextoEscena,
+    prefabs: &HashMap<String, PrefabConvertido>,
+    informe: &mut InformeImportacion,
+) -> Result<PrefabConvertido, RipperError> {
+    match convertir_prefab_interno_docs(guid, docs, ctx, prefabs) {
         Ok((convertido, avisos)) => {
             let detalle = format!(
                 "prefab: {} entidades, raíz {}",
@@ -2014,10 +2056,7 @@ pub fn convertir_prefab(
             volcar_informe(informe, guid, ruta, &detalle, &avisos);
             Ok(convertido)
         }
-        Err(motivo) => {
-            informe.anadir(guid, Some(ruta), EstadoInforme::NoConvertido, motivo.as_str());
-            Err(error_conversion(ruta, &motivo))
-        }
+        Err(motivo) => Err(error_conversion(ruta, &motivo)),
     }
 }
 
@@ -2031,7 +2070,34 @@ pub fn convertir_escena(
     prefabs: &HashMap<String, PrefabConvertido>,
     informe: &mut InformeImportacion,
 ) -> Result<Vec<EntityData>, RipperError> {
-    let (entidades, avisos, resumen) = convertir_escena_con_resumen(texto, ctx, prefabs);
+    let docs = partir_documentos(texto);
+    convertir_escena_docs(guid, ruta, &docs, ctx, prefabs, informe)
+}
+
+/// Como `convertir_escena`, con documentos ya parseados (YAML o binario).
+/// Una escena con GameObjects/PrefabInstance que convierte a 0 entidades
+/// es NO CONVERTIDO (nunca convertido vacío en silencio); una escena sin
+/// GameObjects convierte con aviso explícito. En error anota la línea.
+pub fn convertir_escena_docs(
+    guid: &str,
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    ctx: &ContextoEscena,
+    prefabs: &HashMap<String, PrefabConvertido>,
+    informe: &mut InformeImportacion,
+) -> Result<Vec<EntityData>, RipperError> {
+    let (entidades, mut avisos, resumen) = convertir_escena_con_resumen_docs(docs, ctx, prefabs);
+    if entidades.is_empty() {
+        let hay_go = docs.iter().any(|d| {
+            (d.clase == 1 && !d.stripped) || (d.clase == 1001 && d.nombre == "PrefabInstance")
+        });
+        if hay_go {
+            let motivo = "escena con GameObjects o PrefabInstance pero 0 entidades convertidas";
+            informe.anadir(guid, Some(ruta), EstadoInforme::NoConvertido, motivo);
+            return Err(error_conversion(ruta, motivo));
+        }
+        avisos.push("escena sin GameObjects: 0 entidades".to_string());
+    }
     let detalle = format!("escena: {} entidades", entidades.len());
     volcar_informe(informe, guid, ruta, &detalle, &avisos);
     for (guid_prefab, r) in &resumen {
@@ -2045,6 +2111,75 @@ pub fn convertir_escena(
         );
     }
     Ok(entidades)
+}
+
+
+#[cfg(test)]
+mod tests_escena_vacia {
+    use super::*;
+
+    fn ctx_vacio<'a>(
+        rutas: &'a dyn Fn(&str) -> Option<String>,
+        clase: &'a dyn Fn(&str) -> Option<String>,
+        physmat: &'a dyn Fn(&str) -> Option<String>,
+        objeto: &'a dyn Fn(&str, i64) -> Option<String>,
+    ) -> ContextoEscena<'a> {
+        ContextoEscena {
+            rutas,
+            clase_de_script: clase,
+            physmat_de_guid: physmat,
+            objeto_de_submalla: objeto,
+        }
+    }
+
+    #[test]
+    fn escena_solo_settings_convierte_con_aviso() {
+        let rutas = |_: &str| -> Option<String> { None };
+        let clase = |_: &str| -> Option<String> { None };
+        let physmat = |_: &str| -> Option<String> { None };
+        let objeto = |_: &str, _: i64| -> Option<String> { None };
+        let ctx = ctx_vacio(&rutas, &clase, &physmat, &objeto);
+        let mut informe = InformeImportacion::nuevo();
+        let entidades = convertir_escena(
+            "guid-escena",
+            "Assets/Escena.unity",
+            "%YAML 1.1\n--- !u!104 &1\nRenderSettings:\n  m_ObjectHideFlags: 0\n",
+            &ctx,
+            &HashMap::new(),
+            &mut informe,
+        )
+        .expect("escena solo-settings convierte con aviso");
+        assert!(entidades.is_empty());
+        assert!(informe.lineas.iter().any(|l| {
+            l.guid == "guid-escena"
+                && matches!(l.estado, EstadoInforme::ConvertidoConAvisos)
+                && l.detalle.contains("escena sin GameObjects: 0 entidades")
+        }));
+        assert!(!informe
+            .lineas
+            .iter()
+            .any(|l| matches!(l.estado, EstadoInforme::Convertido)));
+    }
+
+    #[test]
+    fn prefab_con_error_no_anota_linea() {
+        let rutas = |_: &str| -> Option<String> { None };
+        let clase = |_: &str| -> Option<String> { None };
+        let physmat = |_: &str| -> Option<String> { None };
+        let objeto = |_: &str, _: i64| -> Option<String> { None };
+        let ctx = ctx_vacio(&rutas, &clase, &physmat, &objeto);
+        let mut informe = InformeImportacion::nuevo();
+        let resultado = convertir_prefab(
+            "guid-prefab",
+            "Assets/P.prefab",
+            "%YAML 1.1\n--- !u!104 &1\nRenderSettings:\n  m_ObjectHideFlags: 0\n",
+            &ctx,
+            &HashMap::new(),
+            &mut informe,
+        );
+        assert!(resultado.is_err());
+        assert!(informe.lineas.is_empty());
+    }
 }
 
 #[cfg(test)]
