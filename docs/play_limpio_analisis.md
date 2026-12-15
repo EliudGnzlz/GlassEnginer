@@ -42,3 +42,10 @@ disparo corpus siguen abiertos.
 Viewport: 918 MeshRenderer, 1 Light, 1 Camera
 (AimerPitch), 2 Script. Oscuro pese a luz/cámara:
 causa por cazar en render/iluminación general.
+
+Hipótesis ordenadas: (1) cámara única is_main=False en
+(0,0,0): Play sin cámara principal presenta oscuro;
+comprobación: marcar principal y re-capturar. (2) Luz
+direccional intensidad 0.75 sin ambiental/skybox.
+(3) Materiales/shader importados. (4) Culling/capas.
+Reproducción mínima: escena con cámara no principal.
