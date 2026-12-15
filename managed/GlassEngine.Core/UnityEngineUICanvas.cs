@@ -40,6 +40,13 @@ namespace UnityEngine.UI
             _materiales[index] = material;
         }
 
+        /// <summary>Material y textura, como en Unity.</summary>
+        public void SetMaterial(Material material, Texture texture)
+        {
+            SetMaterial(material, 0);
+            _texture = texture;
+        }
+
         public Material? GetMaterial(int index) =>
             index >= 0 && index < _materiales.Count ? _materiales[index] : null;
 

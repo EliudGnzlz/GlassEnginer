@@ -143,7 +143,7 @@ namespace UnityEngine
         private int _fontSizeUsedForBestFit;
         private string _text = string.Empty;
 
-        public UILineInfo[] lines => _lines;
+        public System.Collections.Generic.IList<UILineInfo> lines => _lines;
 
         public UICharInfo[] characters => _characters;
 
