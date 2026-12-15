@@ -54,3 +54,7 @@ Datos: AimerPitch activa, cadena activa, mundo
 (0,1.75,4), near 0.01 far 1000. Luz direccional
 blanca 0.75. Hipótesis (1) refutada por Rayo.
 Superviviente: materiales/ambiental por discriminar.
+
+Control negativo: cámara is_main=False + suelo + sol,
+brillo medio 115.5 en captura: se ve. Hipótesis (1)
+muerta con evidencia.
