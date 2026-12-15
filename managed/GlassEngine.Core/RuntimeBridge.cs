@@ -6755,13 +6755,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         // (p. ej. un [ExecuteAlways] tickado en modo edición) llega
         // sin ese BeginFrame, así que lo despierta ella, como hacen
         // las entradas de contacto y de clic.
-        if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host)
-        {
-            host.EnsureAwake();
-        }
-
         try
         {
+            if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host)
+            {
+                host.EnsureAwake();
+            }
+
             instance.StartIfNeeded();
             instance.Update(deltaTime);
         }

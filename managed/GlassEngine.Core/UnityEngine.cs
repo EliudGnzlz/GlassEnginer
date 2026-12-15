@@ -3582,10 +3582,13 @@ private int _layer;
             // que se materializa como BoxCollider (declarado); el
             // material, enabled y las consultas sí van contra el
             // collider nativo real de la entidad.
-            if ((type == typeof(Collider) || type == typeof(BoxCollider))
+            if (typeof(Collider).IsAssignableFrom(type)
                 && RuntimeBridge.GetCollidersEnabled(EntityId) is not null)
             {
-                var bc = new BoxCollider { gameObject = this, name = typeof(BoxCollider).Name };
+                var tipo = type == typeof(Collider) ? typeof(BoxCollider) : type;
+                var bc = (Collider)System.Activator.CreateInstance(tipo)!;
+                bc.gameObject = this;
+                bc.name = tipo.Name;
                 AddComponentInternal(bc);
                 return bc;
             }
