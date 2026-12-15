@@ -130,6 +130,7 @@ public static class RuntimeBridge
     private static CastShapeAllDelegate? _castShapeAll;
     private static OverlapSphereMaskedDelegate? _overlapSphereMasked;
     private static OverlapCapsuleDelegate? _overlapCapsule;
+    private static GetColliderShapeDelegate? _getColliderShape;
     private static AttachCapsuleColliderDelegate? _attachCapsuleCollider;
     private static AttachCylinderColliderDelegate? _attachCylinderCollider;
     private static SetMassDelegate? _setMass;
@@ -642,6 +643,7 @@ public static class RuntimeBridge
         public IntPtr CastShapeAll;
         public IntPtr OverlapSphereMasked;
         public IntPtr OverlapCapsule;
+        public IntPtr GetColliderShape;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -758,6 +760,8 @@ public static class RuntimeBridge
             _overlapSphereMasked = Marshal.GetDelegateForFunctionPointer<OverlapSphereMaskedDelegate>(callbacks->OverlapSphereMasked);
         if (callbacks->OverlapCapsule != IntPtr.Zero)
             _overlapCapsule = Marshal.GetDelegateForFunctionPointer<OverlapCapsuleDelegate>(callbacks->OverlapCapsule);
+        if (callbacks->GetColliderShape != IntPtr.Zero)
+            _getColliderShape = Marshal.GetDelegateForFunctionPointer<GetColliderShapeDelegate>(callbacks->GetColliderShape);
         if (callbacks->CharacterSetMinMoveDistance != IntPtr.Zero)
             _characterSetMinMoveDistance = Marshal.GetDelegateForFunctionPointer<CharacterSetMinMoveDistanceDelegate>(callbacks->CharacterSetMinMoveDistance);
         if (callbacks->CharacterGetMinMoveDistance != IntPtr.Zero)
@@ -5148,6 +5152,22 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         };
     }
 
+    /// <summary>Forma del primer collider: codigo 0 Box, 1 Sphere, 2 Capsule, 3 Mesh.</summary>
+    public static bool GetColliderShape(ulong entityId, out int code, out float[] size, out float[] offset)
+    {
+        code = -1; size = new float[3]; offset = new float[3];
+        if (_getColliderShape is null) return false;
+        unsafe
+        {
+            fixed (int* pc = &code)
+            fixed (float* ps = size)
+            fixed (float* po = offset)
+            {
+                return _getColliderShape(entityId, (IntPtr)pc, (IntPtr)ps, (IntPtr)po) != 0;
+            }
+        }
+    }
+
     /// <summary>
     /// Todos los impactos de un rayo con máscara, ordenados por
     /// distancia. Mismo patrón de búfer creciente que OverlapSphere.
@@ -7082,7 +7102,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host)
         {
-            host.EnsureAwake();
+            try { host.EnsureAwake(); }
+            catch (Exception ex) { Log(4, $"Error en Awake (ScriptTarget): {ex.Message}"); }
             return (host.Wrapped, host.Wrapped.GetType());
         }
         return (instance, instance.GetType());

@@ -288,6 +288,8 @@ struct PhysicsBridgeCallbacks {
     cast_shape_all: *const c_void,
     overlap_sphere_masked: *const c_void,
     overlap_capsule: *const c_void,
+    // Añadido AL FINAL (causa segfault): forma/size/offset del collider.
+    get_collider_shape: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -1162,6 +1164,7 @@ impl ScriptHost {
     cast_shape_all: glass_physics::glass_physics_cast_shape_all as *const c_void,
     overlap_sphere_masked: glass_physics::glass_physics_overlap_sphere_masked as *const c_void,
     overlap_capsule: glass_physics::glass_physics_overlap_capsule as *const c_void,
+    get_collider_shape: glass_physics::glass_physics_get_collider_shape as *const c_void,
             };
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);

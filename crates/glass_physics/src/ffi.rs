@@ -999,6 +999,34 @@ pub unsafe extern "C" fn glass_physics_get_colliders_enabled(entity_id: u64) -> 
     -1
 }
 
+/// Forma del primer collider: escribe codigo y size/offset (3+3 f32).
+/// Devuelve 1 si hay collider, 0 si no.
+///
+/// # Safety
+/// Los punteros deben ser válidos para 3 f32 o null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_physics_get_collider_shape(
+    entity_id: u64,
+    out_code: *mut i32,
+    out_size: *mut f32,
+    out_offset: *mut f32,
+) -> i32 {
+    if out_code.is_null() || out_size.is_null() || out_offset.is_null() {
+        return 0;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            if let Some((code, size, offset)) = world.collider_shape(entity_id) {
+                *out_code = code;
+                std::ptr::copy_nonoverlapping(size.as_ptr(), out_size, 3);
+                std::ptr::copy_nonoverlapping(offset.as_ptr(), out_offset, 3);
+                return 1;
+            }
+        }
+    }
+    0
+}
+
 /// Todos los impactos de un rayo con máscara de capas
 /// (RaycastAll/RaycastNonAlloc), ordenados por distancia. Escribe
 /// hasta `capacity` impactos y devuelve cuántos escribió (-1 si los

@@ -3583,14 +3583,42 @@ private int _layer;
             // material, enabled y las consultas sí van contra el
             // collider nativo real de la entidad.
             if (typeof(Collider).IsAssignableFrom(type)
-                && RuntimeBridge.GetCollidersEnabled(EntityId) is not null)
+                && RuntimeBridge.GetColliderShape(EntityId, out int codigo, out float[] tam, out float[] off))
             {
-                var tipo = type == typeof(Collider) ? typeof(BoxCollider) : type;
-                var bc = (Collider)System.Activator.CreateInstance(tipo)!;
-                bc.gameObject = this;
-                bc.name = tipo.Name;
-                AddComponentInternal(bc);
-                return bc;
+                System.Type? forma = codigo switch
+                {
+                    0 => typeof(BoxCollider),
+                    1 => typeof(SphereCollider),
+                    2 => typeof(CapsuleCollider),
+                    3 => typeof(MeshCollider),
+                    _ => null,
+                };
+                if (forma is not null && (type == typeof(Collider) || type == forma))
+                {
+                    var bc = (Collider)System.Activator.CreateInstance(forma)!;
+                    bc.gameObject = this;
+                    bc.name = forma.Name;
+                    var centro = new Vector3(off[0], off[1], off[2]);
+                    switch (bc)
+                    {
+                        case BoxCollider caja:
+                            caja.center = centro;
+                            caja.size = new Vector3(tam[0] * 2f, tam[1] * 2f, tam[2] * 2f);
+                            break;
+                        case SphereCollider esfera:
+                            esfera.center = centro;
+                            esfera.radius = tam[0];
+                            break;
+                        case CapsuleCollider capsula:
+                            capsula.center = centro;
+                            capsula.radius = tam[1];
+                            capsula.height = tam[0] * 2f + tam[1] * 2f;
+                            break;
+                    }
+                    AddComponentInternal(bc);
+                    return bc;
+                }
+                return null;
             }
             return null;
         }

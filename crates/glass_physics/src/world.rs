@@ -3140,6 +3140,31 @@ pub fn registrar_slots_colliders(
         }))
     }
 
+    /// Forma del primer collider de la entidad: (codigo, size, offset).
+    /// Codigos: 0 Box (half_extents), 1 Sphere ([radio,0,0]),
+    /// 2 Capsule ([half_height, radio, 0]), 3 Mesh/otro.
+    pub fn collider_shape(&self, entity_id: u64) -> Option<(i32, [f32; 3], [f32; 3])> {
+        let handle = self.get_body_by_entity(entity_id)?;
+        let (rapier, _) = self.get_rapier_handle(handle)?;
+        let rb = self.rigid_body_set.get(rapier)?;
+        let ch = *rb.colliders().first()?;
+        let c = self.collider_set.get(ch)?;
+        let ct = c.translation();
+        let bt = rb.translation();
+        let offset = [ct.x - bt.x, ct.y - bt.y, ct.z - bt.z];
+        let shape = c.shape();
+        if let Some(cub) = shape.as_cuboid() {
+            let h = cub.half_extents;
+            Some((0, [h.x, h.y, h.z], offset))
+        } else if let Some(ball) = shape.as_ball() {
+            Some((1, [ball.radius, 0.0, 0.0], offset))
+        } else if let Some(cap) = shape.as_capsule() {
+            Some((2, [cap.half_height(), cap.radius, 0.0], offset))
+        } else {
+            Some((3, [0.0, 0.0, 0.0], offset))
+        }
+    }
+
     pub fn set_gravity_scale(&mut self, handle: BodyHandle, scale: f32) -> bool {
         let Some((rapier, _)) = self.get_rapier_handle(handle) else {
             return false;
