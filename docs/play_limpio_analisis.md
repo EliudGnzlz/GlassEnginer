@@ -38,3 +38,7 @@ disparo de corpus no medidos por posición en esta corrida.
 Frecuencia segfault: 3/3 arranques vivos (timeout 90 s),
 0 segfault en esta VM. Viewport oscuro y movimiento/
 disparo corpus siguen abiertos.
+
+Viewport: 918 MeshRenderer, 1 Light, 1 Camera
+(AimerPitch), 2 Script. Oscuro pese a luz/cámara:
+causa por cazar en render/iluminación general.
