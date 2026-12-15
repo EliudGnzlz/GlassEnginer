@@ -194,7 +194,9 @@ jobs:
           if-no-files-found: error
 
   linux:
-    runs-on: ubuntu-latest
+    # Pin a noble (glibc 2.39): ubuntu-latest subió a glibc 2.43 y la build
+    # descargada no arrancaba en Ubuntu noble. Baseline de distribución.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -223,6 +225,19 @@ jobs:
       - name: Compilar glass_app (release)
         if: env.FAMILY == 'engine'
         run: cargo build --release -p glass_app --locked
+
+      - name: Gate glibc (ningún binario exige más que noble 2.39)
+        run: |
+          set -euo pipefail
+          for bin in target/release/glass_hub target/release/glass_app; do
+            [ -f "$bin" ] || continue
+            max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1 || true)
+            echo "$bin exige como máximo ${max:-sin GLIBC}"
+            if [ -n "$max" ] && [ "$(printf '%s\n%s\n' "$max" "GLIBC_2.39" | sort -V | tail -1)" != "GLIBC_2.39" ]; then
+              echo "::error::$bin exige $max > GLIBC_2.39 (noble)"
+              exit 1
+            fi
+          done
 
       - name: Compilar GlassEngine.Core (sin -c, queda en bin/Debug/net8.0)
         if: env.FAMILY == 'engine'
