@@ -2257,6 +2257,7 @@ namespace UnityEngine
         /// </summary>
         public T[] GetComponentsInChildren<T>(bool includeInactive)
         {
+            RuntimeBridge.Log(2, $"[fachada] GetComponentsInChildren {typeof(T).Name} en {EntityId}");
             var resultado = new System.Collections.Generic.List<T>();
             GetComponentsInChildren<T>(includeInactive, resultado);
             return resultado.ToArray();
