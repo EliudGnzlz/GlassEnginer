@@ -25,9 +25,11 @@ namespace GlassEngine.Core.Scripts
             _cc.Move(new Vector3(0f, 0f, eje * Time.deltaTime * 5f));
             if (Input.GetButtonDown("Fire1") || _frames == 60)
             {
-                var bala = new GameObject("Bala");
-                bala.transform.position = transform.position + Vector3.forward;
-                _disparo = bala != null;
+                // Disparo hitscan real: raycast hacia abajo al suelo.
+                _disparo = UnityEngine.Physics.Raycast(
+                    transform.position + Vector3.up, Vector3.down, out var hit, 10f)
+                    && hit.distance > 0f;
+                Debug.Log($"[SONDA-JUG] impacto distancia={hit.distance:F2}");
             }
             if (_frames == 300)
             {
