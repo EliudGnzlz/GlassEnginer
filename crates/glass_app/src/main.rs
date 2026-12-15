@@ -10852,6 +10852,24 @@ let resueltos = if body.has_collider {
     /// regla que `SceneManager::apply_pending`: manda
     /// `script_data.class_name` y se cae al campo `script` heredado).
     fn bootstrap_scene_scripts_and_physics(&mut self, scene_path: &str) {
+        // Resolución de modelos contra la raíz del proyecto: con
+        // --scene, derivarla de los ancestros de la escena (el
+        // primero con Assets/assets o el ancestro más alto).
+        #[cfg(feature = "editor")]
+        if self.raiz_proyecto_actual.is_none() {
+            let ruta = std::path::Path::new(scene_path);
+            let mut raiz = ruta.parent().map(|p| p.to_path_buf());
+            let mut cur = ruta.parent();
+            while let Some(dir) = cur {
+                if dir.join("Assets").is_dir() || dir.join("assets").is_dir() {
+                    raiz = Some(dir.to_path_buf());
+                    break;
+                }
+                raiz = Some(dir.to_path_buf());
+                cur = dir.parent();
+            }
+            self.raiz_proyecto_actual = raiz;
+        }
         // La carga directa no pasa por `SceneManager::apply_pending`,
         // que es quien marca la escena activa: sin esto, un script que
         // lea el nombre de la escena activa (p. ej. una meta que decide
