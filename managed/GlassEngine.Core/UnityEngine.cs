@@ -2379,7 +2379,7 @@ namespace UnityEngine
             System.Collections.Generic.HashSet<ulong>? visitados = null)
         {
             visitados ??= new System.Collections.Generic.HashSet<ulong>();
-            if (!visitados.Add(entityId))
+            if (!visitados.Add(entityId) || visitados.Count > 512)
                 return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)

@@ -1014,6 +1014,18 @@ pub unsafe extern "C" fn glass_physics_get_collider_shape(
     if out_code.is_null() || out_size.is_null() || out_offset.is_null() {
         return 0;
     }
+    let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        glass_physics_get_collider_shape_inner(entity_id, out_code, out_size, out_offset)
+    }));
+    return resultado.unwrap_or(0);
+}
+
+unsafe fn glass_physics_get_collider_shape_inner(
+    entity_id: u64,
+    out_code: *mut i32,
+    out_size: *mut f32,
+    out_offset: *mut f32,
+) -> i32 {
     if let Some(sys) = get_global_physics_world() {
         if let Ok(world) = sys.lock() {
             if let Some((code, size, offset)) = world.collider_shape(entity_id) {
