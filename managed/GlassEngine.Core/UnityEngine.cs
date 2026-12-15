@@ -1904,7 +1904,6 @@ namespace UnityEngine
 
         public static T FindObjectOfType<T>() where T : Object
         {
-            RuntimeBridge.Log(2, $"[fachada] FindObjectOfType {typeof(T).Name}");
             return (T)PrimeroEnvuelto(typeof(T), false)!;
         }
 
@@ -2257,7 +2256,6 @@ namespace UnityEngine
         /// </summary>
         public T[] GetComponentsInChildren<T>(bool includeInactive)
         {
-            RuntimeBridge.Log(2, $"[fachada] GetComponentsInChildren {typeof(T).Name} en {EntityId}");
             var resultado = new System.Collections.Generic.List<T>();
             GetComponentsInChildren<T>(includeInactive, resultado);
             return resultado.ToArray();
@@ -3540,7 +3538,6 @@ private int _layer;
 
         private Component? BuscarComponente(System.Type type)
         {
-            RuntimeBridge.Log(2, $"[fachada] GetComponent {type.Name} en {EntityId}");
             foreach (var c in _components)
             {
                 if (c is Component comp && type.IsAssignableFrom(comp.GetType())) return comp;

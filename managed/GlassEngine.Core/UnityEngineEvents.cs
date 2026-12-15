@@ -178,7 +178,6 @@ namespace UnityEngine.Events
 
         public void Invoke()
         {
-            Debug.Log("[fachada] UnityEvent.Invoke");
             InvocarPersistentes(Array.Empty<object?>());
             if (_oyentes.Count == 0)
                 return;

@@ -346,7 +346,7 @@ internal sealed class CoroutineScheduler
 
         UnityEngine.Debug.LogError(
             $"[Corrutinas] Excepción en la corrutina {nombre}; se detiene solo esta rutina " +
-            $"(las repeticiones idénticas no se vuelven a loguear):\n{ex}");
+            $"(las repeticiones idénticas no se vuelven a loguear):\n{ex.GetType().Name}: {ex.Message}");
     }
 
     private static void WarnUnknownYield(Type tipo)

@@ -5015,7 +5015,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
         catch (Exception ex)
         {
-            Log(4, $"[{instance.GetType().Name}] Excepción en OnControllerColliderHit: {ex}");
+            Log(4, $"[{instance.GetType().Name}] Excepción en OnControllerColliderHit: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -7156,7 +7156,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
         catch (Exception ex)
         {
-            Log(4, $"[{instance.GetType().Name}] Excepción en OnStateEnter/OnStateExit: {ex}");
+            Log(4, $"[{instance.GetType().Name}] Excepción en OnStateEnter/OnStateExit: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -7187,7 +7187,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
         catch (Exception ex)
         {
-            Log(4, $"[{instance.GetType().Name}] Excepción en OnAnimationEvent: {ex}");
+            Log(4, $"[{instance.GetType().Name}] Excepción en OnAnimationEvent: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -7287,7 +7287,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
         catch (Exception ex)
         {
-            Log(4, $"[{instance.GetType().Name}] Excepción en callback de contacto: {ex}");
+            Log(4, $"[{instance.GetType().Name}] Excepción en callback de contacto: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
