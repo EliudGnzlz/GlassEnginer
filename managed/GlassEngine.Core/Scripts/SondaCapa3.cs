@@ -31,6 +31,17 @@ namespace GlassEngine.Core.Scripts
                 object.ReferenceEquals(a, b) && pool.CountAll == 1,
                 $"countAll={pool.CountAll}");
 
+            var x = pool.Get();
+            pool.Release(x);
+            bool dobleDetectado = false;
+            try { pool.Release(x); }
+            catch (System.InvalidOperationException) { dobleDetectado = true; }
+            int antesClear = pool.CountAll;
+            pool.Clear();
+            Resultado("ClearYCollectionCheck",
+                dobleDetectado && antesClear == 2 && pool.CountAll == 1,
+                $"doble={dobleDetectado} antes={antesClear} despues={pool.CountAll}");
+
             Debug.Log($"[SONDA-C3] GLOBAL {(_globalOk ? "OK" : "FALLO")}");
         }
     }

@@ -40,6 +40,7 @@ namespace UnityEngine.Pool
         private readonly System.Action<T>? _actionOnRelease;
         private readonly System.Action<T>? _actionOnDestroy;
         private readonly int _maxSize;
+        private readonly bool _collectionCheck;
 
         public int CountAll { get; private set; }
         public int CountActive => CountAll - CountInactive;
@@ -59,6 +60,7 @@ namespace UnityEngine.Pool
             _actionOnRelease = actionOnRelease;
             _actionOnDestroy = actionOnDestroy;
             _maxSize = maxSize;
+            _collectionCheck = collectionCheck;
         }
 
         public T Get()
@@ -85,6 +87,9 @@ namespace UnityEngine.Pool
 
         public void Release(T element)
         {
+            if (_collectionCheck && _stack.Contains(element))
+                throw new System.InvalidOperationException(
+                    "El objeto ya fue liberado al pool.");
             _actionOnRelease?.Invoke(element);
             if (CountInactive < _maxSize)
                 _stack.Push(element);
@@ -94,11 +99,12 @@ namespace UnityEngine.Pool
 
         public void Clear()
         {
+            int activos = CountActive;
             if (_actionOnDestroy != null)
                 foreach (var element in _stack)
                     _actionOnDestroy(element);
             _stack.Clear();
-            CountAll = CountActive;
+            CountAll = activos;
         }
 
         public void Dispose() => Clear();
