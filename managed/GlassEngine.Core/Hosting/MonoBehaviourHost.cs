@@ -99,6 +99,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     public override void FixedUpdate()
     {
+        RuntimeBridge.Log(2, $"[huésped] FixedUpdate {_type.Name}");
         if (State != HostState.Awake)
             return;
         TryStart();
@@ -110,6 +111,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     public override void Update(float deltaTime)
     {
+        RuntimeBridge.Log(2, $"[huésped] Update {_type.Name}");
         if (State != HostState.Awake)
             return;
         UnityEngine.Time.deltaTime = deltaTime;
@@ -279,6 +281,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     /// <summary>Start del usuario si está despierto, activo y habilitado (D4); si no, se reintenta.</summary>
     internal void TryStart()
     {
+        RuntimeBridge.Log(2, $"[huésped] Start {_type.Name}");
         if (_userStarted || State != HostState.Awake || !IsActiveAndEnabled)
             return;
         _userStarted = true;
@@ -473,6 +476,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     private void RunAwake()
     {
+        RuntimeBridge.Log(2, $"[huésped] Awake {_type.Name}");
         // El estado cambia antes de llamar: un EnsureAwake reentrante no repite.
         State = HostState.Awake;
         if (_magic.Awake is { } awake)
