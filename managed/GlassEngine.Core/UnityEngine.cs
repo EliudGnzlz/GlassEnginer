@@ -1903,7 +1903,10 @@ namespace UnityEngine
         // FindObjectOfType: primera instancia en orden de creación, o null.
 
         public static T FindObjectOfType<T>() where T : Object
-            => (T)PrimeroEnvuelto(typeof(T), false)!;
+        {
+            RuntimeBridge.Log(2, $"[fachada] FindObjectOfType {typeof(T).Name}");
+            return (T)PrimeroEnvuelto(typeof(T), false)!;
+        }
 
         public static T FindObjectOfType<T>(bool includeInactive) where T : Object
             => (T)PrimeroEnvuelto(typeof(T), includeInactive)!;
@@ -3536,6 +3539,7 @@ private int _layer;
 
         private Component? BuscarComponente(System.Type type)
         {
+            RuntimeBridge.Log(2, $"[fachada] GetComponent {type.Name} en {EntityId}");
             foreach (var c in _components)
             {
                 if (c is Component comp && type.IsAssignableFrom(comp.GetType())) return comp;
