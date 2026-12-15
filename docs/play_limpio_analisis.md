@@ -34,3 +34,7 @@ Importación: 8.662 convertidos, escena MinimalCharacter
 sin segfault ni excepciones; viewport oscuro en captura
 (hueco de render/iluminación por declarar). Movimiento/
 disparo de corpus no medidos por posición en esta corrida.
+
+Frecuencia segfault: 3/3 arranques vivos (timeout 90 s),
+0 segfault en esta VM. Viewport oscuro y movimiento/
+disparo corpus siguen abiertos.
