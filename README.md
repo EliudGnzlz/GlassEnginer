@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.111-beta**.
+Versión actual: **0.10.25.112-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.111-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.111-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.110-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.110-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.112-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.112-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.111-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.111-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.111-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.111-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.111-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.112-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.112-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.112-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -178,6 +178,7 @@ Sistemas implementados hoy, verificados en el código:
 - Fachada (0.10.25.109): UnityEngine.Pool (ObjectPool, ListPool, PooledObject) funcional.
 - Fachada (0.10.25.110): RenderMode de nivel superior, Vector2 a Vector4, GetTextAnchorPivot y Material.SetTexture/GetTexture.
 - NeoFPS compila entero (0.10.25.111): 976/976 scripts, cuarentena 0. CanvasRenderer.SetMaterial(Material, Texture) y TextGenerator.lines como IList.
+- NeoFPS en Play sin segfault (0.10.25.112): las referencias locales de escena (Transform/GameObject/componente) se resuelven a la entidad convertida, el grafo de movimiento ScriptableObject resuelve sus sub-objetos internos y las excepciones de ciclo de vida se capturan sin tumbar el proceso. Escena MinimalCharacter sobrevive en Play.
 - Convertidor de scripts C# con garantía real: la comprobación compila por rondas hasta que el conjunto convertido compila él solo dentro del motor, y lo que queda fuera lo explica en claro — qué sistema de Unity aún no tiene el motor, o qué scripts convertidos le faltan. Medido sobre NeoFPS completo (1.453 scripts, 477 de editor): **378 convertidos como conjunto cerrado** (punto fijo de la cascada de dependencias, 20 rondas: el conjunto que compila él solo dentro del motor), 926 que enlazan sin error propio (ronda 0) y 642 a ronda 8, la cifra histórica comparable con las mediciones anteriores. La cifra titular cambió porque la cascada cortaba a 8 rondas y la foto oscilaba entre paquetes aunque la fachada solo mejorara; ahora el instrumento itera hasta converger y el punto fijo es la cifra que manda.
 - Carga de escenas rápida: los modelos que la escena necesita entran en bloque y se parsean en paralelo (ya no de uno en uno por frame), la caché queda caliente tras importar un paquete, y al cambiar de escena con cambios sin guardar el editor pregunta antes de perderlos. Si a una entidad le falta su modelo, el cubo de respaldo se pinta **magenta** y la consola avisa con el nombre del modelo y de la entidad.
 - Hub más ligero: fuera la descarga de Blender portable y las actualizaciones al mínimo, con una banda de avisos descartables (por sesión o para siempre). Nada se descarga ni se instala sin un clic del usuario.
