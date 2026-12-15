@@ -3593,29 +3593,25 @@ impl SceneBridge for EngineSceneBridge {
         }
     }
 
-    /// FOV de la cámara principal desde C# (Fase 10): escribe el
-    /// `fov` del `CameraData` de la cámara main (o de la primera
-    /// cámara si ninguna está marcada), con el rango sano de la
-    /// casa. El render lo lee cada frame al construir la vista.
+    /// FOV de la cámara de la vista desde C# (Fase 10): escribe el
+    /// `fov` del `CameraData` de la cámara que elige la regla
+    /// canónica (`SceneState::active_camera`: tag MainCamera >
+    /// is_main > primera activa), con el rango sano de la casa. El
+    /// render lo lee cada frame al construir la vista.
     fn set_camera_fov(&self, fov: f32) -> bool {
         let Ok(mut state) = self.scene_state.lock() else {
             return false;
         };
         let fov = fov.clamp(5.0, 170.0);
-        let objetivo = state
-            .entities
-            .iter()
-            .position(|e| e.camera.as_ref().is_some_and(|c| c.is_main))
-            .or_else(|| state.entities.iter().position(|e| e.camera.is_some()));
-        match objetivo {
-            Some(i) => {
-                if let Some(cam) = state.entities[i].camera.as_mut() {
-                    cam.fov = fov;
-                }
-                true
+        let Some(id) = state.active_camera().map(|e| e.id) else {
+            return false;
+        };
+        if let Some(ent) = state.entities.iter_mut().find(|e| e.id == id) {
+            if let Some(cam) = ent.camera.as_mut() {
+                cam.fov = fov;
             }
-            None => false,
         }
+        true
     }
 
     fn entity_count(&self) -> Option<usize> {

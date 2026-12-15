@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
     AnimatorData, AudioSourceData, CameraData, CanvasData, LightData, MeshData,
-    ParticleEmitterData, ScriptComponentData, TransformData,
+    ParticleEmitterData, ScriptComponentData, TransformData, TAG_CAMARA_PRINCIPAL,
 };
 use glass_core::{EntityData, Prefab};
 use serde_yaml::Value;
@@ -1237,7 +1237,7 @@ impl<'c, 'a> Estado<'c, 'a> {
             fov,
             near_clip,
             far_clip,
-            is_main: tag == "MainCamera",
+            is_main: tag == TAG_CAMARA_PRINCIPAL,
         }
     }
 

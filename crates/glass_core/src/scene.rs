@@ -712,6 +712,13 @@ impl Default for AudioSourceData {
     }
 }
 
+/// Tag de Unity que identifica la cámara principal (`Camera.main`):
+/// «The first enabled Camera component that is tagged MainCamera»
+/// (docs oficiales de Unity). El motor mantiene además `is_main`
+/// como marca propia del editor; este tag es la autoridad al
+/// importar y manda en la selección de la cámara de la vista.
+pub const TAG_CAMARA_PRINCIPAL: &str = "MainCamera";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraData {
     pub fov: f32,
@@ -726,7 +733,10 @@ impl Default for CameraData {
             fov: 60.0,
             near_clip: 0.1,
             far_clip: 1000.0,
-            is_main: true,
+            // Una cámara nueva no nace principal: crear una cámara
+            // en el editor/MCP no debe competir con la MainCamera
+            // de la escena (antes toda cámara nacía is_main=true).
+            is_main: false,
         }
     }
 }
@@ -4298,7 +4308,7 @@ impl EntityData {
         } else {
             None
         };
-        let camera = if components.iter().any(|c| c == "Camera") {
+        let mut camera = if components.iter().any(|c| c == "Camera") {
             Some(CameraData::default())
         } else {
             None
@@ -4429,13 +4439,21 @@ impl EntityData {
             None
         };
 
+        // Solo la «Main Camera» de la escena por defecto nace con el
+        // tag de Unity: cualquier otro nombre con «Camera» (p. ej.
+        // «Weapon Camera») es una cámara más, sin marca principal.
         let tag = if name.contains("Player") {
             "Player".into()
-        } else if name.contains("Camera") {
-            "MainCamera".into()
+        } else if name == "Main Camera" && camera.is_some() {
+            TAG_CAMARA_PRINCIPAL.into()
         } else {
             "Untagged".into()
         };
+        if tag == TAG_CAMARA_PRINCIPAL {
+            if let Some(cam) = camera.as_mut() {
+                cam.is_main = true;
+            }
+        }
 
         Self {
             id,
@@ -4602,19 +4620,39 @@ pub fn parsear_escena(json: &str) -> Result<(u32, Vec<EntityData>), String> {
     let valor: serde_json::Value =
         serde_json::from_str(json).map_err(|e| e.to_string())?;
     if valor.is_array() {
-        let entities: Vec<EntityData> =
+        let mut entities: Vec<EntityData> =
             serde_json::from_value(valor).map_err(|e| e.to_string())?;
+        sincronizar_marca_camara_principal(&mut entities);
         return Ok((0, entities));
     }
     let version = valor
         .get("ui_schema_version")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as u32;
-    let entities: Vec<EntityData> = match valor.get("entities") {
+    let mut entities: Vec<EntityData> = match valor.get("entities") {
         Some(e) => serde_json::from_value(e.clone()).map_err(|e| e.to_string())?,
         None => return Err("escena sin campo 'entities'".into()),
     };
+    sincronizar_marca_camara_principal(&mut entities);
     Ok((version, entities))
+}
+
+/// Sincroniza la marca propia `is_main` con el tag de Unity
+/// `MainCamera`: al importar/cargar, el tag es la autoridad, así que
+/// toda cámara etiquetada como principal queda marcada también en
+/// `is_main` (repara escenas guardadas o importadas donde las dos
+/// marcas se contradecían). No limpia `is_main` de tags distintos:
+/// es la marca del checkbox del editor (p. ej. una cámara con tag
+/// Player puede ser principal por decisión explícita) y no se
+/// reescriben tags.
+pub fn sincronizar_marca_camara_principal(entities: &mut [EntityData]) {
+    for entidad in entities {
+        if entidad.tag == TAG_CAMARA_PRINCIPAL {
+            if let Some(cam) = entidad.camera.as_mut() {
+                cam.is_main = true;
+            }
+        }
+    }
 }
 
 /// Serializa una escena en la forma objeto actual (con versión).
@@ -5571,9 +5609,28 @@ impl SceneState {
         self.viewport_snapshot_png = Some(png_bytes);
     }
 
-    /// Retorna la primera cámara activa disponible en la escena
+    /// Cámara principal activa según la regla canónica: primero la
+    /// primera activa con cámara y tag `MainCamera` (la regla de
+    /// `Camera.main` en Unity); si ninguna lo lleva, la primera
+    /// activa marcada `is_main` (marca propia del editor); si
+    /// tampoco, la primera activa con cámara, para no dejar la
+    /// vista sin cámara. `None` si no hay ninguna activa con cámara.
+    fn camara_principal_activa(entities: &[EntityData]) -> Option<&EntityData> {
+        entities
+            .iter()
+            .find(|e| e.active && e.camera.is_some() && e.tag == TAG_CAMARA_PRINCIPAL)
+            .or_else(|| {
+                entities
+                    .iter()
+                    .find(|e| e.active && e.camera.as_ref().is_some_and(|c| c.is_main))
+            })
+            .or_else(|| entities.iter().find(|e| e.active && e.camera.is_some()))
+    }
+
+    /// Retorna la cámara activa que elige la regla canónica
+    /// (tag MainCamera > is_main > primera activa con cámara).
     pub fn active_camera(&self) -> Option<&EntityData> {
-        self.entities.iter().find(|e| e.active && e.camera.is_some())
+        Self::camara_principal_activa(&self.entities)
     }
 
     /// Cámara de la vista (V7, P2b): la regla canónica que comparten
@@ -5581,7 +5638,9 @@ impl SceneState {
     /// fallback del Inspector). `selected_id` es la cámara elegida
     /// en la GameView del editor (None en standalone); si apunta a
     /// una entidad ACTIVA con cámara, esa es la cámara de la vista;
-    /// si no, la primera entidad ACTIVA con cámara. Devuelve el id;
+    /// si no, la cámara principal activa según la regla canónica
+    /// (tag MainCamera > is_main > primera activa con cámara).
+    /// Devuelve el id;
     /// None si no hay ninguna cámara válida. La cámara hardcodeada
     /// de fallback del standalone NO es una entidad: no cuenta.
     pub fn camara_de_la_vista(entities: &[EntityData], selected_id: Option<u64>) -> Option<u64> {
@@ -5592,12 +5651,7 @@ impl SceneState {
                     .find(|e| e.id == cid && e.active && e.camera.is_some())
                     .map(|e| e.id)
             })
-            .or_else(|| {
-                entities
-                    .iter()
-                    .find(|e| e.active && e.camera.is_some())
-                    .map(|e| e.id)
-            })
+            .or_else(|| Self::camara_principal_activa(entities).map(|e| e.id))
     }
 
     /// Retorna la luz DIRECCIONAL activa de la escena: es la única
@@ -5685,7 +5739,10 @@ impl SceneState {
             .map(|e| e.name.clone())
     }
 
-    pub fn replace_entities(&mut self, entities: Vec<EntityData>) {
+    pub fn replace_entities(&mut self, mut entities: Vec<EntityData>) {
+        // Único punto de sustitución del mundo (carga, importador
+        // directo, MCP): la coherencia tag/is_main se repara aquí.
+        sincronizar_marca_camara_principal(&mut entities);
         self.entities = entities;
         self.next_entity_id = self.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
 
@@ -5756,6 +5813,9 @@ impl SceneState {
             }
         }
 
+        // Prefab viejo con tag MainCamera sin is_main: el clon entra
+        // ya coherente en la escena.
+        sincronizar_marca_camara_principal(std::slice::from_mut(&mut root_clone));
         self.entities.push(root_clone);
 
         // Ids del asset que cuelgan de una raíz anidada (sin contar la
@@ -5803,6 +5863,7 @@ impl SceneState {
                 .iter()
                 .filter_map(|cid| id_map.get(cid).copied())
                 .collect();
+            sincronizar_marca_camara_principal(std::slice::from_mut(&mut desc_clone));
             self.entities.push(desc_clone);
         }
 
@@ -7556,6 +7617,107 @@ mod tests {
         assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(8)), Some(6));
         assert_eq!(SceneState::camara_de_la_vista(&ents3, Some(9)), Some(6));
         assert_eq!(SceneState::camara_de_la_vista(&ents3, None), Some(6));
+    }
+
+    #[test]
+    fn camara_principal_prioridad_tag_is_main_y_primera() {
+        // La MainCamera no está primera: el tag manda sobre is_main y
+        // sobre el orden de la lista.
+        let primera = EntityData::new(1, "Primera".into(), vec!["Camera".into()]);
+        let mut por_is_main = EntityData::new(2, "Marca".into(), vec!["Camera".into()]);
+        por_is_main.camera.as_mut().unwrap().is_main = true;
+        let mut por_tag = EntityData::new(3, "Principal".into(), vec!["Camera".into()]);
+        por_tag.tag = TAG_CAMARA_PRINCIPAL.into();
+        por_tag.camera.as_mut().unwrap().is_main = false;
+        let ents = vec![primera, por_is_main, por_tag];
+
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(3));
+        // Sin la etiquetada, manda is_main antes que el orden.
+        assert_eq!(SceneState::camara_de_la_vista(&ents[..2], None), Some(2));
+        assert_eq!(SceneState::camara_de_la_vista(&ents[..1], None), Some(1));
+    }
+
+    #[test]
+    fn camara_principal_inactiva_no_gana_a_activa() {
+        let mut tag_inactiva =
+            EntityData::new(1, "Inactiva".into(), vec!["Camera".into()]);
+        tag_inactiva.tag = TAG_CAMARA_PRINCIPAL.into();
+        tag_inactiva.active = false;
+        let mut activa_is_main =
+            EntityData::new(2, "Marca".into(), vec!["Camera".into()]);
+        activa_is_main.camera.as_mut().unwrap().is_main = true;
+        let primera = EntityData::new(3, "Primera".into(), vec!["Camera".into()]);
+        let ents = vec![tag_inactiva, activa_is_main, primera];
+
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(2));
+        assert_eq!(SceneState::camara_de_la_vista(&ents[1..], None), Some(2));
+        assert_eq!(SceneState::camara_de_la_vista(&ents[2..], None), Some(3));
+    }
+
+    #[test]
+    fn camara_de_la_vista_respeta_principal_y_seleccion() {
+        let mut principal =
+            EntityData::new(10, "Principal".into(), vec!["Camera".into()]);
+        principal.tag = TAG_CAMARA_PRINCIPAL.into();
+        let seleccionada =
+            EntityData::new(11, "Seleccionada".into(), vec!["Camera".into()]);
+        let ents = vec![seleccionada, principal];
+        // Sin selección manda la principal aunque no sea la primera.
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(10));
+        // Una selección válida del editor sigue ganando.
+        assert_eq!(SceneState::camara_de_la_vista(&ents, Some(11)), Some(11));
+    }
+
+    #[test]
+    fn camara_nueva_no_nace_principal() {
+        assert!(!CameraData::default().is_main);
+
+        let arma = EntityData::new(
+            1,
+            "Weapon Camera".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        assert_eq!(arma.tag.as_str(), "Untagged");
+        assert!(!arma.camera.as_ref().unwrap().is_main);
+
+        let principal = EntityData::new(
+            2,
+            "Main Camera".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        assert_eq!(principal.tag.as_str(), TAG_CAMARA_PRINCIPAL);
+        assert!(principal.camera.as_ref().unwrap().is_main);
+    }
+
+    #[test]
+    fn parsear_escena_repara_tag_sin_is_main() {
+        let mut entidad = EntityData::new(
+            1,
+            "Camara Importada".into(),
+            vec!["Transform".into(), "Camera".into()],
+        );
+        entidad.tag = TAG_CAMARA_PRINCIPAL.into();
+        entidad.camera.as_mut().unwrap().is_main = false;
+
+        let mut valor = serde_json::to_value(&entidad).unwrap();
+        valor["tag"] = serde_json::json!(TAG_CAMARA_PRINCIPAL);
+        valor["camera"]["is_main"] = serde_json::json!(false);
+        let escena = serde_json::json!({
+            "ui_schema_version": 1,
+            "entities": [valor],
+        });
+        let (_, ents) = parsear_escena(&escena.to_string()).unwrap();
+        assert_eq!(ents.len(), 1);
+        assert_eq!(ents[0].tag.as_str(), TAG_CAMARA_PRINCIPAL);
+        assert!(ents[0].camera.as_ref().unwrap().is_main);
+
+        // También en la rama de array desnudo.
+        let mut valor_array = serde_json::to_value(&entidad).unwrap();
+        valor_array["tag"] = serde_json::json!(TAG_CAMARA_PRINCIPAL);
+        valor_array["camera"]["is_main"] = serde_json::json!(false);
+        let (_, ents_array) =
+            parsear_escena(&serde_json::to_string(&vec![valor_array]).unwrap()).unwrap();
+        assert!(ents_array[0].camera.as_ref().unwrap().is_main);
     }
 
     #[test]

@@ -393,7 +393,8 @@ pub struct CamaraResuelta {
 ///
 /// - Cámara de la vista = `selected_id` (editor: la cámara elegida en
 ///   la GameView) si apunta a una entidad ACTIVA con cámara; si no, la
-///   primera entidad ACTIVA con cámara (`Scene::active_camera()`).
+///   cámara principal activa según la regla canónica (tag MainCamera
+///   > is_main > primera activa con cámara).
 /// - Campo `camera` del canvas = Some(id): solo vale si id ES la
 ///   cámara de la vista (y está activa); si apunta a otra cámara,
 ///   None (fallback a Overlay + aviso: no se mezcla su transform con
@@ -409,7 +410,7 @@ pub fn resolver_camara_canvas(
 ) -> Option<CamaraResuelta> {
     // La cámara de la vista es la regla canónica de glass_core
     // (SceneState::camara_de_la_vista): la seleccionada si es válida,
-    // si no la primera activa con cámara.
+    // si no la principal activa (tag MainCamera > is_main > primera).
     let id_vista = glass_core::scene::SceneState::camara_de_la_vista(entities, selected_id)?;
     if let Some(id_fijado) = camera_campo {
         if id_fijado != id_vista {
@@ -1642,14 +1643,16 @@ mod tests {
             camara_entidad(1, 50.0, false),
             camara_entidad(2, 60.0, true),
         ];
-        // Sin campo y sin selección: la primera activa (la vista).
+        // Sin campo y sin selección: la principal activa (is_main
+        // manda sobre el orden de la lista).
         let r = resolver_camara_canvas(&entidades, None, None).expect("debe haber cámara");
-        assert_eq!(r.id, 1);
-        assert_eq!(r.datos.fov, 50.0);
-        // Sin campo y con selección: la seleccionada.
-        let r = resolver_camara_canvas(&entidades, None, Some(2)).expect("debe haber cámara");
         assert_eq!(r.id, 2);
         assert_eq!(r.datos.fov, 60.0);
+        // Sin campo y con selección: la seleccionada, aunque no sea
+        // la principal.
+        let r = resolver_camara_canvas(&entidades, None, Some(1)).expect("debe haber cámara");
+        assert_eq!(r.id, 1);
+        assert_eq!(r.datos.fov, 50.0);
     }
 
     #[test]

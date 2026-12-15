@@ -212,6 +212,22 @@ pub fn expandir_instancia(
                     ent.name = nombre;
                     aplicadas += 1;
                 }
+            } else if path == "m_TagString" {
+                // El tag de Unity es la autoridad al importar: además
+                // de copiarlo, sincroniza la marca propia `is_main`
+                // en ambas direcciones (una instancia que pone el tag
+                // MainCamera pasa a principal; una que lo quita deja
+                // de serlo). Antes caía en «propertyPath sin mapeo».
+                if let (Some(ent), Some(tag)) =
+                    (clones.get_mut(ent_idx), valor.and_then(texto_valor))
+                {
+                    let es_principal = tag == glass_core::scene::TAG_CAMARA_PRINCIPAL;
+                    ent.tag = tag;
+                    if let Some(cam) = ent.camera.as_mut() {
+                        cam.is_main = es_principal;
+                    }
+                    aplicadas += 1;
+                }
             } else if path == "m_IsActive" {
                 if let (Some(ent), Some(activo)) =
                     (clones.get_mut(ent_idx), valor.and_then(valor_bool))
@@ -739,7 +755,7 @@ fn indice_material(path: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glass_core::scene::TransformData;
+    use glass_core::scene::{CameraData, TransformData};
 
     fn entidad(id: u64, parent: Option<u64>, children: Vec<u64>) -> EntityData {
         EntityData {
@@ -827,6 +843,66 @@ mod tests {
 
     fn sin_resolutores() -> (ResolutorPrueba, ResolutorPrueba) {
         (|_| None, |_| None)
+    }
+
+    #[test]
+    fn aplica_tag_y_sincroniza_is_main() {
+        let (material, modelo) = sin_resolutores();
+        let resolutores = ResolutoresInstancia {
+            material: &material,
+            modelo: &modelo,
+            componente_de_fileid: None,
+        };
+        let mods_principal = modificacion(
+            r#"
+m_Modifications:
+- target: {fileID: 100}
+  propertyPath: m_TagString
+  value: MainCamera
+"#,
+        );
+        let mut prefab = prefab_fabricado();
+        prefab.prefab.root_entity.camera = Some(CameraData::default());
+        prefab.prefab.root_entity.tag = "Untagged".to_string();
+        let mut siguiente = 5;
+        let exp = expandir_instancia(
+            &prefab,
+            &mods_principal,
+            &mut siguiente,
+            &resolutores,
+            None,
+            &AnadidosInstancia::default(),
+        );
+        let raiz = exp.entidades.iter().find(|e| e.id == 5).unwrap();
+        assert_eq!(raiz.tag.as_str(), "MainCamera");
+        assert!(raiz.camera.as_ref().unwrap().is_main);
+
+        let mods_sin_tag = modificacion(
+            r#"
+m_Modifications:
+- target: {fileID: 100}
+  propertyPath: m_TagString
+  value: Untagged
+"#,
+        );
+        let mut prefab2 = prefab_fabricado();
+        prefab2.prefab.root_entity.camera = Some(CameraData {
+            is_main: true,
+            ..CameraData::default()
+        });
+        prefab2.prefab.root_entity.tag = "MainCamera".to_string();
+        let mut siguiente2 = 5;
+        let exp2 = expandir_instancia(
+            &prefab2,
+            &mods_sin_tag,
+            &mut siguiente2,
+            &resolutores,
+            None,
+            &AnadidosInstancia::default(),
+        );
+        let raiz2 = exp2.entidades.iter().find(|e| e.id == 5).unwrap();
+        assert_eq!(raiz2.tag.as_str(), "Untagged");
+        assert!(!raiz2.camera.as_ref().unwrap().is_main);
     }
 
     #[test]
