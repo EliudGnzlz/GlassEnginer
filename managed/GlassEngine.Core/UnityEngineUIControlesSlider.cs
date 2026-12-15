@@ -77,7 +77,16 @@ namespace UnityEngine.UI
     /// <summary>Toggle de Unity en su namespace real.</summary>
     public class Toggle : Selectable
     {
+        public enum ToggleTransition
+        {
+            None = 0,
+            Fade = 1,
+        }
+
         public class ToggleEvent : UnityEvent<bool> { }
+
+        public ToggleTransition toggleTransition { get; set; } =
+            ToggleTransition.Fade;
 
         private bool _isOn;
 
