@@ -340,11 +340,11 @@ namespace UnityEngine
         }
 
         /// <summary>
-        /// Clona los MonoBehaviour añadidos por código (sin huésped) del
-        /// subárbol original sobre el clon nativo ya creado, nodo a nodo
-        /// por índice de hijo. Los de escena ya vienen en el clon nativo
-        /// y otros Component de código no se clonan en esta vía (límite
-        /// declarado). Devuelve el mapa componente→clon.
+        /// Clona los componentes añadidos por código (MonoBehaviour sin
+        /// huésped y cualquier otro Behaviour de AddComponent, p. ej.
+        /// AudioSource) del subárbol original sobre el clon nativo ya
+        /// creado, nodo a nodo por índice de hijo. Los de escena ya
+        /// vienen en el clon nativo. Devuelve el mapa componente→clon.
         /// </summary>
         internal static Dictionary<Component, Component> ClonarComponentesDeCodigo(
             GameObject original, GameObject clonRaiz)
@@ -383,8 +383,21 @@ namespace UnityEngine
 
             foreach (Component componente in original.ComponentesInternos)
             {
-                if (componente is MonoBehaviour mono && mono.Host is null && !mapa.ContainsKey(mono))
-                    CrearComponenteClon(mono, clon, mapa, mapaComponentes, pares);
+                // MonoBehaviour de código sin huésped y cualquier otro
+                // componente añadido por código (AudioSource, etc.): el
+                // clon nativo solo trae lo de escena, así que sin esta
+                // copia Instantiate(componente) devolvía null. Los de
+                // escena/materializados nativos no se copian: el clon
+                // nativo ya los trae y GetComponent los materializa.
+                // MonoBehaviour: manda el huésped (si la reconciliación
+                // le dio uno, ya es de escena aunque naciera por código).
+                // Resto de componentes: manda la marca de AddComponent.
+                bool deCodigo = componente is not Transform
+                    && (componente is MonoBehaviour mono
+                        ? mono.Host is null
+                        : componente.AnadidoPorCodigo);
+                if (deCodigo && !mapa.ContainsKey(componente))
+                    CrearComponenteClon(componente, clon, mapa, mapaComponentes, pares);
             }
 
             int hijosOriginal = original.transform.childCount;
@@ -431,6 +444,7 @@ namespace UnityEngine
                 return;
 
             clonGo.AddComponentInternal(clonComp);
+            clonComp.AnadidoPorCodigo = original.AnadidoPorCodigo;
             clonComp.name = original.name;
             clonComp.ReiniciarIdParaClon();
             mapa[original] = clonComp;

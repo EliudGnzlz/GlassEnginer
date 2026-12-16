@@ -31,6 +31,44 @@ pub enum ScriptError {
     SinFrameworkNet8(String),
 }
 
+/// Handshake de tabla de callbacks FFI (deuda de la .112): antes de
+/// entregar una tabla a C# se comprueba que ningún campo sea nulo y se
+/// deja constancia en el log de cuántos callbacks viajan y cuánto mide
+/// la tabla. Un callback nulo no debe descubrirse como SIGSEGV al
+/// primer Play: si falta uno, el log dice la tabla y el índice exacto
+/// y C# recibe la tabla igual (sus guardas por delegado caen a
+/// respaldo declarado), pero el defecto queda nombrado en el arranque.
+/// Todas las tablas son structs repr(C) de punteros, así que el conteo
+/// es tamaño/8 en 64 bits; el lado C# repite la comprobación al recibir
+/// (RuntimeBridge.HandshakeTabla) y ambos conteos deben coincidir.
+fn validar_tabla_callbacks<T>(nombre: &str, tabla: T) -> T {
+    let bytes = std::mem::size_of::<T>();
+    let campos = bytes / std::mem::size_of::<*const c_void>();
+    let base = &tabla as *const T as *const *const c_void;
+    let mut nulos: Vec<usize> = Vec::new();
+    for i in 0..campos {
+        // SAFETY: la tabla es repr(C) de punteros y `campos` sale de su
+        // tamaño; leer cada campo como puntero es la propia definición
+        // de la tabla que se entrega a C#.
+        if unsafe { *base.add(i) }.is_null() {
+            nulos.push(i);
+        }
+    }
+    if nulos.is_empty() {
+        log::info!(
+            "Handshake FFI {nombre}: {campos}/{campos} callbacks no nulos, tabla de {bytes} B"
+        );
+    } else {
+        log::error!(
+            "Handshake FFI {nombre}: {} de {campos} callbacks NULOS en índices {nulos:?} \
+             (tabla de {bytes} B); el managed caerá a respaldo en esos campos, \
+             pero es un defecto del puente",
+            nulos.len()
+        );
+    }
+    tabla
+}
+
 type InitBridgeFn = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void);
 // Puente de jerarquía (F-Dungeon): padre/mundo/hijos/nombre
 // de las entidades. Viaja como UN puntero a struct (patrón UI /
@@ -981,7 +1019,7 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# Hierarchy FFI...");
             unsafe {
-                init_hierarchy_fn(&HierarchyBridgeCallbacks {
+                init_hierarchy_fn(&validar_tabla_callbacks("Hierarchy", HierarchyBridgeCallbacks {
                     get_parent: get_parent as *const c_void,
                     set_parent: set_parent as *const c_void,
                     get_world_transform: get_world_transform as *const c_void,
@@ -989,7 +1027,7 @@ impl ScriptHost {
                     get_child_count: get_child_count as *const c_void,
                     get_child: get_child as *const c_void,
                     get_entity_name: get_entity_name as *const c_void,
-                });
+                }));
             }
         }
 
@@ -1010,6 +1048,7 @@ impl ScriptHost {
                 resume: glass_audio::glass_audio_resume as *const c_void,
                 clip_info: glass_audio::glass_audio_clip_info as *const c_void,
             };
+            let audio_callbacks = validar_tabla_callbacks("Audio", audio_callbacks);
             unsafe {
                 init_audio_fn(&audio_callbacks as *const AudioBridgeCallbacks);
             }
@@ -1171,6 +1210,7 @@ impl ScriptHost {
     set_wheel_drive: glass_physics::glass_physics_set_wheel_drive as *const c_void,
     get_wheel_info: glass_physics::glass_physics_get_wheel_info as *const c_void,
             };
+            let callbacks = validar_tabla_callbacks("Physics", callbacks);
             unsafe {
                 init_physics_fn(&callbacks as *const PhysicsBridgeCallbacks);
             }
@@ -1196,10 +1236,10 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# InputAxes FFI...");
             unsafe {
-                init_axes_fn(&InputAxesCallbacks {
+                init_axes_fn(&validar_tabla_callbacks("InputAxes", InputAxesCallbacks {
                     input_axis_count: crate::bindings::input_axis_count as *const c_void,
                     input_axis_name: crate::bindings::input_axis_name as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1253,7 +1293,7 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# Application FFI...");
             unsafe {
-                init_app_fn(&ApplicationBridgeCallbacks {
+                init_app_fn(&validar_tabla_callbacks("Application", ApplicationBridgeCallbacks {
                     is_playing: crate::bindings::application_is_playing as *const c_void,
                     is_editor: crate::bindings::application_is_editor as *const c_void,
                     get_info: crate::bindings::application_get_info as *const c_void,
@@ -1264,7 +1304,7 @@ impl ScriptHost {
                     set_target_frame_rate: crate::bindings::application_set_target_frame_rate
                         as *const c_void,
                     request_quit: crate::bindings::application_request_quit as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1284,12 +1324,12 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# LightProbes FFI...");
             unsafe {
-                init_lightprobes_fn(&LightProbesBridgeCallbacks {
+                init_lightprobes_fn(&validar_tabla_callbacks("LightProbes", LightProbesBridgeCallbacks {
                     count: crate::bindings::light_probes_count as *const c_void,
                     tetrahedralize: crate::bindings::light_probes_tetrahedralize as *const c_void,
                     tetrahedra_count: crate::bindings::light_probes_tetrahedra_count
                         as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1309,10 +1349,10 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# Capture FFI...");
             unsafe {
-                init_capture_fn(&CaptureBridgeCallbacks {
+                init_capture_fn(&validar_tabla_callbacks("Capture", CaptureBridgeCallbacks {
                     size: crate::bindings::capture_screen_size as *const c_void,
                     pixels: crate::bindings::capture_screen_pixels as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1450,7 +1490,7 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# Material FFI...");
             unsafe {
-                init_material_fn(&MaterialBridgeCallbacks {
+                init_material_fn(&validar_tabla_callbacks("Material", MaterialBridgeCallbacks {
                     material_get_shared: crate::bindings::material_get_shared as *const c_void,
                     material_get_instance: crate::bindings::material_get_instance as *const c_void,
                     material_get_shared_name: crate::bindings::material_get_shared_name as *const c_void,
@@ -1460,7 +1500,7 @@ impl ScriptHost {
                     material_release_instance: crate::bindings::material_release_instance as *const c_void,
                     material_range_count: crate::bindings::material_range_count as *const c_void,
                     material_last_error: crate::bindings::material_last_error as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1520,7 +1560,7 @@ impl ScriptHost {
         {
             log::info!("Vinculando callbacks Rust <-> C# UI dinámica FFI...");
             unsafe {
-                init_ui_fn(&UiBridgeCallbacks {
+                init_ui_fn(&validar_tabla_callbacks("Ui", UiBridgeCallbacks {
                     ui_set_text: crate::bindings::ui_set_text as *const c_void,
                     ui_set_font_size: crate::bindings::ui_set_font_size as *const c_void,
                     ui_set_text_color: crate::bindings::ui_set_text_color as *const c_void,
@@ -1665,7 +1705,7 @@ impl ScriptHost {
                     ui_get_button_info: crate::bindings::ui_get_button_info as *const c_void,
                     ui_set_custom_mesh: crate::bindings::ui_set_custom_mesh as *const c_void,
                     ui_clear_custom_mesh: crate::bindings::ui_clear_custom_mesh as *const c_void,
-                });
+                }));
             }
         } else {
             log::warn!(
@@ -1967,6 +2007,10 @@ impl ScriptHost {
             )
         {
             log::info!("Vinculando callbacks Rust <-> C# SceneQuery FFI...");
+            let _ = validar_tabla_callbacks(
+                "SceneQuery",
+                crate::bindings::SCENE_QUERY_CALLBACKS,
+            );
             unsafe {
                 init_query_fn(
                     &crate::bindings::SCENE_QUERY_CALLBACKS as *const crate::bindings::SceneQueryCallbacks

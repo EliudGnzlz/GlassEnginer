@@ -315,6 +315,7 @@ public static class RuntimeBridge
     public static unsafe void InitAudioBridge(AudioBridgeCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<AudioBridgeCallbacks>("Audio", (IntPtr)callbacks);
         if (callbacks->Play2D != IntPtr.Zero)
             _playAudio2D = Marshal.GetDelegateForFunctionPointer<PlayAudio2DDelegate>(callbacks->Play2D);
         if (callbacks->Play3D != IntPtr.Zero)
@@ -655,6 +656,7 @@ public static class RuntimeBridge
     public static unsafe void InitPhysicsBridge(PhysicsBridgeCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<PhysicsBridgeCallbacks>("Physics", (IntPtr)callbacks);
         if (callbacks->CreateBody != IntPtr.Zero)
             _createRigidBody = Marshal.GetDelegateForFunctionPointer<CreateRigidBodyDelegate>(callbacks->CreateBody);
         if (callbacks->AttachBox != IntPtr.Zero)
@@ -962,6 +964,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static unsafe void InitInputAxesBridge(InputAxesCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<InputAxesCallbacks>("InputAxes", (IntPtr)callbacks);
 
         if (callbacks->Count != IntPtr.Zero)
             _inputAxisCount = Marshal.GetDelegateForFunctionPointer<InputAxisCountDelegate>(callbacks->Count);
@@ -1152,6 +1155,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<ApplicationBridgeCallbacks>("Application", (IntPtr)callbacks);
 
         if (callbacks->IsPlaying != IntPtr.Zero)
         {
@@ -1213,6 +1217,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<LightProbesBridgeCallbacks>("LightProbes", (IntPtr)callbacks);
 
         if (callbacks->Count != IntPtr.Zero)
         {
@@ -1295,6 +1300,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<CaptureBridgeCallbacks>("Capture", (IntPtr)callbacks);
 
         if (callbacks->Size != IntPtr.Zero)
         {
@@ -1987,6 +1993,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static void InitMaterialBridge(IntPtr callbacksPtr)
     {
         if (callbacksPtr == IntPtr.Zero) return;
+        HandshakeTabla<MaterialBridgeCallbacks>("Material", callbacksPtr);
         var cb = Marshal.PtrToStructure<MaterialBridgeCallbacks>(callbacksPtr);
         if (cb.MaterialGetShared != IntPtr.Zero)
             _materialGetShared = Marshal.GetDelegateForFunctionPointer<MaterialGetSharedDelegate>(cb.MaterialGetShared);
@@ -2351,6 +2358,7 @@ public static bool UiBridgeAvailable => _uiSetText != null;
 public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
 {
     if (callbacks == null) return;
+    HandshakeTabla<UiBridgeCallbacks>("Ui", (IntPtr)callbacks);
 
     if (callbacks->SetText != IntPtr.Zero)
         _uiSetText = Marshal.GetDelegateForFunctionPointer<UiSetTextDelegate>(callbacks->SetText);
@@ -3904,6 +3912,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (callbacksPtr == IntPtr.Zero)
             return;
+        HandshakeTabla<SceneQueryCallbacks>("SceneQuery", callbacksPtr);
         var cb = *(SceneQueryCallbacks*)callbacksPtr;
         if (cb.FindEntityByName != IntPtr.Zero)
             _sceneFindEntityByName = Marshal.GetDelegateForFunctionPointer<SceneFindEntityByNameDelegate>(cb.FindEntityByName);
@@ -5395,6 +5404,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     public static void InitHierarchyBridge(IntPtr callbacksPtr)
     {
         if (callbacksPtr == IntPtr.Zero) return;
+        HandshakeTabla<HierarchyBridgeCallbacks>("Hierarchy", callbacksPtr);
         var cb = Marshal.PtrToStructure<HierarchyBridgeCallbacks>(callbacksPtr);
         if (cb.GetParent != IntPtr.Zero)
             _getParent = Marshal.GetDelegateForFunctionPointer<GetParentDelegate>(cb.GetParent);
@@ -5450,6 +5460,36 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         if (_setWorldTransform is null)
             return SetTransform(entityId, ref transform);
         return _setWorldTransform(entityId, ref transform);
+    }
+
+
+    /// <summary>
+    /// Handshake de tabla de callbacks FFI (deuda de la .112), lado
+    /// managed: al recibir una tabla se cuentan los campos no nulos y
+    /// se deja constancia en el log. El lado Rust hace la misma
+    /// comprobación antes de entregar (validar_tabla_callbacks); si
+    /// los conteos difieren entre ambos logs, las structs están
+    /// desalineadas y el defecto se ve en el arranque, no como
+    /// SIGSEGV al primer Play. Un campo nulo se nombra por índice.
+    /// </summary>
+    internal static void HandshakeTabla<T>(string nombre, IntPtr tabla) where T : struct
+    {
+        int campos = Marshal.SizeOf<T>() / IntPtr.Size;
+        if (tabla == IntPtr.Zero)
+        {
+            Log(4, $"Handshake FFI {nombre}: tabla NULA (se esperaban {campos} callbacks)");
+            return;
+        }
+        var nulos = new System.Collections.Generic.List<int>();
+        for (int i = 0; i < campos; i++)
+        {
+            if (Marshal.ReadIntPtr(tabla, i * IntPtr.Size) == IntPtr.Zero)
+                nulos.Add(i);
+        }
+        if (nulos.Count == 0)
+            Log(2, $"Handshake FFI {nombre}: {campos}/{campos} callbacks no nulos recibidos");
+        else
+            Log(4, $"Handshake FFI {nombre}: {nulos.Count} de {campos} callbacks NULOS en índices [{string.Join(",", nulos)}]");
     }
 
     public static void Log(int level, string message)

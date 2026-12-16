@@ -3148,6 +3148,7 @@ pub extern "C" fn scene_set_sibling_index(entity_id: u64, index: i32) -> i32 {
 /// punteros a función: el diseño en C# de la tabla es el de
 /// `RuntimeBridge.SceneQueryCallbacks` (4 IntPtr en el mismo orden).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SceneQueryCallbacks {
     pub find_entity_by_name: unsafe extern "C" fn(*const c_char, usize) -> u64,
     pub find_entities_by_tag:

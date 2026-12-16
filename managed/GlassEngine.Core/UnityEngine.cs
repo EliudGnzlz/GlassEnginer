@@ -1734,12 +1734,12 @@ namespace UnityEngine
                 if (original is Transform)
                     return clonRaiz.transform;
 
-                // Un MonoBehaviour de código se devuelve recién clonado;
-                // uno de escena puede ser null hasta que la
-                // reconciliación cree su huésped, el mismo contrato que
-                // GameObject.Spawn.
-                if (comp is MonoBehaviour mono && mono.Host is null
-                    && mapaCodigo.TryGetValue(comp, out Component? clonCodigo))
+                // Un componente de código (MonoBehaviour sin huésped o
+                // cualquier Behaviour añadido con AddComponent, p. ej.
+                // AudioSource) se devuelve recién clonado; uno de escena
+                // puede ser null hasta que la reconciliación cree su
+                // huésped, el mismo contrato que GameObject.Spawn.
+                if (mapaCodigo.TryGetValue(comp, out Component? clonCodigo))
                     return clonCodigo;
                 return clonRaiz.GetComponent(comp.GetType());
             }
@@ -2201,6 +2201,19 @@ namespace UnityEngine
     public class Component : Object
     {
         public GameObject gameObject { get; internal set; } = null!;
+
+        /// <summary>
+        /// True si el componente nació por código (AddComponent) y no de
+        /// la escena ni de la materialización de un componente nativo.
+        /// Instantiate lo usa para clonarlo sobre la entidad duplicada:
+        /// el clon nativo solo trae lo de escena, así que un AudioSource
+        /// (o cualquier Behaviour no-MonoBehaviour) añadido por código
+        /// debe copiarse encima igual que un MonoBehaviour de código, o
+        /// Instantiate(componente) devolvería null y el script que lo
+        /// usa (p. ej. el pool de audio de un manager) moriría al
+        /// primer duplicate.transform.
+        /// </summary>
+        internal bool AnadidoPorCodigo { get; set; }
         public Transform transform => gameObject.transform;
 
         /// <summary>Si la entidad tiene la etiqueta indicada, como en Unity.</summary>
@@ -3481,6 +3494,7 @@ private int _layer;
             }
             comp.gameObject = this;
             comp.name = typeof(T).Name;
+            comp.AnadidoPorCodigo = true;
             _components.Add(comp);
             // Un MonoBehaviour añadido por código recibe Awake/OnEnable
             // en el acto si se juega y el objeto está activo (PS-7).
