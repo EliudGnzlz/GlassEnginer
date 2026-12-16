@@ -131,6 +131,8 @@ public static class RuntimeBridge
     private static OverlapSphereMaskedDelegate? _overlapSphereMasked;
     private static OverlapCapsuleDelegate? _overlapCapsule;
     private static GetColliderShapeDelegate? _getColliderShape;
+    private static SetWheelDriveDelegate? _setWheelDrive;
+    private static GetWheelInfoDelegate? _getWheelInfo;
     private static AttachCapsuleColliderDelegate? _attachCapsuleCollider;
     private static AttachCylinderColliderDelegate? _attachCylinderCollider;
     private static SetMassDelegate? _setMass;
@@ -644,6 +646,9 @@ public static class RuntimeBridge
         public IntPtr OverlapSphereMasked;
         public IntPtr OverlapCapsule;
         public IntPtr GetColliderShape;
+        // AL FINAL (vehículos): drive/info de WheelCollider.
+        public IntPtr SetWheelDrive;
+        public IntPtr GetWheelInfo;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -762,6 +767,10 @@ public static class RuntimeBridge
             _overlapCapsule = Marshal.GetDelegateForFunctionPointer<OverlapCapsuleDelegate>(callbacks->OverlapCapsule);
         if (callbacks->GetColliderShape != IntPtr.Zero)
             _getColliderShape = Marshal.GetDelegateForFunctionPointer<GetColliderShapeDelegate>(callbacks->GetColliderShape);
+        if (callbacks->SetWheelDrive != IntPtr.Zero)
+            _setWheelDrive = Marshal.GetDelegateForFunctionPointer<SetWheelDriveDelegate>(callbacks->SetWheelDrive);
+        if (callbacks->GetWheelInfo != IntPtr.Zero)
+            _getWheelInfo = Marshal.GetDelegateForFunctionPointer<GetWheelInfoDelegate>(callbacks->GetWheelInfo);
         if (callbacks->CharacterSetMinMoveDistance != IntPtr.Zero)
             _characterSetMinMoveDistance = Marshal.GetDelegateForFunctionPointer<CharacterSetMinMoveDistanceDelegate>(callbacks->CharacterSetMinMoveDistance);
         if (callbacks->CharacterGetMinMoveDistance != IntPtr.Zero)
@@ -5165,6 +5174,27 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 return _getColliderShape(entityId, (IntPtr)pc, (IntPtr)ps, (IntPtr)po) != 0;
             }
+        }
+    }
+
+    /// <summary>Motor/freno/dirección de una rueda registrada.</summary>
+    public static bool SetWheelDrive(ulong entityId, float motorTorque, float brakeTorque, float steerAngle)
+    {
+        if (_setWheelDrive is null) return false;
+        return _setWheelDrive(entityId, motorTorque, brakeTorque, steerAngle) != 0;
+    }
+
+    /// <summary>(grounded, rpm) de una rueda registrada.</summary>
+    public static bool GetWheelInfo(ulong entityId, out bool grounded, out float rpm)
+    {
+        grounded = false; rpm = 0f;
+        if (_getWheelInfo is null) return false;
+        unsafe
+        {
+            int g = 0; float r = 0f;
+            bool ok = _getWheelInfo(entityId, (IntPtr)(&g), (IntPtr)(&r)) != 0;
+            grounded = g != 0; rpm = r;
+            return ok;
         }
     }
 

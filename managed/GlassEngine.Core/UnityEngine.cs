@@ -3559,6 +3559,15 @@ private int _layer;
             // haya añadido con AddComponent. Se materializa una vez y
             // queda en la lista: las lecturas siguientes devuelven la
             // misma instancia.
+            // WheelCollider nativo: si la entidad tiene rueda
+            // registrada en el mundo físico, existe como en Unity.
+            if (type == typeof(WheelCollider)
+                && RuntimeBridge.GetWheelInfo(EntityId, out _, out _))
+            {
+                var rueda = new WheelCollider { gameObject = this, name = type.Name };
+                AddComponentInternal(rueda);
+                return rueda;
+            }
             if (type == typeof(Rigidbody) && RuntimeBridge.GetBodyHandle(EntityId) != 0)
             {
                 var rb = new Rigidbody { gameObject = this, name = type.Name };

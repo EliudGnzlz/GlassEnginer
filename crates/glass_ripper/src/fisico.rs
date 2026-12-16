@@ -4,7 +4,8 @@
 use glass_core::physics_material::{MaterialCombine, PhysicsMaterial};
 use serde_yaml::Value;
 
-use crate::materiales::{documento_raiz, entero, numero};
+use crate::documentos::DocumentoUnity;
+use crate::materiales::{documento_raiz, documento_raiz_docs, entero, numero};
 use crate::RipperError;
 
 /// Convierte el texto UnityYAML de un `.physicMaterial`
@@ -17,7 +18,23 @@ pub fn convertir_material_fisico(
     ruta: &str,
     texto: &str,
 ) -> Result<(PhysicsMaterial, Vec<String>), RipperError> {
-    let (documento, mut avisos) = documento_raiz(ruta, texto, "PhysicMaterial")?;
+    let (documento, avisos) = documento_raiz(ruta, texto, "PhysicMaterial")?;
+    convertir_material_fisico_valor(documento, avisos)
+}
+
+/// Convierte un material físico ya parseado a documentos (YAML o binario).
+pub fn convertir_material_fisico_docs(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+) -> Result<(PhysicsMaterial, Vec<String>), RipperError> {
+    let (documento, avisos) = documento_raiz_docs(ruta, docs, "PhysicMaterial")?;
+    convertir_material_fisico_valor(documento, avisos)
+}
+
+fn convertir_material_fisico_valor(
+    documento: Value,
+    mut avisos: Vec<String>,
+) -> Result<(PhysicsMaterial, Vec<String>), RipperError> {
     let mut material = PhysicsMaterial::NEW_ASSET;
 
     if let Some(x) = leer_numero(&documento, "dynamicFriction", &mut avisos) {

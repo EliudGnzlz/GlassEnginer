@@ -14,16 +14,17 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::controladores::convertir_controlador;
+use crate::controladores::convertir_controlador_docs;
+use crate::documentos::{documentos_de_bytes, DocumentoUnity};
 use crate::escenas::{
-    convertir_escena, convertir_prefab, convertir_scriptableobject, ContextoEscena,
-    PrefabConvertido,
+    convertir_escena_docs, convertir_prefab_docs, convertir_scriptableobject_docs,
+    ContextoEscena, PrefabConvertido,
 };
 use crate::escritor::{escribir_asset, ResultadoEscritura};
-use crate::fisico::convertir_material_fisico;
+use crate::fisico::convertir_material_fisico_docs;
 use crate::informe::InformeImportacion;
-use crate::instancias::{dependencias_prefab, ordenar_prefabs};
-use crate::materiales::convertir_material;
+use crate::instancias::{dependencias_prefab_docs, ordenar_prefabs};
+use crate::materiales::convertir_material_docs;
 use crate::meta::parsear_meta;
 use crate::MetaAsset;
 use crate::modelos::convertir_modelo;
@@ -76,10 +77,17 @@ pub fn importar_paquete(
     imp.fase_escenas();
     imp.fase_resto();
 
-    // Mejor esfuerzo: si `.glass` no se puede crear, `guardar` falla a
-    // continuación y ese error es el Err global de la importación.
+    // Si `.glass` no se puede crear o guardar falla (p. ej. ENOSPC), el
+    // informe no se pierde: el fallo queda como línea del informe.
     let _ = fs::create_dir_all(&dir_glass);
-    registro.guardar(&ruta_registro)?;
+    if let Err(error) = registro.guardar(&ruta_registro) {
+        imp.salida.informe.anadir(
+            "",
+            None,
+            EstadoInforme::NoConvertido,
+            &format!("no se pudo guardar guids.json: {error}"),
+        );
+    }
 
     Ok(imp.cerrar())
 }
@@ -362,14 +370,14 @@ impl<'v> Importador<'v> {
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
                 continue;
             };
-            let texto = match texto_de(e) {
-                Ok(t) => t,
+            let docs = match documentos_de(e) {
+                Ok(d) => d,
                 Err(m) => {
                     self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
                     continue;
                 }
             };
-            match convertir_material_fisico(ruta, &texto) {
+            match convertir_material_fisico_docs(ruta, &docs) {
                 Ok((pm, avisos)) => match serde_json::to_string_pretty(&pm) {
                     Ok(json) => {
                         self.salida
@@ -408,14 +416,14 @@ impl<'v> Importador<'v> {
                 self.salida.colision(&e.guid, ruta);
                 continue;
             }
-            let texto = match texto_de(e) {
-                Ok(t) => t,
+            let docs = match documentos_de(e) {
+                Ok(d) => d,
                 Err(m) => {
                     self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
                     continue;
                 }
             };
-            match convertir_material(ruta, &texto, &resolver) {
+            match convertir_material_docs(ruta, &docs, &resolver) {
                 Ok((md, avisos)) => match serde_json::to_string_pretty(&md) {
                     Ok(json) => {
                         self.salida
@@ -616,14 +624,14 @@ impl<'v> Importador<'v> {
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
                 continue;
             };
-            let texto = match texto_de(e) {
-                Ok(t) => t,
+            let docs = match documentos_de(e) {
+                Ok(d) => d,
                 Err(m) => {
                     self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
                     continue;
                 }
             };
-            match convertir_scriptableobject(&e.guid, &texto, &clase) {
+            match convertir_scriptableobject_docs(&e.guid, &docs, &clase) {
                 Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
                     Ok(json) => {
                         self.salida
@@ -673,14 +681,14 @@ impl<'v> Importador<'v> {
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
                 continue;
             };
-            let texto = match texto_de(e) {
-                Ok(t) => t,
+            let docs = match documentos_de(e) {
+                Ok(d) => d,
                 Err(m) => {
                     self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
                     continue;
                 }
             };
-            match convertir_controlador(&texto, &resolver) {
+            match convertir_controlador_docs(&docs, &resolver) {
                 Ok((controlador, avisos)) => match serde_json::to_string_pretty(&controlador) {
                     Ok(json) => {
                         self.salida
@@ -707,16 +715,18 @@ impl<'v> Importador<'v> {
     fn fase_prefabs(&mut self) {
         let indices = self.indices(Tipo::Prefab);
         let mut por_guid: HashMap<String, usize> = HashMap::new();
+        let mut docs_por_guid: HashMap<String, Vec<DocumentoUnity>> = HashMap::new();
         let mut nodos: Vec<(String, Vec<String>)> = Vec::new();
         for &i in &indices {
             let e = &self.lectura.entradas[i];
             let Some(ruta) = e.ruta.as_deref() else {
                 continue;
             };
-            match texto_de(e) {
-                Ok(t) => {
+            match documentos_de(e) {
+                Ok(docs) => {
                     por_guid.insert(e.guid.clone(), i);
-                    nodos.push((e.guid.clone(), dependencias_prefab(&t)));
+                    nodos.push((e.guid.clone(), dependencias_prefab_docs(&docs)));
+                    docs_por_guid.insert(e.guid.clone(), docs);
                 }
                 Err(m) => self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m),
             }
@@ -764,16 +774,17 @@ impl<'v> Importador<'v> {
             let Some(&i) = por_guid.get(&guid) else {
                 continue;
             };
-            let e = &self.lectura.entradas[i];
-            let (Some(ruta), Ok(texto), Some(destino)) =
-                (e.ruta.as_deref(), texto_de(e), plan.get(&e.guid))
-            else {
+            let Some(docs) = docs_por_guid.get(&guid) else {
                 continue;
             };
-            let resultado = convertir_prefab(
+            let e = &self.lectura.entradas[i];
+            let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), plan.get(&e.guid)) else {
+                continue;
+            };
+            let resultado = convertir_prefab_docs(
                 &e.guid,
                 ruta,
-                &texto,
+                docs,
                 &ctx,
                 &self.prefabs,
                 &mut self.salida.informe,
@@ -833,17 +844,17 @@ impl<'v> Importador<'v> {
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), plan.get(&e.guid)) else {
                 continue;
             };
-            let texto = match texto_de(e) {
-                Ok(t) => t,
+            let docs = match documentos_de(e) {
+                Ok(d) => d,
                 Err(m) => {
                     self.salida.linea(&e.guid, Some(ruta), EstadoInforme::NoConvertido, &m);
                     continue;
                 }
             };
-            let resultado = convertir_escena(
+            let resultado = convertir_escena_docs(
                 &e.guid,
                 ruta,
-                &texto,
+                &docs,
                 &ctx,
                 &self.prefabs,
                 &mut self.salida.informe,
@@ -861,12 +872,8 @@ impl<'v> Importador<'v> {
                         &format!("no se pudo serializar: {err}"),
                     ),
                 },
-                Err(err) => self.salida.linea(
-                    &e.guid,
-                    Some(ruta),
-                    EstadoInforme::NoConvertido,
-                    &err.to_string(),
-                ),
+                // convertir_escena_docs ya anotó la línea NoConvertido.
+                Err(_) => {}
             }
         }
     }
@@ -908,7 +915,7 @@ impl<'v> Importador<'v> {
                     &e.guid,
                     ruta,
                     EstadoInforme::NoConvertido,
-                    "asset YAML sin conversor en v1",
+                    "asset sin conversor en v1",
                 ),
                 Tipo::SinBytes => self.salida.linea(
                     &e.guid,
@@ -1030,6 +1037,15 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
             }
         }
     }
+}
+
+/// Documentos del asset (UnityYAML o SerializedFile binario).
+fn documentos_de(e: &EntradaPaquete) -> Result<Vec<DocumentoUnity>, String> {
+    let bytes = e
+        .asset
+        .as_deref()
+        .ok_or_else(|| "la entrada no trae bytes del asset".to_string())?;
+    documentos_de_bytes(bytes)
 }
 
 /// Bytes del asset como texto, sin BOM.

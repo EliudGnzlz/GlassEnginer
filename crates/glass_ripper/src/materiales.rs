@@ -9,6 +9,7 @@
 use glass_core::scene::MaterialData;
 use serde_yaml::Value;
 
+use crate::documentos::DocumentoUnity;
 use crate::RipperError;
 
 /// GUID de los recursos extra integrados de Unity (shader Standard).
@@ -25,31 +26,62 @@ const GUID_URP_LIT: &str = "933532a4fcc9baf4fa0491de14d08ed7";
 /// textura aún no está importada.
 ///
 /// Devuelve el material y los avisos de conversión. Un shader sin mapa
-/// de propiedades o un archivo sin documento `Material` son errores
-/// `RipperError::Conversion`.
+/// de propiedades conocido no es un error: se convierte por propiedades
+/// convencionales con aviso explícito. Un archivo sin documento
+/// `Material` sí es un error `RipperError::Conversion`.
 pub fn convertir_material(
     ruta: &str,
     texto: &str,
     resolver: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
-    let (material, mut avisos) = documento_raiz(ruta, texto, "Material")?;
-    let shader = Shader::detectar(ruta, &material)?;
-    let propiedades = Propiedades::leer(&material, &mut avisos);
+    let (material, avisos) = documento_raiz(ruta, texto, "Material")?;
+    convertir_material_valor(ruta, &material, avisos, resolver)
+}
+
+/// Convierte un `.mat` ya parseado a documentos (YAML o binario).
+pub fn convertir_material_docs(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    resolver: &dyn Fn(&str) -> Option<String>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let (material, avisos) = documento_raiz_docs(ruta, docs, "Material")?;
+    convertir_material_valor(ruta, &material, avisos, resolver)
+}
+
+fn convertir_material_valor(
+    ruta: &str,
+    material: &Value,
+    mut avisos: Vec<String>,
+    resolver: &dyn Fn(&str) -> Option<String>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let _ = ruta;
+    let shader = Shader::detectar(material);
+    if let Shader::Generico(guid, file_id) = &shader {
+        avisos.push(format!(
+            "shader sin mapa de propiedades (guid {guid} fileID {file_id}): se convierte por propiedades convencionales"
+        ));
+    }
+    let mut propiedades = Propiedades::leer(material, &mut avisos);
+    if matches!(shader, Shader::Generico(..)) {
+        normalizar_generico(&mut propiedades);
+    }
     let mut datos = MaterialData::default();
     aplicar(&mut datos, shader, &propiedades, resolver, &mut avisos);
     Ok((datos, avisos))
 }
 
-/// Shaders de Unity con mapa de propiedades conocido.
-#[derive(Clone, Copy)]
+/// Shaders de Unity con mapa de propiedades conocido, más el genérico.
+#[derive(Clone)]
 enum Shader {
     Standard,
     UrpLit,
+    /// Shader sin mapa conocido; guid y fileID solo para el aviso.
+    Generico(String, i64),
 }
 
 impl Shader {
     /// Decide el shader a partir de `m_Shader` (guid y fileID).
-    fn detectar(ruta: &str, material: &Value) -> Result<Self, RipperError> {
+    fn detectar(material: &Value) -> Self {
         let shader = material.get("m_Shader");
         let guid = shader
             .and_then(|s| s.get("guid"))
@@ -60,69 +92,66 @@ impl Shader {
             .and_then(entero)
             .unwrap_or(0);
         if guid.eq_ignore_ascii_case(GUID_RECURSOS_EXTRA) && file_id == FILE_ID_STANDARD {
-            Ok(Self::Standard)
+            Self::Standard
         } else if guid.eq_ignore_ascii_case(GUID_URP_LIT) {
-            Ok(Self::UrpLit)
+            Self::UrpLit
         } else {
-            Err(error_conversion(
-                ruta,
-                format!("shader sin mapa de propiedades: guid {guid} fileID {file_id}"),
-            ))
+            Self::Generico(guid, file_id)
         }
     }
 
     /// Color que se traduce a `albedo`.
-    fn color_base(self) -> &'static str {
+    fn color_base(&self) -> &'static str {
         match self {
-            Self::Standard => "_Color",
+            Self::Standard | Self::Generico(..) => "_Color",
             Self::UrpLit => "_BaseColor",
         }
     }
 
     /// Color base de la otra familia de shader: se ignora en silencio.
-    fn color_gemelo(self) -> &'static str {
+    fn color_gemelo(&self) -> &'static str {
         match self {
-            Self::Standard => "_BaseColor",
+            Self::Standard | Self::Generico(..) => "_BaseColor",
             Self::UrpLit => "_Color",
         }
     }
 
     /// Textura que se traduce a `texture`, `tiling` y `offset`.
-    fn textura_base(self) -> &'static str {
+    fn textura_base(&self) -> &'static str {
         match self {
-            Self::Standard => "_MainTex",
+            Self::Standard | Self::Generico(..) => "_MainTex",
             Self::UrpLit => "_BaseMap",
         }
     }
 
     /// Textura base de la otra familia de shader: se ignora en silencio.
-    fn textura_gemela(self) -> &'static str {
+    fn textura_gemela(&self) -> &'static str {
         match self {
-            Self::Standard => "_BaseMap",
+            Self::Standard | Self::Generico(..) => "_BaseMap",
             Self::UrpLit => "_MainTex",
         }
     }
 
     /// Float de suavidad; `roughness` = 1 − suavidad.
-    fn suavidad(self) -> &'static str {
+    fn suavidad(&self) -> &'static str {
         match self {
-            Self::Standard => "_Glossiness",
+            Self::Standard | Self::Generico(..) => "_Glossiness",
             Self::UrpLit => "_Smoothness",
         }
     }
 
     /// Suavidad de la otra familia de shader: se ignora en silencio.
-    fn suavidad_gemela(self) -> &'static str {
+    fn suavidad_gemela(&self) -> &'static str {
         match self {
-            Self::Standard => "_Smoothness",
+            Self::Standard | Self::Generico(..) => "_Smoothness",
             Self::UrpLit => "_Glossiness",
         }
     }
 
     /// Float que decide si el material es transparente.
-    fn modo(self) -> &'static str {
+    fn modo(&self) -> &'static str {
         match self {
-            Self::Standard => "_Mode",
+            Self::Standard | Self::Generico(..) => "_Mode",
             Self::UrpLit => "_Surface",
         }
     }
@@ -130,11 +159,11 @@ impl Shader {
     /// Standard: `_Mode` 2 (Fade) o 3 (Transparent) → transparente.
     /// URP Lit: `_Surface` 1 → transparente. Lo demás, opaco.
     /// Standard `_Mode` 1 (Cutout) es opaco con recorte alfa (ver `recorte`).
-    fn transparente(self, valor: f32, avisos: &mut Vec<String>) -> bool {
+    fn transparente(&self, valor: f32, avisos: &mut Vec<String>) -> bool {
         match (self, valor.round() as i64) {
             (_, 0) => false,
-            (Self::Standard, 2 | 3) | (Self::UrpLit, 1) => true,
-            (Self::Standard, 1) => false,
+            (Self::Standard | Self::Generico(..), 2 | 3) | (Self::UrpLit, 1) => true,
+            (Self::Standard | Self::Generico(..), 1) => false,
             _ => {
                 avisos.push(format!(
                     "{} con valor no reconocido ({valor}): se importa como opaco",
@@ -146,8 +175,51 @@ impl Shader {
     }
 
     /// Standard `_Mode` 1 (Cutout) → recorte alfa.
-    fn recorte(self, valor: f32) -> bool {
-        matches!((self, valor.round() as i64), (Self::Standard, 1))
+    fn recorte(&self, valor: f32) -> bool {
+        matches!(
+            (self, valor.round() as i64),
+            (Self::Standard | Self::Generico(..), 1)
+        )
+    }
+}
+
+/// Normaliza alias convencionales en materiales de shader desconocido
+/// para que `Generico` se comporte como `Standard`: `_BaseColor` pasa a
+/// `_Color`, `_BaseMap`/`_BaseColorMap`/`_AlbedoMap` a `_MainTex`,
+/// `_Smoothness` a `_Glossiness` y `_Surface` a `_Mode` (1→3, 0→0),
+/// solo cuando la propiedad destino no está ya presente.
+fn normalizar_generico(propiedades: &mut Propiedades) {
+    if !propiedades.colores.iter().any(|(n, _)| n == "_Color") {
+        if let Some(e) = propiedades.colores.iter_mut().find(|(n, _)| n == "_BaseColor") {
+            e.0 = "_Color".to_string();
+        }
+    }
+    let tiene_main = propiedades
+        .texturas
+        .iter()
+        .any(|(n, v)| n == "_MainTex" && tiene_textura(v));
+    if !tiene_main {
+        if let Some(e) = propiedades
+            .texturas
+            .iter_mut()
+            .find(|(n, _)| matches!(n.as_str(), "_BaseMap" | "_BaseColorMap" | "_AlbedoMap"))
+        {
+            e.0 = "_MainTex".to_string();
+        }
+    }
+    if !propiedades.flotantes.iter().any(|(n, _)| n == "_Glossiness") {
+        if let Some(e) = propiedades.flotantes.iter_mut().find(|(n, _)| n == "_Smoothness") {
+            e.0 = "_Glossiness".to_string();
+        }
+    }
+    if !propiedades.flotantes.iter().any(|(n, _)| n == "_Mode") {
+        if let Some(pos) = propiedades.flotantes.iter().position(|(n, _)| n == "_Surface") {
+            if let Some(x) = numero(&propiedades.flotantes[pos].1) {
+                let nuevo = if x.round() as i64 == 1 { 3.0 } else { 0.0 };
+                propiedades.flotantes[pos] =
+                    ("_Mode".to_string(), Value::Number(serde_yaml::Number::from(nuevo)));
+            }
+        }
     }
 }
 
@@ -552,6 +624,18 @@ pub(crate) fn error_conversion(ruta: &str, motivo: impl Into<String>) -> RipperE
     }
 }
 
+/// Busca en documentos ya parseados el documento con nombre `clave`.
+pub(crate) fn documento_raiz_docs(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    clave: &str,
+) -> Result<(Value, Vec<String>), RipperError> {
+    docs.iter()
+        .find(|d| d.nombre == clave)
+        .map(|d| (d.valor.clone(), Vec::new()))
+        .ok_or_else(|| error_conversion(ruta, format!("no se encontró el documento {clave}")))
+}
+
 /// Busca, en un archivo UnityYAML posiblemente multidocumento, el
 /// documento cuyo mapa raíz tiene la clave `clave` y devuelve su valor.
 pub(crate) fn documento_raiz(
@@ -906,28 +990,37 @@ Material:
     }
 
     #[test]
-    fn shader_desconocido_es_error() {
+    fn shader_desconocido_convierte_generico() {
         let texto = r#"Material:
   m_Shader: {fileID: 4800000, guid: 1234abcd1234abcd1234abcd1234abcd, type: 3}
+  m_SavedProperties:
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 2800000, guid: c0ffee00c0ffee00c0ffee00c0ffee00, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _Smoothness: 0.25
+    - _Surface: 1
+    m_Colors:
+    - _BaseColor: {r: 1, g: 0, b: 0, a: 1}
 "#;
-        match convertir_material("Raro.mat", texto, &resolver_prueba) {
-            Err(RipperError::Conversion { ruta, motivo }) => {
-                assert_eq!(ruta, "Raro.mat");
-                assert_eq!(
-                    motivo,
-                    "shader sin mapa de propiedades: guid 1234abcd1234abcd1234abcd1234abcd fileID 4800000"
-                );
-            }
-            _ => panic!("se esperaba error de conversión"),
-        }
-        // Mismo GUID que Standard pero otro fileID (p. ej. Specular).
+        let (m, avisos) = exito(convertir_material("Raro.mat", texto, &resolver_prueba));
+        assert!(cerca_n(&m.albedo, &[1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(m.texture, "Cristal.png");
+        assert!(cerca(m.roughness, 0.75));
+        assert!(m.transparent);
+        assert!(tiene(
+            &avisos,
+            "shader sin mapa de propiedades (guid 1234abcd1234abcd1234abcd1234abcd fileID 4800000): se convierte por propiedades convencionales"
+        ));
+        // Mismo GUID que Standard pero otro fileID (p. ej. Specular):
+        // también convierte genérico con aviso, no error.
         let especular = r#"Material:
   m_Shader: {fileID: 45, guid: 0000000000000000f000000000000000, type: 0}
 "#;
-        assert!(matches!(
-            convertir_material("Especular.mat", especular, &resolver_prueba),
-            Err(RipperError::Conversion { .. })
-        ));
+        let (_, avisos) = exito(convertir_material("Especular.mat", especular, &resolver_prueba));
+        assert!(avisos.iter().any(|a| a.contains("shader sin mapa de propiedades")));
     }
 
     #[test]

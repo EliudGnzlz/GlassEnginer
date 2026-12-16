@@ -709,3 +709,9 @@ public delegate int OverlapCapsuleDelegate(
 // Forma del primer collider (causa segfault).
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int GetColliderShapeDelegate(ulong entityId, IntPtr outCode, IntPtr outSize, IntPtr outOffset);
+
+// Drive/info de WheelCollider (vehículos).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int SetWheelDriveDelegate(ulong entityId, float motorTorque, float brakeTorque, float steerAngle);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int GetWheelInfoDelegate(ulong entityId, IntPtr outGrounded, IntPtr outRpm);

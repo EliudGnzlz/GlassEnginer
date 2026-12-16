@@ -284,6 +284,191 @@ impl CharacterData {
     }
 }
 
+/// Rueda de vehículo estilo Unity `WheelCollider`: suspensión por
+/// raycast sobre el cuerpo rígido de la entidad (o su ancestro con
+/// Rigidbody, como en Unity). Valores por defecto de Unity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WheelData {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub center: [f32; 3],
+    #[serde(default = "default_wheel_radius")]
+    pub radius: f32,
+    #[serde(default = "default_wheel_suspension_distance")]
+    pub suspension_distance: f32,
+    /// Muelle de suspensión (spring, damper, targetPosition de Unity).
+    #[serde(default = "default_wheel_spring")]
+    pub suspension_spring: f32,
+    #[serde(default = "default_wheel_damper")]
+    pub suspension_damper: f32,
+    #[serde(default = "default_wheel_target_position")]
+    pub suspension_target_position: f32,
+    #[serde(default = "default_wheel_mass")]
+    pub mass: f32,
+    #[serde(default)]
+    pub motor_torque: f32,
+    #[serde(default)]
+    pub brake_torque: f32,
+    #[serde(default)]
+    pub steer_angle: f32,
+    /// Curva de fricción longitudinal/sideways de Unity resumida:
+    /// (extremum_slip, extremum_value, asymptote_slip, asymptote_value, stiffness).
+    #[serde(default = "default_wheel_friction_forward")]
+    pub forward_friction: [f32; 5],
+    #[serde(default = "default_wheel_friction_sideways")]
+    pub sideways_friction: [f32; 5],
+    #[serde(default = "default_wheel_force_app_point_distance")]
+    pub force_app_point_distance: f32,
+}
+fn default_wheel_radius() -> f32 { 0.5 }
+fn default_wheel_suspension_distance() -> f32 { 0.3 }
+fn default_wheel_spring() -> f32 { 35000.0 }
+fn default_wheel_damper() -> f32 { 4500.0 }
+fn default_wheel_target_position() -> f32 { 0.5 }
+fn default_wheel_mass() -> f32 { 20.0 }
+fn default_wheel_friction_forward() -> [f32; 5] { [0.4, 1.0, 0.8, 0.5, 1.0] }
+fn default_wheel_friction_sideways() -> [f32; 5] { [0.2, 1.0, 0.5, 0.75, 1.0] }
+fn default_wheel_force_app_point_distance() -> f32 { 0.0 }
+impl Default for WheelData {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            center: [0.0; 3],
+            radius: default_wheel_radius(),
+            suspension_distance: default_wheel_suspension_distance(),
+            suspension_spring: default_wheel_spring(),
+            suspension_damper: default_wheel_damper(),
+            suspension_target_position: default_wheel_target_position(),
+            mass: default_wheel_mass(),
+            motor_torque: 0.0,
+            brake_torque: 0.0,
+            steer_angle: 0.0,
+            forward_friction: default_wheel_friction_forward(),
+            sideways_friction: default_wheel_friction_sideways(),
+            force_app_point_distance: 0.0,
+        }
+    }
+}
+
+/// Articulación física estilo Unity (ConfigurableJoint y familia):
+/// une el cuerpo de esta entidad con `connected_entity` (None =
+/// mundo). Movimientos por eje: 0 Locked, 1 Limited, 2 Free
+/// (valores de Unity). Drives: (position_spring, position_damper,
+/// maximum_force) por eje lineal/angular.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointData {
+    /// "Configurable", "Fixed", "Hinge", "Spring" o "Character".
+    #[serde(default = "default_joint_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub connected_entity: Option<u64>,
+    #[serde(default)]
+    pub anchor: [f32; 3],
+    #[serde(default)]
+    pub connected_anchor: [f32; 3],
+    #[serde(default = "default_joint_axis")]
+    pub axis: [f32; 3],
+    #[serde(default = "default_joint_secondary_axis")]
+    pub secondary_axis: [f32; 3],
+    #[serde(default)]
+    pub x_motion: u8,
+    #[serde(default)]
+    pub y_motion: u8,
+    #[serde(default)]
+    pub z_motion: u8,
+    #[serde(default)]
+    pub angular_x_motion: u8,
+    #[serde(default)]
+    pub angular_y_motion: u8,
+    #[serde(default)]
+    pub angular_z_motion: u8,
+    /// Límite lineal (limit, bounciness, contactDistance) de Unity.
+    #[serde(default)]
+    pub linear_limit: [f32; 3],
+    #[serde(default)]
+    pub angular_x_limit: [f32; 3],
+    #[serde(default)]
+    pub angular_y_limit: [f32; 3],
+    #[serde(default)]
+    pub angular_z_limit: [f32; 3],
+    #[serde(default)]
+    pub x_drive: [f32; 3],
+    #[serde(default)]
+    pub y_drive: [f32; 3],
+    #[serde(default)]
+    pub z_drive: [f32; 3],
+    #[serde(default)]
+    pub angular_x_drive: [f32; 3],
+    #[serde(default)]
+    pub angular_yz_drive: [f32; 3],
+    #[serde(default)]
+    pub target_position: [f32; 3],
+    #[serde(default = "default_joint_target_rotation")]
+    pub target_rotation: [f32; 4],
+    #[serde(default = "default_joint_break")]
+    pub break_force: f32,
+    #[serde(default = "default_joint_break")]
+    pub break_torque: f32,
+    #[serde(default = "default_true")]
+    pub enable_collision: bool,
+    /// Hinge/Spring: motor y límites.
+    #[serde(default)]
+    pub use_motor: bool,
+    #[serde(default)]
+    pub motor_target_velocity: f32,
+    #[serde(default)]
+    pub motor_force: f32,
+    #[serde(default)]
+    pub use_limits: bool,
+    #[serde(default)]
+    pub limits: [f32; 2],
+    #[serde(default)]
+    pub spring: f32,
+    #[serde(default)]
+    pub damper: f32,
+    #[serde(default)]
+    pub min_distance: f32,
+    #[serde(default)]
+    pub max_distance: f32,
+}
+fn default_joint_kind() -> String { "Configurable".to_string() }
+fn default_joint_axis() -> [f32; 3] { [1.0, 0.0, 0.0] }
+fn default_joint_secondary_axis() -> [f32; 3] { [0.0, 1.0, 0.0] }
+fn default_joint_target_rotation() -> [f32; 4] { [0.0, 0.0, 0.0, 1.0] }
+fn default_joint_break() -> f32 { f32::INFINITY }
+impl Default for JointData {
+    fn default() -> Self {
+        Self {
+            kind: default_joint_kind(),
+            connected_entity: None,
+            anchor: [0.0; 3],
+            connected_anchor: [0.0; 3],
+            axis: default_joint_axis(),
+            secondary_axis: default_joint_secondary_axis(),
+            x_motion: 0, y_motion: 0, z_motion: 0,
+            angular_x_motion: 0, angular_y_motion: 0, angular_z_motion: 0,
+            linear_limit: [0.0; 3],
+            angular_x_limit: [0.0; 3],
+            angular_y_limit: [0.0; 3],
+            angular_z_limit: [0.0; 3],
+            x_drive: [0.0; 3], y_drive: [0.0; 3], z_drive: [0.0; 3],
+            angular_x_drive: [0.0; 3], angular_yz_drive: [0.0; 3],
+            target_position: [0.0; 3],
+            target_rotation: default_joint_target_rotation(),
+            break_force: f32::INFINITY,
+            break_torque: f32::INFINITY,
+            enable_collision: true,
+            use_motor: false,
+            motor_target_velocity: 0.0,
+            motor_force: 0.0,
+            use_limits: false,
+            limits: [0.0; 2],
+            spring: 0.0, damper: 0.0, min_distance: 0.0, max_distance: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhysicsData {
     pub body_type: String, // "Dynamic", "Static", "Kinematic"
@@ -4011,6 +4196,12 @@ pub struct EntityData {
     /// Character Controller autorado en el editor (se crea en la física al entrar en Play).
     #[serde(default)]
     pub character: Option<CharacterData>,
+    /// WheelCollider autorado/importado. `#[serde(default)]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel: Option<WheelData>,
+    /// Joint (Configurable/Fixed/Hinge/Spring/Character) autorado/importado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointData>,
     pub audio: Option<AudioSourceData>,
     /// Emisor de partículas (Fase 8P).
     #[serde(default)]
@@ -4471,6 +4662,8 @@ impl EntityData {
             scripts: script_data.into_iter().collect(),
             physics,
             character: None,
+            wheel: None,
+            joint: None,
             audio,
             particles,
             camera,

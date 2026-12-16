@@ -3,9 +3,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Error as IoError, ErrorKind},
+    io::{Error as IoError, ErrorKind, Write},
+    sync::atomic::{AtomicU64, Ordering},
     path::Path,
 };
+
+/// Contador para nombres de temporales únicos dentro del proceso.
+static CONTADOR_TEMPORAL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntradaRegistro {
@@ -64,10 +68,43 @@ impl RegistroGuids {
             fuente: IoError::new(ErrorKind::InvalidData, error.to_string()),
         })?;
 
-        fs::write(ruta, json).map_err(|fuente| RipperError::Io {
-            ruta: ruta.to_string_lossy().into_owned(),
-            fuente,
-        })?;
+        // Escritura atómica: temporal en el mismo directorio + sync +
+        // rename. Si algo falla (p. ej. ENOSPC), el registro anterior
+        // queda intacto y el temporal se limpia.
+        let contador = CONTADOR_TEMPORAL.fetch_add(1, Ordering::Relaxed);
+        let nombre = ruta
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "guids.json".to_string());
+        let temporal = ruta.with_file_name(format!(
+            "{nombre}.{}.{contador}.tmp",
+            std::process::id()
+        ));
+        let resultado = (|| -> Result<(), RipperError> {
+            let mut archivo = fs::File::create(&temporal).map_err(|fuente| RipperError::Io {
+                ruta: temporal.to_string_lossy().into_owned(),
+                fuente,
+            })?;
+            archivo
+                .write_all(json.as_bytes())
+                .map_err(|fuente| RipperError::Io {
+                    ruta: temporal.to_string_lossy().into_owned(),
+                    fuente,
+                })?;
+            archivo.sync_all().map_err(|fuente| RipperError::Io {
+                ruta: temporal.to_string_lossy().into_owned(),
+                fuente,
+            })?;
+            drop(archivo);
+            fs::rename(&temporal, ruta).map_err(|fuente| RipperError::Io {
+                ruta: ruta.to_string_lossy().into_owned(),
+                fuente,
+            })
+        })();
+        if let Err(error) = resultado {
+            let _ = fs::remove_file(&temporal);
+            return Err(error);
+        }
 
         Ok(())
     }

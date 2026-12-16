@@ -1,4 +1,4 @@
-use crate::documentos::{campo, referencia, texto_de};
+use crate::documentos::{campo, referencia, texto_de, DocumentoUnity};
 use crate::escenas::{anotar_refs_entidad, PrefabConvertido};
 use crate::ejes::{convertir_cuaternion, convertir_escala, convertir_posicion};
 use glass_core::scene::EntityData;
@@ -154,6 +154,11 @@ pub fn expandir_instancia(
             .iter()
             .filter_map(|hijo| viejo_a_nuevo.get(hijo).copied())
             .collect();
+        if let Some(j) = &mut clon.joint {
+            j.connected_entity = j
+                .connected_entity
+                .and_then(|c| viejo_a_nuevo.get(&c).copied());
+        }
     }
 
     let mut id_a_indice: HashMap<u64, usize> = HashMap::with_capacity(clones.len());
@@ -606,6 +611,24 @@ pub fn dependencias_prefab(texto: &str) -> Vec<String> {
     salida
 }
 
+/// Guids de prefabs fuente (`m_SourcePrefab`) en documentos ya parseados.
+pub fn dependencias_prefab_docs(docs: &[DocumentoUnity]) -> Vec<String> {
+    let mut salida = Vec::new();
+    let mut vistos = HashSet::new();
+    for d in docs.iter().filter(|d| d.clase == 1001) {
+        let Some(guid) = campo(&d.valor, "m_SourcePrefab")
+            .and_then(referencia)
+            .and_then(|r| r.guid)
+        else {
+            continue;
+        };
+        if vistos.insert(guid.clone()) {
+            salida.push(guid);
+        }
+    }
+    salida
+}
+
 /// Orden topológico estable: cada guid aparece después de sus dependencias.
 pub fn ordenar_prefabs(
     dependencias: &[(String, Vec<String>)],
@@ -774,6 +797,8 @@ mod tests {
             scripts: Vec::new(),
             physics: None,
             character: None,
+            wheel: None,
+            joint: None,
             audio: None,
             particles: None,
             camera: None,

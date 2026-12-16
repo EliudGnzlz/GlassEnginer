@@ -396,6 +396,12 @@ namespace UnityEngine
         /// <summary>Ancla local.</summary>
         public Vector3 anchor { get; set; }
 
+        /// <summary>Eje principal local (Unity Joint.axis).</summary>
+        public Vector3 axis { get; set; } = Vector3.right;
+
+        /// <summary>Si los cuerpos conectados colisionan entre sí.</summary>
+        public bool enableCollision { get; set; }
+
         /// <summary>Fuerza de rotura.</summary>
         public float breakForce { get; set; } = float.PositiveInfinity;
 
@@ -419,12 +425,11 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Articulación con bisagra (datos v1: el motor aún no simula
-    /// joints desde la fachada).
+    /// Articulación con bisagra; la simula glass_physics con un
+    /// GenericJoint de Rapier desde el autorado de la escena.
     /// </summary>
     public class HingeJoint : Joint
     {
-        public Vector3 axis { get; set; } = Vector3.right;
         public bool useMotor { get; set; }
         public JointMotor motor { get; set; }
         public bool useLimits { get; set; }

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
+use glass_core::scene::{JointData, WheelData};
 use glass_core::TransformFfi;
 use crate::material::{aplicar_material_en_sitio, apply_material, capsule_rotation, MaterialId, MaterialTable};
 use glass_core::physics_material::PhysicsMaterial;
@@ -30,6 +31,19 @@ pub struct ColliderSlot {
 pub struct SlotsColliders {
     pub autorados: Vec<ColliderSlot>,
     pub mesh: Option<ColliderSlot>,
+}
+
+/// Rueda registrada (WheelCollider): suspensión por raycast sobre el
+/// cuerpo `body_entity`; `local` es el centro de la rueda en el
+/// espacio local de ese cuerpo.
+pub struct WheelState {
+    pub entity: u64,
+    pub body_entity: u64,
+    pub local: [f32; 3],
+    pub data: WheelData,
+    pub grounded: bool,
+    pub compression: f32,
+    pub rpm: f32,
 }
 
 pub struct PhysicsWorld {
@@ -122,6 +136,10 @@ pub struct PhysicsWorld {
     /// último substep; de aquí se deriva Stay.
     active_pairs: HashSet<(u64, u64, bool)>,
 
+    /// Ruedas WheelCollider registradas.
+    pub wheels: Vec<WheelState>,
+    /// Joints creados (impulse) por entidad dueña.
+    pub joints: Vec<(u64, ImpulseJointHandle)>,
     next_handle: u64,
     body_map: HashMap<BodyHandle, (RigidBodyHandle, u64)>, // BodyHandle -> (RapierHandle, entity_id)
     handle_lookup: HashMap<RigidBodyHandle, BodyHandle>,
@@ -259,6 +277,8 @@ impl PhysicsWorld {
             pair_owner: std::collections::HashMap::new(),
             pair_trigger: std::collections::HashMap::new(),
             active_pairs: HashSet::new(),
+            wheels: Vec::new(),
+            joints: Vec::new(),
             next_handle: 1,
             body_map: HashMap::new(),
             handle_lookup: HashMap::new(),
@@ -293,6 +313,7 @@ impl PhysicsWorld {
             // frame no ejecuta substeps, prev se conserva y la mezcla avanza.
             self.capture_prev_transforms();
             self.capture_depenetration_prev();
+            self.apply_wheels(fixed_dt);
             #[cfg(feature = "parallel")]
             {
                 // Préstamo disjunto explícito: el closure no captura `self` entero.
@@ -3394,6 +3415,345 @@ pub fn registrar_slots_colliders(
         results
     }
 
+
+    /// Registra una rueda sobre el cuerpo de `body_entity` (el
+    /// Rigidbody de la propia entidad o de un ancestro, como Unity).
+    /// `world_pos` es el centro de la rueda en mundo al registrar.
+    pub fn register_wheel(
+        &mut self,
+        entity: u64,
+        body_entity: u64,
+        world_pos: [f32; 3],
+        data: WheelData,
+    ) -> bool {
+        let Some(handle) = self.get_body_by_entity(body_entity) else {
+            return false;
+        };
+        let Some((rh, _)) = self.get_rapier_handle(handle) else {
+            return false;
+        };
+        let Some(rb) = self.rigid_body_set.get(rh) else {
+            return false;
+        };
+        let local = rb
+            .position()
+            .inverse_transform_point(&point![world_pos[0], world_pos[1], world_pos[2]]);
+        self.wheels.retain(|w| w.entity != entity);
+        self.wheels.push(WheelState {
+            entity,
+            body_entity,
+            local: [local.x, local.y, local.z],
+            data,
+            grounded: false,
+            compression: 0.0,
+            rpm: 0.0,
+        });
+        true
+    }
+
+    pub fn wheel_count(&self) -> usize {
+        self.wheels.len()
+    }
+
+    pub fn joint_count(&self) -> usize {
+        self.joints.len()
+    }
+
+    /// Actualiza motor/freno/dirección de una rueda (runtime C#).
+    pub fn set_wheel_drive(
+        &mut self,
+        entity: u64,
+        motor_torque: f32,
+        brake_torque: f32,
+        steer_angle: f32,
+    ) -> bool {
+        let Some(w) = self.wheels.iter_mut().find(|w| w.entity == entity) else {
+            return false;
+        };
+        w.data.motor_torque = motor_torque;
+        w.data.brake_torque = brake_torque;
+        w.data.steer_angle = steer_angle;
+        true
+    }
+
+    /// Crea el joint de Rapier equivalente a un JointData de Unity
+    /// entre el cuerpo de `entity` y el de `connected` (o un cuerpo
+    /// fijo en el origen si connected es None: conectado al mundo).
+    pub fn register_joint(
+        &mut self,
+        entity: u64,
+        connected: Option<u64>,
+        data: &JointData,
+    ) -> bool {
+        let Some(handle) = self.get_body_by_entity(entity) else {
+            return false;
+        };
+        let Some((rh1, _)) = self.get_rapier_handle(handle) else {
+            return false;
+        };
+        let rh2 = match connected.and_then(|c| self.get_body_by_entity(c)) {
+            Some(h2) => match self.get_rapier_handle(h2) {
+                Some((rh, _)) => rh,
+                None => return false,
+            },
+            None => {
+                // Conectado al mundo: cuerpo fijo sin collider.
+                self.rigid_body_set
+                    .insert(RigidBodyBuilder::fixed().build())
+            }
+        };
+        if rh1 == rh2 {
+            return false;
+        }
+        let mut locked = JointAxesMask::empty();
+        let ejes = [
+            (JointAxis::LinX, data.x_motion),
+            (JointAxis::LinY, data.y_motion),
+            (JointAxis::LinZ, data.z_motion),
+            (JointAxis::AngX, data.angular_x_motion),
+            (JointAxis::AngY, data.angular_y_motion),
+            (JointAxis::AngZ, data.angular_z_motion),
+        ];
+        match data.kind.as_str() {
+            "Fixed" => locked = JointAxesMask::all(),
+            "Hinge" => {
+                locked = JointAxesMask::all()
+                    & !JointAxesMask::from(JointAxis::AngX);
+            }
+            "Spring" => {
+                locked = JointAxesMask::ANG_AXES;
+            }
+            _ => {
+                for (eje, movimiento) in ejes {
+                    if movimiento == 0 {
+                        locked |= JointAxesMask::from(eje);
+                    }
+                }
+            }
+        }
+        let mut builder = GenericJointBuilder::new(locked)
+            .local_anchor1(point![data.anchor[0], data.anchor[1], data.anchor[2]])
+            .local_anchor2(point![
+                data.connected_anchor[0],
+                data.connected_anchor[1],
+                data.connected_anchor[2]
+            ])
+            .contacts_enabled(data.enable_collision);
+        // Límites (movimiento Limited de Unity = 1).
+        let limite = |builder: GenericJointBuilder, eje: JointAxis, lim: [f32; 3]| {
+            if lim[0] > 0.0 {
+                builder.limits(eje, [-lim[0].to_radians(), lim[0].to_radians()])
+            } else {
+                builder
+            }
+        };
+        if data.angular_x_motion == 1 || data.kind == "Character" {
+            builder = limite(builder, JointAxis::AngX, data.angular_x_limit);
+        }
+        if data.angular_y_motion == 1 || data.kind == "Character" {
+            builder = limite(builder, JointAxis::AngY, data.angular_y_limit);
+        }
+        if data.angular_z_motion == 1 || data.kind == "Character" {
+            builder = limite(builder, JointAxis::AngZ, data.angular_z_limit);
+        }
+        if data.kind == "Hinge" && data.use_limits {
+            builder = builder.limits(
+                JointAxis::AngX,
+                [data.limits[0].to_radians(), data.limits[1].to_radians()],
+            );
+        }
+        // Drives de posición (muelle/amortiguador de Unity) como
+        // motores de posición de Rapier por eje.
+        let drive = |builder: GenericJointBuilder, eje: JointAxis, d: [f32; 3], objetivo: f32| {
+            if d[0] > 0.0 || d[1] > 0.0 {
+                let b = builder.motor_position(eje, objetivo, d[0], d[1]);
+                if d[2] > 0.0 && d[2].is_finite() {
+                    b.motor_max_force(eje, d[2])
+                } else {
+                    b
+                }
+            } else {
+                builder
+            }
+        };
+        builder = drive(builder, JointAxis::LinX, data.x_drive, data.target_position[0]);
+        builder = drive(builder, JointAxis::LinY, data.y_drive, data.target_position[1]);
+        builder = drive(builder, JointAxis::LinZ, data.z_drive, data.target_position[2]);
+        builder = drive(builder, JointAxis::AngX, data.angular_x_drive, 0.0);
+        builder = drive(builder, JointAxis::AngY, data.angular_yz_drive, 0.0);
+        builder = drive(builder, JointAxis::AngZ, data.angular_yz_drive, 0.0);
+        if data.kind == "Hinge" && data.use_motor {
+            builder = builder.motor_velocity(
+                JointAxis::AngX,
+                data.motor_target_velocity.to_radians(),
+                1.0,
+            );
+            if data.motor_force > 0.0 {
+                builder = builder.motor_max_force(JointAxis::AngX, data.motor_force);
+            }
+        }
+        if data.kind == "Spring" && data.spring > 0.0 {
+            // Muelle lineal sobre la distancia entre anclas: motor de
+            // posición en los 3 ejes con el spring/damper de Unity.
+            for eje in [JointAxis::LinX, JointAxis::LinY, JointAxis::LinZ] {
+                builder = builder.motor_position(eje, 0.0, data.spring, data.damper);
+            }
+        }
+        let joint = builder.build();
+        let h = self.impulse_joint_set.insert(rh1, rh2, joint, true);
+        self.joints.push((entity, h));
+        true
+    }
+
+    /// Fuerzas de suspensión/tracción de las ruedas (raycast estilo
+    /// Unity WheelCollider), antes de cada substep.
+    fn apply_wheels(&mut self, dt: f32) {
+        if self.wheels.is_empty() {
+            return;
+        }
+        // Primero raycasts (necesitan &mut self), luego fuerzas.
+        struct Golpe {
+            idx: usize,
+            distancia: f32,
+            normal: [f32; 3],
+            centro: [f32; 3],
+            arriba: [f32; 3],
+            adelante: [f32; 3],
+            derecha: [f32; 3],
+        }
+        let mut golpes: Vec<Option<Golpe>> = Vec::with_capacity(self.wheels.len());
+        for idx in 0..self.wheels.len() {
+            let (body_entity, local, data) = {
+                let w = &self.wheels[idx];
+                (w.body_entity, w.local, w.data.clone())
+            };
+            self.wheels[idx].grounded = false;
+            self.wheels[idx].compression = 0.0;
+            if !data.enabled {
+                golpes.push(None);
+                continue;
+            }
+            let Some(handle) = self.get_body_by_entity(body_entity) else {
+                golpes.push(None);
+                continue;
+            };
+            let Some((rh, _)) = self.get_rapier_handle(handle) else {
+                golpes.push(None);
+                continue;
+            };
+            let Some(rb) = self.rigid_body_set.get(rh) else {
+                golpes.push(None);
+                continue;
+            };
+            let centro_local = point![
+                local[0] + data.center[0],
+                local[1] + data.center[1],
+                local[2] + data.center[2]
+            ];
+            let centro = rb.position().transform_point(&centro_local);
+            let rot = rb.position().rotation;
+            let arriba = rot * vector![0.0, 1.0, 0.0];
+            let dir = -arriba;
+            let max_dist = data.suspension_distance + data.radius;
+            let hit = self.cast_ray(
+                [centro.x, centro.y, centro.z],
+                [dir.x, dir.y, dir.z],
+                max_dist,
+                body_entity,
+            );
+            match hit {
+                Some(h) => {
+                    let steer = data.steer_angle.to_radians();
+                    let adelante_local = vector![steer.sin(), 0.0, steer.cos()];
+                    let derecha_local = vector![steer.cos(), 0.0, -steer.sin()];
+                    let adelante = rot * adelante_local;
+                    let derecha = rot * derecha_local;
+                    golpes.push(Some(Golpe {
+                        idx,
+                        distancia: h.distance,
+                        normal: h.normal,
+                        centro: [centro.x, centro.y, centro.z],
+                        arriba: [arriba.x, arriba.y, arriba.z],
+                        adelante: [adelante.x, adelante.y, adelante.z],
+                        derecha: [derecha.x, derecha.y, derecha.z],
+                    }));
+                }
+                None => golpes.push(None),
+            }
+        }
+        for golpe in golpes.into_iter() {
+            let Some(g) = golpe else {
+                continue;
+            };
+            let w = &mut self.wheels[g.idx];
+            let data = w.data.clone();
+            let body_entity = w.body_entity;
+            let recorrido = data.suspension_distance.max(1e-4);
+            let compresion_m = (recorrido + data.radius - g.distancia).clamp(0.0, recorrido);
+            w.grounded = true;
+            w.compression = compresion_m / recorrido;
+            let Some(handle) = self.get_body_by_entity(body_entity) else {
+                continue;
+            };
+            let Some((rh, _)) = self.get_rapier_handle(handle) else {
+                continue;
+            };
+            let Some(rb) = self.rigid_body_set.get_mut(rh) else {
+                continue;
+            };
+            let punto = point![g.centro[0], g.centro[1], g.centro[2]];
+            let vel = rb.velocity_at_point(&punto);
+            let arriba = vector![g.arriba[0], g.arriba[1], g.arriba[2]];
+            let adelante = vector![g.adelante[0], g.adelante[1], g.adelante[2]];
+            let derecha = vector![g.derecha[0], g.derecha[1], g.derecha[2]];
+            let normal = vector![g.normal[0], g.normal[1], g.normal[2]];
+            // Suspensión: muelle sobre la compresión respecto a la
+            // posición objetivo + amortiguador sobre la velocidad
+            // vertical del punto.
+            let objetivo = recorrido * (1.0 - data.suspension_target_position.clamp(0.0, 1.0));
+            let vel_arriba = vel.dot(&arriba);
+            let fuerza_suspension = (data.suspension_spring * (compresion_m - objetivo)
+                - data.suspension_damper * vel_arriba)
+                .max(0.0);
+            let mut fuerza = arriba * fuerza_suspension;
+            // Tracción/freno longitudinal y fricción lateral, con
+            // tope de la curva de fricción de Unity (valor extremo ×
+            // carga normal × rigidez).
+            let vel_adelante = vel.dot(&adelante);
+            let vel_derecha = vel.dot(&derecha);
+            self.wheels[g.idx].rpm =
+                if data.radius > 1e-4 { vel_adelante / data.radius * 60.0 / std::f32::consts::TAU } else { 0.0 };
+            let tope_long = fuerza_suspension
+                * data.forward_friction[1].max(0.0)
+                * data.forward_friction[4].max(0.0);
+            let mut fuerza_long = if data.radius > 1e-4 {
+                data.motor_torque / data.radius
+            } else {
+                0.0
+            };
+            if data.brake_torque > 0.0 && data.radius > 1e-4 {
+                let freno = data.brake_torque / data.radius;
+                fuerza_long -= vel_adelante.signum() * freno.min(vel_adelante.abs() * rb.mass().max(1.0) * 60.0);
+            }
+            fuerza += adelante * fuerza_long.clamp(-tope_long, tope_long);
+            let tope_lat = fuerza_suspension
+                * data.sideways_friction[1].max(0.0)
+                * data.sideways_friction[4].max(0.0);
+            let fuerza_lat =
+                (-vel_derecha * rb.mass().max(1.0) * 10.0).clamp(-tope_lat, tope_lat);
+            fuerza += derecha * fuerza_lat;
+            let _ = normal;
+            // Impulso, no fuerza: Rapier no resetea fuerzas por
+            // paso y se acumularían sin fin.
+            rb.apply_impulse_at_point(fuerza * dt, punto, true);
+        }
+        // Ruedas sin golpe en este substep: no grounded. Se
+        // recalcula desde los golpes aplicados arriba no es
+        // posible (ya consumidos); el grounded se refresca en
+        // cada apply_wheels poniendo a false las que no golpean
+        // en la fase de raycast.
+    }
+
     pub fn body_count(&self) -> usize {
         self.rigid_body_set.len()
     }
@@ -5422,6 +5782,65 @@ fn convex_hull_sostiene_como_caja() {
             pos,
             [0.0, 0.0, 0.0, 1.0],
         )
+    }
+
+
+    #[test]
+    fn rueda_sostiene_el_chasis_sobre_el_suelo() {
+        let mut world = PhysicsWorld::new();
+        let suelo = crear_cuerpo(&mut world, 1, false, [0.0, -0.5, 0.0]);
+        world
+            .attach_box_collider(suelo, [10.0, 0.5, 10.0], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .unwrap();
+        let chasis = crear_cuerpo(&mut world, 2, true, [0.0, 1.0, 0.0]);
+        world
+            .attach_box_collider(chasis, [0.8, 0.3, 1.6], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .unwrap();
+        world.set_mass(chasis, 200.0);
+        // 4 ruedas en las esquinas, centro a 0,35 del suelo al inicio.
+        for (i, (x, z)) in [(0.7, 1.2), (-0.7, 1.2), (0.7, -1.2), (-0.7, -1.2)]
+            .iter()
+            .enumerate()
+        {
+            let mut data = WheelData::default();
+            data.radius = 0.35;
+            data.suspension_distance = 0.3;
+            assert!(world.register_wheel(10 + i as u64, 2, [*x, 0.65, *z], data));
+        }
+        assert_eq!(world.wheel_count(), 4);
+        for _ in 0..240 {
+            world.step(1.0 / 60.0);
+        }
+        let pos = world.get_transform(chasis).unwrap().position;
+        assert!(pos[1] > 0.4 && pos[1] < 1.2, "chasis a y={} (debe flotar sobre la suspensión)", pos[1]);
+        assert!(world.wheels.iter().all(|w| w.grounded));
+    }
+
+    #[test]
+    fn joint_fijo_une_dos_cuerpos() {
+        let mut world = PhysicsWorld::new();
+        let a = crear_cuerpo(&mut world, 1, true, [0.0, 5.0, 0.0]);
+        world
+            .attach_box_collider(a, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .unwrap();
+        let b = crear_cuerpo(&mut world, 2, true, [1.0, 5.0, 0.0]);
+        world
+            .attach_box_collider(b, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .unwrap();
+        let mut joint = JointData::default();
+        joint.kind = "Fixed".to_string();
+        joint.anchor = [0.5, 0.0, 0.0];
+        joint.connected_anchor = [-0.5, 0.0, 0.0];
+        assert!(world.register_joint(1, Some(2), &joint));
+        assert_eq!(world.joint_count(), 1);
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let pa = world.get_transform(a).unwrap().position;
+        let pb = world.get_transform(b).unwrap().position;
+        let dist = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2) + (pb[2] - pa[2]).powi(2)).sqrt();
+        assert!((dist - 1.0).abs() < 0.15, "distancia entre cuerpos {dist}");
+        assert!(pa[1] < 4.0, "deben caer juntos, y={}", pa[1]);
     }
 
     /// Lanza un rayo y devuelve la entidad impactada (si la hay).
