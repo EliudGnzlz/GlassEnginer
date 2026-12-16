@@ -15,21 +15,82 @@ fn resolver_prefab(raiz: &Path, fuente: &str) -> Option<Prefab> {
     Prefab::cargar_desde_proyecto(raiz, fuente)
 }
 
-/// Raíz del proyecto deducida de la ruta de una escena: el ancestro
-/// cuyo hijo es la carpeta `assets`/`Assets`. Para las vías de carga
-/// que no pasan por la apertura de proyecto en el editor.
+/// Raíz del proyecto de una escena: el ancestro más cercano con
+/// marcador de proyecto (`project.glass` o `project.json`), canonizado.
+/// Una carpeta `Assets` NO basta: con Assets anidados (kits dentro de
+/// Assets) la heurística elegía el kit, y una escena suelta bajo un
+/// ancestro con `assets` convertía ese ancestro en proyecto. Sin
+/// marcador no hay proyecto: `None`, nunca `/` ni la raíz anterior.
 pub fn raiz_desde_ruta_escena(ruta_escena: &str) -> Option<PathBuf> {
     let ruta = Path::new(ruta_escena);
-    let mut actual = ruta.parent();
+    // Ruta relativa sin directorio: parent() es "" y buscaría el
+    // marcador en el CWD, que no es el proyecto de la escena.
+    let mut actual = ruta.parent().filter(|d| !d.as_os_str().is_empty());
     while let Some(dir) = actual {
-        for nombre in ["Assets", "assets"] {
-            if dir.join(nombre).is_dir() {
-                return Some(dir.to_path_buf());
-            }
+        if dir.join("project.glass").is_file() || dir.join("project.json").is_file() {
+            return Some(
+                std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
+            );
         }
         actual = dir.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests_raiz_escena {
+    use super::raiz_desde_ruta_escena;
+
+    fn fixture(nombre: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "glass_raiz_{}_{}",
+            nombre,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn proyecto_normal_y_assets_anidado_dan_la_raiz_real() {
+        let base = fixture("anidado");
+        let escena = base.join("Assets/Kit/assets/Scenes/x.scene.json");
+        std::fs::create_dir_all(escena.parent().unwrap()).unwrap();
+        std::fs::write(base.join("project.glass"), "{}").unwrap();
+        let raiz = raiz_desde_ruta_escena(escena.to_str().unwrap()).unwrap();
+        assert_eq!(raiz, std::fs::canonicalize(&base).unwrap());
+    }
+
+    #[test]
+    fn escena_suelta_sin_marcador_es_none_aunque_haya_assets() {
+        let base = fixture("suelta");
+        std::fs::create_dir_all(base.join("assets")).unwrap();
+        let escena = base.join("sub/x.scene.json");
+        std::fs::create_dir_all(escena.parent().unwrap()).unwrap();
+        assert_eq!(raiz_desde_ruta_escena(escena.to_str().unwrap()), None);
+        assert_eq!(raiz_desde_ruta_escena("x.scene.json"), None);
+    }
+
+    #[test]
+    fn cambio_de_proyecto_a_b_resuelve_cada_raiz() {
+        let a = fixture("proy_a");
+        let b = fixture("proy_b");
+        for base in [&a, &b] {
+            std::fs::create_dir_all(base.join("assets")).unwrap();
+            std::fs::write(base.join("project.json"), "{}").unwrap();
+        }
+        let ea = a.join("assets/a.scene.json");
+        let eb = b.join("assets/b.scene.json");
+        assert_eq!(
+            raiz_desde_ruta_escena(ea.to_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&a).unwrap()
+        );
+        assert_eq!(
+            raiz_desde_ruta_escena(eb.to_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&b).unwrap()
+        );
+    }
 }
 
 /// Sincroniza las instancias vinculadas de la escena recién cargada.
