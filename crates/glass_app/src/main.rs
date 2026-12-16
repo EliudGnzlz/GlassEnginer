@@ -578,18 +578,9 @@ fn material_resuelto(
 /// canonizada para poder compararla con la del gestor de escenas.
 #[cfg(feature = "editor")]
 fn proyecto_de_una_escena(scene_path: &str) -> Option<std::path::PathBuf> {
-    let ruta = std::path::Path::new(scene_path);
-    let mut dir = ruta.parent();
-    let mut encontrada = None;
-    while let Some(d) = dir {
-        if d.join("project.glass").is_file() || d.join("project.json").is_file() {
-            encontrada = Some(d.to_path_buf());
-            break;
-        }
-        dir = d.parent();
-    }
-    let raiz = encontrada.or_else(|| crate::prefabs_vivos::raiz_desde_ruta_escena(scene_path))?;
-    Some(proyecto_lock::raiz_canonica(&raiz).unwrap_or(raiz))
+    // Única verdad: marcador de proyecto en un ancestro (ver
+    // prefabs_vivos::raiz_desde_ruta_escena). Sin marcador, None.
+    crate::prefabs_vivos::raiz_desde_ruta_escena(scene_path)
 }
 
 /// Registra en el puente de scripting la información del proyecto
@@ -7306,6 +7297,11 @@ impl GlassEngineApp {
             self.reanclar_al_proyecto(&raiz);
             // Y sus scripts, antes de que la escena los instancie (D4).
             self.cargar_scripts_del_proyecto(&raiz);
+        } else {
+            // Error declarado: sin proyecto no se resuelve contra la
+            // raíz anterior (modelos/scripts del proyecto equivocado).
+            log::error!("Escena sin proyecto detectable: {scene_path}; raíz a None");
+            self.raiz_proyecto_actual = None;
         }
         // El error de carga se anota y se notifica DESPUÉS del match:
         // dentro, el temporal del lock de la escena sigue vivo y
@@ -7963,9 +7959,24 @@ fn lanzar_hub_al_salir() {
                                 .file_stem()
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_default();
-                            // El motor manda en colisiones de nombre; el proyecto
-                            // solo rellena los huecos que el motor no cubre.
-                            if !stems_existentes.contains(&stem) {
+                            // Proyecto primero (como Unity: el asset del
+                            // proyecto manda sobre el del motor): en
+                            // colisión de stem el modelo del proyecto
+                            // sustituye al del motor y se declara.
+                            if stems_existentes.contains(&stem) {
+                                if let Some(pos) = glb_paths.iter().position(|p| {
+                                    p.file_stem()
+                                        .map(|s| s.to_string_lossy() == stem)
+                                        .unwrap_or(false)
+                                }) {
+                                    log::warn!(
+                                        "Precarga: colisión de modelo '{stem}': manda el del proyecto ({path:?}) sobre el del motor ({:?})",
+                                        glb_paths[pos]
+                                    );
+                                    glb_paths[pos] = path;
+                                    agregados += 1;
+                                }
+                            } else {
                                 stems_existentes.insert(stem);
                                 glb_paths.push(path);
                                 agregados += 1;
@@ -9176,6 +9187,10 @@ fn lanzar_hub_al_salir() {
     #[cfg(feature = "editor")]
     fn reanclar_al_proyecto(&mut self, raiz: &std::path::Path) {
         let raiz = proyecto_lock::raiz_canonica(raiz).unwrap_or_else(|_| raiz.to_path_buf());
+        // Siempre, también si el VFS ya apuntaba ahí: la resolución de
+        // modelos lee este campo y quedaba None al abrir con --scene
+        // desde el propio proyecto (viewport sin geometría).
+        self.raiz_proyecto_actual = Some(raiz.clone());
         let ya_anclado = self
             .scene_manager
             .lock()
@@ -17479,6 +17494,11 @@ impl ApplicationHandler for GlassEngineApp {
                 #[cfg(feature = "editor")]
                 if let Some(raiz) = proyecto_de_una_escena(&scene_file) {
                     self.reanclar_al_proyecto(&raiz);
+                } else {
+                    log::error!(
+                        "Escena sin proyecto detectable: {scene_file}; raíz a None"
+                    );
+                    self.raiz_proyecto_actual = None;
                 }
                 // Los scripts del proyecto de la escena, cargados antes
                 // de que la escena los instancie (defecto D4).

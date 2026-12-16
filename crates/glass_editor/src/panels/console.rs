@@ -312,17 +312,47 @@ impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
         });
     }
 
-    /// Icono por extensión para el explorador de assets.
+    /// Icono por tipo de asset para el explorador, como el Project de
+    /// Unity: cada familia (escena, prefab, material, shader, textura,
+    /// modelo, audio, animación, script) tiene el suyo, y las
+    /// extensiones compuestas del motor (.scene.json, .prefab.json…)
+    /// mandan sobre la extensión final.
     fn icon_for(name: &str) -> &'static str {
-        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        match ext.as_str() {
-            "json" | "scene" => "🧾",
-            "png" | "jpg" | "jpeg" => "🖼",
-            "glb" | "gltf" | "blend" => "🧊",
-            "spv" | "vert" | "frag" | "glsl" => "📄",
-            "cs" => "📜",
-            "ogg" | "wav" | "mp3" => "🔊",
-            "md" => "📘",
+        let bajo = name.to_ascii_lowercase();
+        for (sufijo, icono) in [
+            (".scene.json", "🎬"),
+            (".prefab.json", "🧩"),
+            (".mat.json", "🎨"),
+            (".material.json", "🎨"),
+            (".graph.json", "🕸"),
+            (".physmat.json", "🧲"),
+            (".controller.json", "🎛"),
+            (".anim.json", "🎞"),
+            (".asset.json", "💾"),
+        ] {
+            if bajo.ends_with(sufijo) {
+                return icono;
+            }
+        }
+        let ext = bajo.rsplit('.').next().unwrap_or("");
+        match ext {
+            "unity" | "scene" => "🎬",
+            "prefab" => "🧩",
+            "mat" => "🎨",
+            "shader" | "shadergraph" | "glsl" | "vert" | "frag" | "spv" | "hlsl" | "cginc" => "✨",
+            "png" | "jpg" | "jpeg" | "tga" | "bmp" | "gif" | "webp" | "exr" | "hdr" | "psd" => "🖼",
+            "glb" | "gltf" | "blend" | "fbx" | "obj" | "dae" | "3ds" | "max" | "ma" | "mb" => "🧊",
+            "cs" | "js" | "ts" => "📜",
+            "ogg" | "wav" | "mp3" | "flac" | "aif" | "aiff" => "🔊",
+            "mp4" | "mov" | "webm" | "avi" => "🎥",
+            "anim" => "🎞",
+            "controller" | "overridecontroller" => "🎛",
+            "asset" | "meta" => "💾",
+            "ttf" | "otf" | "fontsettings" => "🔤",
+            "dll" | "so" | "dylib" => "⚙",
+            "json" | "xml" | "yaml" | "yml" | "toml" | "ini" => "🧾",
+            "md" | "txt" | "pdf" => "📘",
+            "unitypackage" | "zip" | "tar" | "gz" => "📦",
             _ => "📄",
         }
     }
@@ -431,5 +461,22 @@ mod tests {
         assert!(!debe_pausar_por_error("ERROR", true, false));
         assert!(!debe_pausar_por_error("INFO", true, true));
         assert!(!debe_pausar_por_error("WARN", true, true));
+    }
+}
+#[cfg(test)]
+mod tests_iconos {
+    use super::ConsolePanel;
+
+    #[test]
+    fn iconos_por_familia_como_unity() {
+        assert_eq!(ConsolePanel::icon_for("Nivel.scene.json"), "🎬");
+        assert_eq!(ConsolePanel::icon_for("Enemigo.prefab.json"), "🧩");
+        assert_eq!(ConsolePanel::icon_for("Pared.mat.json"), "🎨");
+        assert_eq!(ConsolePanel::icon_for("Agua.graph.json"), "🕸");
+        assert_eq!(ConsolePanel::icon_for("Jugador.cs"), "📜");
+        assert_eq!(ConsolePanel::icon_for("Modelo.FBX"), "🧊");
+        assert_eq!(ConsolePanel::icon_for("Salto.anim"), "🎞");
+        assert_eq!(ConsolePanel::icon_for("Datos.json"), "🧾");
+        assert_eq!(ConsolePanel::icon_for("raro.xyz"), "📄");
     }
 }
