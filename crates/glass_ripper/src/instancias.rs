@@ -154,6 +154,11 @@ pub fn expandir_instancia(
             .iter()
             .filter_map(|hijo| viejo_a_nuevo.get(hijo).copied())
             .collect();
+        if let Some(j) = &mut clon.joint {
+            j.connected_entity = j
+                .connected_entity
+                .and_then(|c| viejo_a_nuevo.get(&c).copied());
+        }
     }
 
     let mut id_a_indice: HashMap<u64, usize> = HashMap::with_capacity(clones.len());
@@ -792,6 +797,8 @@ mod tests {
             scripts: Vec::new(),
             physics: None,
             character: None,
+            wheel: None,
+            joint: None,
             audio: None,
             particles: None,
             camera: None,

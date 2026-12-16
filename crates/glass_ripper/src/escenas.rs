@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    AnimatorData, AudioSourceData, CameraData, CanvasData, LightData, MeshData,
-    ParticleEmitterData, ScriptComponentData, TransformData, TAG_CAMARA_PRINCIPAL,
+    AnimatorData, AudioSourceData, CameraData, CanvasData, JointData, LightData, MeshData,
+    ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
 use glass_core::{EntityData, Prefab};
 use serde_yaml::Value;
@@ -58,9 +58,16 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 20] = [
-    4, 20, 23, 33, 54, 64, 65, 82, 95, 108, 114, 135, 136, 137, 143, 198, 199, 222, 223, 224,
+const CLASES_COMPONENTE: [i32; 26] = [
+    4, 20, 23, 33, 54, 59, 64, 65, 82, 95, 108, 114, 135, 136, 137, 143, 145, 146, 147, 149,
+    153, 198, 199, 222, 223, 224,
 ];
+
+/// Clases de articulación Unity: Hinge 59, Spring 145, Character 147,
+/// Fixed 149, Configurable 153.
+fn es_joint(clase: i32) -> bool {
+    matches!(clase, 59 | 145 | 147 | 149 | 153)
+}
 
 /// Claves estándar de un MonoBehaviour (no son campos del script).
 const CLAVES_ESTANDAR: [&str; 10] = [
@@ -487,6 +494,12 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         23 | 137 => "MeshRenderer",
         54 => "RigidBody",
         64 | 65 | 135 | 136 => "Collider",
+        146 => "WheelCollider",
+        59 => "HingeJoint",
+        145 => "SpringJoint",
+        147 => "CharacterJoint",
+        149 => "FixedJoint",
+        153 => "ConfigurableJoint",
         143 => "CharacterController",
         82 => "AudioSource",
         198 | 199 => "ParticleEmitter",
@@ -551,6 +564,193 @@ fn anadir_componente(e: &mut EntityData, nombre: &str) {
     }
 }
 
+/// WheelCollider de Unity → `WheelData` (campos serializados; motor/
+/// freno/dirección son de runtime y nacen a 0, como en Unity).
+fn rueda_de(v: &Value) -> WheelData {
+    let mut w = WheelData::default();
+    w.enabled = campo(v, "m_Enabled").is_none() || booleano(v, "m_Enabled");
+    if let Some(c) = campo(v, "m_Center").and_then(vec3) {
+        w.center = c;
+    }
+    if let Some(x) = flotante(v, "m_Radius") {
+        w.radius = x;
+    }
+    if let Some(x) = flotante(v, "m_SuspensionDistance") {
+        w.suspension_distance = x;
+    }
+    if let Some(muelle) = campo(v, "m_SuspensionSpring") {
+        if let Some(x) = flotante(muelle, "spring") {
+            w.suspension_spring = x;
+        }
+        if let Some(x) = flotante(muelle, "damper") {
+            w.suspension_damper = x;
+        }
+        if let Some(x) = flotante(muelle, "targetPosition") {
+            w.suspension_target_position = x;
+        }
+    }
+    if let Some(x) = flotante(v, "m_Mass") {
+        w.mass = x;
+    }
+    if let Some(x) = flotante(v, "m_ForceAppPointDistance") {
+        w.force_app_point_distance = x;
+    }
+    let friccion = |clave: &str, destino: &mut [f32; 5]| {
+        if let Some(f) = campo(v, clave) {
+            for (i, nombre) in [
+                "extremumSlip",
+                "extremumValue",
+                "asymptoteSlip",
+                "asymptoteValue",
+                "stiffness",
+            ]
+            .iter()
+            .enumerate()
+            {
+                if let Some(x) = flotante(f, nombre) {
+                    destino[i] = x;
+                }
+            }
+        }
+    };
+    friccion("m_ForwardFriction", &mut w.forward_friction);
+    friccion("m_SidewaysFriction", &mut w.sideways_friction);
+    w
+}
+
+/// Límite/drive de joint Unity → [limit|spring, bounciness|damper, contact|fuerza].
+fn limite_de(v: &Value, clave: &str, nombres: [&str; 3]) -> Option<[f32; 3]> {
+    let c = campo(v, clave)?;
+    Some([
+        flotante(c, nombres[0]).unwrap_or(0.0),
+        flotante(c, nombres[1]).unwrap_or(0.0),
+        flotante(c, nombres[2]).unwrap_or(0.0),
+    ])
+}
+
+/// Joint de Unity (familia completa) → `JointData`. El connectedBody
+/// se resuelve después, cuando todas las entidades existen.
+fn joint_de(clase: i32, v: &Value) -> JointData {
+    let mut j = JointData::default();
+    j.kind = match clase {
+        59 => "Hinge",
+        145 => "Spring",
+        147 => "Character",
+        149 => "Fixed",
+        _ => "Configurable",
+    }
+    .to_string();
+    if let Some(c) = campo(v, "m_Anchor").and_then(vec3) {
+        j.anchor = c;
+    }
+    if let Some(c) = campo(v, "m_ConnectedAnchor").and_then(vec3) {
+        j.connected_anchor = c;
+    }
+    if let Some(c) = campo(v, "m_Axis").and_then(vec3) {
+        j.axis = c;
+    }
+    if let Some(c) = campo(v, "m_SecondaryAxis").and_then(vec3) {
+        j.secondary_axis = c;
+    }
+    let movimiento = |clave: &str| entero_de(v, clave).unwrap_or(0).clamp(0, 2) as u8;
+    j.x_motion = movimiento("m_XMotion");
+    j.y_motion = movimiento("m_YMotion");
+    j.z_motion = movimiento("m_ZMotion");
+    j.angular_x_motion = movimiento("m_AngularXMotion");
+    j.angular_y_motion = movimiento("m_AngularYMotion");
+    j.angular_z_motion = movimiento("m_AngularZMotion");
+    if let Some(l) = limite_de(v, "m_LinearLimit", ["limit", "bounciness", "contactDistance"]) {
+        j.linear_limit = l;
+    }
+    // Angular X trae bajo/alto en Unity; se guarda el de mayor magnitud.
+    let bajo = limite_de(v, "m_LowAngularXLimit", ["limit", "bounciness", "contactDistance"]);
+    let alto = limite_de(v, "m_HighAngularXLimit", ["limit", "bounciness", "contactDistance"]);
+    j.angular_x_limit = match (bajo, alto) {
+        (Some(b), Some(a)) => {
+            if b[0].abs() >= a[0].abs() {
+                b
+            } else {
+                a
+            }
+        }
+        (Some(b), None) => b,
+        (None, Some(a)) => a,
+        (None, None) => limite_de(v, "m_AngularXLimit", ["limit", "bounciness", "contactDistance"])
+            .unwrap_or([0.0; 3]),
+    };
+    if let Some(l) = limite_de(v, "m_AngularYLimit", ["limit", "bounciness", "contactDistance"]) {
+        j.angular_y_limit = l;
+    }
+    if let Some(l) = limite_de(v, "m_AngularZLimit", ["limit", "bounciness", "contactDistance"]) {
+        j.angular_z_limit = l;
+    }
+    // CharacterJoint: twist/swing a los límites angulares.
+    if clase == 147 {
+        if let Some(l) = limite_de(v, "m_HighTwistLimit", ["limit", "bounciness", "contactDistance"]) {
+            j.angular_x_limit = l;
+        }
+        if let Some(l) = limite_de(v, "m_Swing1Limit", ["limit", "bounciness", "contactDistance"]) {
+            j.angular_y_limit = l;
+        }
+        if let Some(l) = limite_de(v, "m_Swing2Limit", ["limit", "bounciness", "contactDistance"]) {
+            j.angular_z_limit = l;
+        }
+        j.angular_x_motion = 1;
+        j.angular_y_motion = 1;
+        j.angular_z_motion = 1;
+    }
+    let drive = ["positionSpring", "positionDamper", "maximumForce"];
+    if let Some(d) = limite_de(v, "m_XDrive", drive) {
+        j.x_drive = d;
+    }
+    if let Some(d) = limite_de(v, "m_YDrive", drive) {
+        j.y_drive = d;
+    }
+    if let Some(d) = limite_de(v, "m_ZDrive", drive) {
+        j.z_drive = d;
+    }
+    if let Some(d) = limite_de(v, "m_AngularXDrive", drive) {
+        j.angular_x_drive = d;
+    }
+    if let Some(d) = limite_de(v, "m_AngularYZDrive", drive) {
+        j.angular_yz_drive = d;
+    }
+    if let Some(c) = campo(v, "m_TargetPosition").and_then(vec3) {
+        j.target_position = c;
+    }
+    if let Some(q) = campo(v, "m_TargetRotation").and_then(quat) {
+        j.target_rotation = q;
+    }
+    if let Some(x) = flotante(v, "m_BreakForce") {
+        j.break_force = x;
+    }
+    if let Some(x) = flotante(v, "m_BreakTorque") {
+        j.break_torque = x;
+    }
+    if campo(v, "m_EnableCollision").is_some() {
+        j.enable_collision = booleano(v, "m_EnableCollision");
+    }
+    // HingeJoint
+    j.use_motor = booleano(v, "m_UseMotor");
+    if let Some(motor) = campo(v, "m_Motor") {
+        j.motor_target_velocity = flotante(motor, "targetVelocity").unwrap_or(0.0);
+        j.motor_force = flotante(motor, "force").unwrap_or(0.0);
+    }
+    j.use_limits = booleano(v, "m_UseLimits");
+    if let Some(limites) = campo(v, "m_Limits") {
+        j.limits = [
+            flotante(limites, "min").unwrap_or(0.0),
+            flotante(limites, "max").unwrap_or(0.0),
+        ];
+    }
+    // SpringJoint
+    j.spring = flotante(v, "m_Spring").unwrap_or(0.0);
+    j.damper = flotante(v, "m_Damper").unwrap_or(0.0);
+    j.min_distance = flotante(v, "m_MinDistance").unwrap_or(0.0);
+    j.max_distance = flotante(v, "m_MaxDistance").unwrap_or(0.0);
+    j
+}
+
 fn entidad_vacia(id: u64) -> EntityData {
     EntityData {
         id,
@@ -568,6 +768,8 @@ fn entidad_vacia(id: u64) -> EntityData {
         scripts: Vec::new(),
         physics: None,
         character: None,
+        wheel: None,
+        joint: None,
         audio: None,
         particles: None,
         camera: None,
@@ -638,6 +840,11 @@ struct Estado<'c, 'a> {
     avisos: Avisos,
     componente_por_fileid: HashMap<i64, String>,
     entidad_de_transform: HashMap<i64, u64>,
+    /// fileID de componente físico (Rigidbody) → entidad dueña.
+    entidad_de_componente: HashMap<i64, u64>,
+    /// (entidad con joint, fileID del connectedBody) por resolver al
+    /// final, cuando todas las entidades existen.
+    joints_pendientes: Vec<(u64, i64)>,
     jerarquia: Vec<Jerarquia>,
     submallas: HashMap<String, HashSet<i64>>,
     orden_submallas: Vec<String>,
@@ -650,6 +857,8 @@ impl<'c, 'a> Estado<'c, 'a> {
             avisos: Avisos::default(),
             componente_por_fileid: HashMap::new(),
             entidad_de_transform: HashMap::new(),
+            entidad_de_componente: HashMap::new(),
+            joints_pendientes: Vec::new(),
             jerarquia: Vec::new(),
             submallas: HashMap::new(),
             orden_submallas: Vec::new(),
@@ -750,6 +959,26 @@ impl<'c, 'a> Estado<'c, 'a> {
                 54 | 64 | 65 | 135 | 136 | 143 => {
                     fisica.push((c.clase, v));
                     fisica_ids.push((c.clase, c.file_id));
+                    self.entidad_de_componente.insert(c.file_id, id);
+                }
+                146 => {
+                    e.wheel = Some(rueda_de(v));
+                    anadir_componente(&mut e, "WheelCollider");
+                    self.componente_por_fileid
+                        .insert(c.file_id, "WheelCollider".to_string());
+                    self.entidad_de_componente.insert(c.file_id, id);
+                }
+                clase if es_joint(clase) => {
+                    e.joint = Some(joint_de(clase, v));
+                    let nombre = nombre_componente(clase).unwrap_or("Joint");
+                    anadir_componente(&mut e, nombre);
+                    self.componente_por_fileid
+                        .insert(c.file_id, nombre.to_string());
+                    self.entidad_de_componente.insert(c.file_id, id);
+                    let conectado = id_ref(v, "m_ConnectedBody");
+                    if conectado != 0 {
+                        self.joints_pendientes.push((id, conectado));
+                    }
                 }
                 _ => {}
             }
@@ -863,6 +1092,14 @@ impl<'c, 'a> Estado<'c, 'a> {
                 r.pivot = vec2(v, "m_Pivot").unwrap_or(r.pivot);
             }
             23 | 137 => e.mesh = Some(self.malla(doc, None)),
+            146 => e.wheel = Some(rueda_de(v)),
+            clase if es_joint(clase) => {
+                e.joint = Some(joint_de(clase, v));
+                let conectado = id_ref(v, "m_ConnectedBody");
+                if conectado != 0 {
+                    self.joints_pendientes.push((e.id, conectado));
+                }
+            }
             54 | 64 | 65 | 135 | 136 | 143 => {
                 let ctx = self.ctx;
                 let f = fisica_de_entidad(&[(doc.clase, v)], &|g: Option<&str>| {
@@ -1845,6 +2082,29 @@ fn ejecutar_nucleo(
         };
         for e in &mut entidades {
             anotar_refs_entidad(e, &resolver, None, false);
+        }
+    }
+
+    // connectedBody de joints: fileID del Rigidbody conectado →
+    // entidad convertida (plana, anclaje de instancia o componente).
+    for (entidad_id, conectado_fid) in std::mem::take(&mut est.joints_pendientes) {
+        let destino = est
+            .entidad_de_componente
+            .get(&conectado_fid)
+            .copied()
+            .or_else(|| por_fileid.get(&conectado_fid).copied())
+            .or_else(|| anclajes.get(&conectado_fid).copied());
+        match destino {
+            Some(destino) => {
+                if let Some(e) = entidades.iter_mut().find(|e| e.id == entidad_id) {
+                    if let Some(j) = &mut e.joint {
+                        j.connected_entity = Some(destino);
+                    }
+                }
+            }
+            None => est.avisos.sumar(format!(
+                "joint con connectedBody no resuelto (fileID {conectado_fid}): queda conectado al mundo"
+            )),
         }
     }
 
@@ -3665,6 +3925,97 @@ Light:
             !avisos
                 .iter()
                 .any(|a| a.contains("omitido") || a.contains("no resuelto") || a.contains("no se aplica")),
+            "{avisos:?}"
+        );
+    }
+
+    #[test]
+    fn wheel_y_configurable_joint_convierten_con_connected_body() {
+        let texto = r#"%YAML 1.1
+--- !u!1 &100
+GameObject:
+  m_Component:
+  - component: {fileID: 400}
+  - component: {fileID: 5400}
+  m_Name: Chasis
+  m_IsActive: 1
+--- !u!4 &400
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 1, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 401}
+  m_Father: {fileID: 0}
+--- !u!54 &5400
+Rigidbody:
+  m_GameObject: {fileID: 100}
+  m_Mass: 1200
+--- !u!1 &101
+GameObject:
+  m_Component:
+  - component: {fileID: 401}
+  - component: {fileID: 14600}
+  - component: {fileID: 15300}
+  m_Name: Rueda
+  m_IsActive: 1
+--- !u!4 &401
+Transform:
+  m_GameObject: {fileID: 101}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0.8, y: -0.3, z: 1.2}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 400}
+--- !u!146 &14600
+WheelCollider:
+  m_GameObject: {fileID: 101}
+  m_Enabled: 1
+  m_Center: {x: 0, y: 0, z: 0}
+  m_Radius: 0.35
+  m_SuspensionDistance: 0.25
+  m_SuspensionSpring: {spring: 40000, damper: 5000, targetPosition: 0.5}
+  m_ForceAppPointDistance: 0
+  m_Mass: 25
+  m_ForwardFriction: {extremumSlip: 0.4, extremumValue: 1, asymptoteSlip: 0.8, asymptoteValue: 0.5, stiffness: 1.2}
+  m_SidewaysFriction: {extremumSlip: 0.2, extremumValue: 1, asymptoteSlip: 0.5, asymptoteValue: 0.75, stiffness: 1}
+--- !u!153 &15300
+ConfigurableJoint:
+  m_GameObject: {fileID: 101}
+  m_ConnectedBody: {fileID: 5400}
+  m_Anchor: {x: 0, y: 0, z: 0}
+  m_Axis: {x: 1, y: 0, z: 0}
+  m_ConnectedAnchor: {x: 0.8, y: -0.3, z: 1.2}
+  m_SecondaryAxis: {x: 0, y: 1, z: 0}
+  m_XMotion: 0
+  m_YMotion: 1
+  m_ZMotion: 0
+  m_AngularXMotion: 2
+  m_AngularYMotion: 0
+  m_AngularZMotion: 0
+  m_LinearLimit: {limit: 0.25, bounciness: 0, contactDistance: 0}
+  m_XDrive: {positionSpring: 40000, positionDamper: 5000, maximumForce: 100000, useAcceleration: 0}
+  m_BreakForce: .inf
+  m_BreakTorque: .inf
+  m_EnableCollision: 0
+"#;
+        let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        let chasis = ents.iter().find(|e| e.name == "Chasis").expect("falta Chasis");
+        let rueda = ents.iter().find(|e| e.name == "Rueda").expect("falta Rueda");
+        let w = rueda.wheel.as_ref().expect("WheelCollider no convertido");
+        assert!(casi(w.radius, 0.35));
+        assert!(casi(w.suspension_spring, 40000.0));
+        assert!(casi(w.forward_friction[4], 1.2));
+        assert!(rueda.components.iter().any(|c| c == "WheelCollider"));
+        let j = rueda.joint.as_ref().expect("ConfigurableJoint no convertido");
+        assert_eq!(j.kind, "Configurable");
+        assert_eq!(j.y_motion, 1);
+        assert_eq!(j.angular_x_motion, 2);
+        assert_eq!(j.connected_entity, Some(chasis.id));
+        assert!(rueda.components.iter().any(|c| c == "ConfigurableJoint"));
+        assert!(
+            !avisos.iter().any(|a| a.contains("146") || a.contains("153")),
             "{avisos:?}"
         );
     }

@@ -10737,6 +10737,60 @@ let resueltos = if body.has_collider {
                 std::collections::HashMap::new()
             };
 
+        // Ruedas y joints autorados/importados: se registran tras
+        // crear los cuerpos. La rueda cuelga del Rigidbody propio o
+        // del ancestro más cercano con cuerpo (como Unity); el joint
+        // une el cuerpo propio (o ancestro) con el conectado.
+        let mut ruedas: Vec<(u64, u64, [f32; 3], glass_core::WheelData)> = Vec::new();
+        let mut joints: Vec<(u64, Option<u64>, glass_core::JointData)> = Vec::new();
+        if let Ok(scene) = self.scene_state.lock() {
+            let padre: std::collections::HashMap<u64, Option<u64>> =
+                scene.entities.iter().map(|e| (e.id, e.parent)).collect();
+            let con_cuerpo: std::collections::HashSet<u64> = scene
+                .entities
+                .iter()
+                .filter(|e| e.physics.is_some() && e.active)
+                .map(|e| e.id)
+                .collect();
+            let cuerpo_de = |mut id: u64| -> Option<u64> {
+                for _ in 0..64 {
+                    if con_cuerpo.contains(&id) {
+                        return Some(id);
+                    }
+                    id = padre.get(&id).copied().flatten()?;
+                }
+                None
+            };
+            for ent in &scene.entities {
+                if !ent.active {
+                    continue;
+                }
+                if let Some(w) = &ent.wheel {
+                    if let Some(cuerpo) = cuerpo_de(ent.id) {
+                        let world = world_matrices.get(&ent.id).copied().unwrap_or_else(|| {
+                            glass_core::mat4_from_trs_euler(
+                                ent.transform.position,
+                                ent.transform.rotation(),
+                                ent.transform.scale,
+                            )
+                        });
+                        ruedas.push((
+                            ent.id,
+                            cuerpo,
+                            glass_core::mat4_translation(world),
+                            w.clone(),
+                        ));
+                    }
+                }
+                if let Some(j) = &ent.joint {
+                    if let Some(cuerpo) = cuerpo_de(ent.id) {
+                        let conectado = j.connected_entity.and_then(cuerpo_de);
+                        joints.push((cuerpo, conectado, j.clone()));
+                    }
+                }
+            }
+        }
+
         let Ok(mut physics) = self.physics_world.lock() else {
             log::error!("Física: candado envenenado, no se reconstruye el mundo.");
             return;
@@ -10845,10 +10899,24 @@ let resueltos = if body.has_collider {
             }
             physics.set_linear_velocity(handle, linvel);
         }
+        let mut n_ruedas = 0usize;
+        for (entidad, cuerpo, pos, datos) in ruedas {
+            if physics.register_wheel(entidad, cuerpo, pos, datos) {
+                n_ruedas += 1;
+            }
+        }
+        let mut n_joints = 0usize;
+        for (cuerpo, conectado, datos) in &joints {
+            if physics.register_joint(*cuerpo, *conectado, datos) {
+                n_joints += 1;
+            }
+        }
         log::info!(
-            "Física reconstruida: {} cuerpo(s), {} collider(s).",
+            "Física reconstruida: {} cuerpo(s), {} collider(s), {} rueda(s), {} joint(s).",
             physics.body_count(),
-            physics.collider_count()
+            physics.collider_count(),
+            n_ruedas,
+            n_joints
         );
     }
 
