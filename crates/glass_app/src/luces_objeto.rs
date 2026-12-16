@@ -149,6 +149,28 @@ fn peor_indice(retenidas: &[LuzCandidata]) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
+/// ¿La caja de mundo `min..max` toca la esfera de centro `centro` y
+/// radio `radio`? Es el descarte de proyectores de las luces
+/// puntuales/spot con sombra: un objeto fuera del rango de la luz no
+/// puede taparla (la sombra vive dentro de su esfera, como en Unity),
+/// y uno dentro sí, haya o no luz direccional en la escena. Antes los
+/// proyectores solo se registraban si cortaban el frustum del sol:
+/// sin sol la lista quedaba vacía, el atlas de cubos nunca se grababa
+/// y la luz puntual no ocluía nada (o salía partida por la basura sin
+/// inicializar del atlas).
+pub fn aabb_toca_esfera(min: [f32; 3], max: [f32; 3], centro: [f32; 3], radio: f32) -> bool {
+    if radio <= 0.0 {
+        return false;
+    }
+    let mut d2 = 0.0f32;
+    for eje in 0..3 {
+        let cerca = centro[eje].clamp(min[eje], max[eje]);
+        let delta = centro[eje] - cerca;
+        d2 += delta * delta;
+    }
+    d2 <= radio * radio
+}
+
 /// Una luz de la escena, con todo lo que la asignación y el UBO
 /// necesitan (posición/dirección ya en mundo).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -712,6 +734,44 @@ mod tests {
 
         sistema.resolver(2, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], &luces);
         assert!(sistema.ranura_de(2) >= 1);
+    }
+
+    #[test]
+    fn aabb_toca_esfera_descarte_de_proyectores_puntuales() {
+        // Cubo dentro del rango de la luz: proyecta.
+        assert!(aabb_toca_esfera(
+            [-0.5, 0.0, -0.5],
+            [0.5, 1.0, 0.5],
+            [0.0, 3.0, 0.0],
+            10.0
+        ));
+        // Suelo grande que cruza la esfera aunque su centro esté lejos.
+        assert!(aabb_toca_esfera(
+            [-12.0, -1.0, -12.0],
+            [12.0, 0.0, 12.0],
+            [0.0, 3.0, 0.0],
+            10.0
+        ));
+        // Fuera del rango: no puede tapar la luz.
+        assert!(!aabb_toca_esfera(
+            [20.0, 0.0, 20.0],
+            [21.0, 1.0, 21.0],
+            [0.0, 3.0, 0.0],
+            10.0
+        ));
+        // Tangente exacta y rango nulo.
+        assert!(aabb_toca_esfera(
+            [10.0, 2.5, -0.5],
+            [11.0, 3.5, 0.5],
+            [0.0, 3.0, 0.0],
+            10.0
+        ));
+        assert!(!aabb_toca_esfera(
+            [-0.5, -0.5, -0.5],
+            [0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0],
+            0.0
+        ));
     }
 
     #[test]

@@ -11,6 +11,9 @@ pub struct WindowConfig {
     pub height: u32,
     pub resizable: bool,
     pub vsync: bool,
+    /// Icono invertido del Hub (fondo claro, G oscura, como Unity Hub):
+    /// legible en la barra de tareas; el editor usa el oficial oscuro.
+    pub icono_hub: bool,
 }
 
 impl Default for WindowConfig {
@@ -21,6 +24,7 @@ impl Default for WindowConfig {
             height: 720,
             resizable: true,
             vsync: true,
+            icono_hub: false,
         }
     }
 }
@@ -29,11 +33,17 @@ impl Default for WindowConfig {
 /// oficial embebido (el mismo de la bandeja del Hub, el AppImage y el
 /// instalador). Sin él, la ventana y su botón de barra de tareas caen
 /// al icono genérico del entorno.
-fn icono_ventana() -> Option<Icon> {
+fn icono_ventana(hub: bool) -> Option<Icon> {
     static ICONO: OnceLock<Option<Icon>> = OnceLock::new();
-    ICONO
+    static ICONO_HUB: OnceLock<Option<Icon>> = OnceLock::new();
+    let celda = if hub { &ICONO_HUB } else { &ICONO };
+    celda
         .get_or_init(|| {
-            let bytes = include_bytes!("../../../installer/glassenginer.png");
+            let bytes: &[u8] = if hub {
+                include_bytes!("../../../installer/glassenginer-hub.png")
+            } else {
+                include_bytes!("../../../installer/glassenginer.png")
+            };
             let img = image::load_from_memory(bytes).ok()?.to_rgba8();
             let (ancho, alto) = img.dimensions();
             Icon::from_rgba(img.into_raw(), ancho, alto).ok()
@@ -47,7 +57,7 @@ impl WindowConfig {
             .with_title(&self.title)
             .with_inner_size(LogicalSize::new(self.width as f64, self.height as f64))
             .with_resizable(self.resizable)
-            .with_window_icon(icono_ventana())
+            .with_window_icon(icono_ventana(self.icono_hub))
     }
 }
 
@@ -122,6 +132,19 @@ mod tests {
             .to_rgba8();
         assert_eq!(img.dimensions(), (256, 256));
         assert!(img.pixels().any(|p| p.0[3] > 0), "icono todo transparente");
-        assert!(icono_ventana().is_some());
+        assert!(icono_ventana(false).is_some());
+    }
+
+    #[test]
+    fn icono_hub_invertido_decodifica() {
+        let bytes = include_bytes!("../../../installer/glassenginer-hub.png");
+        let img = image::load_from_memory(bytes)
+            .expect("el PNG del Hub debe decodificar")
+            .to_rgba8();
+        assert_eq!(img.dimensions(), (256, 256));
+        let fondo = img.get_pixel(128, 20).0;
+        assert!(fondo[0] > 200 && fondo[1] > 200, "fondo Hub no claro: {fondo:?}");
+        assert!(icono_ventana(true).is_some());
+        assert!(!WindowConfig::default().icono_hub);
     }
 }

@@ -289,7 +289,7 @@ mod bandeja {
     }
 
     fn cargar_icono() -> Result<Icon, String> {
-        let bytes = include_bytes!("../../../installer/glassenginer.png");
+        let bytes = include_bytes!("../../../installer/glassenginer-hub.png");
         let img = image::load_from_memory(bytes)
             .map_err(|e| format!("no se pudo decodificar el icono: {e}"))?;
         let img = if img.width() > 32 || img.height() > 32 {
@@ -471,6 +471,7 @@ impl Estado {
                 height: 720,
                 resizable: true,
                 vsync: true,
+                icono_hub: true,
             },
         )
         .map_err(|e| format!("No se pudo crear la ventana: {e:?}"))?;

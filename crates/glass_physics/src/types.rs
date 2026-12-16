@@ -74,7 +74,7 @@ pub fn collider_shape_for_builtin(
 ) -> ColliderShape {
     use glass_core::primitives::{
         CAPSULE_CYLINDER_HALF_HEIGHT, CAPSULE_RADIUS, CYLINDER_HALF_HEIGHT, CYLINDER_RADIUS,
-        SPHERE_RADIUS,
+        PLANE_COLLIDER_HALF_EXTENTS, SPHERE_RADIUS,
     };
     let escala_sana = world_scale.iter().all(|s| s.is_finite() && s.abs() > 0.0);
     let fallback = if escala_sana {
@@ -93,6 +93,13 @@ pub fn collider_shape_for_builtin(
     let sz = world_scale[2].abs();
     let radio_xz = |r_unit: f32| r_unit * sx.max(sz);
     match model {
+        "plane" => ColliderShape::Cuboid {
+            half_extents: [
+                PLANE_COLLIDER_HALF_EXTENTS[0] * sx,
+                PLANE_COLLIDER_HALF_EXTENTS[1] * sy,
+                PLANE_COLLIDER_HALF_EXTENTS[2] * sz,
+            ],
+        },
         "sphere" => {
             let radius = SPHERE_RADIUS * sx.max(sy).max(sz);
             if radius.is_finite() && radius > 0.0 {
@@ -272,7 +279,7 @@ mod tests {
         // La caja: el tamaño guardado es local y sale escalado por
         // la escala mundial (semántica de Unity, 2026-12-04). A
         // escala 1 queda idéntica a la de siempre.
-        for nombre in ["", "cube", "plane", "serpiente", "mi_modelo", "Sphere"] {
+        for nombre in ["", "cube", "serpiente", "mi_modelo", "Sphere"] {
             match collider_shape_for_builtin(nombre, [3.0, 2.0, 1.0], [1.3, 0.25, 1.5]) {
                 ColliderShape::Cuboid { half_extents } => assert!(
                     (half_extents[0] - 3.9).abs() < 1e-5
@@ -289,6 +296,21 @@ mod tests {
                 "a escala 1 la caja no cambia"
             );
         }
+    }
+
+    #[test]
+    fn inferencia_plano_huella_real_no_caja_legada() {
+        // Malla local 1x1: a escala 1, semiejes 0,5/0,01/0,5 aunque
+        // box_extents legado sea la caja grande de antes.
+        assert_eq!(
+            collider_shape_for_builtin("plane", [1.0, 1.0, 1.0], [5.0, 0.5, 5.0]),
+            ColliderShape::Cuboid { half_extents: [0.5, 0.01, 0.5] }
+        );
+        // Preset tipo Unity: escala 10,1,10 → huella mundial 10x10.
+        assert_eq!(
+            collider_shape_for_builtin("plane", [10.0, 1.0, 10.0], [5.0, 0.5, 5.0]),
+            ColliderShape::Cuboid { half_extents: [5.0, 0.01, 5.0] }
+        );
     }
 
     #[test]

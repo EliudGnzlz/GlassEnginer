@@ -369,7 +369,11 @@ pub fn spec_virtual(phys: &PhysicsData, modelo: &str) -> ColliderSpec {
     };
     ColliderSpec {
         shape: shape.to_string(),
-        size: tamano_convertido("Box", shape, phys.box_extents),
+        size: if modelo == "plane" {
+            glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS
+        } else {
+            tamano_convertido("Box", shape, phys.box_extents)
+        },
         offset: phys.box_offset,
         is_trigger: phys.is_trigger,
         material: String::new(),
@@ -2092,6 +2096,8 @@ pub fn seccion_collider_spec<R>(
     hay_portapapeles: bool,
     menu_completo: bool,
     accion_out: &mut Option<AccionCollider>,
+    editando: bool,
+    alternar_edicion: &mut bool,
     cuerpo: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let id = ui.make_persistent_id(("seccion_componente", id_salt));
@@ -2147,6 +2153,13 @@ pub fn seccion_collider_spec<R>(
                 .clicked()
             {
                 *accion_out = Some(AccionCollider::Quitar(indice));
+            }
+            if ui
+                .selectable_label(editando, "Editar")
+                .on_hover_text("Editar collider")
+                .clicked()
+            {
+                *alternar_edicion = true;
             }
         });
     });
@@ -2430,7 +2443,9 @@ pub struct InspectorPanel {
     /// está EXPANDIDA en este frame? El viewport lo lee para dibujar el
     /// contorno del collider solo en edición (decisión del usuario,
     /// 2026-11-20). Se reinicia al principio de cada render.
-    pub collider_activo: Option<crate::panels::gizmo_3d::ColliderActivo>,
+    pub collider_activo: Option<(u64, crate::panels::gizmo_3d::ColliderActivo)>,
+    /// Único collider en edición explícita (entidad, componente).
+    pub collider_editando: Option<(u64, crate::panels::gizmo_3d::ColliderActivo)>,
     /// Asset .physmat.json cargado en el editor del Inspector (E2).
     physmat_ruta: Option<PathBuf>,
     /// Copia editable del material físico.
@@ -2504,6 +2519,7 @@ impl InspectorPanel {
             animator_names_dirty: true,
             rescan_for_controller: None,
             collider_activo: None,
+            collider_editando: None,
             physmat_ruta: None,
             physmat_valor: None,
             physmat_error: None,
@@ -7010,7 +7026,9 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                         // pueden tomar prestado self mientras tanto (E4).
                         let disponibles = self.physmat_disponibles.clone();
                         let mut acciones: Vec<AccionCollider> = Vec::new();
-                        let mut activo: Option<crate::panels::gizmo_3d::ColliderActivo> = None;
+                        let entidad_id = entity.id;
+                        let editando_actual = self.collider_editando;
+                        let mut alternar_edicion: Option<crate::panels::gizmo_3d::ColliderActivo> = None;
 
                         if phys.colliders.is_empty()
                             && phys.mesh_collider == glass_core::MeshColliderMode::None
@@ -7054,6 +7072,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 mostrar_editor_virtual = todas_virtuales && specs_iguales;
                             }
                             if mostrar_editor_virtual {
+                                let mut alternar = false;
                                 let resultado = seccion_collider_spec(
                                     ui,
                                     "collider_spec_0",
@@ -7063,6 +7082,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     hay_portapapeles,
                                     true,
                                     &mut accion,
+                                    editando_actual == Some((entidad_id, crate::panels::gizmo_3d::ColliderActivo::Spec(0))),
+                                    &mut alternar,
                                     |ui| {
                                         editar_spec(
                                             ui,
@@ -7075,8 +7096,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         )
                                     },
                                 );
+                                if alternar { alternar_edicion = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0)); }
                                 if let Some(cambiado) = resultado {
-                                    activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(0));
                                     if cambiado {
                                         // Materialización en todas las seleccionadas.
                                         if es_multi {
@@ -7140,6 +7161,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     let titulo = format!("🧊 {} Collider", spec_actual.shape);
                                     let id_salt = format!("collider_spec_{i}");
                                     let mut accion: Option<AccionCollider> = None;
+                                    let mut alternar = false;
                                     let spec = &mut phys.colliders[i];
                                     let resultado = seccion_collider_spec(
                                         ui,
@@ -7150,6 +7172,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         hay_portapapeles,
                                         true,
                                         &mut accion,
+                                        editando_actual == Some((entidad_id, crate::panels::gizmo_3d::ColliderActivo::Spec(i))),
+                                        &mut alternar,
                                         |ui| {
                                             editar_spec(
                                                 ui,
@@ -7169,8 +7193,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             duplicar
                                         },
                                     );
+                                    if alternar { alternar_edicion = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i)); }
                                     if let Some(duplicar) = resultado {
-                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Spec(i));
                                         if duplicar {
                                             acciones.push(AccionCollider::Duplicar(i));
                                         }
@@ -7246,7 +7270,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     // Spec de relleno: con menu_completo = false no se copia ni pega.
                                     let relleno = glass_core::spec_por_defecto("Box");
                                     let mut accion: Option<AccionCollider> = None;
-                                    let resultado = seccion_collider_spec(
+                                    let mut alternar = false;
+                                    let _ = seccion_collider_spec(
                                         ui,
                                         "mesh_collider",
                                         "🧊 Mesh Collider",
@@ -7255,6 +7280,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                         false,
                                         false,
                                         &mut accion,
+                                        editando_actual == Some((entidad_id, crate::panels::gizmo_3d::ColliderActivo::Malla)),
+                                        &mut alternar,
                                         |ui| {
                                             // Is Trigger común o mixto.
                                             let etiqueta_trigger = if trigger_comun.is_some() {
@@ -7349,9 +7376,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                             }
                                         },
                                     );
-                                    if resultado.is_some() {
-                                        activo = Some(crate::panels::gizmo_3d::ColliderActivo::Malla);
-                                    }
+                                    if alternar { alternar_edicion = Some(crate::panels::gizmo_3d::ColliderActivo::Malla); }
                                     if let Some(AccionCollider::Quitar(_)) = accion {
                                         acciones.push(AccionCollider::QuitarMesh);
                                     }
@@ -7367,7 +7392,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                             // Spec de relleno: con menu_completo = false no se copia ni pega.
                             let relleno = glass_core::spec_por_defecto("Box");
                             let mut accion: Option<AccionCollider> = None;
-                            let resultado = seccion_collider_spec(
+                            let mut alternar = false;
+                            let _ = seccion_collider_spec(
                                 ui,
                                 "mesh_collider",
                                 "🧊 Mesh Collider",
@@ -7376,6 +7402,8 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 false,
                                 false,
                                 &mut accion,
+                                editando_actual == Some((entidad_id, crate::panels::gizmo_3d::ColliderActivo::Malla)),
+                                &mut alternar,
                                 |ui| {
                                     // Orden del diseño (§6.3): Is Trigger,
                                     // Material, Convex, Mesh de solo lectura.
@@ -7422,17 +7450,17 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     }
                                 },
                             );
-                            if resultado.is_some() {
-                                activo = Some(crate::panels::gizmo_3d::ColliderActivo::Malla);
-                            }
+                            if alternar { alternar_edicion = Some(crate::panels::gizmo_3d::ColliderActivo::Malla); }
                             if let Some(AccionCollider::Quitar(_)) = accion {
                                 acciones.push(AccionCollider::QuitarMesh);
                             }
                         }
 
-                        if activo.is_some() {
-                            self.collider_activo = activo;
+                        if let Some(kind) = alternar_edicion {
+                            let destino = (entidad_id, kind);
+                            self.collider_editando = if self.collider_editando == Some(destino) { None } else { Some(destino) };
                         }
+                        self.collider_activo = self.collider_editando.filter(|(id, _)| *id == entidad_id);
 
                         // Copiar se resuelve aquí (gana la última del frame).
                         if let Some(spec) = acciones.iter().rev().find_map(|a| match a {
@@ -7859,15 +7887,11 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 }
                             }
                         });
-                        if egui::collapsing_header::CollapsingState::load_with_default_open(
-                            ui.ctx(),
-                            ui.make_persistent_id(("seccion_componente", "character")),
-                            false,
-                        )
-                        .is_open()
-                        {
-                            self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                        if ui.selectable_label(self.collider_editando == Some((entity.id, crate::panels::gizmo_3d::ColliderActivo::Personaje)), "Editar collider").clicked() {
+                            let destino = (entity.id, crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                            self.collider_editando = if self.collider_editando == Some(destino) { None } else { Some(destino) };
                         }
+                        self.collider_activo = self.collider_editando.filter(|(id, _)| *id == entity.id);
                     } else {
                         if let Some(ref mut cc) = entity.character {
                             seccion_componente(ui, "character", "♟ Character Controller", TipoComponente::CharacterController, true, self.portapapeles.as_ref(), &mut accion_character, |ui| {
@@ -7932,15 +7956,11 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 });
                                 ui.checkbox(&mut cc.detect_collisions, "Detect Collisions");
                             });
-                            if egui::collapsing_header::CollapsingState::load_with_default_open(
-                                ui.ctx(),
-                                ui.make_persistent_id(("seccion_componente", "character")),
-                                false,
-                            )
-                            .is_open()
-                            {
-                                self.collider_activo = Some(crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                            if ui.selectable_label(self.collider_editando == Some((entity.id, crate::panels::gizmo_3d::ColliderActivo::Personaje)), "Editar collider").clicked() {
+                                let destino = (entity.id, crate::panels::gizmo_3d::ColliderActivo::Personaje);
+                                self.collider_editando = if self.collider_editando == Some(destino) { None } else { Some(destino) };
                             }
+                            self.collider_activo = self.collider_editando.filter(|(id, _)| *id == entity.id);
                         }
                     }
                 }
@@ -17095,6 +17115,11 @@ mod tests {
         assert_spec(&esfera, "Sphere", "", "Y", [0.5, 0.0, 0.0]);
         assert_eq!(esfera.offset, [0.0, 1.0, 0.0]);
         assert!(esfera.is_trigger);
+
+        // Plano: huella local 1x1 (semiejes 0,5) y grosor total 0,02,
+        // aunque box_extents legado traiga la caja sobredimensionada.
+        let plano = spec_virtual(&phys, "plane");
+        assert_spec(&plano, "Box", "", "Y", [0.5, 0.01, 0.5]);
     }
 
     fn spec_simple(shape: &str, material: &str) -> ColliderSpec {

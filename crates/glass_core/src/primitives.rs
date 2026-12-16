@@ -24,3 +24,6 @@ pub const CAPSULE_CYLINDER_HALF_HEIGHT: f32 = 0.5;
 pub const CYLINDER_RADIUS: f32 = 0.5;
 /// Mitad de la altura total del cilindro (altura total 2).
 pub const CYLINDER_HALF_HEIGHT: f32 = 1.0;
+/// Semiextensiones locales del collider del plano integrado: huella
+/// 1x1 y grosor total 0,02 (no cero: contacto y raycast estables).
+pub const PLANE_COLLIDER_HALF_EXTENTS: [f32; 3] = [0.5, 0.01, 0.5];

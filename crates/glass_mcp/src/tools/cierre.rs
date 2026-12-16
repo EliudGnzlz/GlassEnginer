@@ -51,8 +51,18 @@ fn schema_glass_editor_selection() -> Value {
                 "type": "string",
                 "enum": [
                     "get",
-                    "set"
+                    "set",
+                    "set_collider_edit"
                 ]
+            },
+            "collider_kind": {
+                "type": ["string", "null"],
+                "enum": ["spec", "mesh", "character", null],
+                "description": "Collider a editar con set_collider_edit; null apaga la edición"
+            },
+            "collider_index": {
+                "type": "integer",
+                "description": "Índice del spec cuando collider_kind=spec"
             },
             "entity_id": {
                 "type": [
@@ -324,7 +334,7 @@ pub static DEFS_CIERRE: &[ToolDef] = &[
     },
     ToolDef {
         nombre: "glass_editor_selection",
-        descripcion: "Lee o fija la selección del editor: action get devuelve la entidad seleccionada; set con entity_id la selecciona (null la limpia). La sirve la app en vivo.",
+        descripcion: "Lee o fija la selección del editor y el collider en edición: get devuelve selección y collider_edit; set selecciona; set_collider_edit activa solo ese collider (spec/mesh/character) o lo apaga con collider_kind null. La sirve la app en vivo.",
         input_schema: schema_glass_editor_selection,
         handler: handler_glass_editor_selection,
         mutante: true,

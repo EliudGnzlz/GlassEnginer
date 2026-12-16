@@ -1129,6 +1129,11 @@ pub fn draw_selection_outline(
     // Al transformar por `world` heredan la rotación, la escala y la
     // traslación del padre, igual que la malla que envuelven.
     let (lo, hi) = entity_local_bounds(entity, bounds);
+    // Mallas planas/abiertas: el casco invertido se desplaza por la
+    // normal y no deja perímetro; aristas blancas de las cotas.
+    if (0..3).any(|k| (hi[k] - lo[k]).abs() < 1e-4) {
+        dibujar_caja(painter, lo, hi, world, vp, rect, Color32::WHITE, 1.8);
+    }
 
     // Etiqueta flotante con el nombre del GameObject sobre el objeto
     // (solo si el menú Gizmos la tiene activa): se ancla en la esquina

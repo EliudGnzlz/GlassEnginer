@@ -18,7 +18,6 @@ pub enum EditorTab {
     ShaderGraph,
     MeshForge,
     CanvasUi,
-    UiTools,
     CanvasView,
 }
 
@@ -203,6 +202,13 @@ pub struct EditorDockingLayout {
 pub input_axes_edit: Option<Vec<glass_scripting::input_axes::InputAxisDef>>,
     pub project_settings: glass_core::ProjectSettings,
     pub status_message: Option<(String, std::time::Instant)>,
+    /// Último mensaje de estado para la banda transitoria inferior
+    /// (como la barra de estado de Unity): las acciones normales del
+    /// editor se anuncian aquí unos segundos, NO en la consola.
+    pub status_visible: Option<(String, std::time::Instant)>,
+    /// Portapapeles interno de entidades (Ctrl+C/Ctrl+V): subárboles
+    /// serializados, como el copiar/pegar de GameObjects de Unity.
+    pub portapapeles: Option<crate::portapapeles::PortapapelesEntidades>,
     /// Prefab que el Inspector pidió abrir (fuente relativa al proyecto); lo consume la app.
     pub pending_abrir_prefab: Option<String>,
     /// Prefab en edición: (ruta absoluta del asset, id de su raíz en la escena, datos de variante si el asset es una variante). Única copia; la fija la app.
@@ -367,6 +373,8 @@ impl EditorDockingLayout {
             undo_suspendido: false,
             project_settings: glass_core::ProjectSettings::load_or_default("project.json"),
             status_message: None,
+            status_visible: None,
+            portapapeles: None,
             pending_abrir_prefab: None,
             prefab_en_edicion: None,
             supr_sel_entidad_prev: None,
@@ -849,6 +857,67 @@ impl EditorDockingLayout {
             self.viewport.play_state = PlayState::Paused;
         }
     }
+    /// Ids de la selección actual (multilista o primaria).
+    fn ids_seleccion(&self) -> Vec<u64> {
+        if self.hierarchy.selected_entities.is_empty() {
+            self.hierarchy.selected_entity.into_iter().collect()
+        } else {
+            self.hierarchy.selected_entities.clone()
+        }
+    }
+
+    /// La selección pasa a ser los clones recién creados (como Unity
+    /// tras duplicar/pegar). Devuelve la primaria nueva.
+    fn aplicar_seleccion_clones(&mut self, nuevas: Vec<u64>) -> Option<u64> {
+        if nuevas.is_empty() {
+            return self.hierarchy.selected_entity;
+        }
+        self.hierarchy.selected_entities = nuevas;
+        self.hierarchy.selected_entity = self.hierarchy.selected_entities.last().copied();
+        self.hierarchy.selection_anchor = self.hierarchy.selected_entity;
+        self.hierarchy.selected_entity
+    }
+
+    /// Ctrl+D / Edit > Duplicate: duplica la selección con subárbol
+    /// completo (módulo `portapapeles`). El undo por instantáneas
+    /// recoge el cambio como un paso.
+    pub fn duplicar_seleccion(
+        &mut self,
+        scene_state: &Arc<Mutex<SceneState>>,
+    ) -> Option<u64> {
+        let ids = self.ids_seleccion();
+        let nuevas = scene_state
+            .lock()
+            .map(|mut sc| crate::portapapeles::duplicar(&mut sc, &ids))
+            .unwrap_or_default();
+        self.aplicar_seleccion_clones(nuevas)
+    }
+
+    /// Ctrl+C / Edit > Copy: copia la selección al portapapeles
+    /// interno de entidades serializadas. No toca la escena.
+    pub fn copiar_seleccion(&mut self, scene_state: &Arc<Mutex<SceneState>>) {
+        let ids = self.ids_seleccion();
+        if let Ok(sc) = scene_state.lock() {
+            if let Some(copia) = crate::portapapeles::copiar(&sc, &ids) {
+                self.portapapeles = Some(copia);
+            }
+        }
+    }
+
+    /// Ctrl+V / Edit > Paste: pega como hermano del original, en el
+    /// mismo sitio (sin offset), y selecciona los clones.
+    pub fn pegar_portapapeles(
+        &mut self,
+        scene_state: &Arc<Mutex<SceneState>>,
+    ) -> Option<u64> {
+        let portapapeles = self.portapapeles.as_ref()?;
+        let nuevas = scene_state
+            .lock()
+            .map(|mut sc| crate::portapapeles::pegar(&mut sc, portapapeles))
+            .unwrap_or_default();
+        self.aplicar_seleccion_clones(nuevas)
+    }
+
     /// Pinta una banda de aviso (fondo rojo, título y cuerpo, «✕» a
     /// la derecha) sobre una franja de altura exacta reservada con
     /// `allocate_exact_size`: un `Frame::show` a este nivel se
@@ -936,11 +1005,18 @@ impl EditorDockingLayout {
         scene_state: &Arc<Mutex<SceneState>>,
         scene_manager: &Arc<Mutex<SceneManager>>,
     ) {
-        // Toda notificación de estado va a la Consola (modelo Unity):
-        // la barra superior no lleva escrito de estado.
-        if let Some((msg, _)) = self.status_message.take() {
-            let nivel = if msg.contains("No se pudo") || msg.contains("❌") || msg.contains("bloqueado") { "ERROR" } else { "INFO" };
-            self.empujar_consola(msg, nivel);
+        // Consola solo con lo importante, como Unity (orden
+        // 2026-12-16): errores y advertencias van a la Consola; las
+        // acciones normales del editor (guardar, instanciar,
+        // deshacer…) se anuncian en la banda de estado transitoria
+        // inferior y NO ensucian la consola. Los mensajes reales de
+        // scripts/Debug.Log entran por `empujar_consola` desde la app.
+        if let Some((msg, instante)) = self.status_message.take() {
+            let nivel = clasificar_status(&msg);
+            if nivel != "INFO" {
+                self.empujar_consola(msg.clone(), nivel);
+            }
+            self.status_visible = Some((msg, instante));
         }
         // El editor trabaja en tema oscuro (el Launcher, en claro): cada
         // modo fija sus visuales al empezar a dibujarse.
@@ -1215,6 +1291,33 @@ impl EditorDockingLayout {
                     SuprDestino::Nada => {}
                 }
             }
+            // Duplicar / copiar / pegar GameObjects como Unity
+            // (Ctrl+D, Ctrl+C, Ctrl+V): subárbol completo, selección
+            // en los clones, undo por instantáneas. No actúan con
+            // texto editando (este bloque ya lo exige), ni en Play,
+            // ni cuando el contexto es el panel Proyecto (ahí Ctrl+C
+            // es del asset, como el enrutado de Supr).
+            if self.viewport.play_state == PlayState::Edit
+                && self.supr_ultimo_toque != ToqueSupr::Asset
+            {
+                let (duplicar, copiar, pegar) = ui.input(|i| {
+                    let cmd = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
+                    (
+                        cmd && i.key_pressed(egui::Key::D),
+                        cmd && i.key_pressed(egui::Key::C),
+                        cmd && i.key_pressed(egui::Key::V),
+                    )
+                });
+                if duplicar {
+                    selected_id = self.duplicar_seleccion(scene_state);
+                }
+                if copiar {
+                    self.copiar_seleccion(scene_state);
+                }
+                if pegar {
+                    selected_id = self.pegar_portapapeles(scene_state);
+                }
+            }
         }
 
         // --- ESPACIO DE TRABAJO ---
@@ -1367,28 +1470,30 @@ impl EditorDockingLayout {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("📋 Duplicate\tCtrl+D").clicked() {
-                    if let Some(id) = self.hierarchy.selected_entity {
-                        if let Ok(mut sc) = scene_state.lock() {
-                            if let Some(orig) = sc.get_entity(id).cloned() {
-                                let new_id = sc.create_entity(format!("{} (Clone)", orig.name), orig.components.clone());
-                                if let Some(new_ent) = sc.get_entity_mut(new_id) {
-                                    new_ent.transform = orig.transform.clone();
-                                    new_ent.transform.position[0] += 1.0;
-                                    new_ent.mesh = orig.mesh.clone();
-                                    new_ent.physics = orig.physics.clone();
-                                    new_ent.audio = orig.audio.clone();
-                                    new_ent.camera = orig.camera.clone();
-                                    new_ent.light = orig.light.clone();
-                                    new_ent.canvas = orig.canvas.clone();
-                                    new_ent.rect_transform = orig.rect_transform.clone();
-                                    new_ent.ui_text = orig.ui_text.clone();
-                                    new_ent.ui_button = orig.ui_button.clone();
-                                }
-                                self.hierarchy.selected_entity = Some(new_id);
-                            }
-                        }
-                    }
+                let en_edicion = self.viewport.play_state == PlayState::Edit;
+                let hay_seleccion = self.hierarchy.selected_entity.is_some();
+                if ui
+                    .add_enabled(en_edicion && hay_seleccion, egui::Button::new("📋 Copy\tCtrl+C"))
+                    .clicked()
+                {
+                    self.copiar_seleccion(scene_state);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        en_edicion && self.portapapeles.is_some(),
+                        egui::Button::new("📋 Paste\tCtrl+V"),
+                    )
+                    .clicked()
+                {
+                    selected_id = self.pegar_portapapeles(scene_state);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(en_edicion && hay_seleccion, egui::Button::new("📋 Duplicate\tCtrl+D"))
+                    .clicked()
+                {
+                    selected_id = self.duplicar_seleccion(scene_state);
                     ui.close();
                 }
                 if ui.button("🗑 Delete\tDel").clicked() {
@@ -1518,9 +1623,26 @@ impl EditorDockingLayout {
                             // La primitiva integrada, como en el preset de
                             // la jerarquía (antes esto dibujaba el cubo).
                             if let Some(ent) = sc.get_entity_mut(id) {
+                                ent.transform.scale = [10.0, 1.0, 10.0];
                                 if let Some(m) = &mut ent.mesh {
                                     m.model = "plane".into();
+                                    m.color = [0.5, 0.5, 0.5];
                                 }
+                                ent.physics = Some(glass_core::PhysicsData {
+                                    body_type: "Static".into(),
+                                    has_rigidbody: false,
+                                    has_collider: true,
+                                    box_extents: glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS,
+                                    colliders: vec![glass_core::ColliderSpec {
+                                        shape: "Box".into(),
+                                        size: glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS,
+                                        offset: [0.0, -glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS[1], 0.0],
+                                        is_trigger: false,
+                                        material: String::new(),
+                                        direction: "Y".to_string(),
+                                    }],
+                                    ..Default::default()
+                                });
                             }
                             self.hierarchy.selected_entity = Some(id);
                         }
@@ -1584,21 +1706,21 @@ impl EditorDockingLayout {
                         }
                         // U9-P2: como el camino de la jerarquía
                         // (`nota_creacion`), crear el Canvas auto-abre
-                        // las pestañas Canvas UI + Herramientas UI.
+                        // la ventana Canvas / UI (herramientas dentro).
                         self.hierarchy.abrir_panel_canvas = true;
                         ui.close();
                     }
                     if ui.button("🔤 Text (TMP)").clicked() {
                         if let Ok(mut sc) = scene_state.lock() {
                             let id = sc.create_entity("Text (TMP)".into(), vec!["Transform".into(), "RectTransform".into(), "Text".into()]);
-                            if let Some(sel) = self.hierarchy.selected_entity {
-                                let padre = if sc.canvas_ancestro_de(sel).is_some() {
-                                    sel
-                                } else {
-                                    sc.canvas_para_elemento_ui(sel).unwrap_or(sel)
-                                };
-                                let _ = sc.reparent(id, Some(padre));
-                            }
+                            // Regla única: Canvas activo siempre;
+                            // solo sin ningún Canvas se crea uno.
+                            let padre = crate::panels::canvas_ui::resolver_padre_ui(
+                                &mut sc,
+                                self.hierarchy.selected_entity,
+                                None,
+                            );
+                            let _ = sc.reparent(id, Some(padre));
                             self.hierarchy.selected_entity = Some(id);
                         }
                         ui.close();
@@ -1611,14 +1733,14 @@ impl EditorDockingLayout {
                                     txt.text = "Button".into();
                                 }
                             }
-                            if let Some(sel) = self.hierarchy.selected_entity {
-                                let padre = if sc.canvas_ancestro_de(sel).is_some() {
-                                    sel
-                                } else {
-                                    sc.canvas_para_elemento_ui(sel).unwrap_or(sel)
-                                };
-                                let _ = sc.reparent(id, Some(padre));
-                            }
+                            // Regla única: Canvas activo siempre;
+                            // solo sin ningún Canvas se crea uno.
+                            let padre = crate::panels::canvas_ui::resolver_padre_ui(
+                                &mut sc,
+                                self.hierarchy.selected_entity,
+                                None,
+                            );
+                            let _ = sc.reparent(id, Some(padre));
                             self.hierarchy.selected_entity = Some(id);
                         }
                         ui.close();
@@ -1685,7 +1807,6 @@ impl EditorDockingLayout {
                     (EditorTab::Project, "📁 Proyecto / Assets"),
                     (EditorTab::ShaderGraph, "🎨 Grafo de Shaders"),
                     (EditorTab::CanvasUi, "🖼 Canvas / UI"),
-                    (EditorTab::UiTools, "🧰 Herramientas UI"),
                     (EditorTab::CanvasView, "🖼 Canvas"),
                 ] {
                     let mut ver = self.tab_visible(&tab);
@@ -1694,6 +1815,11 @@ impl EditorDockingLayout {
                         ui.close();
                     }
                 }
+                ui.separator();
+                ui.checkbox(
+                    &mut self.viewport.mini_game_visible,
+                    "🎮 Mini ventana Game (sobre la Escena)",
+                );
                 // MeshForge es un panel del Editor (lateral, sobre la
                 // escena), pero solo existe si su complemento está activo:
                 // la misma puerta del registro que abre el espacio
@@ -1883,7 +2009,6 @@ impl EditorDockingLayout {
         if self.hierarchy.abrir_panel_canvas {
             self.hierarchy.abrir_panel_canvas = false;
             self.set_tab_visible(EditorTab::CanvasUi, true);
-            self.set_tab_visible(EditorTab::UiTools, true);
         }
 
         // Punto de campo modo Canvas (2026-12-08): la pestaña 🖼 Canvas
@@ -2354,6 +2479,40 @@ impl EditorDockingLayout {
                 self.request_build_settings = false;
             }
         }
+
+        // Banda de estado transitoria inferior (barra de estado tipo
+        // Unity): anuncia la última acción unos segundos sin ocupar
+        // layout ni ensuciar la consola.
+        if let Some((msg, instante)) = &self.status_visible {
+            if instante.elapsed() < std::time::Duration::from_secs(6) {
+                let rect = ui.ctx().content_rect();
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("banda_estado_editor"),
+                ));
+                let fuente = egui::FontId::proportional(12.0);
+                let ancho_texto = painter
+                    .layout_no_wrap(msg.clone(), fuente.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x;
+                let banda = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + 8.0, rect.max.y - 30.0),
+                    egui::vec2((ancho_texto + 20.0).min(rect.width() - 16.0), 22.0),
+                );
+                painter.rect_filled(
+                    banda,
+                    egui::CornerRadius::same(4),
+                    egui::Color32::from_rgba_unmultiplied(35, 35, 35, 225),
+                );
+                painter.text(
+                    banda.left_center() + egui::vec2(10.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    msg,
+                    fuente,
+                    egui::Color32::from_rgb(217, 217, 217),
+                );
+            }
+        }
     }
 
     /// Dibuja la sección del Input Manager dentro del diálogo de Project Settings.
@@ -2535,7 +2694,6 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
             EditorTab::ShaderGraph => "🎨 Grafo de Shaders".into(),
             EditorTab::MeshForge => "🧊 MeshForge".into(),
             EditorTab::CanvasUi => "🖼 Canvas / UI".into(),
-            EditorTab::UiTools => "🧰 Herramientas UI".into(),
             EditorTab::CanvasView => "🖼 Canvas".into(),
 
         }
@@ -2658,15 +2816,13 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
                     .render_panel(ui, self.scene_state, seleccion.as_ref());
             }
             EditorTab::CanvasUi => {
+                // Una sola ventana Canvas/UI: herramientas +
+                // elementos dentro; propiedades solo en Inspector.
                 self.canvas_ui.render(
                     ui,
                     self.scene_state,
                     self.selected_entity_id,
-                    self.canvas_sin_set,
                 );
-            }
-            EditorTab::UiTools => {
-                self.canvas_ui.render_shelf(ui, self.scene_state, self.selected_entity_id);
             }
             EditorTab::CanvasView => {
                 self.viewport.render_canvas_view_tab(
@@ -2766,20 +2922,6 @@ mod tests_puerta_herramienta_3d {
 
         layout.set_tab_visible(super::EditorTab::CanvasUi, false);
         assert!(!layout.tab_visible(&super::EditorTab::CanvasUi));
-    }
-
-    #[test]
-    fn ui_tools_se_muestra_y_se_oculta_desde_window() {
-        let mut layout = super::EditorDockingLayout::new();
-        let tab = super::EditorTab::UiTools;
-
-        assert!(!layout.tab_visible(&tab));
-
-        layout.set_tab_visible(tab, true);
-        assert!(layout.tab_visible(&super::EditorTab::UiTools));
-
-        layout.set_tab_visible(super::EditorTab::UiTools, false);
-        assert!(!layout.tab_visible(&super::EditorTab::UiTools));
     }
 
     #[test]
@@ -2922,6 +3064,89 @@ fn es_ruta_material(ruta: &std::path::Path) -> bool {
 /// texto esté editando o la herramienta de malla tenga el control.
 pub fn atajos_escena_activos(texto_editando: bool, malla_manda: bool) -> bool {
     !texto_editando && !malla_manda
+}
+
+/// Nivel de un mensaje de estado del editor para la consola: solo
+/// ERROR y WARN llegan a la Consola (como Unity); el INFO de las
+/// acciones normales se queda en la banda de estado transitoria.
+pub fn clasificar_status(msg: &str) -> &'static str {
+    const ERRORES: [&str; 8] = [
+        "❌",
+        "No se pudo",
+        "No se pudieron",
+        "bloqueado",
+        "ERROR",
+        "inválida",
+        "No se encontró",
+        "Fallo en",
+    ];
+    if ERRORES.iter().any(|m| {
+        if *m == "bloqueado" {
+            msg.starts_with(m) || msg.contains(" bloqueado")
+        } else {
+            msg.contains(m)
+        }
+    }) {
+        return "ERROR";
+    }
+    const AVISOS: [&str; 5] = [
+        "⚠",
+        "no tiene archivo",
+        "ya no existe",
+        "No hay proyecto",
+        "sin guardar",
+    ];
+    if AVISOS.iter().any(|m| msg.contains(m)) {
+        return "WARN";
+    }
+    "INFO"
+}
+
+#[cfg(test)]
+mod tests_status {
+    use super::clasificar_status;
+
+    #[test]
+    fn acciones_normales_son_info_y_no_van_a_consola() {
+        for msg in [
+            "Escena guardada en assets/scenes/Nivel.scene.json",
+            "Prefab instanciado: Enemigo (entidad 7)",
+            "↩ Deshecho",
+            "Nueva escena inicializada",
+            "✅ C# Scripts recompilados exitosamente (0 errores)",
+            "Assets actualizados",
+            "Ruta de la escena copiada al portapapeles",
+            "Objeto desbloqueado",
+        ] {
+            assert_eq!(clasificar_status(msg), "INFO", "{msg}");
+        }
+    }
+
+    #[test]
+    fn errores_van_a_consola() {
+        for msg in [
+            "No se pudo guardar la escena: permiso denegado",
+            "❌ Fallo en compilación C#",
+            "SceneState bloqueado; no se guardó nada",
+            "Ruta de escena inválida: ../fuera",
+            "No se encontró el asset del prefab: Enemigo",
+            "Input Manager: ERROR guardando ejes",
+        ] {
+            assert_eq!(clasificar_status(msg), "ERROR", "{msg}");
+        }
+    }
+
+    #[test]
+    fn avisos_van_a_consola_como_warn() {
+        assert_eq!(
+            clasificar_status("La escena aún no tiene archivo (guárdala primero)"),
+            "WARN"
+        );
+        assert_eq!(
+            clasificar_status("La raíz del prefab ya no existe: se salió del modo de edición"),
+            "WARN"
+        );
+    }
 }
 
 #[cfg(test)]

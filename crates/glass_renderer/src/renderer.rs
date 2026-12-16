@@ -4682,18 +4682,32 @@ impl GlassRenderer {
         res: &crate::shadow::ShadowResources,
         cascadas: &[ShadowCascadeFrame; 4],
     ) {
-        unsafe {
-        if active
-            && (!casters.statics.is_empty()
-                || !casters.skinned.is_empty()
-                || !casters.graph_statics.is_empty()
-                || !casters.clipped_statics.is_empty())
-        {
+        // Con el canal activo el pase se graba SIEMPRE, aunque no haya
+        // proyectores: el begin limpia la capa a 1,0. Si se saltara, el
+        // shader muestrearía profundidad vieja (o sin inicializar) y
+        // aparecerían sombras fantasma o cortes rectos sin geometría.
+        if active {
             for layer in 0..crate::shadow::SHADOW_CASCADES {
                 let light_vp = cascadas[layer].vp;
-                // Culling por cascada: fuera de esta caja no proyecta en ella.
                 let frustum_capa = glass_core::math::Frustum::from_view_proj(&light_vp);
-                res.begin_pass_layer(&self.device, cmd, layer);
+                unsafe { res.begin_pass_layer(&self.device, cmd, layer); }
+                self.record_casters(cmd, casters, res, light_vp, &frustum_capa);
+                unsafe { self.device.cmd_end_render_pass(cmd); }
+            }
+        }
+    }
+
+    /// Dibuja TODOS los proyectores del frame en el pase ya comenzado,
+    /// con culling contra el frustum de la luz/cara/cascada.
+    fn record_casters(
+        &self,
+        cmd: vk::CommandBuffer,
+        casters: &ShadowCasters,
+        res: &crate::shadow::ShadowResources,
+        light_vp: [f32; 16],
+        frustum_capa: &glass_core::math::Frustum,
+    ) {
+        unsafe {
                 if !casters.statics.is_empty() {
                     self.device.cmd_bind_pipeline(
                         cmd,
@@ -4892,100 +4906,26 @@ impl GlassRenderer {
                         }
                     }
                 }
-                self.device.cmd_end_render_pass(cmd);
-            }
-        }
         }
     }
 
     /// Pases de profundidad de los cubos de las luces puntuales con
     /// sombra (Fase 2): por cada luz publicada (máx. 4) se renderizan
     /// las 6 caras de su cubo del atlas con los mismos pipelines de
-    /// profundidad del sol y los proyectores del frame. Sin luces con
-    /// sombra o sin proyectores no se graba nada.
+    /// profundidad del sol y TODOS los proyectores del frame. Las caras
+    /// se graban aunque no haya proyectores: el begin las limpia a 1,0
+    /// y el shader nunca muestrea el atlas sin inicializar (antes, sin
+    /// sol no había proyectores, el pase no se grababa y la luz puntual
+    /// quedaba apagada o partida por un corte recto según la basura de
+    /// memoria que hubiera en el atlas).
     fn record_point_shadow_passes(&self, cmd: vk::CommandBuffer, casters: &ShadowCasters) {
-        if self.point_shadow_lights.is_empty()
-            || (casters.statics.is_empty() && casters.skinned.is_empty())
-        {
-            return;
-        }
-        unsafe {
-            for (slot, luz) in self.point_shadow_lights.iter().enumerate() {
-                let vps = crate::shadow::point_shadow_face_vps(luz.pos, 0.1, luz.far);
-                for (cara, vp) in vps.iter().enumerate() {
-                    let frustum_cara = glass_core::math::Frustum::from_view_proj(vp);
-                    self.point_shadows.begin_face_pass(&self.device, cmd, slot * 6 + cara);
-                    if !casters.statics.is_empty() {
-                        self.device.cmd_bind_pipeline(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            self.shadow.depth_pipeline,
-                        );
-                        for (mesh, model, rangos, cotas) in casters.statics {
-                            if !frustum_cara.intersects_aabb(cotas.0, cotas.1) { continue; }
-                            let pc = MeshPushConstants {
-                                mvp: glass_core::mat4_mul(*vp, *model),
-                                model: *model,
-                                ..Default::default()
-                            };
-                            self.device.cmd_push_constants(
-                                cmd,
-                                self.shadow.depth_layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                0,
-                                bytemuck::bytes_of(&pc),
-                            );
-                            self.device
-                                .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
-                            self.device
-                                .cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
-                            match rangos {
-                                Some(rs) => {
-                                    for (first, count) in rs {
-                                        self.device.cmd_draw_indexed(cmd, *count, 1, *first, 0, 0);
-                                    }
-                                }
-                                None => {
-                                    self.device.cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
-                                }
-                            }
-                        }
-                    }
-                    if !casters.skinned.is_empty() {
-                        self.device.cmd_bind_pipeline(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            self.shadow.depth_skinned_pipeline,
-                        );
-                        for (mesh, model, joints_set, cotas) in casters.skinned {
-                            if !frustum_cara.intersects_aabb(cotas.0, cotas.1) { continue; }
-                            self.device.cmd_bind_descriptor_sets(
-                                cmd,
-                                vk::PipelineBindPoint::GRAPHICS,
-                                self.shadow.depth_skinned_layout,
-                                1,
-                                &[*joints_set],
-                                &[],
-                            );
-                            let pc = MeshPushConstants {
-                                mvp: glass_core::mat4_mul(*vp, *model),
-                                model: *model,
-                                ..Default::default()
-                            };
-                            self.device.cmd_push_constants(
-                                cmd,
-                                self.shadow.depth_skinned_layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                0,
-                                bytemuck::bytes_of(&pc),
-                            );
-                            self.device
-                                .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
-                            self.device
-                                .cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
-                            self.device.cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
-                        }
-                    }
+        for (slot, luz) in self.point_shadow_lights.iter().enumerate() {
+            let vps = crate::shadow::point_shadow_face_vps(luz.pos, 0.1, luz.far);
+            for (cara, vp) in vps.iter().enumerate() {
+                let frustum_cara = glass_core::math::Frustum::from_view_proj(vp);
+                unsafe { self.point_shadows.begin_face_pass(&self.device, cmd, slot * 6 + cara); }
+                self.record_casters(cmd, casters, &self.shadow, *vp, &frustum_cara);
+                unsafe {
                     self.device.cmd_end_render_pass(cmd);
                 }
             }

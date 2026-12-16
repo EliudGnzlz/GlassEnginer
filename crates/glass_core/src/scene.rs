@@ -5646,7 +5646,7 @@ impl SceneState {
 /// campos serializados de los scripts de una entidad clonada: sin esto
 /// un clon de prefab seguía apuntando a las entidades del asset (ids
 /// locales del prefab) y sus campos de componente quedaban en null.
-fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u64, u64>) {
+pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::HashMap<u64, u64>) {
     fn remapear(valor: &mut serde_json::Value, mapa: &std::collections::HashMap<u64, u64>) {
         match valor {
             serde_json::Value::Array(items) => {
@@ -5683,6 +5683,20 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
             remapear(v, mapa);
         }
     }
+    let remapear_id = |id: &mut Option<u64>| {
+        if let Some(viejo) = *id {
+            if let Some(nuevo) = mapa.get(&viejo) { *id = Some(*nuevo); }
+        }
+    };
+    if let Some(canvas) = ent.canvas.as_mut() { remapear_id(&mut canvas.camera); }
+    if let Some(joint) = ent.joint.as_mut() { remapear_id(&mut joint.connected_entity); }
+    if let Some(toggle) = ent.ui_toggle.as_mut() { remapear_id(&mut toggle.group); }
+    if let Some(scroll) = ent.ui_scroll_rect.as_mut() {
+        remapear_id(&mut scroll.content);
+        remapear_id(&mut scroll.horizontal_scrollbar);
+        remapear_id(&mut scroll.vertical_scrollbar);
+    }
+    derivar_ui_desde_scripts(ent, &|_| None);
 }
 
     pub fn duplicate_entity(&mut self, id: u64) -> Option<u64> {
@@ -5728,8 +5742,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
                     .iter()
                     .filter_map(|h| mapa.get(h).copied())
                     .collect();
-                Self::remapear_refs_script(&mut copia, &mapa);
-                derivar_ui_desde_scripts(&mut copia, &|_| None);
+                Self::remapear_referencias_clon(&mut copia, &mapa);
                 Some(copia)
             })
             .collect();
@@ -6363,7 +6376,7 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
 
         // Prefab viejo con tag MainCamera sin is_main: el clon entra
         // ya coherente en la escena.
-        Self::remapear_refs_script(&mut root_clone, &id_map);
+        Self::remapear_referencias_clon(&mut root_clone, &id_map);
         derivar_ui_desde_scripts(&mut root_clone, &|_| None);
         sincronizar_marca_camara_principal(std::slice::from_mut(&mut root_clone));
         self.entities.push(root_clone);
@@ -6413,7 +6426,7 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                 .iter()
                 .filter_map(|cid| id_map.get(cid).copied())
                 .collect();
-            Self::remapear_refs_script(&mut desc_clone, &id_map);
+            Self::remapear_referencias_clon(&mut desc_clone, &id_map);
             derivar_ui_desde_scripts(&mut desc_clone, &|_| None);
             sincronizar_marca_camara_principal(std::slice::from_mut(&mut desc_clone));
             self.entities.push(desc_clone);

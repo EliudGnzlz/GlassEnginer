@@ -10319,7 +10319,15 @@ fn lanzar_hub_al_salir() {
                 match action {
                     "get" => {
                         let sel = self.editor_layout.hierarchy.selected_entity;
-                        let payload = serde_json::json!({ "selected_entity": sel });
+                        let collider_edit = self.editor_layout.inspector.collider_editando.map(|(id, kind)| {
+                            let (kind, index) = match kind {
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Spec(i) => ("spec", Some(i)),
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Malla => ("mesh", None),
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Personaje => ("character", None),
+                            };
+                            serde_json::json!({ "entity_id": id, "kind": kind, "index": index })
+                        });
+                        let payload = serde_json::json!({ "selected_entity": sel, "collider_edit": collider_edit });
                         Some(Ok(texto(
                             serde_json::to_string_pretty(&payload).unwrap_or_default(),
                         )))
@@ -10357,8 +10365,42 @@ fn lanzar_hub_al_salir() {
                             },
                         }
                     }
+                    "set_collider_edit" => {
+                        let kind = args.get("collider_kind").and_then(|v| v.as_str());
+                        if kind.is_none() {
+                            self.editor_layout.inspector.collider_editando = None;
+                            self.editor_layout.inspector.collider_activo = None;
+                            self.editor_layout.viewport.collider_activo = None;
+                            return Some(Ok(texto("{\"collider_edit\": null}".to_string())));
+                        }
+                        let Some(eid) = args.get("entity_id").and_then(|v| v.as_u64()) else {
+                            return Some(Err("'entity_id' requerido para set_collider_edit".to_string()));
+                        };
+                        let index = args.get("collider_index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let destino = match kind {
+                            Some("spec") => glass_editor::panels::gizmo_3d::ColliderActivo::Spec(index),
+                            Some("mesh") => glass_editor::panels::gizmo_3d::ColliderActivo::Malla,
+                            Some("character") => glass_editor::panels::gizmo_3d::ColliderActivo::Personaje,
+                            _ => return Some(Err("collider_kind debe ser spec|mesh|character|null".to_string())),
+                        };
+                        let valido = self.scene_state.lock().map(|sc| {
+                            sc.entities.iter().find(|e| e.id == eid).is_some_and(|e| match destino {
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Spec(i) => e.physics.as_ref().is_some_and(|p| p.has_collider && (i < p.colliders.len() || (i == 0 && p.colliders.is_empty() && p.mesh_collider == glass_core::MeshColliderMode::None))),
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Malla => e.physics.as_ref().is_some_and(|p| p.has_collider && p.mesh_collider != glass_core::MeshColliderMode::None),
+                                glass_editor::panels::gizmo_3d::ColliderActivo::Personaje => e.character.is_some(),
+                            })
+                        }).unwrap_or(false);
+                        if !valido {
+                            return Some(Err(format!("Entity #{eid} no tiene ese collider")));
+                        }
+                        self.editor_layout.hierarchy.selected_entity = Some(eid);
+                        self.editor_layout.inspector.collider_editando = Some((eid, destino));
+                        self.editor_layout.inspector.collider_activo = Some((eid, destino));
+                        self.editor_layout.viewport.collider_activo = Some((eid, destino));
+                        Some(Ok(texto(format!("{{\"collider_edit\": {{\"entity_id\": {eid}, \"kind\": \"{}\", \"index\": {index}}}}}", kind.unwrap()))))
+                    }
                     otro => Some(Err(format!(
-                        "Acción no válida para glass_editor_selection: {otro} (get|set)"
+                        "Acción no válida para glass_editor_selection: {otro} (get|set|set_collider_edit)"
                     ))),
                 }
             }
@@ -14222,7 +14264,9 @@ for name in wanted {
             } else {
                 (
                     self.editor_layout.tab_activa(&glass_editor::EditorTab::SceneView),
-                    self.editor_layout.tab_activa(&glass_editor::EditorTab::GameView),
+                    self.editor_layout.tab_activa(&glass_editor::EditorTab::GameView)
+                        || (self.editor_layout.tab_activa(&glass_editor::EditorTab::SceneView)
+                            && self.editor_layout.viewport.mini_game_visible),
                 )
             };
             #[cfg(not(feature = "editor"))]
@@ -14263,8 +14307,10 @@ for name in wanted {
             // datos que el bloque de publicación de más abajo (que lo
             // reutiliza tal cual: no pueden desincronizarse). Quien
             // esté fuera de la caja ortográfica de la luz no puede
-            // proyectar en el mapa. Sin luz activa no hay pase de
-            // sombras: no entra ningún caster.
+            // proyectar en el mapa del sol. Sin sol activo no hay
+            // frustum, pero los proyectores de las luces puntuales con
+            // sombra se habilitan aparte por su esfera de rango (ver
+            // `luces_sombra_puntual` más abajo).
             // El flag `cast_shadow` de la luz direccional MANDA, como
             // en el resto de luces: sin su permiso no hay pase de
             // sombras del sol aunque la luz esté encendida. Antes la
@@ -14336,6 +14382,37 @@ for name in wanted {
             };
             #[cfg(not(feature = "editor"))]
             let frustum_shadow_escena: Option<glass_core::math::Frustum> = None;
+
+            // Luces puntuales/spot/área CON cubo de sombra este frame
+            // (las 4 con `cast_shadow` más cercanas al ojo, la misma
+            // regla que publica el atlas más abajo): sus esferas de
+            // rango también habilitan proyectores. Sin esto, una escena
+            // sin direccional activa no registraba NINGÚN proyector, el
+            // atlas de cubos nunca se grababa y la luz puntual no
+            // ocluía (el cubo delantero dejaba pasar la luz) o salía
+            // partida por un corte recto según el contenido sin
+            // inicializar del atlas. Como en Unity, cada luz con sombra
+            // recoge sus proyectores por su propio volumen.
+            let (luces_sombra_puntual, luces_escena_frame, cubos_frame): (
+                Vec<([f32; 3], f32)>,
+                Vec<luces_objeto::LuzEscena>,
+                std::collections::HashMap<u64, i32>,
+            ) = {
+                let ojo = eye_game_opt.unwrap_or(eye_scene);
+                match self.scene_state.lock() {
+                    Ok(scene) => {
+                        let (luces, cubos) =
+                            recolectar_luces_escena(&scene, [ojo[0], ojo[1], ojo[2]]);
+                        let puntuales = luces
+                            .iter()
+                            .filter(|l| cubos.contains_key(&l.id))
+                            .map(|l| (l.pos, l.range))
+                            .collect();
+                        (puntuales, luces, cubos)
+                    }
+                    Err(_) => (Vec::new(), Vec::new(), std::collections::HashMap::new()),
+                }
+            };
 
             // Las cascadas se calculan aquí, ANTES de la recolección, con
             // los mismos datos que el bloque de publicación de más abajo
@@ -14653,8 +14730,11 @@ for name in wanted {
                         if frustum_game.is_some() && !vis_game {
                             stats_culled += 1;
                         }
-                        // ¿Puede esta entidad proyectar sombra? Solo
-                        // si corta la caja ortográfica de la luz.
+                        // ¿Puede esta entidad proyectar sombra? Si
+                        // corta la caja ortográfica del sol O si toca la
+                        // esfera de rango de alguna luz puntual/spot con
+                        // cubo de sombra (cada luz recoge sus
+                        // proyectores por su volumen, haya sol o no).
                         let visible_shadow = frustum_shadow
                             .as_ref()
                             .map(|f| f.intersects_aabb(wmin, wmax))
@@ -14662,7 +14742,10 @@ for name in wanted {
                             || frustum_shadow_escena
                                 .as_ref()
                                 .map(|f| f.intersects_aabb(wmin, wmax))
-                                .unwrap_or(false);
+                                .unwrap_or(false)
+                            || luces_sombra_puntual.iter().any(|(pos, rango)| {
+                                luces_objeto::aabb_toca_esfera(wmin, wmax, *pos, *rango)
+                            });
                         // Uso registrado para la expulsión de ociosos (P2).
                         cache.touch(if using_model { model_key.unwrap() } else { "cube" });
 
@@ -16066,11 +16149,9 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     self.luces_frame += 1;
                     let frame = self.luces_frame;
                     if let Ok(scene) = self.scene_state.lock() {
-                        let (luces, cubos) = recolectar_luces_escena(
-                            &scene,
-                            [pl_eye[0], pl_eye[1], pl_eye[2]],
-                        );
-                        self.sistema_luces.observar_luces(&luces);
+                        let luces = &luces_escena_frame;
+                        let cubos = &cubos_frame;
+                        self.sistema_luces.observar_luces(luces);
                         let vivas: std::collections::HashSet<u64> =
                             scene.entities.iter().map(|e| e.id).collect();
                         self.sistema_luces.podar(&vivas);
@@ -16102,12 +16183,12 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                                 ent.id,
                                 centro,
                                 semiejes,
-                                &luces,
+                                luces,
                             );
                             if let Some((ranura, lista)) =
                                 resuelto.map(|a| (a.ranura, a.luces.clone()))
                             {
-                                let ubo = luces_objeto::construir_ubo(&lista, &por_id, &cubos);
+                                let ubo = luces_objeto::construir_ubo(&lista, &por_id, cubos);
                                 renderer.set_object_lights(ranura, ubo);
                             }
                         }

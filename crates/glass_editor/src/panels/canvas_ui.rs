@@ -1,10 +1,10 @@
-//! Panel «Canvas / UI»: edita el Canvas activo y sus elementos de UI sin pasar por el Inspector.
+//! Panel «Canvas / UI»: herramientas de creación y elementos del Canvas activo. Las propiedades viven solo en el Inspector, como en Unity.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use egui::{DragValue, Ui};
-use glass_core::scene::{SceneState, MODO_CAMERA, MODO_OVERLAY, MODO_WORLD};
+use egui::Ui;
+use glass_core::scene::SceneState;
 
 use super::hierarchy::{EntityPreset, HierarchyPanel};
 
@@ -16,13 +16,17 @@ use super::hierarchy::{EntityPreset, HierarchyPanel};
 const RADIO_BOTON_CREACION: egui::CornerRadius = egui::CornerRadius::same(8);
 
 /// Acción pedida durante el dibujo; se ejecuta después, con un lock nuevo.
+/// El padre del elemento NO lo decide el botón: lo resuelve
+/// `resolver_padre_ui` al ejecutar (Canvas activo siempre; solo sin
+/// ningún Canvas se crea uno). `canvas_forzado` es el Canvas que la
+/// superficie que pide la acción está mostrando (ventana «Canvas»),
+/// si lo hay.
 enum AccionCanvas {
     Canvas,
-    Texto { padre: u64 },
-    Boton { padre: u64 },
-    Panel { padre: u64 },
-    Imagen { padre: u64 },
-    InputField { padre: u64 },
+    Elemento {
+        preset: EntityPreset,
+        canvas_forzado: Option<u64>,
+    },
 }
 
 #[derive(Default)]
@@ -36,17 +40,25 @@ impl CanvasPanel {
         Self::default()
     }
 
+    /// Panel Canvas/UI: herramientas de creación + elementos del
+    /// Canvas activo, nada más. Las propiedades del Canvas (modo de
+    /// render, orden, resolución de referencia, match) viven solo en
+    /// el Inspector, como en Unity (orden 2026-12-16: este panel no
+    /// duplica el Inspector).
     pub fn render(
         &mut self,
         ui: &mut Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         seleccion: &mut Option<u64>,
-        canvas_sin_set: &std::collections::HashSet<u64>,
     ) {
-        let mut accion: Option<AccionCanvas> = None;
+        // UNA sola ventana Canvas/UI (orden 2026-12-16): la estantería
+        // de herramientas UI vive dentro de este panel, arriba; ya no
+        // hay pestaña «Herramientas UI» separada.
+        self.render_shelf(ui, scene_state, seleccion);
+        ui.separator();
 
         {
-            let Ok(mut scene) = scene_state.lock() else {
+            let Ok(scene) = scene_state.lock() else {
                 return;
             };
 
@@ -59,11 +71,8 @@ impl CanvasPanel {
 
             if canvases.is_empty() {
                 ui.label(
-                    "Esta escena no tiene ningún Canvas. Crea uno para empezar a construir la interfaz.",
+                    "Esta escena no tiene ningún Canvas. Crea uno con el + de arriba o añade un elemento y se crea solo.",
                 );
-                if ui.button("➕ Crear Canvas").clicked() {
-                    accion = Some(AccionCanvas::Canvas);
-                }
             } else {
                 // Descartar una elección que ya no es un canvas.
                 if let Some(elegido) = self.canvas_elegido {
@@ -103,87 +112,16 @@ impl CanvasPanel {
                     }
                 }
 
-                // Cabecera y ajustes del canvas.
-                if let Some(entity) = scene.get_entity_mut(activo) {
-                    let id = entity.id;
-                    ui.heading(format!("🖼 {}", entity.name));
-                    ui.label(format!("ID: {}", id));
-
-                    if let Some(canvas) = entity.canvas.as_mut() {
-                        ui.horizontal(|ui| {
-                            ui.label("Modo de Render:");
-                            egui::ComboBox::from_id_salt(format!("canvas_panel_render_mode_{}", id))
-                                .selected_text(&canvas.render_mode)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut canvas.render_mode,
-                                        MODO_OVERLAY.into(),
-                                        "Screen Space - Overlay",
-                                    );
-                                    ui.selectable_value(
-                                        &mut canvas.render_mode,
-                                        MODO_CAMERA.into(),
-                                        "Screen Space - Camera",
-                                    );
-                                    ui.selectable_value(
-                                        &mut canvas.render_mode,
-                                        MODO_WORLD.into(),
-                                        "World Space",
-                                    );
-                                });
-                        });
-                        // P4 (V7): orden de dibujo entre canvases
-                        // (D7): a mayor sorting_order, más encima.
-                        // A igualdad de orden manda la distancia a
-                        // la cámara (Camera/World); a igualdad de
-                        // distancia, el
-                        // orden de la jerarquía. El coplanar se rompe
-                        // por orden, no por geometría.
-                        ui.horizontal(|ui| {
-                            ui.label("Orden:");
-                            ui.add(DragValue::new(&mut canvas.sorting_order))
-                                .on_hover_text("A igualdad de orden manda la distancia a la cámara (Camera/World); a igualdad de distancia, el orden de la jerarquía. El coplanar se rompe por orden, no por geometría.");
-                        });
-                        if canvas_sin_set.contains(&id) {
-                            ui.label(
-                                egui::RichText::new(
-                                    "⚠ Sin set de canvas libre o RT no creada: no se pinta.",
-                                )
-                                .color(egui::Color32::YELLOW),
-                            );
-                        }
-                        // P3 (V7): Q11 retiró — World ya pinta como
-                        // quad en la vista de juego. Ningún modo
-                        // muestra ya el aviso de «sin efecto».
-                        // P3c (peces: Opus3-M1): el aviso D8 también
-                        // va en este panel — sin él, un usuario con
-                        // solo el panel Canvas vería los campos en
-                        // gris sin explicación (antes el comentario
-                        // decía «ver aviso en el Inspector»).
-                        if canvas.render_mode == MODO_WORLD {
-                            ui.label(
-                                egui::RichText::new(
-                                    "⚠ En World Space el tamaño lo fija el rect (size_delta) y la escala del Transform; la Resolución de referencia no afecta al tamaño en el mundo.",
-                                )
-                                .color(egui::Color32::YELLOW),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Resolución Ref:");
-                            let en_world = canvas.render_mode == MODO_WORLD;
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[0]).prefix("W: "),
-                            );
-                            ui.add_enabled(
-                                !en_world,
-                                DragValue::new(&mut canvas.reference_resolution[1]).prefix("H: "),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Match W/H:");
-                            ui.add(egui::Slider::new(&mut canvas.match_width_or_height, 0.0..=1.0));
-                        });
+                // Cabecera: qué Canvas está activo (clic = seleccionarlo
+                // para ver sus propiedades en el Inspector).
+                if let Some(entity) = scene.get_entity(activo) {
+                    let nombre = entity.name.clone();
+                    if ui
+                        .selectable_label(*seleccion == Some(activo), format!("Canvas: {nombre}"))
+                        .on_hover_text("Canvas activo: clic para seleccionarlo y ver sus propiedades en el Inspector")
+                        .clicked()
+                    {
+                        *seleccion = Some(activo);
                     }
                 }
 
@@ -203,7 +141,7 @@ impl CanvasPanel {
                     .collect();
 
                 if elementos.is_empty() {
-                    ui.label("(sin elementos: añade el primero desde la estantería 🧰 Herramientas UI)");
+                    ui.label("(sin elementos: añade el primero con las herramientas de arriba)");
                 } else {
                     for (id, profundidad, nombre) in &elementos {
                         let texto = format!("{}{}", "  ".repeat(*profundidad), nombre);
@@ -213,15 +151,9 @@ impl CanvasPanel {
                     }
                 }
 
-                // Padre de los nuevos elementos: la selección si está dentro del canvas activo.
-
             }
         }
 
-        // Ejecutar la acción pedida con un lock breve.
-        if let Some(accion) = accion {
-            self.ejecutar_accion(accion, scene_state, seleccion);
-        }
     }
 
     fn ejecutar_accion(
@@ -239,234 +171,103 @@ impl CanvasPanel {
                 *seleccion = Some(id);
                 self.canvas_elegido = Some(id);
             }
-            AccionCanvas::Texto { padre } => {
-                let padre = padre_para_elemento_ui(&mut scene, *seleccion, padre);
-                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIText);
-                let _ = scene.reparent(id, Some(padre));
-                *seleccion = Some(id);
-            }
-            AccionCanvas::Boton { padre } => {
-                let padre = padre_para_elemento_ui(&mut scene, *seleccion, padre);
-                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIButton);
-                let _ = scene.reparent(id, Some(padre));
-                *seleccion = Some(id);
-            }
-            AccionCanvas::Panel { padre } => {
-                let padre = padre_para_elemento_ui(&mut scene, *seleccion, padre);
-                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIPanel);
-                let _ = scene.reparent(id, Some(padre));
-                *seleccion = Some(id);
-            }
-            AccionCanvas::Imagen { padre } => {
-                let padre = padre_para_elemento_ui(&mut scene, *seleccion, padre);
-                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIImage);
-                let _ = scene.reparent(id, Some(padre));
-                *seleccion = Some(id);
-            }
-            AccionCanvas::InputField { padre } => {
-                let padre = padre_para_elemento_ui(&mut scene, *seleccion, padre);
-                let id = HierarchyPanel::instantiate_preset(&mut scene, EntityPreset::UIInputField);
+            AccionCanvas::Elemento {
+                preset,
+                canvas_forzado,
+            } => {
+                let elegido = canvas_forzado.or(self.canvas_elegido);
+                let padre = resolver_padre_ui(&mut scene, *seleccion, elegido);
+                let id = HierarchyPanel::instantiate_preset(&mut scene, preset);
                 let _ = scene.reparent(id, Some(padre));
                 *seleccion = Some(id);
             }
         }
     }
 
+    /// Estantería de herramientas UI: vive DENTRO del panel Canvas/UI
+    /// (una sola ventana, orden 2026-12-16). Los botones siempre están
+    /// habilitados: si hay un Canvas activo el elemento va a ese
+    /// Canvas; solo sin ningún Canvas se crea uno al crear el elemento
+    /// (o con el + explícito).
     pub fn render_shelf(
         &mut self,
         ui: &mut egui::Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         seleccion: &mut Option<u64>,
     ) {
-        ui.heading("🧰 Herramientas UI");
+        ui.heading("Herramientas UI");
 
-        let (activo, nombre, seleccion_sin_canvas) = {
+        let hay_canvas = {
             let Ok(scene) = scene_state.lock() else {
                 return;
             };
-            let activo = canvas_activo(&scene, *seleccion, self.canvas_elegido);
-            let nombre = activo
-                .and_then(|id| scene.get_entity(id))
-                .map(|entidad| entidad.name.clone())
-                .unwrap_or_default();
-            let seleccion_sin_canvas = match *seleccion {
-                Some(sel)
-                    if scene.get_entity(sel).is_some()
-                        && scene.canvas_ancestro_de(sel).is_none() =>
-                {
-                    Some(sel)
-                }
-                _ => None,
-            };
-            (activo, nombre, seleccion_sin_canvas)
+            canvas_activo(&scene, *seleccion, self.canvas_elegido).is_some()
         };
 
-        if activo.is_none() && seleccion_sin_canvas.is_none() {
-            ui.label("Sin Canvas: crea uno para empezar.");
-            let crear = ui
-                .add_sized([36.0, 36.0], egui::Button::new("➕").corner_radius(RADIO_BOTON_CREACION))
-                .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
-                .clicked();
-            for boton in botones_estanteria() {
-                let _ = ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(boton.glifo)
-                            .corner_radius(RADIO_BOTON_CREACION)
-                            .min_size(egui::vec2(36.0, 36.0)),
-                    )
-                    .on_hover_text(format!(
-                        "{} (crea primero un Canvas)",
-                        boton.tooltip
-                    ));
-            }
-            if crear {
-                self.ejecutar_accion(AccionCanvas::Canvas, scene_state, seleccion);
-            }
-            return;
-        }
-
-        if activo.is_some() {
-            ui.label(nombre);
-        } else {
-            ui.label("Sin Canvas: se creará uno World bajo la selección.");
+        if !hay_canvas {
+            ui.label("Sin Canvas: se creará uno al añadir el primer elemento.");
         }
 
         let mut accion = None;
-        {
-            let Ok(scene) = scene_state.lock() else {
-                return;
-            };
-            for boton in botones_estanteria() {
-                let tooltip = match activo {
-                    Some(_) => boton.tooltip.to_owned(),
-                    None => format!(
-                        "{} (creará un Canvas World bajo la selección)",
-                        boton.tooltip
-                    ),
-                };
-                if ui
-                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo).corner_radius(RADIO_BOTON_CREACION))
-                    .on_hover_text(tooltip)
+        ui.horizontal_wrapped(|ui| {
+            if !hay_canvas
+                && ui
+                    .add_sized([36.0, 36.0], egui::Button::new(egui::RichText::new("+").size(18.0).strong()).corner_radius(RADIO_BOTON_CREACION))
+                    .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
                     .clicked()
-                {
-                    let padre = match seleccion_sin_canvas {
-                        Some(sel) => sel,
-                        None => match activo {
-                            Some(a) => padre_para_nuevo(&scene, *seleccion, a),
-                            None => continue,
-                        },
-                    };
-                    accion = Some(match boton.preset {
-                        EntityPreset::UIText => AccionCanvas::Texto { padre },
-                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
-                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
-                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
-                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
-                        _ => continue,
+            {
+                accion = Some(AccionCanvas::Canvas);
+            }
+            for boton in botones_estanteria() {
+                if boton_creacion_ui(ui, &boton).clicked() {
+                    accion = Some(AccionCanvas::Elemento {
+                        preset: boton.preset,
+                        canvas_forzado: None,
                     });
                 }
             }
-        }
+        });
         if let Some(accion) = accion {
             self.ejecutar_accion(accion, scene_state, seleccion);
         }
     }
 
-    /// Columna vertical de botones de creación para la ventana
-    /// «Canvas» (P1.6): los 5 de la estantería (Texto, Botón, Panel,
-    /// Imagen, InputField), como la estantería y dentro de la ventana
-    /// — ya no la fila de 4 en la barra (P1-4). Misma maquinaria y
-    /// mismo padre que la estantería. En la ventana el Canvas activo
-    /// siempre existe (la ventana retorna antes si no hay Overlay),
-    /// así que los botones van siempre habilitados. Se pinta en la
-    /// `ui` que recibe, que la ventana prepara en vertical.
     /// Columna de herramientas UI para la vista Escena en modo Canvas
     /// (punto de campo 2026-12-08): los mismos 5 botones de creación
-    /// de la estantería (Texto, Botón, Panel, Imagen, InputField) con
-    /// la misma maquinaria y el mismo padre. Sin Canvas, el ➕ crea uno
-    /// y los 5 van deshabilitados, como en la estantería.
+    /// de la estantería con la misma maquinaria y el mismo padre
+    /// (`resolver_padre_ui`: Canvas activo siempre; solo sin ningún
+    /// Canvas se crea uno, con el + o al crear el elemento).
     pub fn render_herramientas_ui_columna(
         &mut self,
         ui: &mut egui::Ui,
         scene_state: &Arc<Mutex<SceneState>>,
         seleccion: &mut Option<u64>,
     ) {
-        let (activo, seleccion_sin_canvas) = {
+        let hay_canvas = {
             let Ok(scene) = scene_state.lock() else {
                 return;
             };
-            let activo = canvas_activo(&scene, *seleccion, self.canvas_elegido);
-            let seleccion_sin_canvas = match *seleccion {
-                Some(sel)
-                    if scene.get_entity(sel).is_some()
-                        && scene.canvas_ancestro_de(sel).is_none() =>
-                {
-                    Some(sel)
-                }
-                _ => None,
-            };
-            (activo, seleccion_sin_canvas)
+            canvas_activo(&scene, *seleccion, self.canvas_elegido).is_some()
         };
 
-        if activo.is_none() {
-            if ui
+        let mut accion = None;
+        if !hay_canvas
+            && ui
                 .add_sized(
                     [36.0, 36.0],
-                    egui::Button::new("➕").corner_radius(RADIO_BOTON_CREACION),
+                    egui::Button::new(egui::RichText::new("+").size(18.0).strong()).corner_radius(RADIO_BOTON_CREACION),
                 )
                 .on_hover_text("Crear Canvas: crea un Canvas nuevo para empezar la interfaz")
                 .clicked()
-            {
-                self.ejecutar_accion(AccionCanvas::Canvas, scene_state, seleccion);
-            }
-            for boton in botones_estanteria() {
-                let _ = ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(boton.glifo)
-                            .corner_radius(RADIO_BOTON_CREACION)
-                            .min_size(egui::vec2(36.0, 36.0)),
-                    )
-                    .on_hover_text(format!(
-                        "{} (crea primero un Canvas)",
-                        boton.tooltip
-                    ));
-            }
-            return;
-        }
-
-        let mut accion = None;
         {
-            let Ok(scene) = scene_state.lock() else {
-                return;
-            };
-            for boton in botones_estanteria() {
-                if ui
-                    .add_sized(
-                        [36.0, 36.0],
-                        egui::Button::new(boton.glifo)
-                            .corner_radius(RADIO_BOTON_CREACION),
-                    )
-                    .on_hover_text(boton.tooltip)
-                    .clicked()
-                {
-                    let padre = match seleccion_sin_canvas {
-                        Some(sel) => sel,
-                        None => match activo {
-                            Some(a) => padre_para_nuevo(&scene, *seleccion, a),
-                            None => continue,
-                        },
-                    };
-                    accion = Some(match boton.preset {
-                        EntityPreset::UIText => AccionCanvas::Texto { padre },
-                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
-                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
-                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
-                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
-                        _ => continue,
-                    });
-                }
+            accion = Some(AccionCanvas::Canvas);
+        }
+        for boton in botones_estanteria() {
+            if boton_creacion_ui(ui, &boton).clicked() {
+                accion = Some(AccionCanvas::Elemento {
+                    preset: boton.preset,
+                    canvas_forzado: None,
+                });
             }
         }
         if let Some(accion) = accion {
@@ -474,6 +275,9 @@ impl CanvasPanel {
         }
     }
 
+    /// Columna de creación de la ventana «Canvas»: el elemento va al
+    /// Canvas que esa ventana muestra (`activo`), anidado bajo la
+    /// selección si la selección está dentro de él.
     pub fn render_columna_creacion(
         &mut self,
         ui: &mut egui::Ui,
@@ -482,26 +286,12 @@ impl CanvasPanel {
         activo: u64,
     ) {
         let mut accion = None;
-        {
-            let Ok(scene) = scene_state.lock() else {
-                return;
-            };
-            for boton in botones_estanteria() {
-                if ui
-                    .add_sized([36.0, 36.0], egui::Button::new(boton.glifo).corner_radius(RADIO_BOTON_CREACION))
-                    .on_hover_text(boton.tooltip)
-                    .clicked()
-                {
-                    let padre = padre_para_nuevo(&scene, *seleccion, activo);
-                    accion = Some(match boton.preset {
-                        EntityPreset::UIText => AccionCanvas::Texto { padre },
-                        EntityPreset::UIButton => AccionCanvas::Boton { padre },
-                        EntityPreset::UIPanel => AccionCanvas::Panel { padre },
-                        EntityPreset::UIImage => AccionCanvas::Imagen { padre },
-                        EntityPreset::UIInputField => AccionCanvas::InputField { padre },
-                        _ => continue,
-                    });
-                }
+        for boton in botones_estanteria() {
+            if boton_creacion_ui(ui, &boton).clicked() {
+                accion = Some(AccionCanvas::Elemento {
+                    preset: boton.preset,
+                    canvas_forzado: Some(activo),
+                });
             }
         }
         if let Some(accion) = accion {
@@ -510,51 +300,54 @@ impl CanvasPanel {
     }
 }
 
-fn padre_para_nuevo(scene: &SceneState, seleccion: Option<u64>, activo: u64) -> u64 {
-    match seleccion {
-        Some(sel) if es_igual_o_descendiente(scene, sel, activo) => sel,
-        _ => activo,
-    }
-}
-
-/// Padre efectivo de un elemento UI nuevo (H5): si la selección no está
-/// dentro de ningún Canvas, el elemento nace bajo un Canvas World hijo de
-/// la selección (automatismo, creado por `canvas_para_elemento_ui`); si lo
-/// está, o no hay selección, vale el padre sugerido por el llamador.
-fn padre_para_elemento_ui(
+/// Padre efectivo de un elemento UI nuevo (orden 2026-12-16, foto de
+/// D3m3tr10: con un Canvas overlay activo, el Text nacía fuera, bajo
+/// un Canvas World creado bajo la selección 3D).
+///
+/// Regla única para toda superficie que crea UI (panel Canvas,
+/// estantería, columna de la Escena, ventana «Canvas», jerarquía y
+/// menú GameObject > UI):
+/// - Si hay un Canvas activo (elegido válido > ancestro de la
+///   selección > primer Canvas de la escena), el elemento va a ese
+///   Canvas SIEMPRE: anidado bajo la selección solo si la selección
+///   está dentro de ese Canvas; si la selección es un objeto 3D o no
+///   hay selección, hijo directo del Canvas activo. Nunca se crea
+///   otro Canvas habiendo uno.
+/// - Solo sin ningún Canvas en la escena se crea uno: con selección
+///   3D, el Canvas World hijo de la selección (automatismo H5 de
+///   `canvas_para_elemento_ui`); sin selección, un Canvas overlay en
+///   la raíz, como Unity al crear el primer elemento UI.
+pub fn resolver_padre_ui(
     scene: &mut SceneState,
     seleccion: Option<u64>,
-    padre_sugerido: u64,
+    elegido: Option<u64>,
 ) -> u64 {
-    match seleccion {
-        Some(sel) if scene.canvas_ancestro_de(sel).is_none() => {
-            scene.canvas_para_elemento_ui(sel).unwrap_or(padre_sugerido)
-        }
-        _ => padre_sugerido,
+    if let Some(activo) = canvas_activo(scene, seleccion, elegido) {
+        return match seleccion {
+            Some(sel) if es_igual_o_descendiente(scene, sel, activo) => sel,
+            _ => activo,
+        };
+    }
+    match seleccion.filter(|sel| scene.get_entity(*sel).is_some()) {
+        Some(sel) => scene.canvas_para_elemento_ui(sel).unwrap_or(sel),
+        None => HierarchyPanel::instantiate_preset(scene, EntityPreset::Canvas),
     }
 }
 
-/// La estantería puede crear elementos si hay un Canvas activo o si la
-/// selección es una entidad existente sin ancestro Canvas (el automatismo
-/// H5 crea el World bajo ella). Sin canvas y sin selección 3D, no.
-pub fn puede_crear_elemento_ui(
-    scene: &SceneState,
-    seleccion: Option<u64>,
-    canvas_activo: Option<u64>,
-) -> bool {
-    if canvas_activo.is_some() {
-        return true;
-    }
-    match seleccion {
-        Some(sel) => {
-            scene.get_entity(sel).is_some() && scene.canvas_ancestro_de(sel).is_none()
-        }
-        None => false,
-    }
+/// Icono dibujado de cada botón de creación UI (vector con el
+/// painter, sin emoji: los glifos salían como cuadros vacíos en el
+/// Windows de D3m3tr10, defecto de campo 2026-12-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IconoUi {
+    Texto,
+    Boton,
+    Panel,
+    Imagen,
+    InputField,
 }
 
 pub struct BotonEstanteria {
-    pub glifo: &'static str,
+    pub icono: IconoUi,
     pub tooltip: &'static str,
     pub preset: EntityPreset,
 }
@@ -562,31 +355,113 @@ pub struct BotonEstanteria {
 fn botones_estanteria() -> [BotonEstanteria; 5] {
     [
         BotonEstanteria {
-            glifo: "T",
+            icono: IconoUi::Texto,
             tooltip: "Texto (TMP): añade un texto al Canvas activo",
             preset: EntityPreset::UIText,
         },
         BotonEstanteria {
-            glifo: "🔘",
+            icono: IconoUi::Boton,
             tooltip: "Botón: añade un botón interactivo al Canvas activo",
             preset: EntityPreset::UIButton,
         },
         BotonEstanteria {
-            glifo: "▭",
+            icono: IconoUi::Panel,
             tooltip: "Panel: añade un panel contenedor al Canvas activo",
             preset: EntityPreset::UIPanel,
         },
         BotonEstanteria {
-            glifo: "🖼",
+            icono: IconoUi::Imagen,
             tooltip: "Imagen: añade una imagen (Sprite) al Canvas activo",
             preset: EntityPreset::UIImage,
         },
         BotonEstanteria {
-            glifo: "⌨",
+            icono: IconoUi::InputField,
             tooltip: "InputField: añade un campo de entrada de texto al Canvas activo",
             preset: EntityPreset::UIInputField,
         },
     ]
+}
+
+/// Botón de creación UI de 36×36 con su icono dibujado encima.
+fn boton_creacion_ui(ui: &mut egui::Ui, boton: &BotonEstanteria) -> egui::Response {
+    let resp = ui.add_sized(
+        [36.0, 36.0],
+        egui::Button::new("").corner_radius(RADIO_BOTON_CREACION),
+    );
+    let color = if resp.hovered() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(204, 204, 204)
+    };
+    dibujar_icono_ui(ui.painter(), resp.rect, boton.icono, color);
+    resp.on_hover_text(boton.tooltip)
+}
+
+fn dibujar_icono_ui(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icono: IconoUi,
+    color: egui::Color32,
+) {
+    let c = rect.center();
+    let u = rect.width().min(rect.height()) * 0.30;
+    let trazo = egui::Stroke::new(1.8, color);
+    match icono {
+        IconoUi::Texto => {
+            // Una T mayúscula dibujada.
+            painter.line_segment(
+                [egui::pos2(c.x - 0.8 * u, c.y - 0.85 * u), egui::pos2(c.x + 0.8 * u, c.y - 0.85 * u)],
+                trazo,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x, c.y - 0.85 * u), egui::pos2(c.x, c.y + 0.9 * u)],
+                trazo,
+            );
+        }
+        IconoUi::Boton => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(2.0 * u, 1.15 * u));
+            painter.rect_stroke(r, egui::CornerRadius::same(5), trazo, egui::StrokeKind::Middle);
+            painter.circle_filled(c, 2.4, color);
+        }
+        IconoUi::Panel => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(1.9 * u, 1.45 * u));
+            painter.rect_stroke(r, 0.0, trazo, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [egui::pos2(r.min.x, r.min.y + 0.42 * u), egui::pos2(r.max.x, r.min.y + 0.42 * u)],
+                trazo,
+            );
+        }
+        IconoUi::Imagen => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(1.9 * u, 1.5 * u));
+            painter.rect_stroke(r, 0.0, trazo, egui::StrokeKind::Middle);
+            painter.circle_stroke(
+                egui::pos2(c.x - 0.45 * u, c.y - 0.32 * u),
+                0.26 * u,
+                trazo,
+            );
+            // Montañas.
+            let picos = vec![
+                egui::pos2(r.min.x + 2.0, r.max.y - 2.0),
+                egui::pos2(c.x - 0.25 * u, c.y + 0.05 * u),
+                egui::pos2(c.x + 0.3 * u, c.y + 0.5 * u),
+                egui::pos2(c.x + 0.62 * u, c.y + 0.12 * u),
+                egui::pos2(r.max.x - 2.0, r.max.y - 2.0),
+            ];
+            painter.add(egui::Shape::line(picos, trazo));
+        }
+        IconoUi::InputField => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(2.0 * u, 1.0 * u));
+            painter.rect_stroke(r, egui::CornerRadius::same(3), trazo, egui::StrokeKind::Middle);
+            // Cursor de texto parpadeante (fijo) a la izquierda.
+            painter.line_segment(
+                [
+                    egui::pos2(r.min.x + 0.45 * u, c.y - 0.28 * u),
+                    egui::pos2(r.min.x + 0.45 * u, c.y + 0.28 * u),
+                ],
+                trazo,
+            );
+        }
+    }
 }
 
 fn es_canvas(scene: &SceneState, id: u64) -> bool {
@@ -682,15 +557,23 @@ fn recorrer(
 
 #[cfg(test)]
 mod tests {
+    fn contar_canvases(scene: &super::SceneState) -> usize {
+        scene
+            .entities
+            .iter()
+            .filter(|ent| ent.canvas.is_some())
+            .count()
+    }
+
     #[test]
-    fn padre_para_elemento_ui_crea_world_bajo_seleccion_3d() {
+    fn resolver_sin_ningun_canvas_crea_world_bajo_seleccion_3d() {
         let mut scene = super::SceneState::default();
         let cubo = scene.create_entity(
             "Cubo".into(),
             vec!["Transform".into(), "MeshRenderer".into()],
         );
 
-        let canvas = super::padre_para_elemento_ui(&mut scene, Some(cubo), 9999);
+        let canvas = super::resolver_padre_ui(&mut scene, Some(cubo), None);
         let ent = scene.get_entity(canvas).unwrap();
         assert_eq!(ent.parent, Some(cubo));
         assert_eq!(ent.canvas.as_ref().unwrap().render_mode, "WorldSpace");
@@ -703,7 +586,26 @@ mod tests {
     }
 
     #[test]
-    fn padre_para_elemento_ui_respeta_canvas_activo() {
+    fn resolver_con_canvas_overlay_y_seleccion_3d_va_al_overlay() {
+        // Caso de la foto (2026-12-16): Canvas overlay activo y un
+        // objeto 3D seleccionado; el elemento va al overlay y NO se
+        // crea un Canvas World bajo el objeto.
+        let mut scene = super::SceneState::default();
+        let canvas =
+            super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::Canvas);
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        let padre = super::resolver_padre_ui(&mut scene, Some(cubo), None);
+        assert_eq!(padre, canvas);
+        assert_eq!(contar_canvases(&scene), 1);
+        assert!(scene.get_entity(cubo).unwrap().children.is_empty());
+    }
+
+    #[test]
+    fn resolver_seleccion_dentro_del_canvas_anida_bajo_ella() {
         let mut scene = super::SceneState::default();
         let canvas =
             super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::Canvas);
@@ -711,45 +613,61 @@ mod tests {
             super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::UIText);
         assert!(scene.reparent(texto, Some(canvas)));
 
-        let padre = super::padre_para_elemento_ui(&mut scene, Some(texto), texto);
+        let padre = super::resolver_padre_ui(&mut scene, Some(texto), None);
         assert_eq!(padre, texto);
-        assert_eq!(scene.canvas_ancestro_de(texto), Some(canvas));
-
-        let canvases = scene
-            .entities
-            .iter()
-            .filter(|ent| ent.canvas.is_some())
-            .count();
-        assert_eq!(canvases, 1);
+        assert_eq!(contar_canvases(&scene), 1);
     }
 
     #[test]
-    fn puede_crear_elemento_ui_casos() {
+    fn resolver_sin_seleccion_con_canvas_va_al_canvas() {
         let mut scene = super::SceneState::default();
+        let canvas =
+            super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::Canvas);
+        assert_eq!(super::resolver_padre_ui(&mut scene, None, None), canvas);
+        assert_eq!(contar_canvases(&scene), 1);
+    }
+
+    #[test]
+    fn resolver_sin_canvas_ni_seleccion_crea_overlay_en_raiz() {
+        let mut scene = super::SceneState::default();
+        let padre = super::resolver_padre_ui(&mut scene, None, None);
+        let ent = scene.get_entity(padre).unwrap();
+        assert!(ent.canvas.is_some());
+        assert_eq!(ent.parent, None);
+        assert_eq!(contar_canvases(&scene), 1);
+    }
+
+    #[test]
+    fn ejecutar_texto_con_overlay_y_seleccion_3d_nace_en_el_overlay() {
+        // La foto: Text creado fuera del Canvas overlay activo.
+        let mut scene = super::SceneState::default();
+        let canvas =
+            super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::Canvas);
         let cubo = scene.create_entity(
             "Cubo".into(),
             vec!["Transform".into(), "MeshRenderer".into()],
         );
+        let scene_state = std::sync::Arc::new(std::sync::Mutex::new(scene));
+        let mut panel = super::CanvasPanel::new();
+        let mut seleccion = Some(cubo);
 
-        assert!(super::puede_crear_elemento_ui(&scene, Some(cubo), None));
-        assert!(!super::puede_crear_elemento_ui(&scene, None, None));
-        assert!(!super::puede_crear_elemento_ui(
-            &scene,
-            Some(9999),
-            None
-        ));
+        panel.ejecutar_accion(
+            super::AccionCanvas::Elemento {
+                preset: super::EntityPreset::UIText,
+                canvas_forzado: None,
+            },
+            &scene_state,
+            &mut seleccion,
+        );
 
-        let canvas =
-            super::HierarchyPanel::instantiate_preset(&mut scene, super::EntityPreset::Canvas);
-        assert!(super::puede_crear_elemento_ui(
-            &scene,
-            None,
-            Some(canvas)
-        ));
+        let texto = seleccion.expect("texto seleccionado");
+        let scene = scene_state.lock().unwrap();
+        assert_eq!(scene.get_entity(texto).unwrap().parent, Some(canvas));
+        assert_eq!(contar_canvases(&scene), 1);
     }
 
     #[test]
-    fn ejecutar_accion_texto_con_seleccion_3d_crea_canvas_world() {
+    fn ejecutar_accion_texto_sin_canvas_con_seleccion_3d_crea_world() {
         let mut scene = super::SceneState::default();
         let cubo = scene.create_entity(
             "Cubo".into(),
@@ -760,7 +678,10 @@ mod tests {
         let mut seleccion = Some(cubo);
 
         panel.ejecutar_accion(
-            super::AccionCanvas::Texto { padre: cubo },
+            super::AccionCanvas::Elemento {
+                preset: super::EntityPreset::UIText,
+                canvas_forzado: None,
+            },
             &scene_state,
             &mut seleccion,
         );
@@ -770,7 +691,6 @@ mod tests {
         let ent_texto = scene.get_entity(texto).unwrap();
         let canvas = ent_texto.parent.expect("canvas padre");
         let ent_canvas = scene.get_entity(canvas).unwrap();
-        assert_eq!(ent_texto.parent, Some(canvas));
         assert_eq!(ent_canvas.parent, Some(cubo));
         assert_eq!(ent_canvas.canvas.as_ref().unwrap().render_mode, "WorldSpace");
     }
@@ -849,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn padre_para_nuevo_seleccion_dentro_del_canvas() {
+    fn resolver_con_elegido_seleccion_dentro_anida() {
         let mut scene = super::SceneState::default();
         let canvas = super::HierarchyPanel::instantiate_preset(
             &mut scene,
@@ -861,13 +781,13 @@ mod tests {
         );
         let _ = scene.reparent(texto, Some(canvas));
         assert_eq!(
-            super::padre_para_nuevo(&scene, Some(texto), canvas),
+            super::resolver_padre_ui(&mut scene, Some(texto), Some(canvas)),
             texto
         );
     }
 
     #[test]
-    fn padre_para_nuevo_seleccion_fuera_cae_al_canvas() {
+    fn resolver_con_elegido_seleccion_fuera_cae_al_canvas() {
         let mut scene = super::SceneState::default();
         let canvas = super::HierarchyPanel::instantiate_preset(
             &mut scene,
@@ -875,32 +795,21 @@ mod tests {
         );
         let suelta = scene.create_entity("Suelta".into(), Vec::new());
         assert_eq!(
-            super::padre_para_nuevo(&scene, Some(suelta), canvas),
+            super::resolver_padre_ui(&mut scene, Some(suelta), Some(canvas)),
             canvas
         );
     }
 
     #[test]
-    fn padre_para_nuevo_sin_seleccion_es_el_canvas() {
-        let mut scene = super::SceneState::default();
-        let canvas = super::HierarchyPanel::instantiate_preset(
-            &mut scene,
-            super::EntityPreset::Canvas,
-        );
-        assert_eq!(super::padre_para_nuevo(&scene, None, canvas), canvas);
-    }
-
-    #[test]
-    fn botones_estanteria_cinco_con_glifos_y_tooltips() {
+    fn botones_estanteria_cinco_con_iconos_y_tooltips() {
         let botones = super::botones_estanteria();
         assert_eq!(botones.len(), 5);
 
-        let mut glifos = std::collections::HashSet::new();
+        let mut iconos = std::collections::HashSet::new();
         let mut tooltips = std::collections::HashSet::new();
         for boton in &botones {
-            assert!(!boton.glifo.is_empty());
             assert!(!boton.tooltip.is_empty());
-            assert!(glifos.insert(boton.glifo));
+            assert!(iconos.insert(boton.icono));
             assert!(tooltips.insert(boton.tooltip));
         }
 
@@ -923,7 +832,10 @@ mod tests {
         let mut seleccion = None;
 
         panel.ejecutar_accion(
-            super::AccionCanvas::Texto { padre: canvas },
+            super::AccionCanvas::Elemento {
+                preset: super::EntityPreset::UIText,
+                canvas_forzado: Some(canvas),
+            },
             &scene_state,
             &mut seleccion,
         );
@@ -947,7 +859,10 @@ mod tests {
         let mut seleccion = None;
 
         panel.ejecutar_accion(
-            super::AccionCanvas::Boton { padre: canvas },
+            super::AccionCanvas::Elemento {
+                preset: super::EntityPreset::UIButton,
+                canvas_forzado: Some(canvas),
+            },
             &scene_state,
             &mut seleccion,
         );

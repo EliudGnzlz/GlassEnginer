@@ -1054,37 +1054,18 @@ impl HierarchyPanel {
                     self.selection_anchor = primera;
                 }
                                 HierarchyAction::Duplicate(id) => {
-                    let ids = if self.selected_entities.is_empty() {
-                        vec![id]
-                    } else {
+                    // Duplicar como Unity (Ctrl+D): subárbol completo
+                    // con todos los componentes, nombre «(1)»,
+                    // hermano justo tras el original y selección en
+                    // los clones. Si el objeto del menú no está en la
+                    // selección, se duplica solo él; si está, toda la
+                    // selección.
+                    let ids = if self.selected_entities.contains(&id) {
                         self.selected_entities.clone()
+                    } else {
+                        vec![id]
                     };
-                    let mut nuevas = Vec::new();
-                    for orig_id in ids {
-                        if let Some(orig) = scene.get_entity(orig_id).cloned() {
-                            let new_id = scene.create_entity(
-                                format!("{} (Clone)", orig.name),
-                                orig.components.clone(),
-                            );
-                            if let Some(new_ent) = scene.get_entity_mut(new_id) {
-                                new_ent.transform = orig.transform.clone();
-                                new_ent.transform.position[0] += 1.0;
-                                new_ent.mesh = orig.mesh.clone();
-                                new_ent.set_scripts(orig.all_scripts());
-                                new_ent.physics = orig.physics.clone();
-                                new_ent.audio = orig.audio.clone();
-                                new_ent.camera = orig.camera.clone();
-                                new_ent.light = orig.light.clone();
-                                new_ent.parent = orig.parent;
-                            }
-                            if let Some(pid) = orig.parent {
-                                if let Some(p) = scene.get_entity_mut(pid) {
-                                    p.children.push(new_id);
-                                }
-                            }
-                            nuevas.push(new_id);
-                        }
-                    }
+                    let nuevas = crate::portapapeles::duplicar(&mut scene, &ids);
                     if !nuevas.is_empty() {
                         self.selected_entities = nuevas;
                         self.selected_entity = self.selected_entities.last().copied();
@@ -1317,11 +1298,11 @@ impl HierarchyPanel {
                         body_type: "Static".into(),
                         has_rigidbody: false,
                         has_collider: true,
-                        box_extents: [0.5, 0.5, 0.5],
+                        box_extents: glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS,
                         colliders: vec![glass_core::ColliderSpec {
                             shape: "Box".into(),
-                            size: [0.5, 0.5, 0.5],
-                            offset: [0.0, -0.5, 0.0],
+                            size: glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS,
+                            offset: [0.0, -glass_core::primitives::PLANE_COLLIDER_HALF_EXTENTS[1], 0.0],
                             is_trigger: false,
                             material: String::new(),
                             direction: "Y".to_string(),
@@ -1451,11 +1432,13 @@ impl HierarchyPanel {
     }
 }
 
-/// Padre para crear un elemento UI desde el menú (H5): si el preset
-/// no es UI o no hay contexto, None (raíz, como hoy); si el contexto
-/// ya está bajo un Canvas, el propio contexto (el elemento nace hijo
-/// suyo, dentro de su canvas); si no, un Canvas World nuevo hijo del
-/// contexto (automatismo, creado por `canvas_para_elemento_ui`).
+/// Padre para crear un elemento UI desde el menú de la jerarquía.
+/// Regla única (`canvas_ui::resolver_padre_ui`, orden 2026-12-16):
+/// con un Canvas activo el elemento va a ese Canvas siempre (anidado
+/// bajo el contexto solo si el contexto está dentro de él); solo sin
+/// ningún Canvas se crea uno (World bajo el contexto 3D, u overlay
+/// en la raíz sin contexto). Preset no UI: None (raíz o contexto, como
+/// decida el llamador).
 fn padre_para_crear_ui(
     scene: &mut SceneState,
     preset: &EntityPreset,
@@ -1464,12 +1447,7 @@ fn padre_para_crear_ui(
     if !preset.es_ui() {
         return None;
     }
-    let contexto = contexto?;
-    if scene.canvas_ancestro_de(contexto).is_some() {
-        Some(contexto)
-    } else {
-        scene.canvas_para_elemento_ui(contexto)
-    }
+    Some(super::canvas_ui::resolver_padre_ui(scene, contexto, None))
 }
 
 #[cfg(test)]
@@ -1524,21 +1502,53 @@ mod preset_physics_tests {
     }
 
     #[test]
-    fn padre_para_crear_ui_sin_contexto_o_no_ui() {
+    fn padre_para_crear_ui_sin_contexto_crea_overlay_y_no_ui_es_none() {
         let mut scene = glass_core::SceneState::default();
         let cubo = scene.create_entity(
             "Cubo".into(),
             vec!["Transform".into(), "MeshRenderer".into()],
         );
 
-        assert_eq!(
-            super::padre_para_crear_ui(&mut scene, &super::EntityPreset::UIText, None),
-            None
-        );
+        // Preset no UI: sin padre UI.
         assert_eq!(
             super::padre_para_crear_ui(&mut scene, &super::EntityPreset::Cube, Some(cubo)),
             None
         );
+        // UI sin contexto y sin ningún Canvas: se crea el overlay.
+        let padre =
+            super::padre_para_crear_ui(&mut scene, &super::EntityPreset::UIText, None)
+                .expect("canvas overlay creado");
+        let ent = scene.get_entity(padre).unwrap();
+        assert!(ent.canvas.is_some());
+        assert_eq!(ent.parent, None);
+    }
+
+    #[test]
+    fn padre_para_crear_ui_con_overlay_y_contexto_3d_va_al_overlay() {
+        // Foto 2026-12-16: con Canvas overlay activo, crear UI con un
+        // objeto 3D de contexto no crea un World bajo el objeto.
+        let mut scene = glass_core::SceneState::default();
+        let canvas = super::HierarchyPanel::instantiate_preset(
+            &mut scene,
+            super::EntityPreset::Canvas,
+        );
+        let cubo = scene.create_entity(
+            "Cubo".into(),
+            vec!["Transform".into(), "MeshRenderer".into()],
+        );
+
+        let padre = super::padre_para_crear_ui(
+            &mut scene,
+            &super::EntityPreset::UIText,
+            Some(cubo),
+        );
+        assert_eq!(padre, Some(canvas));
+        let canvases = scene
+            .entities
+            .iter()
+            .filter(|ent| ent.canvas.is_some())
+            .count();
+        assert_eq!(canvases, 1);
     }
     use super::*;
 

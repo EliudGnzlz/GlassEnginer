@@ -73,6 +73,227 @@ fn marco_mini_ventana() -> egui::Frame {
 /// ventana: todos iguales, icono centrado.
 const TAM_BOTON_HERRAMIENTA: egui::Vec2 = egui::vec2(32.0, 32.0);
 
+/// Limita la esquina superior izquierda de una mini ventana flotante
+/// para que quede entera dentro de su contenedor (la vista Escena).
+/// Si la ventana es mayor que el contenedor en un eje, se pega al
+/// borde inicial de ese eje.
+pub fn limitar_posicion(pos: egui::Pos2, tam: egui::Vec2, contenedor: egui::Rect) -> egui::Pos2 {
+    let max_x = (contenedor.max.x - tam.x).max(contenedor.min.x);
+    let max_y = (contenedor.max.y - tam.y).max(contenedor.min.y);
+    egui::pos2(
+        pos.x.clamp(contenedor.min.x, max_x),
+        pos.y.clamp(contenedor.min.y, max_y),
+    )
+}
+
+/// Asa de arrastre de una mini ventana flotante (los puntos de la
+/// barra de herramientas de Unity): franja de `ancho`×10 con
+/// Sense::drag; el llamador suma `drag_delta` a la posición guardada.
+fn asa_arrastre(ui: &mut Ui, ancho: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, 10.0), egui::Sense::drag());
+    let color = egui::Color32::from_rgb(140, 140, 140);
+    for i in 0..3 {
+        for j in 0..2 {
+            let centro = rect.center() + egui::vec2((i as f32 - 1.0) * 8.0, (j as f32 - 0.5) * 5.0);
+            ui.painter().circle_filled(centro, 1.6, color);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text("Arrastrar para mover la ventana")
+}
+
+/// Iconos de la barra de herramientas dibujados con el painter de
+/// egui (vector, sin fuente): los glifos emoji (✋ ✥ ↻…) salían como
+/// cuadros vacíos en el Windows de D3m3tr10 (defecto de campo
+/// 2026-12-16). Como Unity, cada herramienta tiene su dibujo: mano,
+/// flechas de mover, arco de rotar, escala, rect con asas y
+/// transform combinado; más rejilla, imán, centrar y mando de juego
+/// para la barra de la vista Escena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IconoBarra {
+    Mano,
+    Mover,
+    Rotar,
+    Escala,
+    Rect,
+    Transform,
+    Rejilla,
+    Iman,
+    Centrar,
+    Game,
+}
+
+/// Botón con icono dibujado (sin texto ni emoji): marco y estado
+/// seleccionado del tema, dibujo encima centrado.
+fn boton_icono(
+    ui: &mut Ui,
+    tam: egui::Vec2,
+    icono: IconoBarra,
+    seleccionado: bool,
+    tip: &str,
+) -> egui::Response {
+    let resp = ui.add_sized(
+        tam,
+        egui::Button::new("").corner_radius(egui::CornerRadius::same(4)).selected(seleccionado),
+    );
+    let color = if seleccionado || resp.hovered() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(204, 204, 204)
+    };
+    dibujar_icono(ui.painter(), resp.rect, icono, color);
+    resp.on_hover_text(tip)
+}
+
+fn dibujar_icono(painter: &egui::Painter, rect: egui::Rect, icono: IconoBarra, color: egui::Color32) {
+    let c = rect.center();
+    let u = rect.width().min(rect.height()) * 0.32;
+    let trazo = egui::Stroke::new(1.8, color);
+    let linea = |a: egui::Pos2, b: egui::Pos2| painter.line_segment([a, b], trazo);
+    // Flecha desde `desde` hasta `punta` con su cabeza.
+    let flecha = |desde: egui::Pos2, punta: egui::Pos2| {
+        linea(desde, punta);
+        let dir = (punta - desde).normalized();
+        let perp = egui::vec2(-dir.y, dir.x);
+        let base = punta - dir * (u * 0.42);
+        linea(punta, base + perp * (u * 0.26));
+        linea(punta, base - perp * (u * 0.26));
+    };
+    let arco = |centro: egui::Pos2, radio: f32, desde: f32, hasta: f32| {
+        let pasos = 24;
+        let puntos: Vec<egui::Pos2> = (0..=pasos)
+            .map(|i| {
+                let a = desde + (hasta - desde) * (i as f32 / pasos as f32);
+                centro + egui::vec2(a.cos(), a.sin()) * radio
+            })
+            .collect();
+        painter.add(egui::Shape::line(puntos, trazo));
+    };
+
+    match icono {
+        IconoBarra::Mano => {
+            // Cuatro dedos y la palma: la mano de Unity (View tool).
+            for (dx, alto) in [(-0.62, 0.75), (-0.22, 1.0), (0.18, 0.92), (0.56, 0.68)] {
+                let x = c.x + dx * u;
+                linea(egui::pos2(x, c.y - alto * u), egui::pos2(x, c.y + 0.25 * u));
+            }
+            // Pulgar en diagonal y base de la palma.
+            linea(
+                egui::pos2(c.x - 0.62 * u, c.y + 0.25 * u),
+                egui::pos2(c.x - 1.0 * u, c.y - 0.05 * u),
+            );
+            arco(
+                egui::pos2(c.x - 0.03 * u, c.y + 0.25 * u),
+                0.62 * u,
+                0.0,
+                std::f32::consts::PI,
+            );
+        }
+        IconoBarra::Mover => {
+            for dir in [
+                egui::vec2(1.0, 0.0),
+                egui::vec2(-1.0, 0.0),
+                egui::vec2(0.0, 1.0),
+                egui::vec2(0.0, -1.0),
+            ] {
+                flecha(c, c + dir * u);
+            }
+            painter.circle_filled(c, 1.8, color);
+        }
+        IconoBarra::Rotar => {
+            let desde = -0.5;
+            let hasta = std::f32::consts::TAU - 1.15;
+            arco(c, 0.82 * u, desde, hasta);
+            let punta = c + egui::vec2(hasta.cos(), hasta.sin()) * (0.82 * u);
+            let tangente = egui::vec2(-hasta.sin(), hasta.cos());
+            flecha(punta - tangente * (0.45 * u), punta + tangente * (0.18 * u));
+        }
+        IconoBarra::Escala => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(1.05 * u, 1.05 * u));
+            painter.rect_stroke(r, 0.0, trazo, egui::StrokeKind::Middle);
+            flecha(
+                egui::pos2(r.max.x, r.min.y),
+                egui::pos2(c.x + 1.05 * u, c.y - 1.05 * u),
+            );
+            painter.circle_filled(c, 1.8, color);
+        }
+        IconoBarra::Rect => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(1.8 * u, 1.35 * u));
+            painter.rect_stroke(r, 0.0, trazo, egui::StrokeKind::Middle);
+            for esquina in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(esquina, egui::vec2(4.5, 4.5)),
+                    0.0,
+                    color,
+                );
+            }
+        }
+        IconoBarra::Transform => {
+            painter.circle_stroke(c, 0.58 * u, trazo);
+            for dir in [
+                egui::vec2(1.0, 0.0),
+                egui::vec2(-1.0, 0.0),
+                egui::vec2(0.0, 1.0),
+                egui::vec2(0.0, -1.0),
+            ] {
+                flecha(c + dir * (0.58 * u), c + dir * (1.05 * u));
+            }
+        }
+        IconoBarra::Rejilla => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(1.8 * u, 1.8 * u));
+            painter.rect_stroke(r, 0.0, trazo, egui::StrokeKind::Middle);
+            for t in [-0.3, 0.3] {
+                linea(
+                    egui::pos2(c.x + t * u * 1.5, r.min.y),
+                    egui::pos2(c.x + t * u * 1.5, r.max.y),
+                );
+                linea(
+                    egui::pos2(r.min.x, c.y + t * u * 1.5),
+                    egui::pos2(r.max.x, c.y + t * u * 1.5),
+                );
+            }
+        }
+        IconoBarra::Iman => {
+            // Herradura: arco superior y dos patas con su punta.
+            let centro = egui::pos2(c.x, c.y - 0.1 * u);
+            arco(centro, 0.62 * u, std::f32::consts::PI, std::f32::consts::TAU);
+            for dx in [-0.62, 0.62] {
+                let x = c.x + dx * u;
+                linea(
+                    egui::pos2(x, centro.y),
+                    egui::pos2(x, c.y + 0.85 * u),
+                );
+                linea(
+                    egui::pos2(x - 0.22 * u, c.y + 0.85 * u),
+                    egui::pos2(x + 0.22 * u, c.y + 0.85 * u),
+                );
+            }
+        }
+        IconoBarra::Centrar => {
+            painter.circle_stroke(c, 0.58 * u, trazo);
+            for dir in [
+                egui::vec2(1.0, 0.0),
+                egui::vec2(-1.0, 0.0),
+                egui::vec2(0.0, 1.0),
+                egui::vec2(0.0, -1.0),
+            ] {
+                linea(c + dir * (0.58 * u), c + dir * (1.05 * u));
+            }
+            painter.circle_filled(c, 1.8, color);
+        }
+        IconoBarra::Game => {
+            // Mando: cuerpo redondeado, cruceta y dos botones.
+            let r = egui::Rect::from_center_size(c, egui::vec2(2.1 * u, 1.25 * u));
+            painter.rect_stroke(r, egui::CornerRadius::same(6), trazo, egui::StrokeKind::Middle);
+            let cruz = egui::pos2(c.x - 0.55 * u, c.y);
+            linea(cruz - egui::vec2(0.3 * u, 0.0), cruz + egui::vec2(0.3 * u, 0.0));
+            linea(cruz - egui::vec2(0.0, 0.3 * u), cruz + egui::vec2(0.0, 0.3 * u));
+            painter.circle_filled(egui::pos2(c.x + 0.42 * u, c.y - 0.2 * u), 2.0, color);
+            painter.circle_filled(egui::pos2(c.x + 0.72 * u, c.y + 0.14 * u), 2.0, color);
+        }
+    }
+}
+
 /// Pivote y distancia para encuadrar un AABB en mundo con el FOV del editor
 /// (45°). El radio es la mitad de la diagonal, así cabe sea cual sea su forma.
 fn frame_aabb(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
@@ -402,7 +623,7 @@ pub struct ViewportPanel {
     /// edición (spec de la lista, malla o personaje). Solo entonces se
     /// dibuja su contorno: seleccionar ya no basta. Lo copia el docking
     /// desde el Inspector antes de renderizar esta vista.
-    pub collider_activo: Option<gizmo_3d::ColliderActivo>,
+    pub collider_activo: Option<(u64, gizmo_3d::ColliderActivo)>,
     // Fuente .blend/.fbx soltada cuyo .glb falta o está desactualizado:
     // la app pide su conversión al vigía que corresponda y la vacía.
     pub pending_conversion: Option<std::path::PathBuf>,
@@ -422,6 +643,20 @@ pub struct ViewportPanel {
     pub sprites_overlay:
         std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
     pub canvas_view: CanvasViewState,
+    /// Posición (absoluta, en puntos egui) de la mini ventana de
+    /// herramientas de la vista Escena, arrastrada por su asa como la
+    /// barra de herramientas flotante de Unity. `None` = esquina
+    /// superior izquierda por defecto. Persiste en sesión.
+    pub pos_herramientas: Option<egui::Pos2>,
+    /// Mini ventana Game flotante sobre la vista Escena (picture in
+    /// picture con la textura de juego ya renderizada, sin duplicar
+    /// pipeline). Se cierra con su ✕ y se reabre desde Window o el
+    /// botón 🎮 de la barra de la Escena.
+    pub mini_game_visible: bool,
+    /// Posición de la mini ventana Game (arrastrable por su cabecera).
+    pub pos_mini_game: Option<egui::Pos2>,
+    /// Ancho de la mini ventana Game (alto = ancho · 9/16).
+    pub ancho_mini_game: f32,
 }
 
 impl Default for ViewportPanel {
@@ -468,6 +703,10 @@ impl Default for ViewportPanel {
             assets_root: std::path::PathBuf::from("assets"),
             sprites_overlay: std::collections::HashMap::new(),
             canvas_view: CanvasViewState::default(),
+            pos_herramientas: None,
+            mini_game_visible: true,
+            pos_mini_game: None,
+            ancho_mini_game: 320.0,
         }
     }
 }
@@ -683,8 +922,8 @@ impl ViewportPanel {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let pivot = match self.pivot_mode {
-                PivotMode::Pivot => "◎ Pivot ▾",
-                PivotMode::Center => "◉ Center ▾",
+                PivotMode::Pivot => "Pivot ▾",
+                PivotMode::Center => "Center ▾",
             };
             if ui.button(pivot).on_hover_text("Punto de pivote: Pivot / Center").clicked() {
                 self.pivot_mode = match self.pivot_mode {
@@ -693,8 +932,8 @@ impl ViewportPanel {
                 };
             }
             let espacio = match self.coord_space {
-                CoordSpace::Global => "🌐 Global ▾",
-                CoordSpace::Local => "🧭 Local ▾",
+                CoordSpace::Global => "Global ▾",
+                CoordSpace::Local => "Local ▾",
             };
             if ui.button(espacio).on_hover_text("Espacio de coordenadas: Global / Local").clicked() {
                 self.coord_space = match self.coord_space {
@@ -704,12 +943,10 @@ impl ViewportPanel {
             }
             ui.separator();
             let antes = self.gizmos.clone();
-            if ui.add(egui::Button::new("▦").selected(self.gizmos.show_grid))
-                .on_hover_text("Rejilla").clicked() {
+            if boton_icono(ui, egui::vec2(26.0, 22.0), IconoBarra::Rejilla, self.gizmos.show_grid, "Rejilla").clicked() {
                 self.gizmos.show_grid = !self.gizmos.show_grid;
             }
-            if ui.add(egui::Button::new("🧲").selected(self.gizmos.snap_enabled))
-                .on_hover_text("Imán (snap)").clicked() {
+            if boton_icono(ui, egui::vec2(26.0, 22.0), IconoBarra::Iman, self.gizmos.snap_enabled, "Imán (snap)").clicked() {
                 self.gizmos.snap_enabled = !self.gizmos.snap_enabled;
             }
             ui.add(egui::DragValue::new(&mut self.gizmos.grid_size).speed(0.1).range(0.1..=10.0))
@@ -718,7 +955,7 @@ impl ViewportPanel {
                 let _ = self.gizmos.save();
             }
             ui.separator();
-            if ui.button("⌖").on_hover_text("Centrar cámara de escena").clicked() {
+            if boton_icono(ui, egui::vec2(26.0, 22.0), IconoBarra::Centrar, false, "Centrar cámara de escena").clicked() {
                 self.editor_cam_center = [3.5, 1.5, 0.0];
                 self.editor_cam_dist = 10.0;
                 self.editor_cam_pitch = 0.25;
@@ -907,13 +1144,24 @@ impl ViewportPanel {
             // subsistemas: no se ponen botones muertos.)
             ui_barra.separator();
             let total_ms = glass_core::profiling::frame_timing_snapshot().total.avg_us / 1000.0;
-            ui_barra.menu_button(format!("⏱ {total_ms:.2} ms ▾"), |ui| {
+            ui_barra.menu_button(format!("{total_ms:.2} ms ▾"), |ui| {
                 menu_estadisticas_frame(ui);
             });
             let texto = if self.ortho { "Orto" } else { "Persp" };
             if ui_barra.button(texto)
                 .on_hover_text("Perspectiva / ortográfica").clicked() {
                 self.ortho = !self.ortho;
+            }
+            if boton_icono(
+                &mut ui_barra,
+                egui::vec2(28.0, 22.0),
+                IconoBarra::Game,
+                self.mini_game_visible,
+                "Mini ventana Game flotante sobre la Escena",
+            )
+            .clicked()
+            {
+                self.mini_game_visible = !self.mini_game_visible;
             }
         }
         if self.gizmos != gizmos_antes {
@@ -971,13 +1219,29 @@ impl ViewportPanel {
                 // ajuste, no un botón de herramienta: queda. (Punto 2: los
                 // botones Pivot/Global se eliminaron de la vista Escena.)
                 if self.gizmos.show_tool_buttons {
+                // Mini ventana de herramientas FLOTANTE y arrastrable
+                // por su asa, como la barra de Unity (orden
+                // 2026-12-16): la posición se guarda en sesión y se
+                // limita a la vista Escena. Solo vive en Escena:
+                // en la vista Juego no hay herramientas.
+                let tam_tools = egui::vec2(52.0, 256.0);
+                let pos_tools_abs = limitar_posicion(
+                    self.pos_herramientas
+                        .unwrap_or_else(|| rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1])),
+                    tam_tools,
+                    rect,
+                );
+                let mut delta_tools = egui::Vec2::ZERO;
                 egui::Area::new(egui::Id::new("tools_escena"))
-                    .fixed_pos(rect.left_top() + egui::vec2(pos_tools[0], pos_tools[1]))
+                    .current_pos(pos_tools_abs)
+                    .movable(false)
                     .show(ui.ctx(), |ui| {
-                        // Mini ventana emergente flotante estilo Unity:
-                        // una sola copia de las herramientas, con fondo.
                         marco_mini_ventana().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
+                        let asa = asa_arrastre(ui, TAM_BOTON_HERRAMIENTA.x);
+                        if asa.dragged() {
+                            delta_tools = asa.drag_delta();
+                        }
                         let btn_size = TAM_BOTON_HERRAMIENTA;
                         // Punto de campo modo Canvas (2026-12-08): en
                         // modo Canvas la columna cambia a las herramientas
@@ -993,30 +1257,33 @@ impl ViewportPanel {
                                 );
                             }
                             _ => {
-                                let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icon: &str, tip: &str| {
+                                let mut tool_btn = |ui: &mut egui::Ui, mode: GizmoMode, icono: IconoBarra, tip: &str| {
                                     let selected = self.gizmo_mode == mode;
-                                    let resp = ui.add_sized(
-                                        btn_size,
-                                        egui::Button::new(egui::RichText::new(icon).size(16.0))
-                                            .corner_radius(egui::CornerRadius::same(4))
-                                            .selected(selected),
-                                    );
-                                    if resp.clicked() {
+                                    if boton_icono(ui, btn_size, icono, selected, tip).clicked() {
                                         self.gizmo_mode = mode;
                                     }
-                                    resp.on_hover_text(tip);
                                 };
 
-                                tool_btn(ui, GizmoMode::View, "✋", "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
-                                tool_btn(ui, GizmoMode::Translate, "✥", "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
-                                tool_btn(ui, GizmoMode::Rotate, "↻", "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
-                                tool_btn(ui, GizmoMode::Scale, "⤢", "Herramienta Escalar [R]\nEscalar geometría 3D");
-                                tool_btn(ui, GizmoMode::Rect, "⊡", "Herramienta Rect [T]\nEdición rectangular 2D / UI");
-                                tool_btn(ui, GizmoMode::Transform, "✦", "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
+                                tool_btn(ui, GizmoMode::View, IconoBarra::Mano, "Herramienta Mano [Q]\nNavegar y desplazar vista (Pan libre)");
+                                tool_btn(ui, GizmoMode::Translate, IconoBarra::Mover, "Herramienta Mover [W]\nTrasladar objeto en ejes X, Y, Z");
+                                tool_btn(ui, GizmoMode::Rotate, IconoBarra::Rotar, "Herramienta Rotar [E]\nRotar objeto con anillos orbitales");
+                                tool_btn(ui, GizmoMode::Scale, IconoBarra::Escala, "Herramienta Escalar [R]\nEscalar geometría 3D");
+                                tool_btn(ui, GizmoMode::Rect, IconoBarra::Rect, "Herramienta Rect [T]\nEdición rectangular 2D / UI");
+                                tool_btn(ui, GizmoMode::Transform, IconoBarra::Transform, "Herramienta Transform [Y]\nMover, rotar y escalar combinado");
                             }
                         }
                         });
                     });
+                if delta_tools != egui::Vec2::ZERO {
+                    self.pos_herramientas = Some(limitar_posicion(
+                        pos_tools_abs + delta_tools,
+                        tam_tools,
+                        rect,
+                    ));
+                } else if self.pos_herramientas.is_some() {
+                    // Mantenerla dentro si la vista se encogió.
+                    self.pos_herramientas = Some(pos_tools_abs);
+                }
                 }
 
             }
@@ -1198,7 +1465,7 @@ impl ViewportPanel {
                     if self.gizmos.enabled
                         && self.gizmos.gizmo_collider
                         && (self.gizmos.colliders_always
-                            || (is_sel && self.collider_activo.is_some()))
+                            || (is_sel && self.collider_activo.is_some_and(|(id, _)| id == ent.id)))
                     {
                         // Con «contornos siempre» se dibuja todo (incluidos
                         // Malla+Formas a la vez); en edición normal, SOLO el
@@ -1207,12 +1474,12 @@ impl ViewportPanel {
                             gizmo_3d::collider_dibujo(ent, glass_core::mat4_scale(world))
                         } else {
                             match self.collider_activo {
-                                Some(activo) => gizmo_3d::collider_dibujo_activo(
+                                Some((id, activo)) if id == ent.id => gizmo_3d::collider_dibujo_activo(
                                     ent,
                                     glass_core::mat4_scale(world),
                                     activo,
                                 ),
-                                None => gizmo_3d::ColliderDibujo::Ninguno,
+                                _ => gizmo_3d::ColliderDibujo::Ninguno,
                             }
                         };
 
@@ -1354,7 +1621,7 @@ impl ViewportPanel {
                         && (self.gizmos.colliders_always
                             || (is_sel
                                 && self.collider_activo
-                                    == Some(gizmo_3d::ColliderActivo::Personaje)))
+                                    == Some((ent.id, gizmo_3d::ColliderActivo::Personaje))))
                     {
                         if let Some(ch) = &ent.character {
                             gizmo_3d::draw_character_gizmo(
@@ -2687,6 +2954,120 @@ impl ViewportPanel {
                     );
                 }
             }
+            // Mini ventana Game flotante (orden 2026-12-16): la vista
+            // de juego en pequeño dentro del editor, arrastrable por
+            // su cabecera y redimensionable por la esquina. Reutiliza
+            // la textura de juego que la app ya renderiza cada frame
+            // (la misma del PiP de cámara): sin duplicar pipeline.
+            if self.mini_game_visible {
+                let ancho = self.ancho_mini_game.clamp(160.0, 640.0);
+                let alto = ancho * 9.0 / 16.0;
+                let tam = egui::vec2(ancho + 10.0, alto + 34.0);
+                let pos = limitar_posicion(
+                    self.pos_mini_game.unwrap_or_else(|| {
+                        rect.right_bottom() - tam - egui::vec2(14.0, 14.0)
+                    }),
+                    tam,
+                    rect,
+                );
+                let mut delta = egui::Vec2::ZERO;
+                let mut delta_ancho = 0.0_f32;
+                let mut cerrar = false;
+                egui::Area::new(egui::Id::new("mini_game"))
+                    .current_pos(pos)
+                    .movable(false)
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        marco_mini_ventana().show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                let (hdr, hdr_resp) = ui.allocate_exact_size(
+                                    egui::vec2(ancho - 30.0, 18.0),
+                                    egui::Sense::drag(),
+                                );
+                                ui.painter().text(
+                                    hdr.left_center(),
+                                    egui::Align2::LEFT_CENTER,
+                                    "Game",
+                                    egui::FontId::proportional(12.0),
+                                    egui::Color32::from_rgb(217, 217, 217),
+                                );
+                                if hdr_resp.dragged() {
+                                    delta = hdr_resp.drag_delta();
+                                }
+                                let _ = hdr_resp
+                                    .on_hover_cursor(egui::CursorIcon::Grab)
+                                    .on_hover_text("Arrastrar para mover la ventana");
+                                if ui
+                                    .add_sized([22.0, 18.0], egui::Button::new("×"))
+                                    .on_hover_text("Cerrar la mini ventana Game (se reabre desde Window o el botón de mando de la barra)")
+                                    .clicked()
+                                {
+                                    cerrar = true;
+                                }
+                            });
+                            match game_texture_id {
+                                Some(gid) => {
+                                    let (img_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ancho, alto),
+                                        egui::Sense::hover(),
+                                    );
+                                    Image::from_texture(SizedTexture::new(
+                                        gid,
+                                        egui::vec2(ancho, alto),
+                                    ))
+                                    .paint_at(ui, img_rect);
+                                }
+                                None => {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(ancho, alto),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.label("(sin vista de juego todavía)");
+                                }
+                            }
+                            // Asa de tamaño en la esquina inferior derecha.
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let (grip, grip_resp) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 10.0),
+                                        egui::Sense::drag(),
+                                    );
+                                    let color = egui::Color32::from_rgb(140, 140, 140);
+                                    for i in 0..3 {
+                                        let d = i as f32 * 4.0;
+                                        ui.painter().line_segment(
+                                            [
+                                                grip.right_bottom() - egui::vec2(d + 2.0, 2.0),
+                                                grip.right_bottom() - egui::vec2(2.0, d + 2.0),
+                                            ],
+                                            egui::Stroke::new(1.0, color),
+                                        );
+                                    }
+                                    if grip_resp.dragged() {
+                                        delta_ancho = grip_resp.drag_delta().x;
+                                    }
+                                    let _ = grip_resp
+                                        .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+                                        .on_hover_text("Arrastrar para cambiar el tamaño");
+                                },
+                            );
+                        });
+                    });
+                if cerrar {
+                    self.mini_game_visible = false;
+                }
+                if delta != egui::Vec2::ZERO {
+                    self.pos_mini_game = Some(limitar_posicion(pos + delta, tam, rect));
+                } else if self.pos_mini_game.is_some() {
+                    self.pos_mini_game = Some(pos);
+                }
+                if delta_ancho != 0.0 {
+                    self.ancho_mini_game = (ancho + delta_ancho).clamp(160.0, 640.0);
+                }
+            }
+
             // C1: overlay UI del Canvas en la vista Escena.
             self.overlay_ui_escena(ui, rect, scene_state, selected_entity_id);
         });
@@ -3347,36 +3728,10 @@ impl ViewportPanel {
                 // (+ Create) o el menú GameObject.
             }
 
-            // Mini ventana emergente flotante estilo Unity (orden
-            // 2026-12-13): las mismas herramientas, una sola copia en
-            // esta vista, para ver cámara y modificaciones sin barras
-            // duplicadas. Cambian el mismo gizmo_mode de la Escena.
-            egui::Area::new(egui::Id::new("tools_juego"))
-                .fixed_pos(game_rect.left_top() + egui::vec2(8.0, 8.0))
-                .show(ui.ctx(), |ui| {
-                    marco_mini_ventana().show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        for (modo, icono, tip) in [
-                            (GizmoMode::View, "✋", "Herramienta Mano [Q]"),
-                            (GizmoMode::Translate, "✥", "Herramienta Mover [W]"),
-                            (GizmoMode::Rotate, "↻", "Herramienta Rotar [E]"),
-                            (GizmoMode::Scale, "⤢", "Herramienta Escalar [R]"),
-                            (GizmoMode::Rect, "⊡", "Herramienta Rect [T]"),
-                            (GizmoMode::Transform, "✦", "Herramienta Transform [Y]"),
-                        ] {
-                            let resp = ui.add_sized(
-                                TAM_BOTON_HERRAMIENTA,
-                                egui::Button::new(egui::RichText::new(icono).size(16.0))
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .selected(self.gizmo_mode == modo),
-                            );
-                            if resp.clicked() {
-                                self.gizmo_mode = modo;
-                            }
-                            resp.on_hover_text(tip);
-                        }
-                    });
-                });
+            // Sin herramientas en la vista Juego (orden 2026-12-16,
+            // foto de D3m3tr10): la mini ventana de herramientas y la
+            // columna UI viven solo en la vista Escena/editor, como
+            // en Unity la Game view va limpia.
 
             // Borde fino del viewport del juego
             ui.painter().rect_stroke(game_rect, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(45, 45, 55)), egui::StrokeKind::Outside);
@@ -4085,6 +4440,37 @@ pub fn direcciones_ejes_2d(yaw: f32, pitch: f32) -> [(f32, f32); 3] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limitar_posicion_dentro_no_toca() {
+        let cont = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
+        let pos = super::limitar_posicion(egui::pos2(200.0, 150.0), egui::vec2(52.0, 256.0), cont);
+        assert_eq!(pos, egui::pos2(200.0, 150.0));
+    }
+
+    #[test]
+    fn limitar_posicion_recorta_a_los_bordes() {
+        let cont = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
+        // Fuera por arriba/izquierda: al borde inicial.
+        assert_eq!(
+            super::limitar_posicion(egui::pos2(-500.0, -500.0), egui::vec2(52.0, 256.0), cont),
+            egui::pos2(100.0, 50.0)
+        );
+        // Fuera por abajo/derecha: la ventana queda entera dentro.
+        assert_eq!(
+            super::limitar_posicion(egui::pos2(5000.0, 5000.0), egui::vec2(52.0, 256.0), cont),
+            egui::pos2(900.0 - 52.0, 650.0 - 256.0)
+        );
+    }
+
+    #[test]
+    fn limitar_posicion_ventana_mayor_que_contenedor() {
+        let cont = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 80.0));
+        assert_eq!(
+            super::limitar_posicion(egui::pos2(500.0, 500.0), egui::vec2(330.0, 214.0), cont),
+            egui::pos2(10.0, 20.0)
+        );
+    }
+
     use super::fmt_miles;
 
     #[test]

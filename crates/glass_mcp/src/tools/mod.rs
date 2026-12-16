@@ -245,7 +245,9 @@ mod tests {
     // (109 -> 110), sin mover ninguna posición existente.
     // Regenerada al añadir `glass_script_inspect` al final (110 -> 111).
     // Regenerada al añadir `glass_replace_script_class` (111 -> 112).
-    const TOOLS_LIST_GOLDEN_HASH: u64 = 18086343930650368600;
+    // Regenerada al ampliar `glass_editor_selection` con
+    // set_collider_edit (misma tool, descripción nueva).
+    const TOOLS_LIST_GOLDEN_HASH: u64 = 10709271015715523516;
 
     #[test]
     fn snapshot_tools_list_contra_dorada() {

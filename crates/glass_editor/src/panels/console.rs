@@ -35,12 +35,10 @@ impl Default for ConsolePanel {
         };
         let mut panel = Self {
             active_tab: BottomTab::Console,
-            logs: vec![
-                ("[Vulkan] Inicializado dispositivo y colas gráficas con éxito.".into(), "INFO"),
-                ("[Renderer] Offscreen Framebuffer 1280x720 asignado en VRAM.".into(), "INFO"),
-                ("[Editor] Panel Docking estilo Unity renderizado en egui.".into(), "INFO"),
-                ("[Hot-Reload] Vigilante de recursos activo en assets/.".into(), "INFO"),
-            ],
+            // Como Unity: la consola nace vacía. Solo entran errores,
+            // advertencias y mensajes reales (Debug.Log de scripts);
+            // nada de logs semilla inventados (orden 2026-12-16).
+            logs: Vec::new(),
             filter_info: true,
             filter_warn: true,
             filter_err: true,
@@ -199,12 +197,9 @@ impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
                     if *is_dir {
                         self.current_dir = full;
                         self.refresh_assets();
-                    } else {
-                        self.logs.push((
-                            format!("[Proyecto] Abierto: {}", full.display()),
-                            "INFO",
-                        ));
                     }
+                    // Abrir un archivo es una acción normal del editor:
+                    // no va a la consola (como Unity).
                 }
 
                 // Menú contextual estilo Unity sobre el elemento
@@ -222,10 +217,6 @@ impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
                     if ui.button("📋 Copiar ruta al portapapeles").clicked() {
                         let full = self.current_dir.join(name);
                         ui.ctx().copy_text(full.display().to_string());
-                        self.logs.push((
-                            format!("[Proyecto] Ruta copiada: {}", full.display()),
-                            "INFO",
-                        ));
                         ui.close();
                     }
 
@@ -295,10 +286,7 @@ impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
                     if ui.button("➕ Nueva carpeta").clicked() {
                         let nueva = self.current_dir.join("NuevaCarpeta");
                         match std::fs::create_dir_all(&nueva) {
-                            Ok(_) => self.logs.push((
-                                format!("[Proyecto] Carpeta creada: {}", nueva.display()),
-                                "INFO",
-                            )),
+                            Ok(_) => {}
                             Err(e) => self.logs.push((
                                 format!("[Proyecto] Error al crear carpeta: {e}"),
                                 "ERROR",
@@ -452,6 +440,11 @@ mod tests {
             agrupar_logs(&logs),
             vec![("A", "INFO", 1), ("A", "ERROR", 1)]
         );
+    }
+
+    #[test]
+    fn consola_nace_vacia_sin_logs_semilla() {
+        assert!(ConsolePanel::default().logs.is_empty());
     }
 
     #[test]

@@ -203,20 +203,21 @@ pub fn plantilla_script(nombre_clase: &str) -> String {
     )
 }
 
-/// Crea `managed/GlassEngine.Core/Scripts/<Nombre>.cs`.
+/// Crea `<dir>/<Nombre>.cs` con la plantilla MonoBehaviour.
 ///
-/// `managed/` es **hermana** de `assets/`: cuelga de la raíz del proyecto, no
-/// del directorio que se esté navegando en el panel.
-pub fn crear_script_cs(raiz_proyecto: &Path, nombre: &str) -> Result<PathBuf, String> {
+/// `dir` es la carpeta actual del panel Proyecto (o la del menú
+/// contextual), dentro de los Assets del proyecto abierto: el script
+/// nace donde el usuario está mirando y se ve al refrescar, como en
+/// Unity. Antes iba a `managed/GlassEngine.Core/Scripts/` —fuera de
+/// Assets, invisible en el panel— y el mensaje decía «Creado» sin
+/// que el archivo apareciera en ninguna carpeta del Proyecto
+/// (defecto de campo 2026-12-16).
+pub fn crear_script_cs(dir: &Path, nombre: &str) -> Result<PathBuf, String> {
     let base = nombre_sin_sufijo(nombre.trim(), &[".cs"]);
     validar_nombre(&base)?;
     validar_identificador_cs(&base)?;
 
-    let dir = raiz_proyecto
-        .join("managed")
-        .join("GlassEngine.Core")
-        .join("Scripts");
-    std::fs::create_dir_all(&dir)
+    std::fs::create_dir_all(dir)
         .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
 
     let destino = dir.join(format!("{base}.cs"));
@@ -225,7 +226,22 @@ pub fn crear_script_cs(raiz_proyecto: &Path, nombre: &str) -> Result<PathBuf, St
     }
     std::fs::write(&destino, plantilla_script(&base))
         .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+    verificar_creado(&destino)?;
     Ok(destino)
+}
+
+/// Tras crear un asset se comprueba que el archivo existe de verdad
+/// en disco: sin esto, un «Creado» falso dejaba al usuario buscando
+/// un archivo que no estaba en ninguna carpeta.
+fn verificar_creado(destino: &Path) -> Result<(), String> {
+    if destino.is_file() {
+        Ok(())
+    } else {
+        Err(format!(
+            "No se pudo crear {}: el archivo no quedó en disco",
+            destino.display()
+        ))
+    }
 }
 
 /// El nombre de un script debe ser un identificador C# válido: empieza
@@ -267,29 +283,58 @@ fn primer_archivo_con_sufijo(dir: &Path, sufijo: &str) -> Result<Option<PathBuf>
     Ok(candidatos.into_iter().next())
 }
 
-/// Crea un grafo copiando el primer `.graph.json` de `assets/shader_graphs/`.
-pub fn crear_grafo(assets_root: &Path, nombre: &str) -> Result<PathBuf, String> {
+/// Crea `<dir>/<Nombre>.graph.json` en la carpeta actual del panel.
+///
+/// Si el proyecto ya tiene grafos en `assets/shader_graphs/`, el nuevo
+/// nace como copia del primero (con el nombre interno actualizado);
+/// si no hay ninguno, nace un grafo vacío válido. Antes el grafo iba
+/// a la carpeta canónica —o fallaba si no existía— y no se veía en
+/// la carpeta donde el usuario lo creó.
+pub fn crear_grafo_en(dir: &Path, assets_root: &Path, nombre: &str) -> Result<PathBuf, String> {
     let base = nombre_sin_sufijo(nombre.trim(), &[".graph.json", ".json"]);
     validar_nombre(&base)?;
 
-    let dir = subcarpeta(assets_root, "shader_graphs", "ShaderGraphs");
-    if !dir.is_dir() {
-        return Err(format!("No existe la carpeta {}", dir.display()));
-    }
-    let origen = primer_archivo_con_sufijo(&dir, ".graph.json")?
-        .ok_or_else(|| format!("No hay ningún .graph.json en {}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
 
     let destino = dir.join(format!("{base}.graph.json"));
     if destino.exists() {
         return Err(format!("Ya existe {}", destino.display()));
     }
-    std::fs::copy(&origen, &destino).map_err(|e| {
-        format!(
-            "No se pudo copiar {} → {}: {e}",
-            origen.display(),
-            destino.display()
-        )
-    })?;
+
+    let dir_plantillas = subcarpeta(assets_root, "shader_graphs", "ShaderGraphs");
+    let plantilla = if dir_plantillas.is_dir() {
+        primer_archivo_con_sufijo(&dir_plantillas, ".graph.json")?
+    } else {
+        None
+    };
+    match plantilla {
+        Some(origen) => {
+            // Copia con el nombre interno del grafo actualizado; si la
+            // plantilla no parsea, copia literal (el error, si lo hay,
+            // lo dirá el editor de grafos al abrirla).
+            let texto = std::fs::read_to_string(&origen)
+                .map_err(|e| format!("No se pudo leer {}: {e}", origen.display()))?;
+            match glass_core::shader_graph::ShaderGraph::from_json(&texto) {
+                Ok(mut grafo) => {
+                    grafo.name = base.clone();
+                    std::fs::write(&destino, grafo.to_json())
+                }
+                Err(_) => std::fs::write(&destino, texto),
+            }
+            .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+        }
+        None => {
+            let grafo = glass_core::shader_graph::ShaderGraph::from_json(&format!(
+                "{{\"name\":{},\"nodes\":[],\"edges\":[]}}",
+                serde_json::to_string(&base).unwrap_or_else(|_| "\"NuevoGrafo\"".into())
+            ))
+            .map_err(|e| format!("No se pudo crear el grafo vacío: {e:?}"))?;
+            std::fs::write(&destino, grafo.to_json())
+                .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+        }
+    }
+    verificar_creado(&destino)?;
     Ok(destino)
 }
 
@@ -325,17 +370,17 @@ pub fn crear_escena_en(dir: &Path, nombre: &str) -> Result<PathBuf, String> {
     }
     std::fs::write(&destino, PLANTILLA_ESCENA)
         .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+    verificar_creado(&destino)?;
     Ok(destino)
 }
 
-/// Crea `<assets>/materials/<Nombre>.material.json` (o `Materials/` si el
-/// proyecto usa mayúsculas) con un `MaterialData` por defecto.
-pub fn crear_material(assets_root: &Path, nombre: &str) -> Result<PathBuf, String> {
+/// Crea `<dir>/<Nombre>.material.json` con un `MaterialData` por
+/// defecto, en la carpeta actual del panel Proyecto.
+pub fn crear_material_en(dir: &Path, nombre: &str) -> Result<PathBuf, String> {
     let base = nombre_sin_sufijo(nombre.trim(), &[".material.json", ".json"]);
     validar_nombre(&base)?;
 
-    let dir = subcarpeta(assets_root, "materials", "Materials");
-    std::fs::create_dir_all(&dir)
+    std::fs::create_dir_all(dir)
         .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
 
     let destino = dir.join(format!("{base}.material.json"));
@@ -346,6 +391,7 @@ pub fn crear_material(assets_root: &Path, nombre: &str) -> Result<PathBuf, Strin
         .map_err(|e| format!("No se pudo serializar el material: {e}"))?;
     std::fs::write(&destino, json)
         .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+    verificar_creado(&destino)?;
     Ok(destino)
 }
 
@@ -366,6 +412,7 @@ pub fn crear_physics_material_en(dir: &Path, nombre: &str) -> Result<PathBuf, St
         .map_err(|e| format!("No se pudo serializar el material físico: {e}"))?;
     std::fs::write(&destino, json)
         .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+    verificar_creado(&destino)?;
     Ok(destino)
 }
 
@@ -399,6 +446,7 @@ pub fn crear_prefab_en(dir: &Path, nombre: &str) -> Result<PathBuf, String> {
     prefab
         .save_to_file(&destino)
         .map_err(|e| format!("No se pudo escribir {}: {e}", destino.display()))?;
+    verificar_creado(&destino)?;
     Ok(destino)
 }
 
@@ -1524,14 +1572,6 @@ impl ProjectPanel {
         self.status = Some((msg, true));
     }
 
-    /// Raíz del proyecto: carpeta hermana de `assets/`.
-    fn raiz_proyecto(&self) -> PathBuf {
-        match self.assets_root.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        }
-    }
-
     fn en_raiz(&self) -> bool {
         rutas_iguales(&self.current_dir, &self.assets_root)
     }
@@ -1891,37 +1931,30 @@ impl ProjectPanel {
         }
     }
 
-    /// Crea el asset `tipo` con `nombre` (ya validado como no vacío).
-    /// `destino` solo se aplica a carpetas y escenas: materiales, grafos y
-    /// scripts viven en su carpeta canónica. Selecciona el resultado,
-    /// refresca y deja el mensaje de estado. Devuelve `true` si se creó.
+    /// Crea el asset `tipo` con `nombre` (ya validado como no vacío)
+    /// en la carpeta actual del panel (o en `destino`, la carpeta del
+    /// menú contextual): TODOS los tipos nacen donde el usuario está
+    /// mirando, como en Unity, y se ven al refrescar. Antes escena,
+    /// material, prefab, grafo y script iban a carpetas canónicas
+    /// (o fuera de Assets) y el «Creado» no se veía en la carpeta
+    /// actual (defecto de campo 2026-12-16). Selecciona el resultado,
+    /// refresca y deja el mensaje de estado; si la creación falla, el
+    /// error real. Devuelve `true` si se creó.
     fn ejecutar_creacion_con(
         &mut self,
         tipo: TipoCreacion,
         nombre: String,
         destino: Option<PathBuf>,
     ) -> bool {
-        let raiz_proyecto = self.raiz_proyecto();
+        let dir = destino.unwrap_or_else(|| self.current_dir.clone());
         let resultado = match tipo {
-            TipoCreacion::Carpeta => crear_carpeta(
-                destino.as_deref().unwrap_or(self.current_dir.as_path()),
-                &nombre,
-            ),
-            TipoCreacion::Script => crear_script_cs(&raiz_proyecto, &nombre),
-            TipoCreacion::Grafo => crear_grafo(&self.assets_root, &nombre),
-            TipoCreacion::Escena => match destino {
-                Some(dir) => crear_escena_en(&dir, &nombre),
-                None => crear_escena(&self.assets_root, &nombre),
-            },
-            TipoCreacion::Material => crear_material(&self.assets_root, &nombre),
-            TipoCreacion::PhysicsMaterial => match destino {
-                Some(dir) => crear_physics_material_en(&dir, &nombre),
-                None => crear_physics_material(&self.assets_root, &nombre),
-            },
-            TipoCreacion::Prefab => match destino {
-                Some(dir) => crear_prefab_en(&dir, &nombre),
-                None => crear_prefab(&self.assets_root, &nombre),
-            },
+            TipoCreacion::Carpeta => crear_carpeta(&dir, &nombre),
+            TipoCreacion::Script => crear_script_cs(&dir, &nombre),
+            TipoCreacion::Grafo => crear_grafo_en(&dir, &self.assets_root, &nombre),
+            TipoCreacion::Escena => crear_escena_en(&dir, &nombre),
+            TipoCreacion::Material => crear_material_en(&dir, &nombre),
+            TipoCreacion::PhysicsMaterial => crear_physics_material_en(&dir, &nombre),
+            TipoCreacion::Prefab => crear_prefab_en(&dir, &nombre),
         };
         match resultado {
             Ok(ruta) => {
@@ -3525,14 +3558,15 @@ mod tests {
     #[test]
     fn crear_material_escribe_json_valido() {
         let assets = dir_temporal_creacion("material");
-        let ruta = super::crear_material(&assets, "Rojo").expect("debe crear el material");
-        assert_eq!(ruta, assets.join("materials").join("Rojo.material.json"));
+        let ruta = super::crear_material_en(&assets, "Rojo").expect("debe crear el material");
+        assert_eq!(ruta, assets.join("Rojo.material.json"));
+        assert!(ruta.is_file());
 
         let texto = std::fs::read_to_string(&ruta).expect("debe poder leerse");
         let _: glass_core::MaterialData =
             serde_json::from_str(&texto).expect("debe ser un MaterialData válido");
 
-        assert!(super::crear_material(&assets, "Rojo").is_err());
+        assert!(super::crear_material_en(&assets, "Rojo").is_err());
         let _ = std::fs::remove_dir_all(&assets);
     }
 
@@ -3663,18 +3697,20 @@ mod tests {
     }
 
     #[test]
-    fn crear_script_en_managed() {
+    fn crear_script_en_la_carpeta_actual() {
         let raiz = temp_dir_unico("script");
-        std::fs::create_dir_all(raiz.join("assets")).unwrap();
+        let scripts = raiz.join("Assets").join("Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
 
-        let ruta = crear_script_cs(&raiz, "Jugador").unwrap();
-        assert!(ruta.ends_with("managed/GlassEngine.Core/Scripts/Jugador.cs"));
+        let ruta = crear_script_cs(&scripts, "Jugador").unwrap();
+        assert_eq!(ruta, scripts.join("Jugador.cs"));
+        assert!(ruta.is_file());
         let texto = std::fs::read_to_string(&ruta).unwrap();
         assert!(texto.contains("public class Jugador : MonoBehaviour"));
         assert!(texto.contains("void Update() { }"));
 
         // No se duplica la extensión ni se sobrescribe.
-        assert!(crear_script_cs(&raiz, "Jugador.cs").is_err());
+        assert!(crear_script_cs(&scripts, "Jugador.cs").is_err());
 
         let _ = std::fs::remove_dir_all(&raiz);
     }
@@ -3699,28 +3735,97 @@ mod tests {
     }
 
     #[test]
-    fn crear_grafo_copia_el_primero() {
+    fn crear_grafo_en_carpeta_actual_sin_plantilla_y_con_plantilla() {
         let raiz = temp_dir_unico("grafo");
-        let assets = raiz.join("assets");
+        let assets = raiz.join("Assets");
+        let destino = assets.join("Materiales");
+        std::fs::create_dir_all(&destino).unwrap();
+
+        // Sin ninguna plantilla en el proyecto: nace un grafo vacío
+        // válido en la carpeta actual (antes fallaba o iba a la
+        // carpeta canónica y no se veía).
+        let nuevo = crear_grafo_en(&destino, &assets, "brillo").unwrap();
+        assert_eq!(nuevo, destino.join("brillo.graph.json"));
+        assert!(nuevo.is_file());
+        let grafo = glass_core::shader_graph::ShaderGraph::from_json(
+            &std::fs::read_to_string(&nuevo).unwrap(),
+        )
+        .expect("grafo válido");
+        assert_eq!(grafo.name, "brillo");
+
+        // Con plantilla en shader_graphs: copia con nombre actualizado.
         std::fs::create_dir_all(assets.join("shader_graphs")).unwrap();
-
-        // Sin fuente: debe fallar con mensaje.
-        assert!(crear_grafo(&assets, "brillo").is_err());
-
         std::fs::write(
             assets.join("shader_graphs/laser.graph.json"),
             "{\"name\":\"laser\"}",
         )
         .unwrap();
-        let nuevo = crear_grafo(&assets, "brillo").unwrap();
-        assert_eq!(
-            nuevo.file_name().unwrap().to_string_lossy(),
-            "brillo.graph.json"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&nuevo).unwrap(),
-            "{\"name\":\"laser\"}"
-        );
+        let copia = crear_grafo_en(&destino, &assets, "copia").unwrap();
+        assert_eq!(copia, destino.join("copia.graph.json"));
+        let grafo = glass_core::shader_graph::ShaderGraph::from_json(
+            &std::fs::read_to_string(&copia).unwrap(),
+        )
+        .expect("grafo válido");
+        assert_eq!(grafo.name, "copia");
+
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn menu_crear_todos_los_tipos_en_la_carpeta_actual() {
+        // Defecto de campo 2026-12-16: solo Carpeta y Physics
+        // Material aparecían; el resto decía «Creado» y no salía en
+        // la carpeta actual. Cada tipo debe crear el archivo real
+        // ahí, verse en la lista refrescada y no dar error.
+        let raiz = temp_dir_unico("crear_todos");
+        let assets = raiz.join("Assets");
+        let actual = assets.join("Scripts");
+        std::fs::create_dir_all(&actual).unwrap();
+
+        let mut panel = ProjectPanel::new();
+        panel.set_assets_root(assets.clone());
+        panel.current_dir = actual.clone();
+        panel.refrescar();
+
+        let casos = [
+            (TipoCreacion::Carpeta, "NuevaCarpeta", "NuevaCarpeta"),
+            (TipoCreacion::Escena, "Nivel", "Nivel.scene.json"),
+            (TipoCreacion::Material, "Rojo", "Rojo.material.json"),
+            (
+                TipoCreacion::PhysicsMaterial,
+                "Hielo",
+                "Hielo.physmat.json",
+            ),
+            (TipoCreacion::Prefab, "Heroe", "Heroe.prefab.json"),
+            (TipoCreacion::Grafo, "brillo", "brillo.graph.json"),
+            (TipoCreacion::Script, "Jugador", "Jugador.cs"),
+        ];
+        for (tipo, nombre, archivo) in casos {
+            assert!(
+                panel.ejecutar_creacion_con(tipo, nombre.to_string(), None),
+                "crear {archivo} debe funcionar: {:?}",
+                panel.status
+            );
+            let ruta = actual.join(archivo);
+            assert!(ruta.exists(), "{archivo} debe existir en la carpeta actual");
+            assert!(
+                panel.entradas.iter().any(|e| e.nombre == archivo),
+                "{archivo} debe verse en la lista refrescada: {:?}",
+                panel.entradas.iter().map(|e| &e.nombre).collect::<Vec<_>>()
+            );
+            let (msg, es_error) = panel.status.clone().expect("mensaje de estado");
+            assert!(!es_error, "{archivo}: {msg}");
+            assert_eq!(panel.seleccion.as_deref(), Some(ruta.as_path()));
+        }
+
+        // Repetir un tipo da el error real, no un éxito falso.
+        assert!(!panel.ejecutar_creacion_con(
+            TipoCreacion::Script,
+            "Jugador".to_string(),
+            None
+        ));
+        let (msg, es_error) = panel.status.clone().expect("mensaje de error");
+        assert!(es_error && msg.contains("Ya existe"), "{msg}");
 
         let _ = std::fs::remove_dir_all(&raiz);
     }
