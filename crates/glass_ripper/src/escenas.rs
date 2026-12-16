@@ -223,6 +223,7 @@ pub struct AssetScriptable {
 /// clase 114) al JSON de paquete 2. Cada documento necesita su
 /// `m_Script` resoluble a clase C# (`clase_de_script`); sin él, el
 /// objeto se omite con aviso. Sin ningún objeto resoluble, error.
+#[cfg(test)]
 pub(crate) fn convertir_scriptableobject(
     guid: &str,
     texto: &str,
@@ -1869,6 +1870,7 @@ fn convertir_escena_interno(
 
 /// Como `convertir_escena_interno`, más el resumen por prefab (guid)
 /// de las instancias de la escena.
+#[cfg(test)]
 fn convertir_escena_con_resumen(
     texto: &str,
     ctx: &ContextoEscena,
@@ -1901,6 +1903,7 @@ fn es_cabecera_legada(d: &DocumentoUnity) -> bool {
     d.clase == 1001 && d.nombre == "Prefab" && !d.stripped
 }
 
+#[cfg(test)]
 fn convertir_prefab_interno(
     guid: &str,
     texto: &str,

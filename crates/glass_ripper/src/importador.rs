@@ -915,7 +915,7 @@ impl<'v> Importador<'v> {
                     &e.guid,
                     ruta,
                     EstadoInforme::NoConvertido,
-                    "asset YAML sin conversor en v1",
+                    "asset sin conversor en v1",
                 ),
                 Tipo::SinBytes => self.salida.linea(
                     &e.guid,
