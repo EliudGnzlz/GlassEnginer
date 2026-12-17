@@ -310,6 +310,7 @@ pub(crate) fn is_mutating_tool(name: &str) -> bool {
             | "glass_prefab_revert"
             | "glass_component_set"
             | "glass_import_unitypackage"
+            | "glass_replace_script_class"
             | "glass_import_model"
             | "glass_entity_set"
             | "glass_entity_duplicate"
@@ -682,6 +683,7 @@ impl McpServer {
                         tools::definicion_por_orden(108),
                         tools::definicion_por_orden(109),
                         tools::definicion_por_orden(110),
+                        tools::definicion_por_orden(111),
                         tools::definicion_por_orden(293),
                     ]
                 });

@@ -691,6 +691,14 @@
       ]
     }
   },
+  "glass_replace_script_class": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params: Field 'mapping' is required"
+    },
+    "id": "<N>",
+    "jsonrpc": "2.0"
+  },
   "glass_resources_load": {
     "error": {
       "code": -32008,

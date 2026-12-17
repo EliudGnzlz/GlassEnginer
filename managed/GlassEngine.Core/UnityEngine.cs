@@ -2381,7 +2381,11 @@ namespace UnityEngine
             bool includeInactive, System.Type type, System.Collections.Generic.List<Component> lista)
         {
             Transform? actual = transform;
-            while (actual != null)
+            // Guarda anti-ciclo: una jerarquía con un ciclo de padres
+            // (reparentado inválido) no debe colgar el frame.
+            var visitados =
+                new System.Collections.Generic.HashSet<Transform>();
+            while (actual != null && visitados.Add(actual))
             {
                 var go = actual.gameObject;
                 if (includeInactive || go.activeInHierarchy)

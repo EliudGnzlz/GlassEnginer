@@ -35,6 +35,20 @@ fn schema_glass_import_unitypackage() -> Value {
     })
 }
 
+fn schema_glass_replace_script_class() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "mapping": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Mapa clase origen -> clase destino"
+            }
+        },
+        "required": ["mapping"]
+    })
+}
+
 fn schema_glass_prefab_list() -> Value {
     json!({
         "type": "object",
@@ -287,6 +301,50 @@ fn handler_glass_import_unitypackage(ctx: &mut ToolCtx<'_>) -> McpResponse {
             )
         }
         Err(e) => McpResponse::error(None, -32005, e.to_string()),
+    }
+}
+
+fn handler_glass_replace_script_class(ctx: &mut ToolCtx<'_>) -> McpResponse {
+    let Some(mapping) = ctx.args.get("mapping").and_then(|v| v.as_object()) else {
+        return McpResponse::invalid_params(None, "Field 'mapping' is required");
+    };
+    let mapeo: std::collections::HashMap<String, String> = mapping
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect();
+    if mapeo.is_empty() {
+        return McpResponse::invalid_params(None, "mapping vacío");
+    }
+    let raiz = crate::server::raiz_proyecto();
+    let assets = ["assets", "Assets"]
+        .iter()
+        .map(|n| raiz.join(n))
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| raiz.join("assets"));
+    match glass_ripper::importador::reemplazar_clases_script(&assets, &mapeo) {
+        Ok(totales) => {
+            let mut lineas: Vec<String> = totales
+                .iter()
+                .map(|(clase, (archivos, n))| {
+                    format!("{clase} -> {}: {n} en {archivos} archivos", mapeo[clase])
+                })
+                .collect();
+            lineas.sort();
+            McpResponse::success(
+                None,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": if lineas.is_empty() {
+                            "Sin reemplazos".to_string()
+                        } else {
+                            lineas.join("\n")
+                        }
+                    }]
+                }),
+            )
+        }
+        Err(e) => McpResponse::error(None, -32005, e),
     }
 }
 
@@ -1048,5 +1106,13 @@ pub static DEFS_IMPORT_PREFAB: &[ToolDef] = &[
         handler: handler_glass_prefab_overrides,
         mutante: false,
         orden: 63,
+    },
+    ToolDef {
+        nombre: "glass_replace_script_class",
+        descripcion: "Reemplaza clases de script en los JSON convertidos del proyecto (escenas, prefabs y ScriptableObjects) según el mapa origen->destino, preservando los campos serializados. Equivalente nativo del conversor de componentes de las extensiones Unity (p. ej. handlers legacy a Input System).",
+        input_schema: schema_glass_replace_script_class,
+        handler: handler_glass_replace_script_class,
+        mutante: true,
+        orden: 111,
     },
 ];

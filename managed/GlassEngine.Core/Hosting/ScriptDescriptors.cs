@@ -41,7 +41,15 @@ internal static class ScriptDescriptors
         raiz["addComponentMenu"] = menu?.componentMenu;
         raiz["addComponentOrder"] = menu?.componentOrder ?? 0;
 
-        HelpURLAttribute? ayuda = tipo.GetCustomAttribute<HelpURLAttribute>(inherit: true);
+        // Una clase puede heredar [HelpURL] y declarar el suyo: Unity
+        // usa el más derivado; GetCustomAttribute lanzaría por duplicado.
+        HelpURLAttribute? ayuda = null;
+        foreach (HelpURLAttribute a in
+                 tipo.GetCustomAttributes<HelpURLAttribute>(inherit: true))
+        {
+            ayuda = a;
+            break;
+        }
         raiz["helpUrl"] = ayuda?.URL;
 
         raiz["disallowMultiple"] = tipo.GetCustomAttribute<DisallowMultipleComponent>(inherit: true) is not null;

@@ -1135,6 +1135,99 @@ pub(crate) fn con_extension(ruta: &str, ext: &str) -> String {
     format!("{base}.{ext}")
 }
 
+/// Reemplaza clases de script en los JSON convertidos del proyecto
+/// (`.scene.json`, `.prefab.json`, `.so.json`): `class_name` en
+/// escenas/prefabs y `class` en ScriptableObjects, preservando los
+/// campos serializados. Es el equivalente nativo del conversor de
+/// componentes que traen las extensiones de Unity (p. ej. pasar
+/// handlers legacy a sus equivalentes Input System): el mapeo lo
+/// aporta quien llama, no hay nombres de paquete en el motor.
+/// Devuelve (archivos tocados, reemplazos) por clase origen.
+pub fn reemplazar_clases_script(
+    raiz_assets: &Path,
+    mapeo: &HashMap<String, String>,
+) -> Result<HashMap<String, (usize, usize)>, String> {
+    fn recorrer(
+        dir: &Path,
+        mapeo: &HashMap<String, String>,
+        totales: &mut HashMap<String, (usize, usize)>,
+    ) -> Result<(), String> {
+        let entradas = fs::read_dir(dir)
+            .map_err(|e| format!("no se pudo leer {}: {e}", dir.display()))?;
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            if ruta.is_dir() {
+                let nombre = entrada.file_name().to_string_lossy().to_string();
+                if nombre != ".glass" && !nombre.ends_with(".snapshots") {
+                    recorrer(&ruta, mapeo, totales)?;
+                }
+                continue;
+            }
+            let nombre = entrada.file_name().to_string_lossy().to_string();
+            if !(nombre.ends_with(".scene.json")
+                || nombre.ends_with(".prefab.json")
+                || nombre.ends_with(".so.json"))
+            {
+                continue;
+            }
+            let texto = fs::read_to_string(&ruta)
+                .map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
+            let mut valor: serde_json::Value = match serde_json::from_str(&texto) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let mut por_clase: HashMap<String, usize> = HashMap::new();
+            reemplazar_en_valor(&mut valor, mapeo, &mut por_clase);
+            if por_clase.is_empty() {
+                continue;
+            }
+            let salida = serde_json::to_string_pretty(&valor)
+                .map_err(|e| format!("no se pudo serializar {}: {e}", ruta.display()))?;
+            fs::write(&ruta, salida)
+                .map_err(|e| format!("no se pudo escribir {}: {e}", ruta.display()))?;
+            for (clase, n) in por_clase {
+                let t = totales.entry(clase).or_insert((0, 0));
+                t.0 += 1;
+                t.1 += n;
+            }
+        }
+        Ok(())
+    }
+    fn reemplazar_en_valor(
+        valor: &mut serde_json::Value,
+        mapeo: &HashMap<String, String>,
+        por_clase: &mut HashMap<String, usize>,
+    ) {
+        match valor {
+            serde_json::Value::Object(mapa) => {
+                for clave in ["class_name", "class"] {
+                    if let Some(serde_json::Value::String(actual)) = mapa.get(clave) {
+                        if let Some(nueva) = mapeo.get(actual) {
+                            *por_clase.entry(actual.clone()).or_insert(0) += 1;
+                            mapa.insert(
+                                clave.to_string(),
+                                serde_json::Value::String(nueva.clone()),
+                            );
+                        }
+                    }
+                }
+                for v in mapa.values_mut() {
+                    reemplazar_en_valor(v, mapeo, por_clase);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for v in items {
+                    reemplazar_en_valor(v, mapeo, por_clase);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut totales = HashMap::new();
+    recorrer(raiz_assets, mapeo, &mut totales)?;
+    Ok(totales)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1428,5 +1521,39 @@ mod tests {
             ..e
         };
         assert!(texto_de(&e2).unwrap().contains("public class A"));
+    }
+
+    #[test]
+    fn reemplazar_clases_preserva_campos() {
+        let d = std::env::temp_dir().join(format!(
+            "glass-reemplazo-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(
+            d.join("sub/Heroe.prefab.json"),
+            r#"{"entities":[{"scripts":[{"class_name":"InputViejo","campos":{"m_Salto":"jump"}}]}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            d.join("Manager.so.json"),
+            r#"{"objects":[{"class":"ManagerViejo","fields":{"m_X":1}}]}"#,
+        )
+        .unwrap();
+        let mapeo: HashMap<String, String> = [
+            ("InputViejo".to_string(), "InputNuevo".to_string()),
+            ("ManagerViejo".to_string(), "ManagerNuevo".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let totales = reemplazar_clases_script(&d, &mapeo).unwrap();
+        assert_eq!(totales["InputViejo"], (1, 1));
+        assert_eq!(totales["ManagerViejo"], (1, 1));
+        let prefab = fs::read_to_string(d.join("sub/Heroe.prefab.json")).unwrap();
+        assert!(prefab.contains("InputNuevo") && prefab.contains("m_Salto"));
+        let so = fs::read_to_string(d.join("Manager.so.json")).unwrap();
+        assert!(so.contains("ManagerNuevo"));
+        let _ = fs::remove_dir_all(&d);
     }
 }

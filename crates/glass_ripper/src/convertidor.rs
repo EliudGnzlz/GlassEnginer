@@ -499,7 +499,9 @@ fn evaluar_termino(termino: &str) -> Option<bool> {
         return evaluar_termino(resto.trim_start()).map(|v| !v);
     }
     match termino {
-        "true" => Some(true),
+        // El motor soporta Input System (fachada UnityInputSystem)
+        // junto al Input clásico: Active Input Handling = Both.
+        "true" | "ENABLE_INPUT_SYSTEM" => Some(true),
         "false" | "UNITY_EDITOR" => Some(false),
         "UNITY_STANDALONE" | "UNITY_STANDALONE_WIN" => Some(true),
         "UNITY_ANDROID"

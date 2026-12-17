@@ -65,7 +65,7 @@ fn handler_glass_memory_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
 
 /// Registro estático de tools ya movidas. El orden `83` es la posición
 /// actual de `glass_memory_stats` en `tools/list` (0-based sobre 106).
-const REGISTRO_ARR: [ToolDef; 111] = {
+const REGISTRO_ARR: [ToolDef; 112] = {
     let canario = ToolDef {
         nombre: "glass_memory_stats",
         descripcion: "Devuelve la memoria del proceso (RSS actual y pico; en Linux, de /proc/self/status) y la memoria GPU del allocator de Vulkan (asignada y capacidad) si el motor la registró en este proceso. Lo no disponible va como null, nunca inventado.",
@@ -74,7 +74,7 @@ const REGISTRO_ARR: [ToolDef; 111] = {
         mutante: false,
         orden: 83,
     };
-    let mut arr = [canario; 111];
+    let mut arr = [canario; 112];
     let mut i = 0;
     while i < escena::DEFS_ESCENA.len() {
         arr[i + 1] = escena::DEFS_ESCENA[i];
@@ -177,12 +177,13 @@ mod tests {
     }
 
     #[test]
-    fn registro_cubre_las_111_tools() {
+    fn registro_cubre_las_112_tools() {
         // P9: sin legacy ni especiales, el registro es todo el MCP.
         // PS-7 añade glass_lifecycle_probe al final (108 -> 109).
         // Frente núcleo añade glass_nucleo_probe al final (109 -> 110).
         // Medición NeoFPS añade glass_script_inspect al final (110 -> 111).
-        assert_eq!(REGISTRO.len(), 111);
+        // Conversor Input System añade glass_replace_script_class (111 -> 112).
+        assert_eq!(REGISTRO.len(), 112);
     }
 
     #[test]
@@ -243,7 +244,8 @@ mod tests {
     // Regenerada en el frente núcleo: `glass_nucleo_probe` al final
     // (109 -> 110), sin mover ninguna posición existente.
     // Regenerada al añadir `glass_script_inspect` al final (110 -> 111).
-    const TOOLS_LIST_GOLDEN_HASH: u64 = 11388591715383686615;
+    // Regenerada al añadir `glass_replace_script_class` (111 -> 112).
+    const TOOLS_LIST_GOLDEN_HASH: u64 = 18086343930650368600;
 
     #[test]
     fn snapshot_tools_list_contra_dorada() {

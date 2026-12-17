@@ -357,6 +357,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
         UnityEngine.Time.BeginFrame(dt);
         s_frameDeltaTime = dt;
+        // Callbacks started/performed/canceled del Input System.
+        UnityEngine.InputSystem.RegistroAcciones.PollTodas();
 
         // Por índice: un Awake puede crear hosts nuevos, que se despiertan
         // en esta misma pasada (como un Instantiate en Unity).

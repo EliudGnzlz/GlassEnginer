@@ -225,6 +225,10 @@ fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path, nombre: &str) 
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- El motor soporta Input System (fachada UnityInputSystem);
+         el Input clásico sigue disponible por API sin el define
+         legacy, igual que en el conversor de importación. -->
+    <DefineConstants>$(DefineConstants);ENABLE_INPUT_SYSTEM</DefineConstants>
     <!-- PS-6: BinaryFormatter de los scripts de guardado Unity (SYSLIB0011). -->
     <NoWarn>$(NoWarn);SYSLIB0011</NoWarn>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
