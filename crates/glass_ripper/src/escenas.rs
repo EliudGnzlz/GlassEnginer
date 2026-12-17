@@ -1570,9 +1570,28 @@ impl<'c, 'a> Estado<'c, 'a> {
         };
         // Scripts integrados de Unity sin .cs en el paquete: su guid
         // es fijo y la fachada tiene la clase (EventSystem de uGUI).
-        let clase_integrada = match guid.as_str() {
+        // Scripts en DLL integrada (guid de la DLL): la clase la
+        // distingue el fileID, no el guid. Identificados por campos
+        // serializados en YAML real (Image=m_Sprite, CanvasScaler=
+        // m_UiScaleMode, GraphicRaycaster=m_IgnoreReversedGraphics,
+        // LayoutElement=m_IgnoreLayout, ContentSizeFitter=
+        // m_HorizontalFit, TextMeshProUGUI=m_FontData).
+        let file_id_script = campo(v, "m_Script")
+            .and_then(referencia)
+            .map(|r| r.file_id)
+            .unwrap_or(11500000);
+        let clase_dll = match (guid.as_str(), file_id_script) {
+            (_, -765806418) => Some("UnityEngine.UI.Image".to_string()),
+            (_, 708705254) => Some("TMPro.TextMeshProUGUI".to_string()),
+            (_, 1980459831) => Some("UnityEngine.UI.CanvasScaler".to_string()),
+            (_, 1301386320) => Some("UnityEngine.UI.GraphicRaycaster".to_string()),
+            (_, 1679637790) => Some("UnityEngine.UI.LayoutElement".to_string()),
+            (_, 1741964061) => Some("UnityEngine.UI.ContentSizeFitter".to_string()),
+            (_, 1297475563) => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
+            _ => None,
+        };
+        let clase_integrada = clase_dll.or_else(|| match guid.as_str() {
             // uGUI / EventSystems: guids fijos de Unity, clases en la fachada.
-            "f70555f144d8491a825f0804e09c671c" => Some("UnityEngine.EventSystems.EventSystem".to_string()),
             "fe87c0e1cc204ed48ad3b37840f39efc" => Some("UnityEngine.UI.Image".to_string()),
             "5f7201a12d95ffc409449d95f23cf332" => Some("UnityEngine.UI.Text".to_string()),
             "4e29b1a8efbd4b44bb3f3716e73f07ff" => Some("UnityEngine.UI.Button".to_string()),
@@ -1593,7 +1612,7 @@ impl<'c, 'a> Estado<'c, 'a> {
             "59f8146938fff824cb5fd77236b75775" => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
             "30649d3a9faa99c48a7b1166b86bf2a0" => Some("UnityEngine.UI.HorizontalLayoutGroup".to_string()),
             _ => None,
-        };
+        });
         let Some(clase) = (self.ctx.clase_de_script)(&guid).or(clase_integrada) else {
             self.avisos.sumar(format!(
                 "script no convertido (guid {guid}): el MonoBehaviour se omite"
