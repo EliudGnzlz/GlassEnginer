@@ -572,8 +572,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         return () => method.Invoke(target, null);
     }
 
+    private static readonly bool s_logLifecycle =
+        Environment.GetEnvironmentVariable("GLASS_LOG_LIFECYCLE") == "1";
+
     private object? Call(MethodInfo method, object?[]? args, string what)
     {
+        if (s_logLifecycle)
+            LogError($"[LIFECYCLE] {_type.FullName}.{what} entidad={EntityId}");
         try
         {
             return method.Invoke(Wrapped, args);
@@ -589,6 +594,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     private void Run(Action action, string what)
     {
+        if (s_logLifecycle)
+            LogError($"[LIFECYCLE] {_type.FullName}.{what} entidad={EntityId}");
         try
         {
             action();

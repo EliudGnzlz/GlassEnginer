@@ -3270,7 +3270,13 @@ private int _layer;
         {
             this.name = name;
             this.EntityId = entityId;
-            transform = new Transform { gameObject = this, name = "Transform" };
+            // En Unity el transform de un objeto de UI ES un
+            // RectTransform: el código hace `transform as RectTransform`
+            // sin comprobar null. Si la entidad tiene rect_transform,
+            // el wrapper nace con esa clase.
+            transform = entityId != 0 && RuntimeBridge.HasRectTransform(entityId)
+                ? new RectTransform { gameObject = this, name = "RectTransform" }
+                : new Transform { gameObject = this, name = "Transform" };
             _components.Add(transform);
             if (entityId != 0)
             {
@@ -3596,6 +3602,15 @@ private int _layer;
             {
                 var boton = UI.Button.MaterializarSiNativo(this);
                 if (boton is not null) return boton;
+            }
+            // CanvasGroup nativo de la escena (importado como marcador
+            // en la lista de componentes): existe como en Unity aunque
+            // ningún script lo haya añadido.
+            if (type == typeof(CanvasGroup) && RuntimeBridge.HasComponent(EntityId, "CanvasGroup"))
+            {
+                var grupo = new CanvasGroup { gameObject = this, name = type.Name };
+                AddComponentInternal(grupo);
+                return grupo;
             }
             if ((type == typeof(CharacterController) || type == typeof(Collider))
                 && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))

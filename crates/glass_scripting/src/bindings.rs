@@ -3142,6 +3142,24 @@ pub extern "C" fn scene_set_sibling_index(entity_id: u64, index: i32) -> i32 {
     }
 }
 
+/// 1 si la entidad tiene RectTransform (UI), 0 si no.
+pub extern "C" fn scene_has_rect_transform(entity_id: u64) -> i32 {
+    i32::from(crate::bridge::has_rect_transform(entity_id))
+}
+
+/// 1 si la entidad declara el componente nativo `nombre`, 0 si no.
+/// # Safety
+/// `nombre` debe ser null o una cadena C UTF-8 válida.
+pub unsafe extern "C" fn scene_has_component(entity_id: u64, nombre: *const c_char) -> i32 {
+    if nombre.is_null() {
+        return 0;
+    }
+    let Ok(nombre) = (unsafe { CStr::from_ptr(nombre) }).to_str() else {
+        return 0;
+    };
+    i32::from(crate::bridge::has_component(entity_id, nombre))
+}
+
 /// Tabla de callbacks de consulta de escena que `host.rs` entrega a
 /// C# de una sola vez (un puntero a struct, como manda la regla de
 /// la casa para puentes con varios callbacks). Los campos son
@@ -3158,6 +3176,8 @@ pub struct SceneQueryCallbacks {
     pub get_entity_layer: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
     pub set_entity_layer: unsafe extern "C" fn(u64, *const c_char) -> i32,
     pub set_sibling_index: extern "C" fn(u64, i32) -> i32,
+    pub has_rect_transform: extern "C" fn(u64) -> i32,
+    pub has_component: unsafe extern "C" fn(u64, *const c_char) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3169,6 +3189,8 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     get_entity_layer: scene_get_entity_layer,
     set_entity_layer: scene_set_entity_layer,
     set_sibling_index: scene_set_sibling_index,
+    has_rect_transform: scene_has_rect_transform,
+    has_component: scene_has_component,
 };
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el

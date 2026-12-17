@@ -505,6 +505,7 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         198 | 199 => "ParticleEmitter",
         222 => "CanvasRenderer",
         223 => "Canvas",
+        225 => "CanvasGroup",
         114 => "Script",
         _ => return None,
     })
@@ -1074,6 +1075,12 @@ impl<'c, 'a> Estado<'c, 'a> {
                 // m_CullTransparentMesh, declarado).
             }
             223 => e.canvas = Some(self.canvas(v)),
+            225 => {
+                // CanvasGroup: sin dato propio en el formato v1 (alpha/
+                // interactable serializados se pierden, declarado); el
+                // marcador en `components` basta para que la fachada
+                // materialice el componente como en Unity.
+            }
             95 => e.animator = Some(self.animator(v)),
             114 => {
                 // `monobehaviour` añade "Script"; se deshace si no estaba.

@@ -3301,12 +3301,20 @@ pub fn registrar_slots_colliders(
         }
     }
 
-    /// Returns a bulk list of (entity_id, TransformFfi) for all active dynamic bodies to synchronize back to SceneState.
+    /// Returns a bulk list of (entity_id, TransformFfi) for all active
+    /// dynamic and kinematic bodies to synchronize back to SceneState.
+    /// Kinematic bodies must sync too: in Unity, `Rigidbody.MovePosition`
+    /// on a kinematic body moves its Transform (that is how character
+    /// controllers built on a kinematic Rigidbody + capsule move).
+    /// Syncing only dynamic bodies left such characters frozen at their
+    /// authored position while their internal velocity advanced.
+    /// Fixed bodies stay out: their pose is authored and syncing would
+    /// overwrite script-driven Transform changes every frame.
     pub fn sync_all_transforms(&self) -> Vec<(u64, TransformFfi)> {
         let mut results = Vec::with_capacity(self.body_map.len());
         for (&_body_handle, &(rapier_handle, entity_id)) in &self.body_map {
             if let Some(rb) = self.rigid_body_set.get(rapier_handle) {
-                if rb.is_dynamic() {
+                if rb.is_dynamic() || rb.is_kinematic() {
                     let translation = rb.translation();
                     let quat = rb.rotation().quaternion();
                     results.push((
@@ -3341,9 +3349,11 @@ pub fn registrar_slots_colliders(
         }
     }
 
-    /// Guarda el transform actual de los cuerpos dinámicos interpolados.
-    /// Reconstruye el mapa entero: las entidades sin cuerpo dinámico vivo
-    /// pierden su entrada.
+    /// Guarda el transform actual de los cuerpos dinámicos y cinemáticos
+    /// interpolados (la interpolación de Unity también aplica a
+    /// Rigidbodies cinemáticos movidos con MovePosition).
+    /// Reconstruye el mapa entero: las entidades sin cuerpo vivo de esos
+    /// tipos pierden su entrada.
     fn capture_prev_transforms(&mut self) {
         self.prev_transforms.clear();
         if self.interp_bodies.is_empty() {
@@ -3356,7 +3366,7 @@ pub fn registrar_slots_colliders(
             let Some(rb) = self.rigid_body_set.get(rapier_handle) else {
                 continue;
             };
-            if !rb.is_dynamic() {
+            if !rb.is_dynamic() && !rb.is_kinematic() {
                 continue;
             }
             let translation = rb.translation();
@@ -5650,6 +5660,48 @@ fn exit_al_teletransportar() {
         }
     }
     assert!(hubo_exit, "Debe emitirse un Exit normal al teletransportar la esfera fuera del contacto");
+}
+
+#[test]
+fn sync_incluye_cinematico_movido_con_move_position() {
+    // Unity: Rigidbody.MovePosition sobre un cuerpo cinemático mueve su
+    // Transform. La sincronización física->escena debe incluir los
+    // cinemáticos (los controladores de personaje tipo NeoCC se mueven
+    // así); los fijos quedan fuera para no pisar el Transform autorado.
+    let mut world = PhysicsWorld::new();
+    let personaje = world.create_rigid_body(
+        10,
+        BodyType::Kinematic,
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    world.attach_capsule_collider(
+        personaje,
+        0.9,
+        0.4,
+        &PhysicsMaterial::PROJECT_DEFAULT,
+        "",
+    );
+    let fijo = world.create_rigid_body(11, BodyType::Static, [5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    world.attach_box_collider(fijo, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "");
+
+    assert!(world.move_position(personaje, [0.0, 0.0, 5.0]));
+    world.step(1.0 / 60.0);
+
+    let sync = world.sync_all_transforms();
+    let pos = sync
+        .iter()
+        .find(|(id, _)| *id == 10)
+        .map(|(_, tf)| tf.position)
+        .expect("el cinemático debe sincronizarse a la escena");
+    assert!(
+        (pos[2] - 5.0).abs() < 0.01,
+        "la posición sincronizada debe ser la de MovePosition, fue {pos:?}"
+    );
+    assert!(
+        sync.iter().all(|(id, _)| *id != 11),
+        "el cuerpo fijo no debe sincronizarse"
+    );
 }
 
 #[test]

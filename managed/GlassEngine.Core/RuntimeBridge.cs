@@ -3886,6 +3886,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr GetEntityLayer;
         public IntPtr SetEntityLayer;
         public IntPtr SetSiblingIndex;
+        public IntPtr HasRectTransform;
+        public IntPtr HasComponent;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -3895,6 +3897,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneGetEntityLayerDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
     private delegate int SceneSetEntityLayerDelegate(ulong entityId, IntPtr layerUtf8);
     private delegate int SceneSetSiblingIndexDelegate(ulong entityId, int index);
+    private delegate int SceneHasRectTransformDelegate(ulong entityId);
+    private delegate int SceneHasComponentDelegate(ulong entityId, IntPtr nombreUtf8);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -3903,6 +3907,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneGetEntityLayerDelegate? _sceneGetEntityLayer;
     private static SceneSetEntityLayerDelegate? _sceneSetEntityLayer;
     private static SceneSetSiblingIndexDelegate? _sceneSetSiblingIndex;
+    private static SceneHasRectTransformDelegate? _sceneHasRectTransform;
+    private static SceneHasComponentDelegate? _sceneHasComponent;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -3928,6 +3934,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneSetEntityLayer = Marshal.GetDelegateForFunctionPointer<SceneSetEntityLayerDelegate>(cb.SetEntityLayer);
         if (cb.SetSiblingIndex != IntPtr.Zero)
             _sceneSetSiblingIndex = Marshal.GetDelegateForFunctionPointer<SceneSetSiblingIndexDelegate>(cb.SetSiblingIndex);
+        if (cb.HasRectTransform != IntPtr.Zero)
+            _sceneHasRectTransform = Marshal.GetDelegateForFunctionPointer<SceneHasRectTransformDelegate>(cb.HasRectTransform);
+        if (cb.HasComponent != IntPtr.Zero)
+            _sceneHasComponent = Marshal.GetDelegateForFunctionPointer<SceneHasComponentDelegate>(cb.HasComponent);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -3988,6 +3998,19 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_sceneGetEntityTag is null) return null;
         return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
+    }
+
+    /// <summary>True si la entidad tiene RectTransform (objeto de UI).</summary>
+    public static bool HasRectTransform(ulong entityId)
+        => _sceneHasRectTransform is not null && _sceneHasRectTransform(entityId) != 0;
+
+    /// <summary>True si la entidad declara el componente nativo indicado.</summary>
+    public static bool HasComponent(ulong entityId, string nombre)
+    {
+        if (_sceneHasComponent is null || nombre is null) return false;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(nombre);
+        try { return _sceneHasComponent(entityId, utf8) != 0; }
+        finally { Marshal.FreeCoTaskMem(utf8); }
     }
 
     /// <summary>

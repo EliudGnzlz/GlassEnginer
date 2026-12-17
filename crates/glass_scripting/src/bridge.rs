@@ -1059,6 +1059,20 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// True si la entidad tiene RectTransform (objeto de UI): en Unity
+    /// su `transform` ES un RectTransform y el código hace
+    /// `transform as RectTransform` sin comprobar null.
+    fn has_rect_transform(&self, _entity_id: u64) -> bool {
+        false
+    }
+
+    /// True si la entidad declara el componente nativo `nombre` en su
+    /// lista de componentes (p. ej. "CanvasGroup"): la fachada lo
+    /// materializa en GetComponent como en Unity.
+    fn has_component(&self, _entity_id: u64, _nombre: &str) -> bool {
+        false
+    }
+
     /// Número de entidades de la escena viva, o `None` sin puente.
     fn entity_count(&self) -> Option<usize> {
         None
@@ -2502,6 +2516,24 @@ pub(crate) fn set_entity_layer(entity_id: u64, layer: &str) -> bool {
 pub(crate) fn set_sibling_index(entity_id: u64, index: usize) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.set_sibling_index(entity_id, index)
+    } else {
+        false
+    }
+}
+
+/// True si la entidad tiene RectTransform según el puente instalado.
+pub(crate) fn has_rect_transform(entity_id: u64) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.has_rect_transform(entity_id)
+    } else {
+        false
+    }
+}
+
+/// True si la entidad declara el componente nativo según el puente.
+pub(crate) fn has_component(entity_id: u64, nombre: &str) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.has_component(entity_id, nombre)
     } else {
         false
     }
