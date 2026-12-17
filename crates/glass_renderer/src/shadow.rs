@@ -191,6 +191,11 @@ pub struct ShadowResources {
     pub dummy_set: vk::DescriptorSet,
     dummy_buffer: vk::Buffer,
     dummy_allocation: Option<Allocation>,
+    /// Todas las capas ya pasaron por un pase (layout READ_ONLY).
+    /// Sin esto, las capas nunca grabadas quedan UNDEFINED y el
+    /// muestreo del array entero es inválido (NeoFPS med33: 2.212
+    /// InvalidImageLayout).
+    atlas_inicializado: std::cell::Cell<bool>,
 }
 
 impl ShadowResources {
@@ -579,6 +584,7 @@ impl ShadowResources {
                 dummy_set,
                 dummy_buffer,
                 dummy_allocation: Some(dummy_allocation),
+                atlas_inicializado: std::cell::Cell::new(false),
             })
         }
     }
@@ -700,6 +706,24 @@ impl ShadowResources {
 }
 
 impl ShadowResources {
+    /// Primer uso (o tras resize): limpia TODAS las capas una vez
+    /// para que el array completo quede en DEPTH_STENCIL_READ_ONLY.
+    /// Después, las capas no grabadas conservan ese layout aunque
+    /// el pase esté apagado o sin proyectores.
+    ///
+    /// # Safety
+    /// Igual que `begin_pass_layer`.
+    pub unsafe fn asegurar_atlas_inicializado(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+        if self.atlas_inicializado.get() {
+            return;
+        }
+        for layer in 0..SHADOW_CASCADES {
+            self.begin_pass_layer(device, cmd, layer);
+            device.cmd_end_render_pass(cmd);
+        }
+        self.atlas_inicializado.set(true);
+    }
+
     /// Recrea el array de sombras con el nuevo TAMAÑO DE CAPA, conservando
     /// render pass, layouts, UBO y el descriptor set de sombras puntuales.
     /// Se destruyen y recrean imagen, vista 2D_ARRAY, 4 vistas 2D, 4
@@ -763,6 +787,7 @@ impl ShadowResources {
         self.layer_views = layer_views;
         self.framebuffers = framebuffers;
         self.size = new_layer_size;
+        self.atlas_inicializado.set(false);
 
         Ok(())
     }
@@ -791,6 +816,8 @@ pub struct PointShadowResources {
     /// Se guardan para destruirlas de forma segura en destroy_with_device.
     layer_views: Vec<vk::ImageView>,
     framebuffers: Vec<vk::Framebuffer>,
+    /// Las 24 caras ya pasaron por un pase (layout READ_ONLY).
+    atlas_inicializado: std::cell::Cell<bool>,
 }
 
 impl PointShadowResources {
@@ -894,6 +921,7 @@ impl PointShadowResources {
             sampler,
             layer_views,
             framebuffers,
+            atlas_inicializado: std::cell::Cell::new(false),
         })
     }
 
@@ -934,6 +962,23 @@ impl PointShadowResources {
         };
         device.cmd_set_viewport(cmd, 0, &[viewport]);
         device.cmd_set_scissor(cmd, 0, &[render_area]);
+    }
+
+    /// Primer uso: limpia las 24 caras una vez para que el cube
+    /// array completo quede en DEPTH_STENCIL_READ_ONLY aunque solo
+    /// haya 0-3 luces con sombra (el shader muestrea el array).
+    ///
+    /// # Safety
+    /// Igual que `begin_face_pass`.
+    pub unsafe fn asegurar_atlas_inicializado(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+        if self.atlas_inicializado.get() {
+            return;
+        }
+        for layer in 0..POINT_SHADOW_LAYERS {
+            self.begin_face_pass(device, cmd, layer);
+            device.cmd_end_render_pass(cmd);
+        }
+        self.atlas_inicializado.set(true);
     }
 
     pub fn destroy_with_device(&mut self, device: &ash::Device, allocator: &mut Allocator) {

@@ -618,6 +618,17 @@ impl VulkanContext {
         // está soportado y se avisa al módulo de pipelines, que sin
         // él no crea el pipeline de líneas y el flag de la malla se
         // degrada a relleno normal.
+        // Sombras puntuales: vista CUBE_ARRAY + samplerCubeArray en el
+        // shader exigen el feature imageCubeArray ACTIVADO; sin él la
+        // validación rechaza la vista y los pipelines (NeoFPS med33).
+        let cube_array_ok = supported_features.image_cube_array != vk::FALSE;
+        if cube_array_ok {
+            device_features.image_cube_array = vk::TRUE;
+        }
+        log::info!(
+            "Cube array (imageCubeArray): {}",
+            if cube_array_ok { "activado" } else { "NO soportado; sombras puntuales no válidas en esta GPU" }
+        );
         let wireframe_ok = supported_features.fill_mode_non_solid != vk::FALSE;
         if wireframe_ok {
             device_features.fill_mode_non_solid = vk::TRUE;

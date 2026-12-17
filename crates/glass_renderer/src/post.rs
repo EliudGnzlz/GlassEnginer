@@ -518,9 +518,18 @@ impl PostChain {
         set: vk::DescriptorSet,
         push: &[u8; 32],
     ) {
-        let clear = [vk::ClearValue {
-            color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] },
-        }];
+        // Dos valores: el destino final es el offscreen (color 0 +
+        // profundidad 1, ambos CLEAR); con uno solo la validación
+        // rechaza el begin (clearValueCount, NeoFPS med33). En los
+        // intermedios de un solo attachment el segundo se ignora.
+        let clear = [
+            vk::ClearValue {
+                color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] },
+            },
+            vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
+            },
+        ];
         let begin_info = vk::RenderPassBeginInfo::default()
             .render_pass(render_pass)
             .framebuffer(framebuffer)

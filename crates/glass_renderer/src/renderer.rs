@@ -6207,6 +6207,13 @@ impl GlassRenderer {
             // vistas: el PBR lo muestrea en ambas). Sin proyectores o
             // con el efecto apagado no se graba.
             // --------------------------------------------------------------------
+            // Atlas de sombras: inicializar layouts una vez aunque
+            // no haya proyectores/luces (se muestrean siempre).
+                self.shadow.asegurar_atlas_inicializado(&self.device, cmd);
+                if let Some(res) = &self.shadow_scene {
+                    res.asegurar_atlas_inicializado(&self.device, cmd);
+                }
+                self.point_shadows.asegurar_atlas_inicializado(&self.device, cmd);
             if let Some(casters) = shadow_casters {
                 if game_visible {
                     self.record_shadow_pass(cmd, casters, sombras_activas, &self.shadow, &self.shadow_cascades);
@@ -6457,6 +6464,8 @@ impl GlassRenderer {
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(cmd, &begin_info)?;
 
+            self.shadow.asegurar_atlas_inicializado(&self.device, cmd);
+            self.point_shadows.asegurar_atlas_inicializado(&self.device, cmd);
             let target = &self.graph_preview_offscreen;
             let clear_values = [
                 vk::ClearValue { color: vk::ClearColorValue { float32: [0.02, 0.02, 0.03, 1.0] } },
