@@ -406,9 +406,17 @@ pub struct JointData {
     pub target_position: [f32; 3],
     #[serde(default = "default_joint_target_rotation")]
     pub target_rotation: [f32; 4],
-    #[serde(default = "default_joint_break")]
+    #[serde(
+        default = "default_joint_break",
+        serialize_with = "serializar_f32_infinito",
+        deserialize_with = "deserializar_f32_infinito"
+    )]
     pub break_force: f32,
-    #[serde(default = "default_joint_break")]
+    #[serde(
+        default = "default_joint_break",
+        serialize_with = "serializar_f32_infinito",
+        deserialize_with = "deserializar_f32_infinito"
+    )]
     pub break_torque: f32,
     #[serde(default = "default_true")]
     pub enable_collision: bool,
@@ -437,6 +445,27 @@ fn default_joint_axis() -> [f32; 3] { [1.0, 0.0, 0.0] }
 fn default_joint_secondary_axis() -> [f32; 3] { [0.0, 1.0, 0.0] }
 fn default_joint_target_rotation() -> [f32; 4] { [0.0, 0.0, 0.0, 1.0] }
 fn default_joint_break() -> f32 { f32::INFINITY }
+
+/// JSON no tiene infinito: serde lo escribe como `null`, y sin este
+/// par la escena importada con un joint irrompible (breakForce =
+/// Infinity en Unity) no volvía a cargar. No finito ⇄ null.
+fn serializar_f32_infinito<S>(valor: &f32, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    if valor.is_finite() {
+        serializer.serialize_some(valor)
+    } else {
+        serializer.serialize_none()
+    }
+}
+
+fn deserializar_f32_infinito<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(f32::INFINITY))
+}
 impl Default for JointData {
     fn default() -> Self {
         Self {
@@ -5380,6 +5409,50 @@ impl SceneState {
     /// `parent`/`children` remapeados dentro de la copia y la raíz
     /// copia como hermana de la original (mismo padre, registrada
     /// en su lista de hijos). Devuelve el id de la raíz copia.
+
+/// Remapea las referencias locales (`{"$ref": {"entity": id}}`) de los
+/// campos serializados de los scripts de una entidad clonada: sin esto
+/// un clon de prefab seguía apuntando a las entidades del asset (ids
+/// locales del prefab) y sus campos de componente quedaban en null.
+fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u64, u64>) {
+    fn remapear(valor: &mut serde_json::Value, mapa: &std::collections::HashMap<u64, u64>) {
+        match valor {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    remapear(item, mapa);
+                }
+            }
+            serde_json::Value::Object(obj) => {
+                if let Some(referencia) = obj.get_mut("$ref").and_then(|r| r.as_object_mut()) {
+                    if let Some(vieja) = referencia.get("entity").and_then(|e| e.as_u64()) {
+                        if let Some(nueva) = mapa.get(&vieja) {
+                            referencia.insert(
+                                "entity".to_string(),
+                                serde_json::json!(nueva),
+                            );
+                        }
+                    }
+                    return;
+                }
+                for v in obj.values_mut() {
+                    remapear(v, mapa);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(sd) = ent.script_data.as_mut() {
+        for v in sd.campos.values_mut() {
+            remapear(v, mapa);
+        }
+    }
+    for sd in ent.scripts.iter_mut() {
+        for v in sd.campos.values_mut() {
+            remapear(v, mapa);
+        }
+    }
+}
+
     pub fn duplicate_entity(&mut self, id: u64) -> Option<u64> {
         // Recorrido del subárbol, la raíz primero.
         let mut orden: Vec<u64> = Vec::new();
@@ -5423,6 +5496,7 @@ impl SceneState {
                     .iter()
                     .filter_map(|h| mapa.get(h).copied())
                     .collect();
+                Self::remapear_refs_script(&mut copia, &mapa);
                 Some(copia)
             })
             .collect();
@@ -6008,6 +6082,7 @@ impl SceneState {
 
         // Prefab viejo con tag MainCamera sin is_main: el clon entra
         // ya coherente en la escena.
+        Self::remapear_refs_script(&mut root_clone, &id_map);
         sincronizar_marca_camara_principal(std::slice::from_mut(&mut root_clone));
         self.entities.push(root_clone);
 
@@ -6056,6 +6131,7 @@ impl SceneState {
                 .iter()
                 .filter_map(|cid| id_map.get(cid).copied())
                 .collect();
+            Self::remapear_refs_script(&mut desc_clone, &id_map);
             sincronizar_marca_camara_principal(std::slice::from_mut(&mut desc_clone));
             self.entities.push(desc_clone);
         }

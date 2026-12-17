@@ -3603,14 +3603,27 @@ private int _layer;
                 var boton = UI.Button.MaterializarSiNativo(this);
                 if (boton is not null) return boton;
             }
-            // CanvasGroup nativo de la escena (importado como marcador
-            // en la lista de componentes): existe como en Unity aunque
-            // ningún script lo haya añadido.
-            if (type == typeof(CanvasGroup) && RuntimeBridge.HasComponent(EntityId, "CanvasGroup"))
+            // Componente nativo de la escena (Camera, CanvasGroup,
+            // AudioListener, Light...): el importador lo declara en la
+            // lista de componentes de la entidad y existe como en
+            // Unity aunque ningún script lo haya añadido. Se
+            // materializa una vez y queda en la lista.
+            if (typeof(Component).IsAssignableFrom(type)
+                && type != typeof(Transform) && type != typeof(RectTransform)
+                && type.Namespace is not null
+                && type.Namespace.StartsWith("UnityEngine", System.StringComparison.Ordinal)
+                && type.GetConstructor(System.Type.EmptyTypes) is not null
+                && (RuntimeBridge.HasComponent(EntityId, type.Name)
+                    // El importador nombra ParticleSystem como
+                    // ParticleEmitter en la lista de componentes.
+                    || (type == typeof(ParticleSystem)
+                        && RuntimeBridge.HasComponent(EntityId, "ParticleEmitter"))))
             {
-                var grupo = new CanvasGroup { gameObject = this, name = type.Name };
-                AddComponentInternal(grupo);
-                return grupo;
+                var nativo = (Component)System.Activator.CreateInstance(type)!;
+                nativo.gameObject = this;
+                nativo.name = type.Name;
+                AddComponentInternal(nativo);
+                return nativo;
             }
             if ((type == typeof(CharacterController) || type == typeof(Collider))
                 && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))
