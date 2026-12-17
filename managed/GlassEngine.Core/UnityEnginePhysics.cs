@@ -176,7 +176,49 @@ namespace UnityEngine
         // El nativo exige distancia finita; el Infinity de Unity se
         // traduce a un alcance enorme pero finito.
         private static float DistanciaFinita(float maxDistance)
-            => float.IsFinite(maxDistance) ? maxDistance : 100000f;
+            => float.IsPositiveInfinity(maxDistance) ? 100000f : maxDistance;
+
+        private static bool EsFinito(Vector3 v)
+            => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
+
+        private static bool EsFinito(Quaternion q)
+            => float.IsFinite(q.x) && float.IsFinite(q.y) && float.IsFinite(q.z) && float.IsFinite(q.w);
+
+        // Dirección normalizada sin desbordar con componentes enormes
+        // ni perder direcciones diminutas pero válidas (Unity normaliza).
+        private static Vector3 DireccionSegura(Vector3 direction)
+        {
+            float m = Math.Max(Math.Abs(direction.x),
+                Math.Max(Math.Abs(direction.y), Math.Abs(direction.z)));
+            return m > 0f ? (direction / m).normalized : Vector3.zero;
+        }
+
+        // Rotación unitaria; el cuaternión cero/default vale identidad,
+        // como en la fachada Quaternion.normalized.
+        private static Quaternion RotacionSegura(Quaternion q)
+        {
+            float m = Math.Max(Math.Max(Math.Abs(q.x), Math.Abs(q.y)),
+                Math.Max(Math.Abs(q.z), Math.Abs(q.w)));
+            return m > 0f
+                ? new Quaternion(q.x / m, q.y / m, q.z / m, q.w / m).normalized
+                : Quaternion.identity;
+        }
+
+        // Unity no lanza por una consulta degenerada (origen/dirección
+        // NaN de un cálculo de gameplay, dirección cero o distancia
+        // negativa): simplemente no hay impacto. Lanzar aquí rompía
+        // el FixedUpdate entero del personaje (NeoFPS, 2026-12-17).
+        private static bool ConsultaRayoValida(Vector3 origin, Vector3 direction, float maxDistance)
+            => EsFinito(origin) && EsFinito(direction)
+               && (direction.x != 0f || direction.y != 0f || direction.z != 0f)
+               && !float.IsNaN(maxDistance) && maxDistance >= 0f;
+
+        private static bool ConsultaFormaValida(int kind, Vector3 a, Vector3 b, float radius,
+            Quaternion rotation, Vector3 direction, float maxDistance)
+            => ConsultaRayoValida(a, direction, maxDistance)
+               && EsFinito(b) && EsFinito(rotation)
+               && float.IsFinite(radius) && radius >= 0f
+               && (kind != 2 || (b.x >= 0f && b.y >= 0f && b.z >= 0f));
 
         /// <summary>Transform real de una entidad (null si id 0).</summary>
         internal static Transform? TransformDe(ulong entityId)
@@ -286,6 +328,8 @@ namespace UnityEngine
         {
             hit = default;
             hit.triangleIndex = -1;
+            if (!ConsultaRayoValida(origin, direction, maxDistance)) return false;
+            direction = DireccionSegura(direction);
             if (!GlassEngine.Core.RuntimeBridge.CastRayMasked(
                     new InteropVector3(origin.x, origin.y, origin.z),
                     new InteropVector3(direction.x, direction.y, direction.z),
@@ -362,7 +406,7 @@ namespace UnityEngine
         {
             Vector3 delta = end - start;
             float dist = delta.magnitude;
-            if (dist <= 0f) { hit = default; hit.triangleIndex = -1; return false; }
+            if (!EsFinito(start) || !EsFinito(end) || !(dist > 0f)) { hit = default; hit.triangleIndex = -1; return false; }
             return RaycastInterno(start, delta / dist, out hit, dist, layerMask, queryTriggerInteraction, 0);
         }
 
@@ -381,7 +425,7 @@ namespace UnityEngine
         {
             Vector3 delta = end - start;
             float dist = delta.magnitude;
-            if (dist <= 0f || results is null || results.Length == 0) return 0;
+            if (!EsFinito(start) || !EsFinito(end) || !(dist > 0f) || results is null || results.Length == 0) return 0;
             return RaycastNonAlloc(start, delta / dist, results, dist, layerMask, queryTriggerInteraction);
         }
 
@@ -402,6 +446,9 @@ namespace UnityEngine
         /// <summary>Todos los impactos del rayo, ordenados por distancia.</summary>
         public static RaycastHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
+            if (!ConsultaRayoValida(origin, direction, maxDistance))
+                return Array.Empty<RaycastHit>();
+            direction = DireccionSegura(direction);
             var hits = GlassEngine.Core.RuntimeBridge.CastRayAll(
                 new InteropVector3(origin.x, origin.y, origin.z),
                 new InteropVector3(direction.x, direction.y, direction.z),
@@ -424,7 +471,8 @@ namespace UnityEngine
         public static int RaycastNonAlloc(Vector3 origin, Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
             if (results is null) throw new ArgumentNullException(nameof(results));
-            if (results.Length == 0) return 0;
+            if (results.Length == 0 || !ConsultaRayoValida(origin, direction, maxDistance)) return 0;
+            direction = DireccionSegura(direction);
             var buffer = BufferNonAlloc(results.Length);
             int n = GlassEngine.Core.RuntimeBridge.CastRayAllInto(
                 new InteropVector3(origin.x, origin.y, origin.z),
@@ -451,6 +499,9 @@ namespace UnityEngine
         {
             hit = default;
             hit.triangleIndex = -1;
+            if (!ConsultaFormaValida(kind, a, b, radius, rotation, direction, maxDistance)) return false;
+            direction = DireccionSegura(direction);
+            rotation = RotacionSegura(rotation);
             if (!GlassEngine.Core.RuntimeBridge.CastShape(kind,
                     new InteropVector3(a.x, a.y, a.z),
                     new InteropVector3(b.x, b.y, b.z),
@@ -477,6 +528,10 @@ namespace UnityEngine
             Vector3 direction, float maxDistance, LayerMask layerMask,
             QueryTriggerInteraction qti = QueryTriggerInteraction.UseGlobal)
         {
+            if (!ConsultaFormaValida(kind, a, b, radius, rotation, direction, maxDistance))
+                return Array.Empty<RaycastHit>();
+            direction = DireccionSegura(direction);
+            rotation = RotacionSegura(rotation);
             var hits = GlassEngine.Core.RuntimeBridge.CastShapeAll(kind,
                 new InteropVector3(a.x, a.y, a.z),
                 new InteropVector3(b.x, b.y, b.z),
@@ -492,7 +547,9 @@ namespace UnityEngine
             QueryTriggerInteraction qti = QueryTriggerInteraction.UseGlobal)
         {
             if (results is null) throw new ArgumentNullException(nameof(results));
-            if (results.Length == 0) return 0;
+            if (results.Length == 0 || !ConsultaFormaValida(kind, a, b, radius, rotation, direction, maxDistance)) return 0;
+            direction = DireccionSegura(direction);
+            rotation = RotacionSegura(rotation);
             var buffer = BufferNonAlloc(results.Length);
             int n = GlassEngine.Core.RuntimeBridge.CastShapeAllInto(kind,
                 new InteropVector3(a.x, a.y, a.z),
@@ -588,6 +645,8 @@ namespace UnityEngine
         /// <summary>Colliders que intersectan la esfera (OverlapSphere de Unity).</summary>
         public static Collider[] OverlapSphere(Vector3 position, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
+            if (!EsFinito(position) || !float.IsFinite(radius) || radius < 0f)
+                return Array.Empty<Collider>();
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
                 new InteropVector3(position.x, position.y, position.z),
                 radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
@@ -600,7 +659,7 @@ namespace UnityEngine
         /// <summary>Como OverlapSphere escribiendo en el búfer del llamante.</summary>
         public static int OverlapSphereNonAlloc(Vector3 position, float radius, Collider[] results, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
-            if (results is null || results.Length == 0) return 0;
+            if (results is null || results.Length == 0 || !EsFinito(position) || !float.IsFinite(radius) || radius < 0f) return 0;
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
                 new InteropVector3(position.x, position.y, position.z),
                 radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
@@ -613,6 +672,8 @@ namespace UnityEngine
         /// <summary>Colliders que intersectan la cápsula entre dos puntos (OverlapCapsule de Unity).</summary>
         public static Collider[] OverlapCapsule(Vector3 point0, Vector3 point1, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
+            if (!EsFinito(point0) || !EsFinito(point1) || !float.IsFinite(radius) || radius < 0f)
+                return Array.Empty<Collider>();
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapCapsule(
                 new InteropVector3(point0.x, point0.y, point0.z),
                 new InteropVector3(point1.x, point1.y, point1.z),
@@ -626,7 +687,7 @@ namespace UnityEngine
         /// <summary>Como OverlapCapsule escribiendo en el búfer del llamante.</summary>
         public static int OverlapCapsuleNonAlloc(Vector3 point0, Vector3 point1, float radius, Collider[] results, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
-            if (results is null || results.Length == 0) return 0;
+            if (results is null || results.Length == 0 || !EsFinito(point0) || !EsFinito(point1) || !float.IsFinite(radius) || radius < 0f) return 0;
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapCapsule(
                 new InteropVector3(point0.x, point0.y, point0.z),
                 new InteropVector3(point1.x, point1.y, point1.z),
@@ -639,6 +700,10 @@ namespace UnityEngine
 
         public static Collider[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
+            if (!EsFinito(center) || !EsFinito(halfExtents) || !EsFinito(rotation)
+                || halfExtents.x < 0f || halfExtents.y < 0f || halfExtents.z < 0f)
+                return Array.Empty<Collider>();
+            rotation = RotacionSegura(rotation);
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapBox(
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
@@ -656,7 +721,9 @@ namespace UnityEngine
         /// </summary>
         public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents, Collider[] results, Quaternion rotation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
-            if (results is null || results.Length == 0) return 0;
+            if (results is null || results.Length == 0 || !EsFinito(center) || !EsFinito(halfExtents) || !EsFinito(rotation)
+                || halfExtents.x < 0f || halfExtents.y < 0f || halfExtents.z < 0f) return 0;
+            rotation = RotacionSegura(rotation);
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapBox(
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
@@ -672,20 +739,28 @@ namespace UnityEngine
 
         /// <summary>¿Hay algún collider dentro de la esfera? (CheckSphere de Unity).</summary>
         public static bool CheckSphere(Vector3 position, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
-                new InteropVector3(position.x, position.y, position.z),
-                radius, unchecked((uint)layerMask.value), 0).Length > 0;
+            => EsFinito(position) && float.IsFinite(radius) && radius >= 0f
+               && GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
+                   new InteropVector3(position.x, position.y, position.z),
+                   radius, unchecked((uint)layerMask.value), 0,
+                   Flags(queryTriggerInteraction)).Length > 0;
 
         public static bool CheckSphere(Vector3 position, float radius)
             => CheckSphere(position, radius, (LayerMask)AllLayers);
 
         /// <summary>¿Hay algún collider dentro de la caja orientada? (CheckBox de Unity).</summary>
         public static bool CheckBox(Vector3 center, Vector3 halfExtents, Quaternion orientation, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => GlassEngine.Core.RuntimeBridge.OverlapBox(
+        {
+            if (!EsFinito(center) || !EsFinito(halfExtents) || !EsFinito(orientation)
+                || halfExtents.x < 0f || halfExtents.y < 0f || halfExtents.z < 0f)
+                return false;
+            orientation = RotacionSegura(orientation);
+            return GlassEngine.Core.RuntimeBridge.OverlapBox(
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
                 new InteropQuaternion(orientation.x, orientation.y, orientation.z, orientation.w),
                 unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction)).Length > 0;
+        }
 
         public static bool CheckBox(Vector3 center, Vector3 halfExtents, Quaternion orientation)
             => CheckBox(center, halfExtents, orientation, (LayerMask)AllLayers);
@@ -695,10 +770,12 @@ namespace UnityEngine
 
         /// <summary>¿Hay algún collider dentro de la cápsula entre dos puntos? (CheckCapsule de Unity).</summary>
         public static bool CheckCapsule(Vector3 start, Vector3 end, float radius, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => GlassEngine.Core.RuntimeBridge.OverlapCapsule(
-                new InteropVector3(start.x, start.y, start.z),
-                new InteropVector3(end.x, end.y, end.z),
-                radius, unchecked((uint)layerMask.value), 0).Length > 0;
+            => EsFinito(start) && EsFinito(end) && float.IsFinite(radius) && radius >= 0f
+               && GlassEngine.Core.RuntimeBridge.OverlapCapsule(
+                   new InteropVector3(start.x, start.y, start.z),
+                   new InteropVector3(end.x, end.y, end.z),
+                   radius, unchecked((uint)layerMask.value), 0,
+                   Flags(queryTriggerInteraction)).Length > 0;
 
         public static bool CheckCapsule(Vector3 start, Vector3 end, float radius)
             => CheckCapsule(start, end, radius, (LayerMask)AllLayers);
