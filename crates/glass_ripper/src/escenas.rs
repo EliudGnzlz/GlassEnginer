@@ -58,9 +58,9 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 28] = [
-    4, 20, 23, 33, 54, 59, 64, 65, 81, 82, 95, 108, 114, 135, 136, 137, 143, 145, 146, 147, 149,
-    153, 198, 199, 222, 223, 224, 225,
+const CLASES_COMPONENTE: [i32; 37] = [
+    4, 20, 23, 33, 54, 59, 64, 65, 81, 82, 95, 96, 108, 114, 120, 135, 136, 137, 143, 145, 146,
+    147, 149, 153, 154, 164, 165, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225,
 ];
 
 /// Clases de articulación Unity: Hinge 59, Spring 145, Character 147,
@@ -503,6 +503,15 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         143 => "CharacterController",
         81 => "AudioListener",
         82 => "AudioSource",
+        164 => "AudioReverbFilter",
+        165 => "AudioHighPassFilter",
+        169 => "AudioLowPassFilter",
+        170 => "AudioDistortionFilter",
+        96 => "TrailRenderer",
+        120 => "LineRenderer",
+        215 => "ReflectionProbe",
+        218 => "Terrain",
+        154 => "Collider",
         198 | 199 => "ParticleEmitter",
         222 => "CanvasRenderer",
         223 => "Canvas",
@@ -943,7 +952,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 81 | 82 | 95 | 108 | 198 | 199 | 222 | 223 | 225 => {
+                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {
                         anadir_componente(&mut e, nombre);
