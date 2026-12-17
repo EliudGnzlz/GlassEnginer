@@ -3144,9 +3144,27 @@ private int _layer;
         /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
         public SceneManagement.Scene scene => SceneManagement.SceneManager.GetActiveScene();
 
-        // v1: sin propagación de actividad por la jerarquía de padres,
-        // activeInHierarchy equivale a activeSelf.
-        public bool activeInHierarchy => activeSelf;
+        /// <summary>
+        /// Como Unity: activo solo si el objeto y todos sus ancestros
+        /// están activos. Sin esto, un hijo de una raíz inactiva
+        /// despertaba (Awake) antes de la activación y sus
+        /// GetComponentInParent no encontraban los componentes de la
+        /// raíz, que para la búsqueda seguía inactiva.
+        /// </summary>
+        public bool activeInHierarchy
+        {
+            get
+            {
+                GameObject? actual = this;
+                for (int i = 0; actual is not null && i < 256; i++)
+                {
+                    if (!actual.activeSelf)
+                        return false;
+                    actual = actual.transform.parent?.gameObject;
+                }
+                return true;
+            }
+        }
 
         private readonly List<Component> _components = new();
 
