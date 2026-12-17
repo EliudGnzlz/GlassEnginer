@@ -6478,8 +6478,16 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                 }
                 continue;
             }
-            // Modificada: sin diff guardado, comportamiento de la Fase A
-            // (no se pisa jamás en silencio).
+            // Modificada pero el asset no derivó desde la base
+            // guardada: es el estado normal de una instancia Unity
+            // importada (overrides ya expandidos en la escena) y no
+            // hay nada que actualizar. Avisar aquí era ruido en cada
+            // carga (70 avisos en DemoFacility) sin pérdida alguna.
+            if guardada.as_deref() == Some(huella_asset.as_str()) {
+                continue;
+            }
+            // Modificada y asset derivado: sin diff guardado,
+            // comportamiento de la Fase A (no se pisa en silencio).
             let overrides = self
                 .get_entity(raiz_id)
                 .and_then(|r| r.prefab_overrides.clone());
@@ -6489,11 +6497,6 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                 ));
                 continue;
             };
-            // Con diff y sin deriva del asset, la instancia ya es
-            // asset+diff: re-expandir sería idéntico, no se toca nada.
-            if guardada.as_deref() == Some(huella_asset.as_str()) {
-                continue;
-            }
             self.reexpandir_con_overrides(raiz_id, &fuente, &prefab, overrides, &mut avisos);
         }
         avisos
@@ -7026,17 +7029,58 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
         };
 
         // Entidades actuales de la instancia: (id de escena, local_id).
-        let actuales: Vec<(u64, Option<u64>)> = recorrer_subarbol(&self.entities, raiz_id)
+        let nodos_escena = recorrer_subarbol(&self.entities, raiz_id);
+        let actuales: Vec<(u64, Option<u64>)> = nodos_escena
             .iter()
             .map(|n| (n.e.id, n.e.prefab_local_id))
             .collect();
-        let mut escena_por_local: HashMap<u64, u64> = actuales
-            .iter()
-            .filter(|(id, _)| *id != raiz_id)
-            .filter_map(|(id, local)| local.map(|l| (l, *id)))
-            .collect();
+        // Clave de emparejado ACOTADA por frontera: los miembros de
+        // una anidada conservan su local interior (1..7) y los de la
+        // exterior el suyo (también 1..7). Clavear por local pelado
+        // colisionaba ambos espacios: dos entidades nuevas recibían
+        // el mismo id de escena y una pisaba a la otra (armas
+        // NeoFPS: LocalWeapon sustituido por un miembro de óptica).
+        // Ámbito = id de escena de la raíz anidada que lo contiene
+        // (None en la exterior; la raíz anidada misma va en None,
+        // claveada por su hueco).
+        let mut ambito_escena: HashMap<u64, Option<u64>> = HashMap::new();
+        let mut escena_por_local: HashMap<(Option<u64>, u64), u64> = HashMap::new();
+        // Vínculo vivo de cada raíz anidada de la escena, para no
+        // descartarlo al copiarla del snapshot del asset exterior.
+        let mut vinculo_anidada: HashMap<
+            u64,
+            (Option<String>, Option<String>, Option<crate::prefab::PrefabOverrides>),
+        > = HashMap::new();
+        for n in &nodos_escena {
+            let ambito = match n.padre {
+                None => None,
+                Some(p) => {
+                    if p.id != raiz_id && p.prefab_source.is_some() {
+                        Some(p.id)
+                    } else {
+                        ambito_escena.get(&p.id).copied().flatten()
+                    }
+                }
+            };
+            ambito_escena.insert(n.e.id, ambito);
+            if n.e.id != raiz_id {
+                if let Some(local) = n.e.prefab_local_id {
+                    escena_por_local.insert((ambito, local), n.e.id);
+                }
+                if ambito.is_none() && n.e.prefab_source.is_some() {
+                    vinculo_anidada.insert(
+                        n.e.id,
+                        (
+                            n.e.prefab_source.clone(),
+                            n.e.prefab_hash.clone(),
+                            n.e.prefab_overrides.clone(),
+                        ),
+                    );
+                }
+            }
+        }
         // La raíz sigue siendo la raíz aunque su id en el asset haya cambiado.
-        escena_por_local.insert(prefab.root_entity.id, raiz_id);
+        escena_por_local.insert((None, prefab.root_entity.id), raiz_id);
 
         let nodos = recorrer_subarbol(
             std::iter::once(&prefab.root_entity).chain(&prefab.descendant_entities),
@@ -7058,20 +7102,46 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                 }
             }
         }
-        let mut asset_a_escena: HashMap<u64, u64> = HashMap::new();
+        // Ámbito asset de cada nodo: id (en el asset) de la raíz
+        // anidada que lo contiene, si cuelga de una.
+        let mut ambito_asset: HashMap<u64, Option<u64>> = HashMap::new();
         for n in &nodos {
-            // Clave de emparejado con la escena: la raíz y los miembros
-            // por su id en el asset (la anidada, por su hueco); lo que
-            // cuelga de una anidada, por su local ALMACENADO (su id en
-            // el asset interior), que es el que la escena conserva.
-            let clave = if n.padre.is_none() {
-                Some(prefab.root_entity.id)
-            } else if bajo_anidada.contains(&n.e.id) {
-                n.e.prefab_local_id
-            } else {
-                Some(n.e.id)
+            let ambito = match n.padre {
+                None => None,
+                Some(p) => {
+                    if es_raiz_anidada.contains(&p.id) {
+                        Some(p.id)
+                    } else {
+                        ambito_asset.get(&p.id).copied().flatten()
+                    }
+                }
             };
-            let id = match clave.and_then(|c| escena_por_local.get(&c)) {
+            ambito_asset.insert(n.e.id, ambito);
+        }
+        let mut asset_a_escena: HashMap<u64, u64> = HashMap::new();
+        let mut ids_usados: HashSet<u64> = HashSet::new();
+        for n in &nodos {
+            // Clave acotada: exterior por id en el asset (la anidada,
+            // por su hueco); bajo anidada, por (raíz anidada en
+            // escena, local almacenado interior).
+            let clave: Option<(Option<u64>, u64)> = if n.padre.is_none() {
+                Some((None, prefab.root_entity.id))
+            } else if bajo_anidada.contains(&n.e.id) {
+                let ambito_esc = ambito_asset
+                    .get(&n.e.id)
+                    .copied()
+                    .flatten()
+                    .and_then(|raiz_anidada_asset| {
+                        asset_a_escena.get(&raiz_anidada_asset).copied()
+                    });
+                match (ambito_esc, n.e.prefab_local_id) {
+                    (Some(a), Some(local)) => Some((Some(a), local)),
+                    _ => None,
+                }
+            } else {
+                Some((None, n.e.id))
+            };
+            let mut id = match clave.and_then(|c| escena_por_local.get(&c)) {
                 Some(&id) => id,
                 None => {
                     let id = self.next_entity_id;
@@ -7079,6 +7149,12 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                     id
                 }
             };
+            // Nunca dos entidades nuevas con el mismo id de escena.
+            if !ids_usados.insert(id) {
+                id = self.next_entity_id;
+                self.next_entity_id += 1;
+                ids_usados.insert(id);
+            }
             asset_a_escena.insert(n.e.id, id);
         }
 
@@ -7094,9 +7170,19 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                 // la contaría como añadida y a su hueco como quitada).
                 e.prefab_local_id = Some(local_raiz.unwrap_or(n.e.id));
             } else if es_raiz_anidada.contains(&n.e.id) {
-                // Raíz de la anidada almacenada: el clon ya trae su
-                // vínculo del asset; su local pasa a ser su hueco aquí.
+                // Raíz de la anidada almacenada: su local pasa a ser
+                // su hueco aquí y conserva el vínculo VIVO de la
+                // escena (fuente/hash/overrides), no el del snapshot:
+                // descartarlo hacía que su turno de refresco la viera
+                // «modificada» y perdiera overrides como active=false.
                 e.prefab_local_id = Some(n.e.id);
+                if let Some((fuente_a, hash_a, overrides_a)) =
+                    vinculo_anidada.get(&e.id)
+                {
+                    e.prefab_source = fuente_a.clone();
+                    e.prefab_hash = hash_a.clone();
+                    e.prefab_overrides = overrides_a.clone();
+                }
             } else if bajo_anidada.contains(&n.e.id) {
                 // Dentro de la anidada: copia literal del asset (local,
                 // fuente y hash almacenados son los suyos).
@@ -11373,6 +11459,18 @@ mod prefab_refresco_diff_tests {
         assert_eq!(scene.get_entity(c).unwrap().transform.position, [1.0, 2.0, 3.0]);
         let b = id_de(&scene, 12);
         assert_eq!(scene.get_entity(b).unwrap().name, "B", "no llega lo del asset");
+    }
+
+    #[test]
+    fn refresco_modificada_sin_deriva_del_asset_es_silencioso() {
+        // Instancia importada con overrides ya expandidos y asset
+        // intacto: nada que actualizar, ningún aviso.
+        let (mut scene, prefab, _raiz) = instanciar();
+        let c = id_de(&scene, 13);
+        scene.get_entity_mut(c).unwrap().transform.position = [1.0, 2.0, 3.0];
+        let avisos = scene.refrescar_instancias_prefab(&|_| Some(prefab.clone()));
+        assert!(avisos.is_empty(), "sin deriva no avisa: {avisos:?}");
+        assert_eq!(scene.get_entity(c).unwrap().transform.position, [1.0, 2.0, 3.0]);
     }
 }
 

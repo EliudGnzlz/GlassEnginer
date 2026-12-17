@@ -8600,6 +8600,20 @@ fn lanzar_hub_al_salir() {
         // después del bucle, aunque el cuerpo retorne antes.
         self.procesar_eventos_recarga();
 
+        self.cargar_modelos_referenciados_escena();
+    }
+
+    /// Carga bajo demanda los modelos referenciados por la escena
+    /// que aún no están en caché. La llama el frame y también
+    /// `rebuild_physics_from_scene` ANTES de armar colliders: sin
+    /// esto, una escena de proyecto abierto tras la precarga nacía
+    /// con física de primitivos y primer frame magenta, y la
+    /// geometría real llegaba un frame después sin reconstruir
+    /// nada (NeoFPS med33: 705 MeshCollider degradados).
+    fn cargar_modelos_referenciados_escena(&mut self) {
+        if self.renderer.is_none() || self.vulkan_context.is_none() {
+            return;
+        }
         // Recarga bajo demanda: evict_idle expulsa los modelos ociosos y nada
         // los recargaba al volver a una escena que los referencia (se veía el
         // cubo de respaldo para siempre). Se cargan TODOS los que falten en
@@ -10744,6 +10758,9 @@ fn lanzar_hub_al_salir() {
     }
 
     fn rebuild_physics_from_scene(&mut self) {
+        // Modelos referenciados dentro ANTES de resolver geometría
+        // de MeshCollider (ver cargar_modelos_referenciados_escena).
+        self.cargar_modelos_referenciados_escena();
         // Mundo nuevo: las posiciones previas del pase de cruce
         // pertenecen a la escena anterior.
         self.portal_prev_pos.clear();
