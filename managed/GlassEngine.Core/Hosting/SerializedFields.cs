@@ -677,17 +677,21 @@ internal static class SerializedFields
         for (int i = 0; i < arreglo.Length; i++)
         {
             int o = i * tam;
-            object v = elemento == typeof(sbyte) ? (sbyte)bytes[o]
-                : elemento == typeof(byte) ? bytes[o]
-                : elemento == typeof(short) ? BitConverter.ToInt16(bytes, o)
-                : elemento == typeof(ushort) ? BitConverter.ToUInt16(bytes, o)
-                : elemento == typeof(char) ? (char)BitConverter.ToUInt16(bytes, o)
-                : elemento == typeof(int) ? BitConverter.ToInt32(bytes, o)
-                : elemento == typeof(uint) ? BitConverter.ToUInt32(bytes, o)
-                : elemento == typeof(float) ? BitConverter.ToSingle(bytes, o)
-                : elemento == typeof(long) ? BitConverter.ToInt64(bytes, o)
-                : elemento == typeof(ulong) ? BitConverter.ToUInt64(bytes, o)
-                : BitConverter.ToDouble(bytes, o);
+            // Cada rama va casteada a object: sin eso el ternario
+            // promueve todos los numéricos a double y SetValue sobre
+            // p. ej. int[] lanza «Cannot widen...» (el hex se
+            // descartaba y m_GroupSizes quedaba vacío).
+            object v = elemento == typeof(sbyte) ? (object)(sbyte)bytes[o]
+                : elemento == typeof(byte) ? (object)bytes[o]
+                : elemento == typeof(short) ? (object)BitConverter.ToInt16(bytes, o)
+                : elemento == typeof(ushort) ? (object)BitConverter.ToUInt16(bytes, o)
+                : elemento == typeof(char) ? (object)(char)BitConverter.ToUInt16(bytes, o)
+                : elemento == typeof(int) ? (object)BitConverter.ToInt32(bytes, o)
+                : elemento == typeof(uint) ? (object)BitConverter.ToUInt32(bytes, o)
+                : elemento == typeof(float) ? (object)BitConverter.ToSingle(bytes, o)
+                : elemento == typeof(long) ? (object)BitConverter.ToInt64(bytes, o)
+                : elemento == typeof(ulong) ? (object)BitConverter.ToUInt64(bytes, o)
+                : (object)BitConverter.ToDouble(bytes, o);
             arreglo.SetValue(v, i);
         }
         return arreglo;

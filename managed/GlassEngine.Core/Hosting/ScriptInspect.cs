@@ -209,13 +209,24 @@ internal static class ScriptInspect
             if (current is null) { error = $"null antes de '{seg}'"; return null!; }
             Type t = current.GetType();
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            PropertyInfo? p = t.GetProperty(seg, flags);
+            // GetField/GetProperty sin DeclaredOnly no ven miembros
+            // privados de clases base (m_WieldableRoot de
+            // FpsInventoryBase): recorrer la cadena y, al final, el
+            // tipo completo para propiedades Unity (transform...).
+            PropertyInfo? p = null;
+            FieldInfo? f = null;
+            foreach (Type c in Chain(t))
+            {
+                p ??= c.GetProperty(seg, flags | BindingFlags.DeclaredOnly);
+                f ??= c.GetField(seg, flags | BindingFlags.DeclaredOnly);
+            }
+            p ??= t.GetProperty(seg, flags);
+            f ??= t.GetField(seg, flags);
             if (p is not null && p.CanRead && p.GetIndexParameters().Length == 0)
             {
                 try { current = p.GetValue(current)!; continue; }
                 catch (Exception ex) { error = $"'{seg}' lanzó {ex.GetType().Name}: {ex.Message}"; return null!; }
             }
-            FieldInfo? f = t.GetField(seg, flags);
             if (f is not null)
             {
                 try { current = f.GetValue(current)!; continue; }

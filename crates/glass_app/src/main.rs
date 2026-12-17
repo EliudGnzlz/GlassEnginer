@@ -980,8 +980,18 @@ impl EngineSceneBridge {
                 mask: body.collision_mask,
                 is_trigger: body.mesh_collider_is_trigger,
             },
-            model: model.to_string(),
-            object: ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty()),
+            model: if body.mesh_collider_model.is_empty() {
+                model.to_string()
+            } else {
+                body.mesh_collider_model.clone()
+            },
+            object: if body.mesh_collider_model.is_empty() {
+                ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty())
+            } else if body.mesh_collider_object.is_empty() {
+                None
+            } else {
+                Some(body.mesh_collider_object.clone())
+            },
             entity_name: ent.name.clone(),
             world_scale: glass_core::mat4_scale(world),
             constraints: body.constraints,
@@ -10812,7 +10822,11 @@ let resueltos = if body.has_collider {
                 } else if body.mesh_collider != glass_core::MeshColliderMode::None {
                     Some((
                         body.mesh_collider,
-                        model.to_string(),
+                        if body.mesh_collider_model.is_empty() {
+                            model.to_string()
+                        } else {
+                            body.mesh_collider_model.clone()
+                        },
                         glass_core::mat4_scale(world),
                         body.body_type == "Static",
                         ColliderConfig {
@@ -10820,7 +10834,13 @@ let resueltos = if body.has_collider {
                             mask: body.collision_mask,
                             is_trigger: body.mesh_collider_is_trigger,
                         },
-                        ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty()),
+                        if body.mesh_collider_model.is_empty() {
+                            ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty())
+                        } else if body.mesh_collider_object.is_empty() {
+                            None
+                        } else {
+                            Some(body.mesh_collider_object.clone())
+                        },
                         ent.name.clone(),
                     ))
                 } else {

@@ -228,6 +228,10 @@ public static class Input
 
     public static bool GetKey(string keyName)
     {
+        // Unity acepta "mouse 0".."mouse 6" como nombre de tecla.
+        if (TryMouseName(keyName, out int botonMouse))
+            return GetMouseButton(botonMouse);
+
         if (!TryRead(out var data))
             return false;
 
@@ -261,6 +265,9 @@ public static class Input
 
     public static bool GetKeyDown(string keyName)
     {
+        if (TryMouseName(keyName, out int botonMouse))
+            return GetMouseButtonDown(botonMouse);
+
         if (!TryRead(out var data))
             return false;
 
@@ -276,6 +283,9 @@ public static class Input
 
     public static bool GetKeyUp(string keyName)
     {
+        if (TryMouseName(keyName, out int botonMouse))
+            return GetMouseButtonUp(botonMouse);
+
         if (!TryRead(out var data))
             return false;
 
@@ -583,6 +593,21 @@ public static class Input
             sb.Append(char.ToLowerInvariant(c));
         }
         return sb.ToString();
+    }
+
+    private static bool TryMouseName(string name, out int button)
+    {
+        button = -1;
+        if (string.IsNullOrEmpty(name))
+            return false;
+        string n = NormalizeKeyName(name);
+        if (n.Length == 6 && n.StartsWith("mouse", System.StringComparison.Ordinal)
+            && n[5] >= '0' && n[5] <= '6')
+        {
+            button = n[5] - '0';
+            return true;
+        }
+        return false;
     }
 
     private static bool TryResolveKeyName(string name, out int first, out int second)

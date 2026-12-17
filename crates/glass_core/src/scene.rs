@@ -559,6 +559,15 @@ pub struct PhysicsData {
     /// "" = sin material (usa `body_fallback_material`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mesh_collider_material: String,
+    /// Modelo de la malla del MeshCollider (`m_Mesh` de Unity), que puede
+    /// diferir de la malla renderizada o existir sin MeshRenderer
+    /// (p. ej. PhysicsRough/PhysicsDetail de NeoFPS). "" = usar la
+    /// malla de la entidad, como hasta ahora.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mesh_collider_model: String,
+    /// Sub-objeto del modelo anterior. "" = enlace por nombre.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mesh_collider_object: String,
     /// true = el Mesh Collider es sensor.
     #[serde(default)]
     pub mesh_collider_is_trigger: bool,
@@ -674,6 +683,8 @@ impl Default for PhysicsData {
             automatic_inertia_tensor: true,
             mesh_collider: MeshColliderMode::None,
             mesh_collider_material: String::new(),
+            mesh_collider_model: String::new(),
+            mesh_collider_object: String::new(),
             mesh_collider_is_trigger: false,
             linear_damping: 1.5,
             angular_damping: 0.0,
@@ -4521,6 +4532,8 @@ impl EntityData {
                 colliders: Vec::new(),
                 mesh_collider: MeshColliderMode::None,
                 mesh_collider_material: String::new(),
+                mesh_collider_model: String::new(),
+                mesh_collider_object: String::new(),
                 mesh_collider_is_trigger: false,
             })
         } else {
@@ -6227,6 +6240,46 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
     }
 
 
+
+/// Reparación de escenas importadas antes de guardar `m_Mesh` del
+/// MeshCollider: si el collider de malla no trae referencia propia ni
+/// malla renderizada en la entidad, hereda la del ancestro más cercano
+/// con malla (patrón Unity PhysicsRough/PhysicsDetail bajo el objeto
+/// renderizado). Sin esto caía a caja 0.5 y el suelo no existía.
+pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
+    use std::collections::HashMap;
+    let malla_por_id: HashMap<u64, (String, String)> = entities
+        .iter()
+        .filter_map(|e| {
+            e.mesh
+                .as_ref()
+                .filter(|m| !m.model.is_empty())
+                .map(|m| (e.id, (m.model.clone(), m.object.clone())))
+        })
+        .collect();
+    let padre_por_id: HashMap<u64, Option<u64>> =
+        entities.iter().map(|e| (e.id, e.parent)).collect();
+    for e in entities.iter_mut() {
+        let Some(p) = e.physics.as_mut() else { continue };
+        if matches!(p.mesh_collider, MeshColliderMode::None)
+            || !p.mesh_collider_model.is_empty()
+            || e.mesh.as_ref().is_some_and(|m| !m.model.is_empty())
+        {
+            continue;
+        }
+        let mut actual = e.parent;
+        for _ in 0..64 {
+            let Some(id) = actual else { break };
+            if let Some((modelo, objeto)) = malla_por_id.get(&id) {
+                p.mesh_collider_model = modelo.clone();
+                p.mesh_collider_object = objeto.clone();
+                break;
+            }
+            actual = padre_por_id.get(&id).copied().flatten();
+        }
+    }
+}
+
     pub fn replace_entities(&mut self, mut entities: Vec<EntityData>) {
         // Único punto de sustitución del mundo (carga, importador
         // directo, MCP): la coherencia tag/is_main se repara aquí.
@@ -6237,6 +6290,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
         for e in &mut entities {
             derivar_ui_desde_scripts(e, &|_| None);
         }
+        Self::reparar_mesh_collider_legado(&mut entities);
         self.entities = entities;
         self.next_entity_id = self.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
 
@@ -6364,6 +6418,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
             sincronizar_marca_camara_principal(std::slice::from_mut(&mut desc_clone));
             self.entities.push(desc_clone);
         }
+        Self::reparar_mesh_collider_legado(&mut self.entities);
 
         new_root_id
     }
@@ -10645,6 +10700,26 @@ mod scene_index_tests {
         let spec = spec_por_defecto("Pyramid");
         assert_eq!(spec.shape, "Box");
         assert_eq!(spec.size, [0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn mesh_collider_legado_hereda_malla_del_ancestro() {
+        let mut padre = EntityData::new(1, "Floor".into(), vec![]);
+        padre.mesh = Some(MeshData {
+            model: "DemoFacility_Environment".into(),
+            object: "DemoFacility_Tunnel".into(),
+            ..Default::default()
+        });
+        let mut hijo = EntityData::new(2, "PhysicsRough".into(), vec![]);
+        hijo.parent = Some(1);
+        let mut fisica = PhysicsData::default();
+        fisica.mesh_collider = MeshColliderMode::TriMesh;
+        hijo.physics = Some(fisica);
+        let mut entities = vec![padre, hijo];
+        SceneState::reparar_mesh_collider_legado(&mut entities);
+        let p = entities[1].physics.as_ref().unwrap();
+        assert_eq!(p.mesh_collider_model, "DemoFacility_Environment");
+        assert_eq!(p.mesh_collider_object, "DemoFacility_Tunnel");
     }
 
     #[test]

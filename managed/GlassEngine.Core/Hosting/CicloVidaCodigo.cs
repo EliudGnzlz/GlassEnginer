@@ -42,20 +42,37 @@ internal static class CicloVidaCodigo
     }
 
     /// <summary>
-    /// Tras Instantiate, con la raíz ya parentada/colocada: despierta los
-    /// MonoBehaviour de código del clon en pre-orden, como Unity.
+    /// Tras Instantiate, con la raíz ya parentada/colocada: despierta
+    /// TODO MonoBehaviour del clon en pre-orden, como Unity (Awake y
+    /// OnEnable síncronos antes de devolver el clon). Los scripts de
+    /// escena se materializan ya con su sobre y su huésped despierta
+    /// en el acto; diferirlos al BeginFrame dejaba p. ej. el
+    /// ModularFirearmAmmoPickup de un drop sin Awake (m_Collider null)
+    /// cuando Drop() lo tocaba en la misma llamada.
     /// </summary>
     internal static void AlInstanciar(GameObject raiz)
     {
         if (!Application.isPlaying)
             return;
-        foreach (GameObject go in RecogerPreOrden(raiz))
+        var nodos = RecogerPreOrden(raiz);
+        // Materializar TODA la jerarquía antes de despertar: el Awake
+        // del padre puede buscar scripts de los hijos.
+        foreach (GameObject go in nodos)
+        {
+            if (ActivoEnJerarquia(go) && go.EntityId != 0)
+                RuntimeBridge.MaterializarScripts(go.EntityId, typeof(MonoBehaviour));
+        }
+        foreach (GameObject go in nodos)
         {
             if (!ActivoEnJerarquia(go))
                 continue;
             foreach (Component comp in CopiarComponentes(go))
             {
-                if (comp is MonoBehaviour mb && mb.Host is null && !mb._cicloDestruido)
+                if (comp is not MonoBehaviour mb || mb._cicloDestruido)
+                    continue;
+                if (mb.Host is not null)
+                    mb.Host.EnsureAwake();
+                else
                     Despertar(mb);
             }
         }

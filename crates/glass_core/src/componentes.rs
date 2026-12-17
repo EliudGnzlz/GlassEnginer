@@ -428,6 +428,8 @@ fn neutralizar_collider(p: &mut PhysicsData) {
     p.has_collider = false;
     p.colliders.clear();
     p.mesh_collider = PhysicsData::default().mesh_collider;
+    p.mesh_collider_model.clear();
+    p.mesh_collider_object.clear();
 }
 
 /// Copia solo la parte Rigidbody de `src` sobre `dest`.
@@ -457,6 +459,8 @@ fn copiar_parte_collider(dest: &mut PhysicsData, src: PhysicsData) {
     dest.legacy_friction = src.legacy_friction;
     dest.legacy_restitution = src.legacy_restitution;
     dest.mesh_collider_material = src.mesh_collider_material;
+    dest.mesh_collider_model = src.mesh_collider_model;
+    dest.mesh_collider_object = src.mesh_collider_object;
     dest.mesh_collider_is_trigger = src.mesh_collider_is_trigger;
 }
 
@@ -476,6 +480,10 @@ fn set_fisica(ent: &mut EntityData, nombre: &str, parcial: &Value, rigidbody: bo
         obj.entry("friction").or_insert(Value::Null);
         obj.entry("restitution").or_insert(Value::Null);
         obj.entry("mesh_collider_material")
+            .or_insert_with(|| Value::String(String::new()));
+        obj.entry("mesh_collider_model")
+            .or_insert_with(|| Value::String(String::new()));
+        obj.entry("mesh_collider_object")
             .or_insert_with(|| Value::String(String::new()));
     }
     let fusion = preparar(nombre, base, parcial)?;
@@ -525,6 +533,8 @@ mod tests {
         "friction",
         "restitution",
         "mesh_collider_material",
+        "mesh_collider_model",
+        "mesh_collider_object",
         "mesh_collider_is_trigger",
     ];
 

@@ -1025,6 +1025,15 @@ impl<'c, 'a> Estado<'c, 'a> {
             }
             if let Some(mut p) = f.physics {
                 p.layer = capa.clamp(0, 31) as u8;
+                // MeshCollider.m_Mesh: la malla del collider puede no
+                // ser la renderizada ni tener MeshRenderer (PhysicsRough
+                // de NeoFPS). Sin esto el collider caía a caja 0.5 y el
+                // suelo no existía para los casts.
+                if let Some((_, v)) = fisica.iter().find(|(c, _)| *c == 64) {
+                    let ref_malla = campo(v, "m_Mesh");
+                    p.mesh_collider_model = self.modelo_de(ref_malla);
+                    p.mesh_collider_object = self.objeto_de(ref_malla);
+                }
                 if p.has_collider {
                     anadir_componente(&mut e, "Collider");
                     for &(_, fid) in fisica_ids
@@ -1131,6 +1140,11 @@ impl<'c, 'a> Estado<'c, 'a> {
                 if let Some(mut p) = f.physics {
                     if let Some(previa) = &e.physics {
                         p.layer = previa.layer;
+                    }
+                    if doc.clase == 64 {
+                        let ref_malla = campo(v, "m_Mesh");
+                        p.mesh_collider_model = self.modelo_de(ref_malla);
+                        p.mesh_collider_object = self.objeto_de(ref_malla);
                     }
                     e.physics = Some(p);
                 }
@@ -2652,6 +2666,49 @@ MeshRenderer:
             objeto_de_submalla: &submalla,
         };
         convertir_prefab_interno("guid-prefab-legado", texto, &ctx, &HashMap::new())
+    }
+
+    #[test]
+    fn mesh_collider_sin_renderer_conserva_su_malla() {
+        // PhysicsRough de NeoFPS: MeshCollider con m_Mesh propio y sin
+        // MeshFilter/MeshRenderer. La referencia debe viajar en la
+        // física; si se pierde, el suelo cae a caja 0.5 y no hay grounding.
+        let texto = r#"
+--- !u!1 &1000001
+GameObject:
+  m_Component:
+  - component: {fileID: 4000001}
+  - component: {fileID: 6400001}
+  m_Layer: 9
+  m_Name: PhysicsRough
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &4000001
+Transform:
+  m_GameObject: {fileID: 1000001}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!64 &6400001
+MeshCollider:
+  m_GameObject: {fileID: 1000001}
+  m_Material: {fileID: 0}
+  m_IsTrigger: 0
+  m_Convex: 0
+  m_Mesh: {fileID: 4300000, guid: a1b2c3d4e5f60718293a4b5c6d7e8f90, type: 3}
+"#;
+        let (conv, _avisos) = convertir(texto).expect("convierte");
+        let fisica = conv
+            .prefab
+            .root_entity
+            .physics
+            .as_ref()
+            .expect("física presente");
+        assert_eq!(fisica.mesh_collider_model, "ModeloPlano");
+        assert_eq!(fisica.mesh_collider_object, "NodoPlano");
+        assert!(conv.prefab.root_entity.mesh.is_none());
     }
 
     #[test]

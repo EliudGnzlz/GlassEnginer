@@ -631,10 +631,12 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             {
                 // Primera aparición: se emite completa y se abre la ventana de resumen.
                 s_errors[key] = new ErrorStat { Count = 0, LastSummaryTimestamp = now };
-                // Sin stack: formatearlo tumbaba el proceso (segfault
-                // NeoFPS); tipo y mensaje bastan para el aviso y la
-                // excepción queda capturada, no cruza el FFI.
-                message = $"[{typeName}] excepción en {what}: {ex.GetType().Name}: {ex.Message}";
+                // Stack acotado como Unity: sin él un NRE de inventario
+                // es indiagnosticable. Solo primeras líneas.
+                string stack = ex.StackTrace ?? string.Empty;
+                string[] lineas = stack.Split('\n');
+                if (lineas.Length > 8) stack = string.Join("\n", lineas[..8]);
+                message = $"[{typeName}] excepción en {what}: {ex.GetType().Name}: {ex.Message}\n{stack}";
             }
             else
             {
