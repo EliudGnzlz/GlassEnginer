@@ -1081,6 +1081,15 @@ pub trait SceneBridge: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Sobre JSON de datos serializados de un script de la entidad:
+    /// la fachada lo aplica al materializar el componente en
+    /// GetComponent (clon recién instanciado), porque en Unity los
+    /// campos serializados ya vienen puestos al devolverlo y la
+    /// reconciliación del frame llegaría tarde.
+    fn entity_script_data(&self, _entity_id: u64, _clase: &str) -> Option<String> {
+        None
+    }
+
     /// Número de entidades de la escena viva, o `None` sin puente.
     fn entity_count(&self) -> Option<usize> {
         None
@@ -2553,6 +2562,15 @@ pub(crate) fn entity_script_classes(entity_id: u64) -> Vec<String> {
         cell.entity_script_classes(entity_id)
     } else {
         Vec::new()
+    }
+}
+
+/// Sobre de datos de un script de una entidad según el puente.
+pub(crate) fn entity_script_data(entity_id: u64, clase: &str) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.entity_script_data(entity_id, clase)
+    } else {
+        None
     }
 }
 

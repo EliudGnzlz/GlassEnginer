@@ -3190,6 +3190,27 @@ pub unsafe extern "C" fn scene_entity_script_classes(
     unsafe { copy_str_to_buf(&json, out, cap) }
 }
 
+/// Sobre JSON de datos serializados de un script de la entidad,
+/// con el patrón de búfer de la casa; vacío si no hay sobre.
+/// # Safety
+/// `clase` debe ser null o una cadena C UTF-8 válida; `out` null o
+/// memoria válida para `cap` bytes.
+pub unsafe extern "C" fn scene_entity_script_data(
+    entity_id: u64,
+    clase: *const c_char,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    if clase.is_null() {
+        return unsafe { copy_str_to_buf("", out, cap) };
+    }
+    let Ok(clase) = (unsafe { CStr::from_ptr(clase) }).to_str() else {
+        return unsafe { copy_str_to_buf("", out, cap) };
+    };
+    let json = crate::bridge::entity_script_data(entity_id, clase).unwrap_or_default();
+    unsafe { copy_str_to_buf(&json, out, cap) }
+}
+
 /// Tabla de callbacks de consulta de escena que `host.rs` entrega a
 /// C# de una sola vez (un puntero a struct, como manda la regla de
 /// la casa para puentes con varios callbacks). Los campos son
@@ -3209,6 +3230,7 @@ pub struct SceneQueryCallbacks {
     pub has_rect_transform: extern "C" fn(u64) -> i32,
     pub has_component: unsafe extern "C" fn(u64, *const c_char) -> i32,
     pub entity_script_classes: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
+    pub entity_script_data: unsafe extern "C" fn(u64, *const c_char, *mut c_char, usize) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3223,6 +3245,7 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     has_rect_transform: scene_has_rect_transform,
     has_component: scene_has_component,
     entity_script_classes: scene_entity_script_classes,
+    entity_script_data: scene_entity_script_data,
 };
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el

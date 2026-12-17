@@ -1766,6 +1766,12 @@ namespace UnityEngine
 
             var clon = GameObject.GetOrCreate(nuevoId, original.name);
             clon.name = original.name + " (Clone)";
+            // Si el original es la raíz materializada de un asset
+            // prefab (escondida inactiva en escena), el clon recupera
+            // el activeSelf del asset, como en Unity.
+            if (GlassEngine.Core.Hosting.SerializedFields.s_activoAsset
+                    .TryGetValue(original.EntityId, out bool activoAsset))
+                clon.SetActive(activoAsset);
             return clon;
         }
 
@@ -3622,8 +3628,11 @@ private int _layer;
                 if (boton is not null) return boton;
             }
             // Script de la entidad aún sin instancia (clon recién
-            // creado): se materializa en el acto como en Unity.
-            if (typeof(MonoBehaviour).IsAssignableFrom(type) && !type.IsAbstract)
+            // creado): se materializa en el acto como en Unity. El
+            // tipo pedido puede ser concreto, una base abstracta o
+            // una interfaz: la clase declarada en la entidad es la
+            // concreta que se instancia.
+            if (typeof(MonoBehaviour).IsAssignableFrom(type) || type.IsInterface)
             {
                 Component? script = RuntimeBridge.MaterializarScript(EntityId, type);
                 if (script is not null) return script;
@@ -3771,7 +3780,19 @@ private int _layer;
             {
                 try
                 {
-                    if (BuscarComponente(type) is Component materializado)
+                    // Scripts declarados aún sin huésped (clon recién
+                    // instanciado): todos los asignables, también por
+                    // base abstracta o interfaz, como en Unity.
+                    if (typeof(MonoBehaviour).IsAssignableFrom(type) || type.IsInterface)
+                    {
+                        foreach (Component script in RuntimeBridge.MaterializarScripts(EntityId, type))
+                        {
+                            if (!destino.Contains(script))
+                                destino.Add(script);
+                        }
+                    }
+                    if (destino.Count == 0
+                        && BuscarComponente(type) is Component materializado)
                         destino.Add(materializado);
                 }
                 finally { _materializando.Remove((EntityId, type)); }

@@ -1675,6 +1675,12 @@ impl<'c, 'a> Estado<'c, 'a> {
         let _ = corto;
         e.add_script(datos);
         anadir_componente(e, "Script");
+        // uGUI: derivar también el dato nativo del Canvas (pintor y
+        // hit-test) con la ruta del sprite resuelta por guid.
+        let ctx = self.ctx;
+        glass_core::scene::derivar_ui_desde_scripts(e, &|guid| {
+            (ctx.rutas)(guid)
+        });
     }
 }
 

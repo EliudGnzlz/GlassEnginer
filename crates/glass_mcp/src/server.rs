@@ -57,7 +57,7 @@ pub struct McpServer {
 /// `glass_eventsystem_info`): la marca es lo que las enruta por la
 /// Command Queue hasta la app, que es donde vive su estado; sin la
 /// marca, `call_tool` las ejecutaría en el servidor y darían -32008.
-pub const APP_EXEC_TOOLS: [&str; 21] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe", "glass_screenshot_probe", "glass_lifecycle_probe", "glass_nucleo_probe"];
+pub const APP_EXEC_TOOLS: [&str; 22] = ["glass_play_control", "glass_scene_save", "glass_scene_new", "glass_undo", "glass_redo", "glass_console_log", "glass_editor_selection", "glass_editor_camera", "glass_material_create", "glass_material_set", "glass_resources_load", "glass_instance_id", "glass_instantiate", "glass_texture2d_probe", "glass_lightprobes_info", "glass_eventsystem_info", "glass_pointer_event", "glass_destroy_immediate_probe", "glass_screenshot_probe", "glass_lifecycle_probe", "glass_nucleo_probe", "glass_script_inspect"];
 
 /// Normaliza el nombre de un material físico a su referencia
 /// (ruta relativa a Assets con el sufijo `.physmat.json`).
@@ -345,6 +345,7 @@ pub(crate) fn is_mutating_tool(name: &str) -> bool {
             | "glass_screenshot_probe"
             | "glass_lifecycle_probe"
             | "glass_nucleo_probe"
+            | "glass_script_inspect"
             | "glass_lightprobes_info"
             | "glass_set_entity_material"
             | "glass_material_property_set"
@@ -681,6 +682,7 @@ impl McpServer {
                         tools::definicion_por_orden(108),
                         tools::definicion_por_orden(109),
                         tools::definicion_por_orden(110),
+                        tools::definicion_por_orden(293),
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.
@@ -731,9 +733,15 @@ impl McpServer {
         if !is_mutating_tool(name) || name == "glass_queue_submit" {
             return self.execute_tool(id, name, args);
         }
-        if self.queue.pump_alive() {
+        if self.queue.pump_ever() {
+            // Con app viva se encola siempre, aunque el frame sea
+            // lento y el último bombeo quede lejos: ejecutar directo
+            // en este hilo daría -32008 en las APP_EXEC y correría a
+            // mitad de frame en el resto. Las APP_EXEC esperan más
+            // porque su resultado solo existe dentro de la app.
+            let espera_s = if APP_EXEC_TOOLS.contains(&name) { 120 } else { 15 };
             let cid = self.queue.submit(name, args);
-            match self.queue.wait(cid, std::time::Duration::from_secs(15)) {
+            match self.queue.wait(cid, std::time::Duration::from_secs(espera_s)) {
                 Some(crate::queue::CmdState::Done) => {
                     let c = self.queue.status(cid).unwrap();
                     McpResponse::success(id, c.result.unwrap_or(serde_json::json!({})))
@@ -750,7 +758,7 @@ impl McpServer {
                     id,
                     -32007,
                     format!(
-                        "El comando {cid} sigue encolado tras 15 s; su estado se consulta con glass_queue_status"
+                        "El comando {cid} sigue encolado tras {espera_s} s; su estado se consulta con glass_queue_status"
                     ),
                 ),
             }

@@ -4918,6 +4918,217 @@ pub enum UiPreset {
     Rejilla,
 }
 
+/// Deriva los datos UI nativos (Image/Text/Button/RawImage) desde los
+/// campos serializados de los componentes uGUI importados como script
+/// (`UnityEngine.UI.*`): el convertidor los transporta como
+/// MonoBehaviour con sus campos, pero el pintor y el hit-test del
+/// Canvas leen `ui_image`/`ui_text`/`ui_button`, así que sin esta
+/// derivación toda la UI importada de Unity era invisible y no
+/// recibía clics. Idempotente: no pisa datos nativos ya presentes
+/// (autorados en el editor); solo rellena el sprite si estaba vacío
+/// y el resolutor conoce su guid.
+pub fn derivar_ui_desde_scripts(
+    e: &mut EntityData,
+    resolver_sprite: &dyn Fn(&str) -> Option<String>,
+) {
+    fn num(v: Option<&serde_json::Value>) -> Option<f32> {
+        v.and_then(|x| x.as_f64()).map(|x| x as f32)
+    }
+    fn bandera(v: Option<&serde_json::Value>, defecto: bool) -> bool {
+        match v {
+            Some(serde_json::Value::Bool(b)) => *b,
+            Some(x) => x.as_f64().map_or(defecto, |n| n != 0.0),
+            None => defecto,
+        }
+    }
+    fn color(v: Option<&serde_json::Value>) -> Option<[f32; 4]> {
+        let o = v?;
+        Some([
+            num(o.get("r"))?,
+            num(o.get("g"))?,
+            num(o.get("b"))?,
+            num(o.get("a")).unwrap_or(1.0),
+        ])
+    }
+    fn guid_ref(v: Option<&serde_json::Value>) -> Option<String> {
+        v?.get("$ref")?.get("guid")?.as_str().map(str::to_string)
+    }
+    fn anadir(e: &mut EntityData, nombre: &str) {
+        if !e.components.iter().any(|c| c == nombre) {
+            e.components.push(nombre.to_string());
+        }
+    }
+    for script in e.all_scripts() {
+        let campos = &script.campos;
+        match script.class_name.as_str() {
+            "UnityEngine.UI.Image" => {
+                let sprite = guid_ref(campos.get("m_Sprite"))
+                    .and_then(|g| resolver_sprite(&g))
+                    .map(|r| {
+                        r.strip_prefix("Assets/")
+                            .or_else(|| r.strip_prefix("assets/"))
+                            .unwrap_or(&r)
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                match &mut e.ui_image {
+                    Some(img) => {
+                        if img.sprite.is_empty() && !sprite.is_empty() {
+                            img.sprite = sprite;
+                        }
+                    }
+                    None => {
+                        let mut img = UIImageData {
+                            sprite,
+                            ..UIImageData::default()
+                        };
+                        if let Some(c) = color(campos.get("m_Color")) {
+                            img.color = c;
+                        }
+                        img.preserve_aspect =
+                            bandera(campos.get("m_PreserveAspect"), false);
+                        img.raycast_target =
+                            bandera(campos.get("m_RaycastTarget"), true);
+                        img.image_type = match num(campos.get("m_Type"))
+                            .map(|n| n as i32)
+                        {
+                            Some(1) => "Sliced".into(),
+                            Some(2) => "Tiled".into(),
+                            Some(3) => "Filled".into(),
+                            _ => "Simple".into(),
+                        };
+                        if let Some(f) = num(campos.get("m_FillAmount")) {
+                            img.fill_amount = f.clamp(0.0, 1.0);
+                        }
+                        img.fill_method = match num(campos.get("m_FillMethod"))
+                            .map(|n| n as i32)
+                        {
+                            Some(1) => "Vertical".into(),
+                            _ => "Horizontal".into(),
+                        };
+                        img.fill_origin =
+                            num(campos.get("m_FillOrigin")).unwrap_or(0.0) as i32;
+                        e.ui_image = Some(img);
+                    }
+                }
+                anadir(e, "Image");
+            }
+            "UnityEngine.UI.RawImage" => {
+                if e.ui_raw_image.is_none() {
+                    let mut img = UIRawImageData::default();
+                    if let Some(g) = guid_ref(campos.get("m_Texture")) {
+                        if let Some(ruta) = resolver_sprite(&g) {
+                            img.texture = ruta;
+                        }
+                    }
+                    if let Some(c) = color(campos.get("m_Color")) {
+                        img.color = c;
+                    }
+                    img.raycast_target =
+                        bandera(campos.get("m_RaycastTarget"), true);
+                    if let Some(uv) = campos.get("m_UVRect") {
+                        img.uv_rect = [
+                            num(uv.get("x")).unwrap_or(0.0),
+                            num(uv.get("y")).unwrap_or(0.0),
+                            num(uv.get("width")).unwrap_or(1.0),
+                            num(uv.get("height")).unwrap_or(1.0),
+                        ];
+                    }
+                    e.ui_raw_image = Some(img);
+                }
+                anadir(e, "RawImage");
+            }
+            "UnityEngine.UI.Text" => {
+                if e.ui_text.is_none() {
+                    let mut txt = UITextData::default();
+                    if let Some(t) = campos.get("m_Text").and_then(|v| v.as_str()) {
+                        txt.text = t.to_string();
+                    }
+                    if let Some(c) = color(campos.get("m_Color")) {
+                        txt.color = c;
+                    }
+                    txt.raycast_target =
+                        bandera(campos.get("m_RaycastTarget"), true);
+                    if let Some(fd) = campos.get("m_FontData") {
+                        if let Some(fs) = num(fd.get("m_FontSize")) {
+                            if fs > 0.0 {
+                                txt.font_size = fs;
+                            }
+                        }
+                        // TextAnchor de Unity: 0..8 en rejilla 3x3
+                        // (Upper/Middle/Lower x Left/Center/Right).
+                        txt.align = match num(fd.get("m_Alignment"))
+                            .map(|n| n as i32)
+                        {
+                            Some(1) | Some(4) | Some(7) => "Center".into(),
+                            Some(2) | Some(5) | Some(8) => "Right".into(),
+                            _ => "Left".into(),
+                        };
+                        let estilo = num(fd.get("m_FontStyle"))
+                            .map(|n| n as i32)
+                            .unwrap_or(0);
+                        txt.bold = estilo == 1 || estilo == 3;
+                        txt.italic = estilo == 2 || estilo == 3;
+                        txt.auto_size = bandera(fd.get("m_BestFit"), false);
+                        if let Some(mn) = num(fd.get("m_MinSize")) {
+                            txt.min_size = mn;
+                        }
+                        if let Some(mx) = num(fd.get("m_MaxSize")) {
+                            txt.max_size = mx;
+                        }
+                    }
+                    e.ui_text = Some(txt);
+                }
+                anadir(e, "Text");
+            }
+            "UnityEngine.UI.Button" => {
+                if e.ui_button.is_none() {
+                    let mut btn = UIButtonData::default();
+                    btn.interactable =
+                        bandera(campos.get("m_Interactable"), true);
+                    btn.transition = match num(campos.get("m_Transition"))
+                        .map(|n| n as i32)
+                    {
+                        Some(0) => "None".into(),
+                        Some(2) => "SpriteSwap".into(),
+                        Some(3) => "Animation".into(),
+                        _ => "ColorTint".into(),
+                    };
+                    if let Some(cols) = campos.get("m_Colors") {
+                        let mut bloque = UIColorBlockData::default();
+                        if let Some(c) = color(cols.get("m_NormalColor")) {
+                            bloque.normal = c;
+                        }
+                        if let Some(c) = color(cols.get("m_HighlightedColor")) {
+                            bloque.highlighted = c;
+                        }
+                        if let Some(c) = color(cols.get("m_PressedColor")) {
+                            bloque.pressed = c;
+                        }
+                        if let Some(c) = color(cols.get("m_SelectedColor")) {
+                            bloque.selected = c;
+                        }
+                        if let Some(c) = color(cols.get("m_DisabledColor")) {
+                            bloque.disabled = c;
+                        }
+                        if let Some(m) = num(cols.get("m_ColorMultiplier")) {
+                            bloque.color_multiplier = m;
+                        }
+                        if let Some(f) = num(cols.get("m_FadeDuration")) {
+                            bloque.fade_duration = f;
+                        }
+                        btn.target_graphic_color = bloque.normal;
+                        btn.colors = bloque;
+                    }
+                    e.ui_button = Some(btn);
+                }
+                anadir(e, "Button");
+            }
+            _ => {}
+        }
+    }
+}
+
 impl SceneState {
     pub fn new() -> Self {
         Self::default()
@@ -5505,6 +5716,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
                     .filter_map(|h| mapa.get(h).copied())
                     .collect();
                 Self::remapear_refs_script(&mut copia, &mapa);
+                derivar_ui_desde_scripts(&mut copia, &|_| None);
                 Some(copia)
             })
             .collect();
@@ -6014,10 +6226,17 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
             .map(|e| e.name.clone())
     }
 
+
     pub fn replace_entities(&mut self, mut entities: Vec<EntityData>) {
         // Único punto de sustitución del mundo (carga, importador
         // directo, MCP): la coherencia tag/is_main se repara aquí.
         sincronizar_marca_camara_principal(&mut entities);
+        // UI importada de Unity: derivar los datos nativos del Canvas
+        // desde los campos uGUI (sin resolutor de sprites aquí; la app
+        // puede rellenar rutas con su mapa de guids después).
+        for e in &mut entities {
+            derivar_ui_desde_scripts(e, &|_| None);
+        }
         self.entities = entities;
         self.next_entity_id = self.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
 
@@ -6091,6 +6310,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
         // Prefab viejo con tag MainCamera sin is_main: el clon entra
         // ya coherente en la escena.
         Self::remapear_refs_script(&mut root_clone, &id_map);
+        derivar_ui_desde_scripts(&mut root_clone, &|_| None);
         sincronizar_marca_camara_principal(std::slice::from_mut(&mut root_clone));
         self.entities.push(root_clone);
 
@@ -6140,6 +6360,7 @@ fn remapear_refs_script(ent: &mut EntityData, mapa: &std::collections::HashMap<u
                 .filter_map(|cid| id_map.get(cid).copied())
                 .collect();
             Self::remapear_refs_script(&mut desc_clone, &id_map);
+            derivar_ui_desde_scripts(&mut desc_clone, &|_| None);
             sincronizar_marca_camara_principal(std::slice::from_mut(&mut desc_clone));
             self.entities.push(desc_clone);
         }
@@ -12407,5 +12628,45 @@ mod sombras_dato_escena {
     fn escena_sin_autorar_resuelve_legacy() {
         let r = resuelta(include_str!("../../../assets/scenes/AnimFsmTest.scene.json"));
         assert_eq!(r, ResolvedShadow::legacy());
+    }
+
+    #[test]
+    fn derivar_ui_desde_scripts_ugui() {
+        let mut e = EntityData::new(1, "Boton".into(), vec!["Script".into()]);
+        let mut img = ScriptComponentData {
+            class_name: "UnityEngine.UI.Image".into(),
+            ..ScriptComponentData::default()
+        };
+        img.campos.insert(
+            "m_Color".into(),
+            serde_json::json!({"r": 0.0, "g": 0.0, "b": 0.0, "a": 0.55}),
+        );
+        img.campos.insert("m_RaycastTarget".into(), serde_json::json!(1));
+        img.campos.insert("m_Type".into(), serde_json::json!(2));
+        e.add_script(img);
+        let mut txt = ScriptComponentData {
+            class_name: "UnityEngine.UI.Text".into(),
+            ..ScriptComponentData::default()
+        };
+        txt.campos
+            .insert("m_Text".into(), serde_json::json!("Spawn"));
+        txt.campos.insert(
+            "m_FontData".into(),
+            serde_json::json!({"m_FontSize": 24, "m_Alignment": 4}),
+        );
+        e.add_script(txt);
+        derivar_ui_desde_scripts(&mut e, &|_| None);
+        let ui = e.ui_image.clone().expect("ui_image derivado");
+        assert_eq!(ui.color[3], 0.55);
+        assert_eq!(ui.image_type, "Tiled");
+        assert!(ui.raycast_target);
+        let t = e.ui_text.clone().expect("ui_text derivado");
+        assert_eq!(t.text, "Spawn");
+        assert_eq!(t.font_size, 24.0);
+        assert_eq!(t.align, "Center");
+        assert!(e.components.iter().any(|c| c == "Image"));
+        // Idempotente: no pisa lo derivado/autorado.
+        derivar_ui_desde_scripts(&mut e, &|_| Some("x.png".into()));
+        assert_eq!(e.ui_text.as_ref().unwrap().text, "Spawn");
     }
 }

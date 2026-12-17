@@ -79,7 +79,26 @@ internal static class SerializedFields
 
             try
             {
-                campo.SetValue(destino, Convertir(propiedad.Value, campo.FieldType, warnOnce, resolverReferencias));
+                object? convertido = Convertir(propiedad.Value, campo.FieldType, warnOnce, resolverReferencias);
+                // UnityEvent: en Unity el campo serializado ES la
+                // instancia viva; reaplicar el sobre (reconciliación
+                // tras materializar en el acto) no puede sustituirla
+                // o se pierden los oyentes que el código ya añadió
+                // con AddListener (p. ej. el Spawn del popup
+                // PreSpawn de NeoFPS, suscrito en Initialise antes
+                // de la reconciliación del frame). Se fusionan los
+                // persistentes sobre la instancia existente.
+                if (convertido is UnityEventBase nuevo
+                    && campo.GetValue(destino) is UnityEventBase existente
+                    && !ReferenceEquals(nuevo, existente))
+                {
+                    existente.Persistentes.Clear();
+                    existente.Persistentes.AddRange(nuevo.Persistentes);
+                }
+                else
+                {
+                    campo.SetValue(destino, convertido);
+                }
             }
             catch (Exception ex)
             {
@@ -265,6 +284,14 @@ internal static class SerializedFields
     // de Unity). Instantiate sobre ella clona el subárbol.
     private static readonly Dictionary<string, GameObject?> s_prefabsAsset = new();
 
+    // activeSelf original del root del asset antes de esconderlo: en
+    // Unity el asset no está en escena (activeInHierarchy=false) pero
+    // conserva su m_IsActive, y el clon de Instantiate nace con él.
+    // Aquí la raíz se materializa en escena y se desactiva para que no
+    // viva; sin este registro el clon heredaba inactivo y nunca
+    // despertaba (popup pre-spawn de NeoFPS, 2026-12-17).
+    internal static readonly Dictionary<ulong, bool> s_activoAsset = new();
+
     private static GameObject? RaizPrefabAsset(string guid)
     {
         lock (s_prefabsAsset)
@@ -276,6 +303,7 @@ internal static class SerializedFields
             if (id != 0)
             {
                 raiz = GameObject.MaterializarDeEscena(id);
+                s_activoAsset[id] = raiz.activeSelf;
                 raiz.SetActive(false);
             }
             s_prefabsAsset[guid] = raiz;
@@ -587,6 +615,17 @@ internal static class SerializedFields
                 try { return Convert.FromHexString(texto); }
                 catch (FormatException) { return Array.Empty<byte>(); }
             }
+            // Arrays primitivos en binario Unity (escenas/prefabs
+            // binarios): el convertidor los transporta como hex de
+            // los bytes little-endian (p. ej. int[] m_GroupSizes de
+            // NeoFPS = "020000000100000001000000"). Sin esto el
+            // campo quedaba sin aplicar y el Start del inventario
+            // tumbaba con NRE.
+            if (valor.ValueKind == JsonValueKind.String
+                && ArregloDesdeHex(valor.GetString() ?? "", elemento) is Array empaquetado)
+            {
+                return empaquetado;
+            }
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
             int i = 0;
             foreach (JsonElement item in valor.EnumerateArray())
@@ -597,6 +636,13 @@ internal static class SerializedFields
         if (EsLista(tipo, out Type? elementoLista))
         {
             var lista = (IList)Activator.CreateInstance(tipo)!;
+            if (valor.ValueKind == JsonValueKind.String
+                && ArregloDesdeHex(valor.GetString() ?? "", elementoLista) is Array empaquetada)
+            {
+                foreach (object? item in empaquetada)
+                    lista.Add(item);
+                return lista;
+            }
             foreach (JsonElement item in valor.EnumerateArray())
                 lista.Add(Convertir(item, elementoLista, warnOnce, resolverReferencias));
             return lista;
@@ -607,6 +653,44 @@ internal static class SerializedFields
         object instancia = Activator.CreateInstance(tipo, nonPublic: true)!;
         AplicarMiembros(instancia, valor, warnOnce, resolverReferencias);
         return instancia;
+    }
+
+    // Array primitivo empaquetado en hex little-endian (binario
+    // Unity); null si el elemento no es primitivo numérico o el hex
+    // no cuadra con su tamaño.
+    private static Array? ArregloDesdeHex(string texto, Type elemento)
+    {
+        int tam = elemento == typeof(sbyte) || elemento == typeof(byte) ? 1
+            : elemento == typeof(short) || elemento == typeof(ushort)
+                || elemento == typeof(char) ? 2
+            : elemento == typeof(int) || elemento == typeof(uint)
+                || elemento == typeof(float) ? 4
+            : elemento == typeof(long) || elemento == typeof(ulong)
+                || elemento == typeof(double) ? 8
+            : 0;
+        if (tam == 0 || texto.Length % (tam * 2) != 0)
+            return null;
+        byte[] bytes;
+        try { bytes = Convert.FromHexString(texto); }
+        catch (FormatException) { return null; }
+        var arreglo = Array.CreateInstance(elemento, bytes.Length / tam);
+        for (int i = 0; i < arreglo.Length; i++)
+        {
+            int o = i * tam;
+            object v = elemento == typeof(sbyte) ? (sbyte)bytes[o]
+                : elemento == typeof(byte) ? bytes[o]
+                : elemento == typeof(short) ? BitConverter.ToInt16(bytes, o)
+                : elemento == typeof(ushort) ? BitConverter.ToUInt16(bytes, o)
+                : elemento == typeof(char) ? (char)BitConverter.ToUInt16(bytes, o)
+                : elemento == typeof(int) ? BitConverter.ToInt32(bytes, o)
+                : elemento == typeof(uint) ? BitConverter.ToUInt32(bytes, o)
+                : elemento == typeof(float) ? BitConverter.ToSingle(bytes, o)
+                : elemento == typeof(long) ? BitConverter.ToInt64(bytes, o)
+                : elemento == typeof(ulong) ? BitConverter.ToUInt64(bytes, o)
+                : BitConverter.ToDouble(bytes, o);
+            arreglo.SetValue(v, i);
+        }
+        return arreglo;
     }
 
     // Unity serializa los booleanos como 0/1 en su YAML: el JSON

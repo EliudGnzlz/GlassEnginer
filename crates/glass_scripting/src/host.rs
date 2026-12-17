@@ -806,6 +806,11 @@ type GetInstanceIdForEntityFn = unsafe extern "system" fn(u64) -> i32;
 /// clona la entidad por el Object.Instantiate real de la fachada;
 /// devuelve el EntityId de la raíz copia, 0 si el clon falló.
 type InstantiateEntityFn = unsafe extern "system" fn(u64, u64, i32) -> u64;
+/// ScriptInspect(entityId, queryUtf8, búfer, capacidad) -> i32:
+/// inspección genérica por reflexión de los scripts vivos de la
+/// entidad (campos/propiedades y vigilancia de eventos C#) para la
+/// herramienta MCP glass_script_inspect; misma convención de búfer.
+type ScriptInspectFn = unsafe extern "system" fn(u64, *const c_char, *mut u8, i32) -> i32;
 /// Texture2DProbe(argsUtf8, búfer, capacidad) -> i32 (PS-4): recibe
 /// el JSON de argumentos de la sonda de texturas y escribe el JSON de
 /// hechos medidos sobre la Texture2D creada por la fachada;
@@ -875,6 +880,8 @@ pub struct ScriptHost {
     /// Opcional (PS-3): las fachadas sin PS-3 no los exportan.
     get_instance_id_fn: Option<GetInstanceIdForEntityFn>,
     instantiate_entity_fn: Option<InstantiateEntityFn>,
+    /// Opcional: inspección de scripts vivos para glass_script_inspect.
+    script_inspect_fn: Option<ScriptInspectFn>,
     /// Opcional (PS-4): las fachadas sin PS-4 no lo exportan.
     texture2d_probe_fn: Option<Texture2DProbeFn>,
     /// Opcional (PS-5): las fachadas sin PS-5 no lo exportan.
@@ -974,6 +981,7 @@ impl ScriptHost {
             apply_script_data_fn: None,
             describe_script_class_fn: None,
             resources_load_fn: None,
+            script_inspect_fn: None,
             get_instance_id_fn: None,
             instantiate_entity_fn: None,
             texture2d_probe_fn: None,
@@ -2310,6 +2318,20 @@ impl ScriptHost {
             );
         }
         self.instantiate_entity_fn = instantiate_entity_fn.map(|f| *f);
+        // ScriptInspect: misma resolución tolerante — sin el export,
+        // la herramienta MCP glass_script_inspect devuelve error.
+        let script_inspect_fn = loader
+            .get_function_with_unmanaged_callers_only::<ScriptInspectFn>(
+                bridge_type,
+                pdcstr!("ScriptInspect"),
+            )
+            .ok();
+        if script_inspect_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta ScriptInspect: la herramienta MCP glass_script_inspect no podrá inspeccionar scripts vivos."
+            );
+        }
+        self.script_inspect_fn = script_inspect_fn.map(|f| *f);
         // Texture2DProbe (PS-4): misma resolución tolerante — sin el
         // export, la herramienta MCP glass_texture2d_probe devuelve
         // error y nada más se rompe.
@@ -2529,6 +2551,16 @@ impl ScriptHost {
         } else {
             Some(id)
         }
+    }
+
+    /// Inspección genérica de los scripts vivos de una entidad
+    /// (glass_script_inspect): la consulta JSON lleva
+    /// {script,path,event,action}; devuelve el JSON medido por
+    /// reflexión en el host C#. `None` si no hay export.
+    pub fn script_inspect(&mut self, entity_id: u64, query_json: &str) -> Option<String> {
+        let f = self.script_inspect_fn?;
+        let c_query = CString::new(query_json).ok()?;
+        leer_json_bufer(|buf, cap| unsafe { f(entity_id, c_query.as_ptr(), buf, cap) })
     }
 
     /// Ejecuta la sonda de Texture2D de la fachada (PS-4): crea la

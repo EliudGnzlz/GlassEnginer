@@ -1278,6 +1278,15 @@ impl SceneBridge for EngineSceneBridge {
             .unwrap_or_default()
     }
 
+    fn entity_script_data(&self, entity_id: u64, clase: &str) -> Option<String> {
+        let state = self.scene_state.lock().ok()?;
+        state
+            .entities
+            .iter()
+            .find(|e| e.id == entity_id)
+            .map(|e| sobre_datos_script_clase(e, Some(clase), 0))
+    }
+
     fn set_entity_layer(&self, entity_id: u64, layer: &str) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -10098,6 +10107,37 @@ fn lanzar_hub_al_salir() {
                     None => Err(format!(
                         "Object.Instantiate de la entidad {entity_id} no devolvió entidad copia: el clon falló o el ensamblado managed no exporta InstantiateEntity"
                     )),
+                };
+                Some(r.map(texto))
+            }
+            "glass_script_inspect" => {
+                let entity_id = args.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                if entity_id == 0 {
+                    return Some(Err(
+                        "Field 'entity_id' is required (ID numérico de la entidad)".to_string(),
+                    ));
+                }
+                if !self.script_host.is_initialized {
+                    return Some(Err(
+                        "El host de scripts no está inicializado: abre un proyecto primero.".to_string(),
+                    ));
+                }
+                // La consulta viaja tal cual en JSON al host C#; la
+                // entidad puede ser spawneada en Play (no autorada),
+                // así que no se exige que exista en la escena autorada.
+                let query = serde_json::json!({
+                    "script": args.get("script").cloned().unwrap_or(serde_json::Value::Null),
+                    "path": args.get("path").cloned().unwrap_or(serde_json::Value::Null),
+                    "event": args.get("event").cloned().unwrap_or(serde_json::Value::Null),
+                    "action": args.get("action").cloned().unwrap_or_else(|| serde_json::json!("inspect")),
+                })
+                .to_string();
+                let r = match self.script_host.script_inspect(entity_id, &query) {
+                    Some(json) => Ok(json),
+                    None => Err(
+                        "ScriptInspect no devolvió resultado: el ensamblado managed no exporta ScriptInspect"
+                            .to_string(),
+                    ),
                 };
                 Some(r.map(texto))
             }

@@ -231,6 +231,20 @@ fn schema_glass_instantiate() -> Value {
     })
 }
 
+fn schema_glass_script_inspect() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "entity_id": { "type": "integer", "description": "ID numérico de la entidad en la escena viva" },
+            "script": { "type": "string", "description": "Nombre simple o completo del script a inspeccionar (sin él, todos los de la entidad)" },
+            "path": { "type": "string", "description": "Ruta de campos/propiedades con puntos desde el script (p. ej. \"ammo.currentAmmo\"); sin ella devuelve campos, propiedades y eventos" },
+            "event": { "type": "string", "description": "Evento C# a vigilar (con action watch/count/clear), sobre el script o sobre el objeto de path" },
+            "action": { "type": "string", "enum": ["inspect", "watch", "count", "clear"], "description": "inspect (defecto) lee estado; watch suscribe un contador al evento; count lo lee; clear lo retira y devuelve el total" }
+        },
+        "required": ["entity_id"]
+    })
+}
+
 fn schema_glass_scripts_list() -> Value {
     json!({ "type": "object", "properties": {}, "required": [] })
 }
@@ -995,6 +1009,14 @@ fn handler_glass_instantiate(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     )
 }
 
+fn handler_glass_script_inspect(_ctx: &mut ToolCtx<'_>) -> McpResponse {
+    McpResponse::error(
+        None,
+        -32008,
+        "glass_script_inspect necesita el editor en vivo (la inspección corre en el host de scripts de la app)",
+    )
+}
+
 fn handler_glass_scripts_list(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     let Some(csproj) = crate::server::fachada_csproj() else {
         return McpResponse::error(
@@ -1264,6 +1286,14 @@ pub static DEFS_RESTO: &[ToolDef] = &[
         handler: handler_glass_instantiate,
         mutante: true,
         orden: 19,
+    },
+    ToolDef {
+        nombre: "glass_script_inspect",
+        descripcion: r#"Inspecciona los scripts C# vivos de una entidad por reflexión en el host de scripts, como mirar el Inspector en Play: sin path devuelve campos, propiedades y eventos de cada script (o solo el nombrado en script); con path (p. ej. "ammo.currentAmmo") devuelve ese valor. Con action watch/count/clear y event vigila un evento C# real del script (o del objeto de path) contando invocaciones y guardando los últimos argumentos, sin tocar el código del juego. Mutante: pasa por la cola de la app (APP_EXEC)."#,
+        input_schema: schema_glass_script_inspect,
+        handler: handler_glass_script_inspect,
+        mutante: true,
+        orden: 293,
     },
     ToolDef {
         nombre: "glass_scripts_list",

@@ -91,6 +91,17 @@ impl CommandQueue {
             .unwrap_or(false)
     }
 
+    /// true si el bucle del motor bombeó alguna vez en este proceso.
+    /// Distingue «app viva con frame lento» (software rendering,
+    /// precarga: un frame puede tardar decenas de segundos) de
+    /// «sin app» (stdio puro): con app, un comando mutante nunca se
+    /// ejecuta directo en el hilo MCP — las APP_EXEC darían -32008 y
+    /// el resto correría a mitad de frame —, se encola y espera al
+    /// siguiente bombeo aunque el último latido sea viejo.
+    pub fn pump_ever(&self) -> bool {
+        self.inner.lock().unwrap().last_pump.is_some()
+    }
+
     /// Encola un comando y devuelve su id.
     pub fn submit(&self, tool: &str, args: Value) -> u64 {
         let mut g = self.inner.lock().unwrap();
@@ -240,6 +251,16 @@ mod tests {
         assert_eq!(q.status(b).unwrap().state, CmdState::Error);
         let (p, d, e, total, _) = q.summary();
         assert_eq!((p, d, e, total), (0, 1, 1, 2));
+    }
+
+    #[test]
+    fn pump_ever_distingue_app_lenta_de_sin_app() {
+        let q = CommandQueue::new();
+        assert!(!q.pump_ever());
+        assert!(!q.pump_alive());
+        q.note_pump();
+        assert!(q.pump_ever());
+        assert!(q.pump_alive());
     }
 
     #[test]

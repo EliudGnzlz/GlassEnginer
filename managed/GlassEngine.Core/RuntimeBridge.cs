@@ -3889,6 +3889,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr HasRectTransform;
         public IntPtr HasComponent;
         public IntPtr EntityScriptClasses;
+        public IntPtr EntityScriptData;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -3901,6 +3902,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneHasRectTransformDelegate(ulong entityId);
     private delegate int SceneHasComponentDelegate(ulong entityId, IntPtr nombreUtf8);
     private delegate int SceneEntityScriptClassesDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneEntityScriptDataDelegate(ulong entityId, IntPtr claseUtf8, IntPtr buffer, UIntPtr cap);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -3912,6 +3914,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneHasRectTransformDelegate? _sceneHasRectTransform;
     private static SceneHasComponentDelegate? _sceneHasComponent;
     private static SceneEntityScriptClassesDelegate? _sceneEntityScriptClasses;
+    private static SceneEntityScriptDataDelegate? _sceneEntityScriptData;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -3943,6 +3946,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneHasComponent = Marshal.GetDelegateForFunctionPointer<SceneHasComponentDelegate>(cb.HasComponent);
         if (cb.EntityScriptClasses != IntPtr.Zero)
             _sceneEntityScriptClasses = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptClassesDelegate>(cb.EntityScriptClasses);
+        if (cb.EntityScriptData != IntPtr.Zero)
+            _sceneEntityScriptData = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptDataDelegate>(cb.EntityScriptData);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4032,6 +4037,19 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch { return Array.Empty<string>(); }
     }
 
+    /// <summary>Sobre JSON de datos serializados de un script de la entidad; null sin puente o sin sobre.</summary>
+    public static string? EntityScriptData(ulong entityId, string clase)
+    {
+        if (_sceneEntityScriptData is null || clase is null) return null;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(clase);
+        try
+        {
+            string? json = ReadNativeString((buf, cap) => _sceneEntityScriptData(entityId, utf8, buf, cap));
+            return string.IsNullOrEmpty(json) ? null : json;
+        }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+    }
+
     /// <summary>
     /// Materializa ya la instancia de script de la entidad asignable a
     /// <paramref name="tipo"/> (clon recién creado cuya reconciliación
@@ -4041,6 +4059,22 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// </summary>
     internal static UnityEngine.Component? MaterializarScript(ulong entityId, Type tipo)
     {
+        var todos = MaterializarScripts(entityId, tipo);
+        return todos.Count > 0 ? todos[0] : null;
+    }
+
+    /// <summary>
+    /// Como <see cref="MaterializarScript"/> pero todas las clases
+    /// declaradas asignables a <paramref name="tipo"/>: el tipo pedido
+    /// puede ser una base abstracta o una interfaz (p. ej.
+    /// GetComponentsInChildren&lt;PreSpawnPopupTab&gt; sobre un clon
+    /// recién instanciado, cuyas tabs aún no tienen huésped); Unity
+    /// devuelve los componentes concretos en el acto.
+    /// </summary>
+    internal static System.Collections.Generic.List<UnityEngine.Component> MaterializarScripts(
+        ulong entityId, Type tipo)
+    {
+        var resultado = new System.Collections.Generic.List<UnityEngine.Component>();
         foreach (string clase in EntityScriptClasses(entityId))
         {
             Type? resuelto = ResolveType(clase);
@@ -4049,14 +4083,28 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int handle = CrearInstanciaScript(entityId, clase);
             if (handle < 0)
                 continue;
+            GlassEngine.Core.Hosting.MonoBehaviourHost? host;
             lock (_sync)
             {
-                if (_instances.TryGetValue(handle, out GlassBehaviour? instancia)
-                    && instancia is GlassEngine.Core.Hosting.MonoBehaviourHost host)
-                    return host.Wrapped;
+                host = _instances.TryGetValue(handle, out GlassBehaviour? instancia)
+                    ? instancia as GlassEngine.Core.Hosting.MonoBehaviourHost
+                    : null;
             }
+            if (host is null)
+                continue;
+            // Campos serializados ya puestos, como en Unity: sin el
+            // sobre, el componente materializado nace con campos por
+            // defecto y el código que lo recibe en el acto (p. ej.
+            // Initialise de un popup recién instanciado) lo ve vacío.
+            // Si el huésped ya despertó, ApplyScriptData devuelve -3
+            // y no toca nada (la reconciliación ya lo aplicó).
+            string? sobre = EntityScriptData(entityId, clase);
+            if (sobre is not null)
+                host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
+            if (!resultado.Contains(host.Wrapped))
+                resultado.Add(host.Wrapped);
         }
-        return null;
+        return resultado;
     }
 
     /// <summary>
@@ -5988,6 +6036,30 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch
         {
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// Export para la herramienta MCP glass_script_inspect: inspección
+    /// genérica por reflexión de los scripts vivos de una entidad
+    /// (campos/propiedades y vigilancia de eventos C#), como mirar el
+    /// Inspector en Play. La consulta viaja en JSON
+    /// ({script,path,event,action}); misma convención de búfer que
+    /// DescribeScriptClass; -3 = error interno.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ScriptInspect")]
+    public static int ScriptInspect(ulong entityId, IntPtr queryUtf8, IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            string query = Marshal.PtrToStringUTF8(queryUtf8) ?? "{}";
+            string json = GlassEngine.Core.Hosting.ScriptInspect.Inspect(entityId, query);
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"ScriptInspect falló: {ex}");
+            return -3;
         }
     }
 
