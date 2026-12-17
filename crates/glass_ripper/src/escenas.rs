@@ -58,9 +58,9 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 26] = [
+const CLASES_COMPONENTE: [i32; 27] = [
     4, 20, 23, 33, 54, 59, 64, 65, 82, 95, 108, 114, 135, 136, 137, 143, 145, 146, 147, 149,
-    153, 198, 199, 222, 223, 224,
+    153, 198, 199, 222, 223, 224, 225,
 ];
 
 /// Clases de articulación Unity: Hinge 59, Spring 145, Character 147,
@@ -942,7 +942,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 82 | 95 | 108 | 198 | 199 | 222 | 223 => {
+                20 | 82 | 95 | 108 | 198 | 199 | 222 | 223 | 225 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {
                         anadir_componente(&mut e, nombre);
