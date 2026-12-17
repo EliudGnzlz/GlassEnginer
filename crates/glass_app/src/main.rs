@@ -1260,6 +1260,18 @@ impl SceneBridge for EngineSceneBridge {
             .is_some_and(|e| e.components.iter().any(|c| c == nombre))
     }
 
+    fn entity_script_classes(&self, entity_id: u64) -> Vec<String> {
+        let Ok(state) = self.scene_state.lock() else {
+            return Vec::new();
+        };
+        state
+            .entities
+            .iter()
+            .find(|e| e.id == entity_id)
+            .map(|e| e.script_classes())
+            .unwrap_or_default()
+    }
+
     fn set_entity_layer(&self, entity_id: u64, layer: &str) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,

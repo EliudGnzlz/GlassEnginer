@@ -3603,6 +3603,13 @@ private int _layer;
                 var boton = UI.Button.MaterializarSiNativo(this);
                 if (boton is not null) return boton;
             }
+            // Script de la entidad aún sin instancia (clon recién
+            // creado): se materializa en el acto como en Unity.
+            if (typeof(MonoBehaviour).IsAssignableFrom(type) && !type.IsAbstract)
+            {
+                Component? script = RuntimeBridge.MaterializarScript(EntityId, type);
+                if (script is not null) return script;
+            }
             // Componente nativo de la escena (Camera, CanvasGroup,
             // AudioListener, Light...): el importador lo declara en la
             // lista de componentes de la entidad y existe como en

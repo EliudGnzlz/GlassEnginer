@@ -3888,6 +3888,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr SetSiblingIndex;
         public IntPtr HasRectTransform;
         public IntPtr HasComponent;
+        public IntPtr EntityScriptClasses;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -3899,6 +3900,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneSetSiblingIndexDelegate(ulong entityId, int index);
     private delegate int SceneHasRectTransformDelegate(ulong entityId);
     private delegate int SceneHasComponentDelegate(ulong entityId, IntPtr nombreUtf8);
+    private delegate int SceneEntityScriptClassesDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -3909,6 +3911,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneSetSiblingIndexDelegate? _sceneSetSiblingIndex;
     private static SceneHasRectTransformDelegate? _sceneHasRectTransform;
     private static SceneHasComponentDelegate? _sceneHasComponent;
+    private static SceneEntityScriptClassesDelegate? _sceneEntityScriptClasses;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -3938,6 +3941,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneHasRectTransform = Marshal.GetDelegateForFunctionPointer<SceneHasRectTransformDelegate>(cb.HasRectTransform);
         if (cb.HasComponent != IntPtr.Zero)
             _sceneHasComponent = Marshal.GetDelegateForFunctionPointer<SceneHasComponentDelegate>(cb.HasComponent);
+        if (cb.EntityScriptClasses != IntPtr.Zero)
+            _sceneEntityScriptClasses = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptClassesDelegate>(cb.EntityScriptClasses);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4011,6 +4016,47 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(nombre);
         try { return _sceneHasComponent(entityId, utf8) != 0; }
         finally { Marshal.FreeCoTaskMem(utf8); }
+    }
+
+    /// <summary>Clases de script declaradas por la entidad (JSON del puente).</summary>
+    public static string[] EntityScriptClasses(ulong entityId)
+    {
+        if (_sceneEntityScriptClasses is null) return Array.Empty<string>();
+        string? json = ReadNativeString((buf, cap) => _sceneEntityScriptClasses(entityId, buf, cap));
+        if (string.IsNullOrEmpty(json)) return Array.Empty<string>();
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<string[]>(json)
+                ?? Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+
+    /// <summary>
+    /// Materializa ya la instancia de script de la entidad asignable a
+    /// <paramref name="tipo"/> (clon recién creado cuya reconciliación
+    /// aún no corrió): Unity devuelve el componente en el acto. La
+    /// reconciliación posterior reutiliza la instancia (dedupe en
+    /// CreateScriptInstance) y le aplica su sobre.
+    /// </summary>
+    internal static UnityEngine.Component? MaterializarScript(ulong entityId, Type tipo)
+    {
+        foreach (string clase in EntityScriptClasses(entityId))
+        {
+            Type? resuelto = ResolveType(clase);
+            if (resuelto is null || !tipo.IsAssignableFrom(resuelto))
+                continue;
+            int handle = CrearInstanciaScript(entityId, clase);
+            if (handle < 0)
+                continue;
+            lock (_sync)
+            {
+                if (_instances.TryGetValue(handle, out GlassBehaviour? instancia)
+                    && instancia is GlassEngine.Core.Hosting.MonoBehaviourHost host)
+                    return host.Wrapped;
+            }
+        }
+        return null;
     }
 
     /// <summary>
@@ -5612,6 +5658,25 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             Log(4, "CreateScriptInstance falló: typeName vacío.");
             return -1;
+        }
+        return CrearInstanciaScript(entityId, typeName);
+    }
+
+    internal static int CrearInstanciaScript(ulong entityId, string typeName)
+    {
+
+        // Dedupe: la fachada puede haber materializado ya la instancia
+        // (GetComponent sobre un clon antes de la reconciliación); la
+        // reconciliación reutiliza el handle y le aplica su sobre.
+        lock (_sync)
+        {
+            foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
+            {
+                if (par.Value.EntityId == entityId
+                    && par.Value is GlassEngine.Core.Hosting.MonoBehaviourHost existente
+                    && existente.Wrapped.GetType().Name == typeName)
+                    return par.Key;
+            }
         }
 
         Type? type = ResolveType(typeName);

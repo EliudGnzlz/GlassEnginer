@@ -1073,6 +1073,14 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Clases de script declaradas por la entidad: la fachada las usa
+    /// para materializar el componente en GetComponent antes de que
+    /// la reconciliación del frame cree la instancia (Unity devuelve
+    /// el componente de un clon en el acto).
+    fn entity_script_classes(&self, _entity_id: u64) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Número de entidades de la escena viva, o `None` sin puente.
     fn entity_count(&self) -> Option<usize> {
         None
@@ -2536,6 +2544,15 @@ pub(crate) fn has_component(entity_id: u64, nombre: &str) -> bool {
         cell.has_component(entity_id, nombre)
     } else {
         false
+    }
+}
+
+/// Clases de script de una entidad según el puente instalado.
+pub(crate) fn entity_script_classes(entity_id: u64) -> Vec<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.entity_script_classes(entity_id)
+    } else {
+        Vec::new()
     }
 }
 

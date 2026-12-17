@@ -570,6 +570,23 @@ internal static class SerializedFields
         if (tipo.IsArray)
         {
             Type elemento = tipo.GetElementType()!;
+            // Unity empaqueta bool[]/byte[] serializados como cadena
+            // ("0101..." / hex): sin esto el campo quedaba null y el
+            // primer acceso del script tumbaba el proceso.
+            if (valor.ValueKind == JsonValueKind.String && elemento == typeof(bool))
+            {
+                string texto = valor.GetString() ?? "";
+                var booleanos = new bool[texto.Length];
+                for (int j = 0; j < texto.Length; j++)
+                    booleanos[j] = texto[j] != '0';
+                return booleanos;
+            }
+            if (valor.ValueKind == JsonValueKind.String && elemento == typeof(byte))
+            {
+                string texto = valor.GetString() ?? "";
+                try { return Convert.FromHexString(texto); }
+                catch (FormatException) { return Array.Empty<byte>(); }
+            }
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
             int i = 0;
             foreach (JsonElement item in valor.EnumerateArray())
