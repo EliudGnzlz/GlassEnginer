@@ -62,6 +62,11 @@ const PBR_INSTANCED_LEGACY_FRAG_SPV: &[u8] = include_bytes!("../../../assets/sha
 /// proyectores de sombra y las matrices de partículas. (Agrupadas
 /// por el lint too_many_arguments de Clippy.)
 pub struct FrameDraws<'a> {
+    /// Vistas que se presentan este frame. Una vista no activa en el
+    /// dock no se dibuja ni genera su mapa de sombras (capacidad
+    /// general: en Play solo Juego; con dock partido, ambas).
+    pub scene_visible: bool,
+    pub game_visible: bool,
     pub scene_meshes: &'a [MeshDrawItem<'a>],
     pub game_meshes: Option<&'a [MeshDrawItem<'a>]>,
     pub scene_skinned: &'a [SkinnedDrawItem<'a>],
@@ -91,7 +96,7 @@ pub struct FrameDraws<'a> {
 }
 
 /// Proyector estático del pase de sombras: (malla, modelo, rangos).
-pub type StaticCaster<'a> = (&'a GpuMesh, [f32; 16], Option<Vec<(u32, u32)>>);
+pub type StaticCaster<'a> = (&'a GpuMesh, [f32; 16], Option<Vec<(u32, u32)>>, ([f32; 3], [f32; 3]));
 
 /// Proyector de grafo del pase de sombras: (malla, modelo, nombre
 /// del grafo, set de texturas, umbral alfa, rangos).
@@ -102,6 +107,7 @@ pub type GraphCaster<'a> = (
     vk::DescriptorSet,
     Option<f32>,
     Option<Vec<(u32, u32)>>,
+    ([f32; 3], [f32; 3]),
 );
 
 /// Proyector PBR con recorte alfa: (malla, modelo, set 0 con la
@@ -113,6 +119,7 @@ pub type ClippedCaster<'a> = (
     vk::DescriptorSet,
     f32,
     Option<Vec<(u32, u32)>>,
+    ([f32; 3], [f32; 3]),
 );
 
 /// Proyectores del pase de sombras de un frame: mallas rígidas (malla +
@@ -124,7 +131,7 @@ pub struct ShadowCasters<'a> {
     /// pase a esos (first_index, index_count) — el nivel LOD activo
     /// (auditoría C3); `None` dibuja la malla entera.
     pub statics: &'a [StaticCaster<'a>],
-    pub skinned: &'a [(&'a GpuMesh, [f32; 16], vk::DescriptorSet)],
+    pub skinned: &'a [(&'a GpuMesh, [f32; 16], vk::DescriptorSet, ([f32; 3], [f32; 3]))],
     /// Proyectores cuyo material es un grafo con pase Shadow (Fase 2S):
     /// (malla, matriz de modelo, nombre del grafo, set de texturas del
     /// grafo, umbral de recorte alfa si el grafo declara `alpha_clip`).
@@ -4684,6 +4691,8 @@ impl GlassRenderer {
         {
             for layer in 0..crate::shadow::SHADOW_CASCADES {
                 let light_vp = cascadas[layer].vp;
+                // Culling por cascada: fuera de esta caja no proyecta en ella.
+                let frustum_capa = glass_core::math::Frustum::from_view_proj(&light_vp);
                 res.begin_pass_layer(&self.device, cmd, layer);
                 if !casters.statics.is_empty() {
                     self.device.cmd_bind_pipeline(
@@ -4691,7 +4700,8 @@ impl GlassRenderer {
                         vk::PipelineBindPoint::GRAPHICS,
                         res.depth_pipeline,
                     );
-                    for (mesh, model, rangos) in casters.statics {
+                    for (mesh, model, rangos, cotas) in casters.statics {
+                        if !frustum_capa.intersects_aabb(cotas.0, cotas.1) { continue; }
                         let pc = MeshPushConstants {
                             mvp: glass_core::mat4_mul(light_vp, *model),
                             model: *model,
@@ -4728,7 +4738,8 @@ impl GlassRenderer {
                         vk::PipelineBindPoint::GRAPHICS,
                         self.pbr_depth_clip_pipeline.0,
                     );
-                    for (mesh, model, tex_set, cutoff, rangos) in casters.clipped_statics {
+                    for (mesh, model, tex_set, cutoff, rangos, cotas) in casters.clipped_statics {
+                        if !frustum_capa.intersects_aabb(cotas.0, cotas.1) { continue; }
                         self.device.cmd_bind_descriptor_sets(
                             cmd,
                             vk::PipelineBindPoint::GRAPHICS,
@@ -4772,7 +4783,8 @@ impl GlassRenderer {
                         vk::PipelineBindPoint::GRAPHICS,
                         res.depth_skinned_pipeline,
                     );
-                    for (mesh, model, joints_set) in casters.skinned {
+                    for (mesh, model, joints_set, cotas) in casters.skinned {
+                        if !frustum_capa.intersects_aabb(cotas.0, cotas.1) { continue; }
                         self.device.cmd_bind_descriptor_sets(
                             cmd,
                             vk::PipelineBindPoint::GRAPHICS,
@@ -4806,7 +4818,8 @@ impl GlassRenderer {
                     // recorte si la entidad trae umbral `alpha_clip` y
                     // el grafo tiene ese pipeline.
                     let mut bound_pipe: vk::Pipeline = vk::Pipeline::null();
-                    for (mesh, model, graph, tex_set, alpha_clip, rangos) in casters.graph_statics {
+                    for (mesh, model, graph, tex_set, alpha_clip, rangos, cotas) in casters.graph_statics {
+                        if !frustum_capa.intersects_aabb(cotas.0, cotas.1) { continue; }
                         let elegido = match alpha_clip {
                             Some(_) => self
                                 .graph_depth_clip_pipelines
@@ -4900,6 +4913,7 @@ impl GlassRenderer {
             for (slot, luz) in self.point_shadow_lights.iter().enumerate() {
                 let vps = crate::shadow::point_shadow_face_vps(luz.pos, 0.1, luz.far);
                 for (cara, vp) in vps.iter().enumerate() {
+                    let frustum_cara = glass_core::math::Frustum::from_view_proj(vp);
                     self.point_shadows.begin_face_pass(&self.device, cmd, slot * 6 + cara);
                     if !casters.statics.is_empty() {
                         self.device.cmd_bind_pipeline(
@@ -4907,7 +4921,8 @@ impl GlassRenderer {
                             vk::PipelineBindPoint::GRAPHICS,
                             self.shadow.depth_pipeline,
                         );
-                        for (mesh, model, rangos) in casters.statics {
+                        for (mesh, model, rangos, cotas) in casters.statics {
+                            if !frustum_cara.intersects_aabb(cotas.0, cotas.1) { continue; }
                             let pc = MeshPushConstants {
                                 mvp: glass_core::mat4_mul(*vp, *model),
                                 model: *model,
@@ -4942,7 +4957,8 @@ impl GlassRenderer {
                             vk::PipelineBindPoint::GRAPHICS,
                             self.shadow.depth_skinned_pipeline,
                         );
-                        for (mesh, model, joints_set) in casters.skinned {
+                        for (mesh, model, joints_set, cotas) in casters.skinned {
+                            if !frustum_cara.intersects_aabb(cotas.0, cotas.1) { continue; }
                             self.device.cmd_bind_descriptor_sets(
                                 cmd,
                                 vk::PipelineBindPoint::GRAPHICS,
@@ -6126,6 +6142,8 @@ impl GlassRenderer {
         draws: FrameDraws<'_>,
     ) -> Result<(), RendererError> {
         let FrameDraws {
+            scene_visible,
+            game_visible,
             scene_meshes,
             game_meshes,
             scene_skinned,
@@ -6190,21 +6208,27 @@ impl GlassRenderer {
             // con el efecto apagado no se graba.
             // --------------------------------------------------------------------
             if let Some(casters) = shadow_casters {
-                self.record_shadow_pass(cmd, casters, sombras_activas, &self.shadow, &self.shadow_cascades);
+                if game_visible {
+                    self.record_shadow_pass(cmd, casters, sombras_activas, &self.shadow, &self.shadow_cascades);
+                }
                 // El pase del ajuste de Escena, en su propio atlas:
                 // cada vista muestrea el mapa calculado contra SU
                 // cámara (defecto de la sombra de Víctor).
-                if let Some(res) = &self.shadow_scene {
-                    let activas_escena = self.sombras_escena_activas;
-                    self.record_shadow_pass(cmd, casters, activas_escena, res, &self.shadow_cascades_scene);
+                if scene_visible {
+                    if let Some(res) = &self.shadow_scene {
+                        let activas_escena = self.sombras_escena_activas;
+                        self.record_shadow_pass(cmd, casters, activas_escena, res, &self.shadow_cascades_scene);
+                    }
                 }
-                self.record_point_shadow_passes(cmd, casters);
+                if scene_visible || game_visible {
+                    self.record_point_shadow_passes(cmd, casters);
+                }
             }
 
             // --------------------------------------------------------------------
             // 1. Pass para Scene View (Cámara libre de Edición con Gizmos)
             // --------------------------------------------------------------------
-            {
+            if scene_visible {
                 let legacy = !self.post_enabled;
                 // Render instanciado: plan de la vista y subida del
                 // buffer de instancias antes de grabar el pase (la
@@ -6241,7 +6265,7 @@ impl GlassRenderer {
             // --------------------------------------------------------------------
             // 2. Pass para Game View (Cámara activa Main Camera del juego)
             // --------------------------------------------------------------------
-            {
+            if game_visible {
                 let legacy = !self.post_enabled;
                 let game_slice = game_meshes.unwrap_or(&[]);
                 let game_instancing = {
@@ -6357,6 +6381,8 @@ impl GlassRenderer {
             .map(|(m, mvp)| (*m, MeshPushConstants::new(*mvp), self.fallback_set, None, (0, m.index_count), None, 0, vk::DescriptorSet::null(), 2000))
             .collect();
         self.render_views(queue, FrameDraws {
+            scene_visible: true,
+            game_visible: false,
             scene_meshes: &pc_list,
             game_meshes: None,
             scene_skinned: &[],

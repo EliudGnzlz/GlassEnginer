@@ -997,6 +997,7 @@ pub unsafe extern "C" fn capture_screen_size(
     if width.is_null() || height.is_null() || secuencia.is_null() {
         return -1;
     }
+    crate::captura::solicitar_captura();
     let resultado = std::panic::catch_unwind(|| {
         crate::captura::con_frame_actual(|f| (f.width, f.height, f.secuencia))
     });
@@ -1033,6 +1034,7 @@ pub unsafe extern "C" fn capture_screen_pixels(buffer: *mut u8, capacity: i32) -
     if buffer.is_null() || capacity <= 0 {
         return -1;
     }
+    crate::captura::solicitar_captura();
     let capacidad = capacity as usize;
     let resultado = std::panic::catch_unwind(|| {
         crate::captura::con_frame_actual(|f| {

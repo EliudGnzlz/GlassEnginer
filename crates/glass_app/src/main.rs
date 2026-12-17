@@ -528,6 +528,10 @@ struct SpawnedBodySpec {
     mesh_cfg: ColliderConfig,
     /// Nombre del modelo de la entidad (para buscar su geometría).
     model: String,
+    /// Objeto del modelo y nombre de la entidad: el collider de
+    /// malla es del objeto, no del modelo entero.
+    object: Option<String>,
+    entity_name: String,
     /// Escala de mundo (para escalar los puntos del collider).
     world_scale: [f32; 3],
     /// Restricciones por ejes estilo Unity (PhysicsData.constraints).
@@ -977,6 +981,8 @@ impl EngineSceneBridge {
                 is_trigger: body.mesh_collider_is_trigger,
             },
             model: model.to_string(),
+            object: ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty()),
+            entity_name: ent.name.clone(),
             world_scale: glass_core::mat4_scale(world),
             constraints: body.constraints,
             mass: body.mass,
@@ -1006,7 +1012,7 @@ impl EngineSceneBridge {
             self.asset_cache
                 .read()
                 .ok()
-                .and_then(|c| c.geometries.get(&spec.model).cloned())
+                .and_then(|c| c.object_geometry(&spec.model, spec.object.as_deref(), &spec.entity_name))
         } else {
             None
         };
@@ -4969,7 +4975,7 @@ type DescriptorCuerpo = (
     [f32; 3],
     // Malla pedida: modo, modelo, escala de mundo, es estático y config
     // del collider de malla construida desde el propio cuerpo (E6).
-    Option<(glass_core::MeshColliderMode, String, [f32; 3], bool, ColliderConfig)>,
+    Option<(glass_core::MeshColliderMode, String, [f32; 3], bool, ColliderConfig, Option<String>, String)>,
     // P3: true si los resueltos vienen de specs explícitos (componen con
     // la malla); false si traen solo el inferido (respaldo de la malla).
     bool,
@@ -10774,6 +10780,8 @@ let resueltos = if body.has_collider {
                             mask: body.collision_mask,
                             is_trigger: body.mesh_collider_is_trigger,
                         },
+                        ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty()),
+                        ent.name.clone(),
                     ))
                 } else {
                     None
@@ -10816,10 +10824,18 @@ let resueltos = if body.has_collider {
 // Precargamos las geometrías retenidas que haga falta para armar colliders
         // de malla real (Convex/TriMesh); si nadie las pide, el mapa queda vacío.
         let necesita_geometria = descriptors.iter().any(|d| d.9.is_some());
-        let geometrias: std::collections::HashMap<String, (Vec<[f32; 3]>, Vec<u32>)> =
+        let geometrias: std::collections::HashMap<u64, (Vec<[f32; 3]>, Vec<u32>)> =
             if necesita_geometria {
                 match self.asset_cache.read() {
-                    Ok(cache) => cache.geometries.clone(),
+                    Ok(cache) => descriptors
+                        .iter()
+                        .filter_map(|d| {
+                            let (_, model, _, _, _, object, name) = d.9.as_ref()?;
+                            cache
+                                .object_geometry(model, object.as_deref(), name)
+                                .map(|g| (d.0, g))
+                        })
+                        .collect(),
                     Err(_) => {
                         log::error!("Física: AssetCache envenenado, no hay geometrías para colliders de malla.");
                         std::collections::HashMap::new()
@@ -10945,7 +10961,7 @@ let resueltos = if body.has_collider {
             // viaja resuelto con campos nombrados; no hay pares
             // posicionales (friction, restitution) que cruzar.
             let (modo_malla, modelo_malla, escala_malla, es_estatico_malla, mesh_cfg) = match &mesh {
-                Some((modo, modelo, escala, estatico, cfg)) => {
+                Some((modo, modelo, escala, estatico, cfg, _, _)) => {
                     (modo, modelo.as_str(), *escala, *estatico, *cfg)
                 }
                 None => (
@@ -10956,9 +10972,8 @@ let resueltos = if body.has_collider {
                     ColliderConfig::default(),
                 ),
             };
-            let geometria_malla = mesh
-                .as_ref()
-                .and_then(|(_, model_name, _, _, _)| geometrias.get(model_name))
+            let geometria_malla = geometrias
+                .get(&id)
                 .map(|(v, i)| (v.as_slice(), i.as_slice()));
             let _via_mesh = adjuntar_colliders_autorados(
                 &mut physics,
@@ -13219,6 +13234,7 @@ let resueltos = if body.has_collider {
         // y dispone los de las entidades destruidas. Se llama por campos
         // sueltos: el renderer está prestado en `renderer` desde el inicio
         // del frame y un `&mut self` entero no compilaría aquí.
+        marca_frame("inicio-update", profile_t0);
         if simulation_running && self.script_host.is_initialized {
             // Sobres de frames anteriores: los que la reconciliación de
             // este frame añada se reaplican en el siguiente, cuando los
@@ -13246,18 +13262,22 @@ let resueltos = if body.has_collider {
             for (handle, sobre) in &sobres_previos {
                 let _ = self.script_host.apply_script_data(*handle, sobre);
             }
+        marca_frame("tras-spawn", profile_t0);
             let profile_t_upd = Instant::now();
             self.script_host.update_all(0.016667);
             profile_update_us = profile_t_upd.elapsed().as_micros() as u64;
         }
 
         // Inicio de la fase PHYSICS del perfilado (incluye la rama de edición).
+        marca_frame("tras-update", profile_t0);
         let profile_t_physics = Instant::now();
 
         // 3. Simular paso de física Rapier3D o sincronizar transform en modo edición
         if simulation_running {
             if let Ok(mut physics) = self.physics_world.lock() {
+                marca_frame("antes-step", profile_t0);
                 physics.step(0.016667);
+                marca_frame("tras-step", profile_t0);
                 let mut sync_transforms = physics.sync_all_transforms_interpolated();
                 if let Ok(mut scene) = self.scene_state.lock() {
                     // --- Cruce de portales: un cuerpo dinámico cuyo
@@ -13397,7 +13417,6 @@ let resueltos = if body.has_collider {
                 // Precalcular matrices de mundo una sola vez: mover un padre
                 // debe desplazar el collider de sus hijos igual que en el render.
                 let world_matrices = scene.compute_world_matrices();
-
                 for ent in &scene.entities {
                     if let Some(bh) = physics.get_body_by_entity(ent.id) {
                         // Rapier indexa cuerpos por posición de mundo, así que aquí
@@ -13572,6 +13591,7 @@ let resueltos = if body.has_collider {
         // C# (el lock de física ya se soltó dentro del bloque anterior).
         // Función libre por la misma razón que registrar_muestra_frame:
         // render_frame retiene &mut del renderer durante todo el cuerpo.
+        marca_frame("antes-contactos", profile_t0);
         despachar_eventos_contacto(
             &self.physics_world,
             &self.script_host,
@@ -13581,6 +13601,7 @@ let resueltos = if body.has_collider {
 
         // Inicio de la fase RENDER del perfilado (portal/views/post/offscreen
         // y, en standalone, el overlay del Canvas).
+        marca_frame("tras-physics", profile_t0);
         let profile_t_render = Instant::now();
 
         // 4. Renderizar geometría 3D a las texturas offscreen en VRAM (Scene View y Game View independientes)
@@ -14113,6 +14134,22 @@ for name in wanted {
             let excluir_mesh = self.editor_layout.mesh_tool.entidad_en_edicion();
             #[cfg(not(feature = "editor"))]
             let excluir_mesh: Option<u64> = None;
+            // Vistas que se presentan: solo la pestaña activa de cada
+            // hoja del dock se dibuja (y genera su CSM/post). En Play
+            // Juego queda al frente y Escena detrás: dibujarla costaba
+            // media escena + un CSM completo por frame sin verse.
+            // Dock partido con ambas activas: se dibujan las dos.
+            #[cfg(feature = "editor")]
+            let (escena_activa, juego_activo) = if self.is_standalone {
+                (false, true)
+            } else {
+                (
+                    self.editor_layout.tab_activa(&glass_editor::EditorTab::SceneView),
+                    self.editor_layout.tab_activa(&glass_editor::EditorTab::GameView),
+                )
+            };
+            #[cfg(not(feature = "editor"))]
+            let (escena_activa, juego_activo) = (false, true);
             let mut scene_batches: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
             let mut game_batches: Vec<glass_renderer::MeshDrawItem<'_>> = Vec::new();
             // Mallas con el flag wireframe: viajan aparte y el
@@ -14136,7 +14173,7 @@ for name in wanted {
             // set de articulaciones (la sombra sigue la pose).
             let mut shadow_statics: Vec<glass_renderer::StaticCaster<'_>> = Vec::new();
             let mut shadow_graph_statics: Vec<glass_renderer::GraphCaster<'_>> = Vec::new();
-            let mut shadow_skinned: Vec<(&glass_renderer::GpuMesh, [f32; 16], vk::DescriptorSet)> = Vec::new();
+            let mut shadow_skinned: Vec<(&glass_renderer::GpuMesh, [f32; 16], vk::DescriptorSet, ([f32; 3], [f32; 3]))> = Vec::new();
             // Proyectores PBR con recorte alfa (M2): su sombra se
             // proyecta con el pipeline de profundidad con depth_clip.
             let mut shadow_clipped: Vec<glass_renderer::ClippedCaster<'_>> = Vec::new();
@@ -14206,7 +14243,7 @@ for name in wanted {
             // vista. La entidad se conserva si corta cualquiera de
             // las dos cajas.
             #[cfg(feature = "editor")]
-            let frustum_shadow_escena = if shadow_active {
+            let frustum_shadow_escena = if shadow_active && escena_activa {
                 Some(glass_core::math::Frustum::from_view_proj(
                     &glass_core::directional_shadow_vp(
                         [eye_scene[0], eye_scene[1], eye_scene[2]],
@@ -14389,6 +14426,30 @@ for name in wanted {
                 // matriz local, ignorando ancestros, así que mover, rotar o
                 // escalar un padre no afectaba a sus hijos en el viewport.
                 let world_matrices = scene.compute_world_matrices();
+                // Instancias/overrides agrupados por entidad UNA vez por
+                // frame. Antes cada entidad hacía retain + iteración
+                // completa sobre los mapas globales con clones: O(n²)
+                // con ~2.555 entidades. La poda de rangos caducados se
+                // acumula y se aplica una sola vez tras el bucle.
+                let instancias_por_ent: std::collections::HashMap<u64, std::collections::HashMap<(u64, u32), glass_core::MaterialData>> = {
+                    let g = self.material_instances.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut m: std::collections::HashMap<u64, std::collections::HashMap<(u64, u32), glass_core::MaterialData>> = std::collections::HashMap::new();
+                    for (k, v) in g.iter() { m.entry(k.0).or_default().insert(*k, v.clone()); }
+                    m
+                };
+                let overrides_por_ent: std::collections::HashMap<u64, std::collections::HashMap<(u64, u32), String>> = {
+                    let g = self.render_shared_overrides.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut m: std::collections::HashMap<u64, std::collections::HashMap<(u64, u32), String>> = std::collections::HashMap::new();
+                    for (k, v) in g.iter() { m.entry(k.0).or_default().insert(*k, v.clone()); }
+                    m
+                };
+                let mut poda_instancias: Vec<(u64, u32)> = Vec::new();
+                let mut poda_overrides: Vec<(u64, u32)> = Vec::new();
+                let has_sun_frame = if scene.main_light().is_some() { 1.0 } else { 0.0 };
+                // Cachés por frame: enlace entidad→objeto y LOD por modelo.
+                let mut enlace_objeto_cache: std::collections::HashMap<(String, String), Option<(usize, std::rc::Rc<Vec<usize>>)>> = std::collections::HashMap::new();
+                let mut lod_cache: std::collections::HashMap<String, std::rc::Rc<(std::collections::HashMap<usize, (String, u32)>, std::collections::HashMap<String, Vec<u32>>)>> = std::collections::HashMap::new();
+
 
                 for ent in &scene.entities {
                     // Una entidad inactiva no se dibuja: la física y el
@@ -14465,6 +14526,31 @@ for name in wanted {
                         } else {
                             glass_core::mat4_mul(world, scale_half)
                         };
+                        // Enlace entidad→objeto (cacheado por frame): la
+                        // entidad dibuja SOLO los rangos de su objeto y se
+                        // recorta por las cotas de ESE objeto.
+                        let enlace_objeto: Option<(usize, std::rc::Rc<Vec<usize>>)> = if using_model {
+                            model_key.and_then(|k| {
+                                let explicito = ent.mesh.as_ref().map(|m| m.object.as_str()).unwrap_or("");
+                                let clave = (k.to_string(), if explicito.is_empty() { ent.name.clone() } else { explicito.to_string() });
+                                if let Some(v) = enlace_objeto_cache.get(&clave) { return v.clone(); }
+                                let nombre_base: &str = match ent.name.rfind(" (") {
+                                    Some(i) if ent.name.ends_with(')') && i + 2 < ent.name.len() - 1
+                                        && ent.name[i + 2..ent.name.len() - 1].chars().all(|c| c.is_ascii_digit()) => &ent.name[..i],
+                                    _ => ent.name.as_str(),
+                                };
+                                let v = cache.objects.get(k).and_then(|objs| {
+                                    let (idx, obj) = if explicito.is_empty() {
+                                        objs.iter().enumerate().find(|(_, o)| o.name == ent.name || o.name == nombre_base)?
+                                    } else {
+                                        objs.iter().enumerate().find(|(_, o)| o.name == explicito)?
+                                    };
+                                    if obj.ranges.is_empty() { None } else { Some((idx, std::rc::Rc::new(obj.ranges.clone()))) }
+                                });
+                                enlace_objeto_cache.insert(clave, v.clone());
+                                v
+                            })
+                        } else { None };
                         // Fase 2: frustum culling por entidad y vista.
                         // Cotas locales: las de la geometría retenida del
                         // modelo; sin modelo, el cubo de respaldo (vértices
@@ -14476,14 +14562,14 @@ for name in wanted {
                         // fuera de vista puede proyectar dentro.
                         let (lmin, lmax) = if using_model {
                             model_key
-                                .and_then(|k| cache.bounds(k))
+                                .and_then(|k| enlace_objeto.as_ref().and_then(|(idx, _)| cache.object_bounds(k, *idx)).or_else(|| cache.bounds(k)))
                                 .unwrap_or(([-1.0e6, -1.0e6, -1.0e6], [1.0e6, 1.0e6, 1.0e6]))
                         } else {
                             ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
                         };
                         let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model);
-                        let vis_scene = excluir_mesh != Some(ent.id) && frustum_scene.intersects_aabb(wmin, wmax);
-                        let vis_game = frustum_game
+                        let vis_scene = escena_activa && excluir_mesh != Some(ent.id) && frustum_scene.intersects_aabb(wmin, wmax);
+                        let vis_game = juego_activo && frustum_game
                             .map(|f| f.intersects_aabb(wmin, wmax))
                             .unwrap_or(true);
                         stats_considered += 1;
@@ -14514,7 +14600,7 @@ for name in wanted {
                         // no de `light_color.w`. Ese componente quedó reservado
                         // (sin uso) al unificar `has_sun` en `material_params.w`,
                         // así que leerlo era depender de un valor muerto.
-                        let has_sun = if scene.main_light().is_some() { 1.0 } else { 0.0 };
+                        let has_sun = has_sun_frame;
 
                         // Lotes de dibujo de la entidad (color, parámetros
                         // de material, set de textura y rango de índices
@@ -14538,45 +14624,7 @@ for name in wanted {
                         // entidad por archivo). Sin este enlace, cada
                         // entidad de una escena importada dibujaba el modelo
                         // completo con SU material y las copias se pisaban.
-                        let rangos_objeto: Option<Vec<usize>> = if using_model {
-                            model_key.and_then(|k| {
-                                let objs = cache.objects.get(k)?;
-                                let nombre_base: &str = match ent.name.rfind(" (") {
-                                    Some(i)
-                                        if ent.name.ends_with(')')
-                                            && i + 2 < ent.name.len() - 1
-                                            && ent.name[i + 2..ent.name.len() - 1]
-                                                .chars()
-                                                .all(|c| c.is_ascii_digit()) =>
-                                    {
-                                        &ent.name[..i]
-                                    }
-                                    _ => ent.name.as_str(),
-                                };
-                                // El enlace explícito de la malla
-                                // (`mesh.object`, lo escribe el importador
-                                // desde la tabla de sub-objetos) manda; sin
-                                // él, el nombre de la entidad.
-                                let explicito = ent
-                                    .mesh
-                                    .as_ref()
-                                    .map(|m| m.object.as_str())
-                                    .unwrap_or("");
-                                let obj = if explicito.is_empty() {
-                                    objs.iter()
-                                        .find(|o| o.name == ent.name || o.name == nombre_base)?
-                                } else {
-                                    objs.iter().find(|o| o.name == explicito)?
-                                };
-                                if obj.ranges.is_empty() {
-                                    None
-                                } else {
-                                    Some(obj.ranges.clone())
-                                }
-                            })
-                        } else {
-                            None
-                        };
+                        let rangos_objeto: Option<Vec<usize>> = enlace_objeto.as_ref().map(|(_, r)| (**r).clone());
                         let ranges = if using_model {
                             model_key
                                 .and_then(|k| cache.primitive_ranges.get(k))
@@ -14596,22 +14644,18 @@ for name in wanted {
                             // instancia de un cubo no sobrevivia a F6A).
                             let n_rangos: u32 = ranges.map(|r| r.len() as u32).unwrap_or(1);
                             let id_ent = ent.id;
-                            let instancias_ent: std::collections::HashMap<(u64, u32), glass_core::MaterialData> = {
-                                let mut g = self.material_instances.lock().unwrap_or_else(|e| e.into_inner());
-                                g.retain(|&(e, r), _| e != id_ent || r < n_rangos);
-                                g.iter()
-                                    .filter(|(&(e, _), _)| e == id_ent)
-                                    .map(|(k, m)| (*k, m.clone()))
-                                    .collect()
-                            };
-                            let overrides_ent: std::collections::HashMap<(u64, u32), String> = {
-                                let mut g = self.render_shared_overrides.lock().unwrap_or_else(|e| e.into_inner());
-                                g.retain(|&(e, r), _| e != id_ent || r < n_rangos);
-                                g.iter()
-                                    .filter(|(&(e, _), _)| e == id_ent)
-                                    .map(|(k, n)| (*k, n.clone()))
-                                    .collect()
-                            };
+                            let instancias_ent: std::collections::HashMap<(u64, u32), glass_core::MaterialData> =
+                                instancias_por_ent.get(&id_ent).map(|m| {
+                                    m.iter().filter(|(&(_, r), _)| {
+                                        if r < n_rangos { true } else { poda_instancias.push((id_ent, r)); false }
+                                    }).map(|(k, v)| (*k, v.clone())).collect()
+                                }).unwrap_or_default();
+                            let overrides_ent: std::collections::HashMap<(u64, u32), String> =
+                                overrides_por_ent.get(&id_ent).map(|m| {
+                                    m.iter().filter(|(&(_, r), _)| {
+                                        if r < n_rangos { true } else { poda_overrides.push((id_ent, r)); false }
+                                    }).map(|(k, v)| (*k, v.clone())).collect()
+                                }).unwrap_or_default();
                             // Solo los MaterialData que puede resolver algun rango.
                             let mut nombres: Vec<String> = overrides_ent.values().cloned().collect();
                             if let Some(m) = ent.mesh.as_ref() {
@@ -14642,37 +14686,31 @@ for name in wanted {
                         );
                         if let (Some(key), Some(ranges)) = (model_key, ranges) {
                             let materials = cache.materials.get(key);
-                            // Fase 6 (LOD): nivel activo por base según
-                            // la distancia de la entidad al ojo.
-                            let mut lod_de_rango: std::collections::HashMap<usize, (String, u32)> =
-                                std::collections::HashMap::new();
-                            let mut lod_activo: std::collections::HashMap<String, u32> =
-                                std::collections::HashMap::new();
-                            if let Some(objs) = cache.objects.get(key) {
-                                let mut disp: std::collections::HashMap<String, Vec<u32>> =
-                                    std::collections::HashMap::new();
-                                for o in objs {
-                                    if let Some((base, nivel)) =
-                                        glass_renderer::lod_suffix(&o.name)
-                                    {
-                                        disp.entry(base.clone()).or_default().push(nivel);
-                                        for &r in &o.ranges {
-                                            lod_de_rango.insert(r, (base.clone(), nivel));
+                            // Fase 6 (LOD): tablas por modelo cacheadas
+                            // por frame; nivel activo por distancia.
+                            let lod_tablas = lod_cache.entry(key.to_string()).or_insert_with(|| {
+                                let mut de_rango: std::collections::HashMap<usize, (String, u32)> = std::collections::HashMap::new();
+                                let mut disp: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
+                                if let Some(objs) = cache.objects.get(key) {
+                                    for o in objs {
+                                        if let Some((base, nivel)) = glass_renderer::lod_suffix(&o.name) {
+                                            disp.entry(base.clone()).or_default().push(nivel);
+                                            for &r in &o.ranges { de_rango.insert(r, (base.clone(), nivel)); }
                                         }
                                     }
                                 }
-                                if !disp.is_empty() {
-                                    let ojo = eye_game_opt.unwrap_or(eye_scene);
-                                    let dx = world[12] - ojo[0];
-                                    let dy = world[13] - ojo[1];
-                                    let dz = world[14] - ojo[2];
-                                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                                    for (base, niveles) in &disp {
-                                        lod_activo.insert(
-                                            base.clone(),
-                                            glass_renderer::lod_level_for_distance(niveles, dist),
-                                        );
-                                    }
+                                std::rc::Rc::new((de_rango, disp))
+                            }).clone();
+                            let lod_de_rango = &lod_tablas.0;
+                            let mut lod_activo: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+                            if !lod_tablas.1.is_empty() {
+                                let ojo = eye_game_opt.unwrap_or(eye_scene);
+                                let dx = world[12] - ojo[0];
+                                let dy = world[13] - ojo[1];
+                                let dz = world[14] - ojo[2];
+                                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                                for (base, niveles) in &lod_tablas.1 {
+                                    lod_activo.insert(base.clone(), glass_renderer::lod_level_for_distance(niveles, dist));
                                 }
                             }
                             for (range_idx, range) in ranges.iter().enumerate() {
@@ -15239,6 +15277,7 @@ for name in wanted {
                                             } else {
                                                 Some(rangos_entidad.clone())
                                             },
+                                            (wmin, wmax),
                                         )); }
                                     } else {
                                         // Auditoría C3: la sombra usa los
@@ -15270,9 +15309,9 @@ for name in wanted {
                                             && tex_set != vk::DescriptorSet::null();
                                         if recorte {
                                             let corte_aj = extra.3 / c[3].max(1e-4);
-                                            if visible_shadow { shadow_clipped.push((ent_mesh, model, tex_set, corte_aj, rangos)); }
+                                            if visible_shadow { shadow_clipped.push((ent_mesh, model, tex_set, corte_aj, rangos, (wmin, wmax))); }
                                         } else if visible_shadow {
-                                            shadow_statics.push((ent_mesh, model, rangos));
+                                            shadow_statics.push((ent_mesh, model, rangos, (wmin, wmax)));
                                         }
                                     }
                                 }
@@ -15291,7 +15330,7 @@ for name in wanted {
                                 if tex == vk::DescriptorSet::null() {
                                     continue;
                                 }
-                                if visible_shadow { shadow_skinned.push((skinned_mesh, model, joints_set)); }
+                                if visible_shadow { shadow_skinned.push((skinned_mesh, model, joints_set, (wmin, wmax))); }
                                 if vis_scene { scene_skinned.push((skinned_mesh, glass_renderer::MeshPushConstants {
                                     mvp: mvp_scene,
                                     model,
@@ -15520,6 +15559,15 @@ for name in wanted {
                             }
                         }
                     }
+                }
+                // Poda acumulada: una pasada por mapa y frame.
+                if !poda_instancias.is_empty() {
+                    let poda: std::collections::HashSet<(u64, u32)> = poda_instancias.into_iter().collect();
+                    self.material_instances.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !poda.contains(k));
+                }
+                if !poda_overrides.is_empty() {
+                    let poda: std::collections::HashSet<(u64, u32)> = poda_overrides.into_iter().collect();
+                    self.render_shared_overrides.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !poda.contains(k));
                 }
             }
 
@@ -16314,13 +16362,17 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             // Fusión de la integración del híbrido (APTO de Análisis):
             // la llamada de main aporta el wireframe (.60) y la de la
             // rama los quads de Canvas de la Escena (H4); van las dos.
-            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), scene_canvas_quads: Some(&scene_canvas_quads), particle_vps, scene_wireframe: &scene_wireframe, game_wireframe: Some(&game_wireframe) })?;
+            marca_frame("tras-coleccion", profile_t0);
+            renderer.render_views(vk_ctx.graphics_queue, FrameDraws { scene_visible: escena_activa, game_visible: juego_activo, scene_meshes: &scene_batches, game_meshes: game_meshes_arg, scene_skinned: &scene_skinned, game_skinned: game_skinned_arg, scene_outline_skinned: scene_outline_skinned_arg, shadow_casters: Some(&shadow_casters), scene_portal_draws: &scene_portal_draws, game_portal_draws: Some(&game_portal_draws), game_canvas_quads: Some(&game_canvas_quads), scene_canvas_quads: Some(&scene_canvas_quads), particle_vps, scene_wireframe: &scene_wireframe, game_wireframe: Some(&game_wireframe) })?;
 
             // Post-procesado de las vistas renderizadas (sin post
             // activo, estas llamadas no hacen nada). La vista de juego
             // solo se procesa si se renderizó este frame.
-            renderer.render_post(vk_ctx.graphics_queue, glass_renderer::PostView::Scene)?;
-            if game_meshes_arg.is_some() {
+            marca_frame("tras-render-views", profile_t0);
+            if escena_activa {
+                renderer.render_post(vk_ctx.graphics_queue, glass_renderer::PostView::Scene)?;
+            }
+            if juego_activo && game_meshes_arg.is_some() {
                 renderer.render_post(vk_ctx.graphics_queue, glass_renderer::PostView::Game)?;
             }
 
@@ -16552,7 +16604,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
         // cada pase del renderer ya envió su submit al llegar aquí
         // (render y UI envían dentro de sus funciones), así que el
         // readback lee el frame de este ciclo, no uno futuro.
-        if simulation_running && (render_standalone || vp_game_opt.is_some()) {
+        if simulation_running && glass_scripting::captura::captura_solicitada() && (render_standalone || vp_game_opt.is_some()) {
             match renderer.leer_final_juego(vk_ctx.graphics_queue) {
                 Ok(Some((ancho, alto, rgba))) => {
                     glass_scripting::captura::publicar_frame(ancho, alto, &rgba);
@@ -19520,6 +19572,14 @@ fn despachar_eventos_contacto(
 }
 
 /// allocator GPU (generate_report recorre las asignaciones: no es gratis).
+/// Marca de fase para GLASS_FRAME_LOG: tiempo desde el inicio del
+/// frame, en vivo (no espera a que el frame termine).
+fn marca_frame(nombre: &str, t0: Instant) {
+    if std::env::var_os("GLASS_FRAME_LOG").is_some() {
+        eprintln!("[frame-marca] {nombre} t={:.1}ms", t0.elapsed().as_micros() as f64 / 1000.0);
+    }
+}
+
 fn registrar_muestra_frame(
     contador: &mut u64,
     renderer: Option<&GlassRenderer>,
@@ -19539,6 +19599,17 @@ fn registrar_muestra_frame(
                     report.total_capacity_bytes,
                 );
             }
+        }
+    }
+    // Diagnóstico de frame lento bajo demanda (GLASS_FRAME_LOG=1):
+    // fases en ms de cada frame >50 ms, para cazar la raíz sin MCP
+    // (el MCP se encola tras el frame que se quiere medir).
+    if std::env::var_os("GLASS_FRAME_LOG").is_some() {
+        let total_ms = t0.elapsed().as_micros() as f64 / 1000.0;
+        if total_ms > 50.0 {
+            eprintln!("[frame] total={total_ms:.1}ms update={:.1} physics={:.1} render={:.1} present={:.1}",
+                update_us as f64 / 1000.0, physics_us as f64 / 1000.0,
+                render_us as f64 / 1000.0, present_us as f64 / 1000.0);
         }
     }
     glass_core::profiling::record_frame_timing(glass_core::profiling::FramePhaseSample {
@@ -20232,6 +20303,8 @@ mod spawn_bridge_tests {
             fallback_material: material_dorado(0.3, 0.8),
             mesh_cfg: ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false },
             model: String::new(),
+            object: None,
+            entity_name: String::new(),
             world_scale: [1.0, 1.0, 1.0],
             constraints: 0,
             mass: 2.5,

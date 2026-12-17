@@ -657,6 +657,9 @@ fn joint_de(clase: i32, v: &Value) -> JointData {
     if let Some(c) = campo(v, "m_ConnectedAnchor").and_then(vec3) {
         j.connected_anchor = c;
     }
+    if let Some(x) = entero_de(v, "m_AutoConfigureConnectedAnchor") {
+        j.auto_configure_connected_anchor = x != 0;
+    }
     if let Some(c) = campo(v, "m_Axis").and_then(vec3) {
         j.axis = c;
     }

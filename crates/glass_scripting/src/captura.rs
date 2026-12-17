@@ -12,6 +12,7 @@
 //! vez por frame. Sin frame publicado la fachada responde «sin frame»;
 //! este módulo nunca inventa píxeles.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 /// Frame de juego publicado por el anfitrión, listo para la fachada.
@@ -77,6 +78,25 @@ impl SlotCaptura {
 
 static SLOT: OnceLock<RwLock<SlotCaptura>> = OnceLock::new();
 
+/// Demanda de captura: el readback síncrono del frame de juego solo
+/// corre si algún script pidió captura (ScreenCapture) desde el
+/// último frame publicado. Sin consumidor, leer la imagen final cada
+/// frame de Play era coste puro (submit+fence+copia+volteo) y en
+/// rasterizador por CPU serializaba el frame entero.
+static SOLICITADA: AtomicBool = AtomicBool::new(false);
+
+/// Marca que la fachada pidió captura: el anfitrión publicará el
+/// próximo frame de juego que renderice.
+pub fn solicitar_captura() {
+    SOLICITADA.store(true, Ordering::Relaxed);
+}
+
+/// ¿Hay demanda pendiente? La consume al consultar: una petición,
+/// un frame publicado.
+pub fn captura_solicitada() -> bool {
+    SOLICITADA.swap(false, Ordering::Relaxed)
+}
+
 fn slot() -> &'static RwLock<SlotCaptura> {
     SLOT.get_or_init(|| RwLock::new(SlotCaptura::default()))
 }
@@ -126,6 +146,15 @@ mod tests {
         v.extend_from_slice(&AZUL);
         v.extend_from_slice(&AZUL);
         v
+    }
+
+    #[test]
+    fn demanda_de_captura_se_consume_una_vez() {
+        let _ = captura_solicitada();
+        assert!(!captura_solicitada());
+        solicitar_captura();
+        assert!(captura_solicitada());
+        assert!(!captura_solicitada());
     }
 
     #[test]

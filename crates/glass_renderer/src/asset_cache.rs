@@ -62,6 +62,10 @@ pub struct AssetCache {
     pub primitive_ranges: HashMap<String, Vec<PrimitiveRange>>,
     /// Objetos del documento por modelo (Fase 6): instancias y LOD.
     pub objects: HashMap<String, Vec<crate::mesh::ModelObject>>,
+    /// Cotas locales por objeto del modelo (mismo orden que `objects`):
+    /// una entidad-nodo se recorta por SU objeto, no por el modelo
+    /// entero (sin esto, en una escena importada nada se descartaba).
+    pub object_bounds: HashMap<String, Vec<Option<([f32; 3], [f32; 3])>>>,
     /// Texturas ya subidas a VRAM, por (clave de modelo, índice de imagen
     /// dentro del .glb): cada material puede usar una imagen distinta.
     pub textures: HashMap<(String, usize), GpuTexture>,
@@ -112,6 +116,7 @@ impl Default for AssetCache {
             images: HashMap::new(),
             primitive_ranges: HashMap::new(),
             objects: HashMap::new(),
+            object_bounds: HashMap::new(),
             textures: HashMap::new(),
             texture_sets: HashMap::new(),
             data_textures: HashMap::new(),
@@ -150,10 +155,90 @@ impl AssetCache {
             }
             self.bounds.insert(name.clone(), (min, max));
         }
-        self.geometries.insert(name, (positions, model.indices.clone()));
+        self.geometries.insert(name.clone(), (positions, model.indices.clone()));
+        self.recalcular_object_bounds(&name);
         // (no tocar touch(): la geometría sigue el ciclo de vida del modelo;
         // si la entrada GPU se expulsa por inactividad, la geometría debe
         // expulsarse en el mismo sitio: ver evict_idle.)
+    }
+
+    /// Recalcula las cotas por objeto si geometría, rangos y objetos
+    /// ya están registrados (se llama al insertar cualquiera de ellos).
+    fn recalcular_object_bounds(&mut self, key: &str) {
+        let (Some((posiciones, indices)), Some(rangos), Some(objetos)) = (
+            self.geometries.get(key),
+            self.primitive_ranges.get(key),
+            self.objects.get(key),
+        ) else { return };
+        let cotas: Vec<Option<([f32; 3], [f32; 3])>> = objetos.iter().map(|obj| {
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            let mut hay = false;
+            for &r in &obj.ranges {
+                let Some(rango) = rangos.get(r) else { continue };
+                let ini = rango.first_index as usize;
+                let fin = ini.saturating_add(rango.index_count as usize).min(indices.len());
+                for &idx in &indices[ini..fin] {
+                    if let Some(p) = posiciones.get(idx as usize) {
+                        hay = true;
+                        for a in 0..3 { min[a] = min[a].min(p[a]); max[a] = max[a].max(p[a]); }
+                    }
+                }
+            }
+            hay.then_some((min, max))
+        }).collect();
+        self.object_bounds.insert(key.to_string(), cotas);
+    }
+
+    /// Geometría CPU de UN objeto del modelo (para el collider de
+    /// malla de su entidad-nodo): el objeto explícito de la malla o,
+    /// si no, el que se llama como la entidad (con sufijo « (n)» de
+    /// duplicado recortado). Sin objeto resoluble en un modelo de
+    /// varios objetos devuelve None: usar el modelo entero le daba a
+    /// cada prop el collider de todo el nivel (AABB de 116 m,
+    /// 4.940 pares de contacto y el step de física sin volver).
+    pub fn object_geometry(
+        &self,
+        model: &str,
+        object: Option<&str>,
+        entity_name: &str,
+    ) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
+        let (posiciones, indices) = self.geometries.get(model)?;
+        let objetos = self.objects.get(model);
+        let Some(objetos) = objetos.filter(|o| o.len() > 1) else {
+            return Some((posiciones.clone(), indices.clone()));
+        };
+        let base = entity_name
+            .rsplit_once(" (")
+            .filter(|(_, sufijo)| sufijo.trim_end_matches(')').chars().all(|c| c.is_ascii_digit()))
+            .map(|(b, _)| b)
+            .unwrap_or(entity_name);
+        let obj = object
+            .and_then(|nombre| objetos.iter().find(|o| o.name == nombre || o.mesh_name == nombre))
+            .or_else(|| objetos.iter().find(|o| o.name == entity_name || o.mesh_name == entity_name))
+            .or_else(|| objetos.iter().find(|o| o.name == base || o.mesh_name == base))?;
+        let rangos = self.primitive_ranges.get(model)?;
+        let mut verts: Vec<[f32; 3]> = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for &r in &obj.ranges {
+            let Some(rango) = rangos.get(r) else { continue };
+            let ini = rango.first_index as usize;
+            let fin = ini.saturating_add(rango.index_count as usize).min(indices.len());
+            for &i in &indices[ini..fin] {
+                let nuevo = *remap.entry(i).or_insert_with(|| {
+                    verts.push(*posiciones.get(i as usize).unwrap_or(&[0.0; 3]));
+                    (verts.len() - 1) as u32
+                });
+                idx.push(nuevo);
+            }
+        }
+        (!idx.is_empty()).then_some((verts, idx))
+    }
+
+    /// Cotas locales del objeto `idx` del modelo, si se calcularon.
+    pub fn object_bounds(&self, name: &str, idx: usize) -> Option<([f32; 3], [f32; 3])> {
+        self.object_bounds.get(name)?.get(idx).copied().flatten()
     }
 
     /// Registra cotas locales (min, max) sin exigir la geometría CPU
@@ -269,6 +354,7 @@ impl AssetCache {
         self.images.insert(key.clone(), images);
         self.primitive_ranges.insert(key.clone(), primitive_ranges);
         self.objects.insert(key.clone(), objects);
+        self.recalcular_object_bounds(&key);
         self.touch(&key);
     }
 
@@ -880,6 +966,7 @@ impl AssetCache {
             self.primary_materials.remove(key);
             self.images.remove(key);
             self.primitive_ranges.remove(key);
+            self.object_bounds.remove(key);
             self.objects.remove(key);
             if let Ok(mut map) = self.last_used.lock() {
                 map.remove(key);
@@ -1004,5 +1091,21 @@ mod tests {
         }
         let evictions = cache.select_evictions(10_000, &HashSet::new());
         assert!(evictions.is_empty());
+    }
+    #[test]
+    fn cotas_por_objeto_no_del_modelo_entero() {
+        let mut cache = AssetCache::default();
+        cache.geometries.insert("m".into(), (vec![[0.0,0.0,0.0],[1.0,1.0,1.0],[10.0,0.0,0.0],[11.0,1.0,1.0]], vec![0,1,2,3]));
+        cache.primitive_ranges.insert("m".into(), vec![
+            crate::mesh::PrimitiveRange { first_index: 0, index_count: 2, material: None },
+            crate::mesh::PrimitiveRange { first_index: 2, index_count: 2, material: None },
+        ]);
+        cache.objects.insert("m".into(), vec![
+            crate::mesh::ModelObject { name: "a".into(), mesh_name: "m".into(), transform: [0.0;16], ranges: vec![0] },
+            crate::mesh::ModelObject { name: "b".into(), mesh_name: "m".into(), transform: [0.0;16], ranges: vec![1] },
+        ]);
+        cache.recalcular_object_bounds("m");
+        assert_eq!(cache.object_bounds("m", 0), Some(([0.0,0.0,0.0],[1.0,1.0,1.0])));
+        assert_eq!(cache.object_bounds("m", 1), Some(([10.0,0.0,0.0],[11.0,1.0,1.0])));
     }
 }

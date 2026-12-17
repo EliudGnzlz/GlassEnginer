@@ -367,6 +367,13 @@ pub struct JointData {
     pub anchor: [f32; 3],
     #[serde(default)]
     pub connected_anchor: [f32; 3],
+    /// Unity Joint.autoConfigureConnectedAnchor (defecto true): el
+    /// connectedAnchor serializado se IGNORA y se recalcula al
+    /// arrancar para coincidir con el anchor en mundo. Sin esto, un
+    /// SpringJoint importado nacía estirado metros (el serializado
+    /// era de la pose del prefab) y lanzaba el cuerpo a >1000 m/s.
+    #[serde(default = "default_true")]
+    pub auto_configure_connected_anchor: bool,
     #[serde(default = "default_joint_axis")]
     pub axis: [f32; 3],
     #[serde(default = "default_joint_secondary_axis")]
@@ -473,6 +480,7 @@ impl Default for JointData {
             connected_entity: None,
             anchor: [0.0; 3],
             connected_anchor: [0.0; 3],
+            auto_configure_connected_anchor: true,
             axis: default_joint_axis(),
             secondary_axis: default_joint_secondary_axis(),
             x_motion: 0, y_motion: 0, z_motion: 0,

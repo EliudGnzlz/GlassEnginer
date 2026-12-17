@@ -318,6 +318,29 @@ impl PhysicsWorld {
             // Captura por substep: prev queda exactamente un paso fijo detrás
             // de curr, coherente con alpha = acumulador / fixed_timestep. Si el
             // frame no ejecuta substeps, prev se conserva y la mezcla avanza.
+            let _t_sub = std::time::Instant::now();
+            let _log = std::env::var_os("GLASS_FRAME_LOG").is_some();
+            if _log { eprintln!("[step] substep {} bodies={} colliders={} caps_dep={} caps_vel={} contact_pairs={} intersection={}",
+                self.step_count, self.rigid_body_set.len(), self.collider_set.len(),
+                self.depenetration_caps.len(), self.velocity_caps.len(),
+                self.narrow_phase.contact_pairs().count(), self.narrow_phase.intersection_pairs().count());
+                // Censo pre-step: velocidades, NaN, CCD, AABB máximos.
+                let (mut vmax, mut wmax, mut nan, mut ccd, mut dyn_n, mut dormidos) = (0f32, 0f32, 0usize, 0usize, 0usize, 0usize);
+                for (_, rb) in self.rigid_body_set.iter() {
+                    let v = rb.linvel().norm(); let w = rb.angvel().norm();
+                    if !v.is_finite() || !w.is_finite() || !rb.translation().x.is_finite() { nan += 1; }
+                    if v > vmax { vmax = v; eprintln!("[step] vmax entidad={} pos={:?} vel={:?} ccd={} dyn={}", rb.user_data, rb.translation(), rb.linvel(), rb.is_ccd_enabled(), rb.is_dynamic()); }
+                    wmax = wmax.max(w);
+                    if rb.is_ccd_enabled() { ccd += 1; }
+                    if rb.is_dynamic() { dyn_n += 1; if rb.is_sleeping() { dormidos += 1; } }
+                }
+                let mut aabbs: Vec<(f32, u64)> = self.collider_set.iter().map(|(_, c)| {
+                    let a = c.compute_aabb(); let e = a.extents();
+                    (e.x.max(e.y).max(e.z), c.parent().and_then(|h| self.rigid_body_set.get(h)).map(|rb| rb.user_data as u64).unwrap_or(0))
+                }).collect();
+                aabbs.sort_by(|a, b| b.0.total_cmp(&a.0));
+                eprintln!("[step] censo vmax={vmax:.2} wmax={wmax:.2} nan={nan} ccd={ccd} dinamicos={dyn_n} dormidos={dormidos} aabb_top={:?}", &aabbs[..aabbs.len().min(5)]);
+            }
             self.capture_prev_transforms();
             self.capture_depenetration_prev();
             self.apply_wheels(fixed_dt);
@@ -374,6 +397,7 @@ impl PhysicsWorld {
                 &(),
                 &self.event_handler,
             );
+            if _log { eprintln!("[step] pipeline {:.1}ms", _t_sub.elapsed().as_micros() as f64/1000.0); }
             self.accumulator -= fixed_dt;
             // Topes DESPUÉS del step: si se recorta antes, la gravedad
             // del propio substep vuelve a superar el tope (medido:
@@ -384,8 +408,11 @@ impl PhysicsWorld {
             self.apply_depenetration_caps(fixed_dt);
             substeps += 1;
             self.step_count += 1;
+            if _log { eprintln!("[step] caps {:.1}ms", _t_sub.elapsed().as_micros() as f64/1000.0); }
             self.collect_contact_events();
+            if _log { eprintln!("[step] collect {:.1}ms pending={}", _t_sub.elapsed().as_micros() as f64/1000.0, self.pending_contact_events.len()); }
             self.rebuild_active_pairs();
+            if _log { eprintln!("[step] rebuild {:.1}ms active={}", _t_sub.elapsed().as_micros() as f64/1000.0, self.active_pairs.len()); }
         }
         // Tope de substeps alcanzado: se descarta el exceso para no arrastrar deuda.
         if substeps == 4 && self.accumulator >= fixed_dt {
@@ -3552,12 +3579,30 @@ pub fn registrar_slots_colliders(
                 }
             }
         }
+        // autoConfigureConnectedAnchor de Unity: el ancla conectada
+        // nace coincidiendo con el anchor en mundo (el serializado
+        // se ignora). Con cuerpo conectado va en su espacio local;
+        // contra el mundo, en coordenadas de mundo.
+        let connected_anchor = if data.auto_configure_connected_anchor {
+            let Some(rb1) = self.rigid_body_set.get(rh1) else { return false; };
+            let anchor_mundo = rb1.position()
+                * point![data.anchor[0], data.anchor[1], data.anchor[2]];
+            match self.rigid_body_set.get(rh2) {
+                Some(rb2) if connected.is_some() => {
+                    let local = rb2.position().inverse() * anchor_mundo;
+                    [local.x, local.y, local.z]
+                }
+                _ => [anchor_mundo.x, anchor_mundo.y, anchor_mundo.z],
+            }
+        } else {
+            data.connected_anchor
+        };
         let mut builder = GenericJointBuilder::new(locked)
             .local_anchor1(point![data.anchor[0], data.anchor[1], data.anchor[2]])
             .local_anchor2(point![
-                data.connected_anchor[0],
-                data.connected_anchor[1],
-                data.connected_anchor[2]
+                connected_anchor[0],
+                connected_anchor[1],
+                connected_anchor[2]
             ])
             .contacts_enabled(data.enable_collision);
         // Límites (movimiento Limited de Unity = 1).
@@ -3587,7 +3632,16 @@ pub fn registrar_slots_colliders(
         // motores de posición de Rapier por eje.
         let drive = |builder: GenericJointBuilder, eje: JointAxis, d: [f32; 3], objetivo: f32| {
             if d[0] > 0.0 || d[1] > 0.0 {
-                let b = builder.motor_position(eje, objetivo, d[0], d[1]);
+                // Unity JointDrive: positionSpring/positionDamper son
+                // FUERZA (N/m, N·s/m), no aceleración. El modelo por
+                // defecto de Rapier (AccelerationBased) multiplica la
+                // rigidez sin dividir por la masa: un spring de 10000
+                // con 2,87 m de estiramiento lanzaba el cuerpo a
+                // 1117 m/s en un substep y el siguiente step no volvía
+                // (AABB predicha de 116 m, broadphase/CCD explosivos).
+                let b = builder
+                    .motor_position(eje, objetivo, d[0], d[1])
+                    .motor_model(eje, MotorModel::ForceBased);
                 if d[2] > 0.0 && d[2].is_finite() {
                     b.motor_max_force(eje, d[2])
                 } else {
@@ -3617,7 +3671,9 @@ pub fn registrar_slots_colliders(
             // Muelle lineal sobre la distancia entre anclas: motor de
             // posición en los 3 ejes con el spring/damper de Unity.
             for eje in [JointAxis::LinX, JointAxis::LinY, JointAxis::LinZ] {
-                builder = builder.motor_position(eje, 0.0, data.spring, data.damper);
+                builder = builder
+                    .motor_position(eje, 0.0, data.spring, data.damper)
+                    .motor_model(eje, MotorModel::ForceBased);
             }
         }
         let joint = builder.build();
@@ -6021,6 +6077,37 @@ fn convex_hull_sostiene_como_caja() {
         let dist = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2) + (pb[2] - pa[2]).powi(2)).sqrt();
         assert!((dist - 1.0).abs() < 0.15, "distancia entre cuerpos {dist}");
         assert!(pa[1] < 4.0, "deben caer juntos, y={}", pa[1]);
+    }
+
+    #[test]
+    fn spring_joint_es_fuerza_no_aceleracion() {
+        // Regresión DemoFacility: Target con SpringJoint spring=10000,
+        // masa 5 y ancla del mundo a 2,87 m. Con el modelo de
+        // aceleración de Rapier salía a 1117 m/s en un substep y el
+        // siguiente step no volvía. Unity: spring es fuerza (N/m).
+        let mut world = PhysicsWorld::new();
+        let a = crear_cuerpo(&mut world, 1, true, [4.15, 1.5, -5.576]);
+        world
+            .attach_box_collider(a, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .unwrap();
+        world.set_mass(a, 5.0);
+        let mut joint = JointData::default();
+        joint.kind = "Spring".to_string();
+        joint.anchor = [0.0, 0.25, 0.0];
+        joint.connected_anchor = [4.15, 1.75, -8.447];
+        joint.auto_configure_connected_anchor = false;
+        joint.spring = 10000.0;
+        joint.damper = 0.5;
+        assert!(world.register_joint(1, None, &joint));
+        let mut vmax = 0.0f32;
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+            let v = world.get_linear_velocity(a).unwrap();
+            vmax = vmax.max((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
+        }
+        assert!(vmax < 200.0, "velocidad máxima del spring {vmax} m/s");
+        let pos = world.get_transform(a).unwrap().position;
+        assert!(pos.iter().all(|c| c.is_finite()), "posición no finita {pos:?}");
     }
 
     /// Lanza un rayo y devuelve la entidad impactada (si la hay).

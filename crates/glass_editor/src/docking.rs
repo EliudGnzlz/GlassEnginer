@@ -276,6 +276,21 @@ impl EditorDockingLayout {
         self.dock_state.find_tab(tab).is_some()
     }
 
+    /// ¿Es esta pestaña la ACTIVA de su hoja (la que se pinta)? Una
+    /// pestaña presente pero detrás de otra en la misma hoja no se
+    /// dibuja en pantalla: renderizar su vista 3D es trabajo tirado
+    /// (en Play, Escena queda detrás de Juego y costaba media escena
+    /// más su CSM por frame). Con el dock partido y ambas activas en
+    /// hojas distintas, las dos devuelven true, como en Unity.
+    pub fn tab_activa(&self, tab: &EditorTab) -> bool {
+        let Some(ruta) = self.dock_state.find_tab(tab) else { return false };
+        let ruta_nodo = NodePath { surface: ruta.surface, node: ruta.node };
+        match &self.dock_state[ruta_nodo] {
+            egui_dock::Node::Leaf(hoja) => hoja.tabs.get(hoja.active.0).is_some_and(|t| t == tab),
+            _ => false,
+        }
+    }
+
     /// Muestra u oculta cualquier pestaña del dock. Idempotente.
     pub fn set_tab_visible(&mut self, tab: EditorTab, on: bool) {
         let actual = self.dock_state.find_tab(&tab);
@@ -293,20 +308,7 @@ impl EditorDockingLayout {
     /// clicar la vista Escena para usar una herramienta no debe sacar
     /// del modo Canvas.
     fn canvas_activo_en_dock(&self) -> bool {
-        let Some(ruta) = self.dock_state.find_tab(&EditorTab::CanvasView) else {
-            return false;
-        };
-        let ruta_nodo = NodePath {
-            surface: ruta.surface,
-            node: ruta.node,
-        };
-        match &self.dock_state[ruta_nodo] {
-            egui_dock::Node::Leaf(hoja) => hoja
-                .tabs
-                .get(hoja.active.0)
-                .is_some_and(|t| *t == EditorTab::CanvasView),
-            _ => false,
-        }
+        self.tab_activa(&EditorTab::CanvasView)
     }
 
     pub fn new() -> Self {
