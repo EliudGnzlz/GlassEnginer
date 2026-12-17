@@ -399,7 +399,7 @@ namespace UnityEngine.EventSystems
 
     // ---- El sistema de eventos: singleton, selección y despacho ----
 
-    public class EventSystem : MonoBehaviour
+    public class EventSystem : UIBehaviour
     {
         private static EventSystem s_Current;
 
@@ -419,6 +419,16 @@ namespace UnityEngine.EventSystems
         // Guardia de reentrada a nivel de sistema: la selección es estática
         // y puede aplicarse sin instancia de EventSystem.
         private static bool s_AlreadySelecting;
+
+        // Como en Unity, el EventSystem de la escena se registra
+        // como current al despertar/habilitarse.
+        protected override void Awake() => s_Current = this;
+        protected override void OnEnable() => s_Current = this;
+        protected override void OnDisable()
+        {
+            if (s_Current == this)
+                s_Current = null;
+        }
 
         public GameObject firstSelectedGameObject { get; set; }
         public bool sendNavigationEvents { get; set; } = true;

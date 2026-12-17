@@ -5674,7 +5674,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 if (par.Value.EntityId == entityId
                     && par.Value is GlassEngine.Core.Hosting.MonoBehaviourHost existente
-                    && existente.Wrapped.GetType().Name == typeName)
+                    && (existente.Wrapped.GetType().FullName == typeName || existente.Wrapped.GetType().Name == typeName))
                     return par.Key;
             }
         }

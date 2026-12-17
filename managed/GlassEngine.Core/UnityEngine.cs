@@ -2390,7 +2390,7 @@ namespace UnityEngine
             System.Collections.Generic.HashSet<ulong>? visitados = null)
         {
             visitados ??= new System.Collections.Generic.HashSet<ulong>();
-            if (!visitados.Add(entityId) || visitados.Count > 512)
+            if (!visitados.Add(entityId))
                 return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)
@@ -3722,6 +3722,14 @@ private int _layer;
             RecogerComponentes(type, results);
         }
 
+        // Guarda de reentrada: materializar puede disparar Awake y
+        // ese Awake puede volver a pedir componentes de la misma
+        // entidad/tipo; sin guarda era recursion infinita.
+        [System.ThreadStatic]
+        private static System.Collections.Generic.HashSet<(ulong, System.Type)>? _materializandoSet;
+        private static System.Collections.Generic.HashSet<(ulong, System.Type)> _materializando
+            => _materializandoSet ??= new System.Collections.Generic.HashSet<(ulong, System.Type)>();
+
         /// <summary>Lista propia primero y después scripts vivos del huésped, sin duplicados.</summary>
         private void RecogerComponentes(System.Type type, System.Collections.Generic.List<Component> destino)
         {
@@ -3735,6 +3743,20 @@ private int _layer;
                     && type.IsAssignableFrom(script.GetType())
                     && !destino.Contains(script))
                     destino.Add(script);
+            }
+            // Como GetComponent: un componente declarado en la escena
+            // (script o nativo) existe aunque aun no se haya
+            // materializado; sin esto GetComponents/InChildren
+            // devolvia vacio y el script que lo buscaba recibia null
+            // donde Unity devuelve el componente.
+            if (destino.Count == 0 && _materializando.Add((EntityId, type)))
+            {
+                try
+                {
+                    if (BuscarComponente(type) is Component materializado)
+                        destino.Add(materializado);
+                }
+                finally { _materializando.Remove((EntityId, type)); }
             }
         }
 

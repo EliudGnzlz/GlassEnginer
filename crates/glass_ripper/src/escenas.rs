@@ -1568,7 +1568,33 @@ impl<'c, 'a> Estado<'c, 'a> {
                 .sumar("MonoBehaviour sin script referenciado: se omite".to_string());
             return;
         };
-        let Some(clase) = (self.ctx.clase_de_script)(&guid) else {
+        // Scripts integrados de Unity sin .cs en el paquete: su guid
+        // es fijo y la fachada tiene la clase (EventSystem de uGUI).
+        let clase_integrada = match guid.as_str() {
+            // uGUI / EventSystems: guids fijos de Unity, clases en la fachada.
+            "f70555f144d8491a825f0804e09c671c" => Some("UnityEngine.EventSystems.EventSystem".to_string()),
+            "fe87c0e1cc204ed48ad3b37840f39efc" => Some("UnityEngine.UI.Image".to_string()),
+            "5f7201a12d95ffc409449d95f23cf332" => Some("UnityEngine.UI.Text".to_string()),
+            "4e29b1a8efbd4b44bb3f3716e73f07ff" => Some("UnityEngine.UI.Button".to_string()),
+            "1aa08ab6e0800fa44ae55d278d1423e3" => Some("UnityEngine.UI.ScrollRect".to_string()),
+            "31a19414c41e5ae4aae2af33fee712f6" => Some("UnityEngine.UI.Mask".to_string()),
+            "306cc8c2b49d7114eaa3623786fc2126" => Some("UnityEngine.UI.LayoutElement".to_string()),
+            "3245ec927659c4140ac4f8d17403cc18" => Some("UnityEngine.UI.ContentSizeFitter".to_string()),
+            "dc42784cf147c0c48a680349fa168899" => Some("UnityEngine.UI.GraphicRaycaster".to_string()),
+            "0cd44c1031e13a943bb63640046fad76" => Some("UnityEngine.UI.CanvasScaler".to_string()),
+            // Identificados por sus campos serializados en YAML real:
+            "76c392e42b5098c458856cdf6ecaaaa1" => Some("UnityEngine.EventSystems.EventSystem".to_string()),
+            "d199490a83bb2b844b9695cbf13b01ef" => Some("UnityEngine.UI.InputField".to_string()),
+            "1344c3c82d62a2a41a3576d8abb8e3ea" => Some("UnityEngine.UI.RawImage".to_string()),
+            "2a4db7a114972834c8e4117be1d82ba3" => Some("UnityEngine.UI.Slider".to_string()),
+            "86710e43de46f6f4bac7c8e50813a599" => Some("UnityEngine.UI.AspectRatioFitter".to_string()),
+            "4f231c4fb786f3946a6b90b886c48677" => Some("UnityEngine.EventSystems.StandaloneInputModule".to_string()),
+            "f5f67c52d1564df4a8936ccd202a3bd8" => Some("TMPro.TextMeshProUGUI".to_string()),
+            "59f8146938fff824cb5fd77236b75775" => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
+            "30649d3a9faa99c48a7b1166b86bf2a0" => Some("UnityEngine.UI.HorizontalLayoutGroup".to_string()),
+            _ => None,
+        };
+        let Some(clase) = (self.ctx.clase_de_script)(&guid).or(clase_integrada) else {
             self.avisos.sumar(format!(
                 "script no convertido (guid {guid}): el MonoBehaviour se omite"
             ));
