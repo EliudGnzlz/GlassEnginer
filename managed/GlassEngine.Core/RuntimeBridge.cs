@@ -4229,13 +4229,22 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// posible y se devuelve false, nunca un impacto sin filtrar).
     /// </summary>
     public static bool CastRayMasked(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
-        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance)
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance, int flags = 0)
+        => CastRayMasked(origin, direction, maxDistance, mask, excludeEntityId,
+            out hitEntityId, out hitPoint, out hitNormal, out hitDistance, out _, out _, flags);
+
+    public static bool CastRayMasked(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance,
+        out Vector3 barycentric, out int triangleIndex, int flags = 0)
     {
         hitEntityId = 0;
         hitPoint = Vector3.Zero;
         hitNormal = Vector3.Zero;
         hitDistance = 0f;
+        barycentric = Vector3.Zero;
+        triangleIndex = -1;
         if (_castRayMasked is null) return false;
+        _baryReutilizable ??= new float[3];
         bool ok = _castRayMasked(
             origin.X, origin.Y, origin.Z,
             direction.X, direction.Y, direction.Z,
@@ -4243,11 +4252,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             out hitEntityId,
             out float px, out float py, out float pz,
             out float nx, out float ny, out float nz,
-            out hitDistance);
+            out hitDistance, _baryReutilizable, out triangleIndex, flags);
         if (ok)
         {
             hitPoint = new Vector3(px, py, pz);
             hitNormal = new Vector3(nx, ny, nz);
+            barycentric = new Vector3(_baryReutilizable[0], _baryReutilizable[1], _baryReutilizable[2]);
         }
         return ok;
     }
@@ -5133,64 +5143,54 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     public static ulong[] OverlapSphere(Vector3 center, float radius, ulong excludeEntityId)
     {
         if (_overlapSphere is null) return Array.Empty<ulong>();
-        int capacidad = 256;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new ulong[capacidad];
-            var handle = System.Runtime.InteropServices.GCHandle.Alloc(buffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+            var buffer = BufferIds(256);
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _overlapSphere(center.X, center.Y, center.Z, radius, excludeEntityId,
+                int total = _overlapSphere(center.X, center.Y, center.Z, radius, excludeEntityId,
                     handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<ulong>();
-                if (n < buffer.Length || capacidad >= 65536)
+                if (total < 0) ErrorConsulta(nameof(OverlapSphere));
+                if (total <= buffer.Length)
                 {
-                    var result = new ulong[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new ulong[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferIds(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<ulong>();
     }
 
-    /// <summary>
-    /// Entidades cuyos colliders intersectan la caja orientada
-    /// (F-Dungeon). Mismo patrón de búfer creciente que OverlapSphere.
-    /// </summary>
-    public static ulong[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, uint mask, ulong excludeEntityId)
+    public static ulong[] OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, uint mask, ulong excludeEntityId, int flags = 0)
     {
         if (_overlapBox is null) return Array.Empty<ulong>();
-        int capacidad = 256;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new ulong[capacidad];
-            var handle = System.Runtime.InteropServices.GCHandle.Alloc(buffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+            var buffer = BufferIds(256);
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _overlapBox(center.X, center.Y, center.Z,
+                int total = _overlapBox(center.X, center.Y, center.Z,
                     halfExtents.X, halfExtents.Y, halfExtents.Z,
                     rotation.X, rotation.Y, rotation.Z, rotation.W,
                     mask, excludeEntityId,
-                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<ulong>();
-                if (n < buffer.Length || capacidad >= 65536)
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length, flags);
+                if (total < 0) ErrorConsulta(nameof(OverlapBox));
+                if (total <= buffer.Length)
                 {
-                    var result = new ulong[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new ulong[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferIds(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<ulong>();
     }
 
     // ── Fachada de física: gravedad, capas, enabled, NonAlloc ──
@@ -5276,53 +5276,109 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // Búferes reutilizables de consultas: crecen solo cuando el total
+    // real (devuelto por el nativo) supera la capacidad, y se quedan
+    // para las siguientes llamadas. Antes cada consulta asignaba un
+    // búfer pinned nuevo y re-lanzaba el rayo x4 hasta 65536.
+    [ThreadStatic] private static PhysicsHitFfi[]? _hitsReutilizable;
+    [ThreadStatic] private static ulong[]? _idsReutilizable;
+    [ThreadStatic] private static float[]? _baryReutilizable;
+
+    private static PhysicsHitFfi[] BufferHits(int minimo)
+    {
+        if (_hitsReutilizable is null || _hitsReutilizable.Length < minimo)
+            _hitsReutilizable = new PhysicsHitFfi[Math.Max(64, minimo)];
+        return _hitsReutilizable;
+    }
+
+    private static ulong[] BufferIds(int minimo)
+    {
+        if (_idsReutilizable is null || _idsReutilizable.Length < minimo)
+            _idsReutilizable = new ulong[Math.Max(256, minimo)];
+        return _idsReutilizable;
+    }
+
+    private static void ErrorConsulta(string nombre)
+        => throw new ArgumentException(
+            $"{nombre}: argumentos no válidos para la consulta física (n=-1 del nativo); no es un resultado vacío.");
+
     /// <summary>
     /// Todos los impactos de un rayo con máscara, ordenados por
-    /// distancia. Mismo patrón de búfer creciente que OverlapSphere.
+    /// distancia. El nativo devuelve el TOTAL; si supera el búfer
+    /// reutilizable, este crece al total exacto y se repite una sola
+    /// vez informada (no reintentos ciegos x4).
     /// </summary>
-    public static PhysicsHitFfi[] CastRayAll(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId)
+    public static PhysicsHitFfi[] CastRayAll(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId, int flags = 0)
     {
         if (_castRayAll is null) return Array.Empty<PhysicsHitFfi>();
-        int capacidad = 64;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new PhysicsHitFfi[capacidad];
+            var buffer = BufferHits(64);
             var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _castRayAll(origin.X, origin.Y, origin.Z,
+                int total = _castRayAll(origin.X, origin.Y, origin.Z,
                     direction.X, direction.Y, direction.Z,
                     maxDistance, mask, excludeEntityId,
-                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<PhysicsHitFfi>();
-                if (n < buffer.Length || capacidad >= 65536)
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length, flags);
+                if (total < 0) ErrorConsulta(nameof(CastRayAll));
+                if (total <= buffer.Length)
                 {
-                    var result = new PhysicsHitFfi[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new PhysicsHitFfi[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferHits(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<PhysicsHitFfi>();
     }
 
     /// <summary>
-    /// Barrido de forma con máscara (kind: 0 esfera, 1 cápsula, 2 caja;
-    /// a/b/radio/cuaternión según la forma, ver PhysicsHitFfi y ffi.rs).
+    /// Como CastRayAll pero escribiendo en el búfer del llamante sin
+    /// asignar (NonAlloc real): devuelve cuántos se escribieron.
+    /// </summary>
+    public static int CastRayAllInto(Vector3 origin, Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId, PhysicsHitFfi[] destino, int flags = 0)
+    {
+        if (_castRayAll is null || destino.Length == 0) return 0;
+        var handle = GCHandle.Alloc(destino, GCHandleType.Pinned);
+        try
+        {
+            int total = _castRayAll(origin.X, origin.Y, origin.Z,
+                direction.X, direction.Y, direction.Z,
+                maxDistance, mask, excludeEntityId,
+                handle.AddrOfPinnedObject(), (uint)destino.Length, flags);
+            if (total < 0) ErrorConsulta(nameof(CastRayAllInto));
+            return Math.Min(total, destino.Length);
+        }
+        finally { handle.Free(); }
+    }
+
+    /// <summary>
+    /// Barrido de forma con máscara (kind: 0 esfera, 1 cápsula, 2 caja).
     /// </summary>
     public static bool CastShape(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
         Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
-        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance)
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance,
+        int flags = 0)
+        => CastShape(kind, a, b, radius, rotation, direction, maxDistance, mask, excludeEntityId,
+            out hitEntityId, out hitPoint, out hitNormal, out hitDistance,
+            out _, out _, flags);
+
+    public static bool CastShape(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
+        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId,
+        out ulong hitEntityId, out Vector3 hitPoint, out Vector3 hitNormal, out float hitDistance,
+        out Vector3 barycentric, out int triangleIndex, int flags = 0)
     {
         hitEntityId = 0;
         hitPoint = default;
         hitNormal = default;
         hitDistance = 0f;
+        barycentric = default;
+        triangleIndex = -1;
         if (_castShape is null) return false;
+        _baryReutilizable ??= new float[3];
         if (!_castShape(kind,
                 a.X, a.Y, a.Z, b.X, b.Y, b.Z, radius,
                 rotation.X, rotation.Y, rotation.Z, rotation.W,
@@ -5331,105 +5387,117 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 out hitEntityId,
                 out float px, out float py, out float pz,
                 out float nx, out float ny, out float nz,
-                out hitDistance))
+                out hitDistance, _baryReutilizable, out triangleIndex, flags))
             return false;
         hitPoint = new Vector3(px, py, pz);
         hitNormal = new Vector3(nx, ny, nz);
+        barycentric = new Vector3(_baryReutilizable[0], _baryReutilizable[1], _baryReutilizable[2]);
         return true;
     }
 
     /// <summary>Como CastShape, pero todos los impactos ordenados por distancia.</summary>
     public static PhysicsHitFfi[] CastShapeAll(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
-        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId)
+        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId, int flags = 0)
     {
         if (_castShapeAll is null) return Array.Empty<PhysicsHitFfi>();
-        int capacidad = 64;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new PhysicsHitFfi[capacidad];
+            var buffer = BufferHits(64);
             var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _castShapeAll(kind,
+                int total = _castShapeAll(kind,
                     a.X, a.Y, a.Z, b.X, b.Y, b.Z, radius,
                     rotation.X, rotation.Y, rotation.Z, rotation.W,
                     direction.X, direction.Y, direction.Z,
                     maxDistance, mask, excludeEntityId,
-                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<PhysicsHitFfi>();
-                if (n < buffer.Length || capacidad >= 65536)
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length, flags);
+                if (total < 0) ErrorConsulta(nameof(CastShapeAll));
+                if (total <= buffer.Length)
                 {
-                    var result = new PhysicsHitFfi[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new PhysicsHitFfi[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferHits(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<PhysicsHitFfi>();
+    }
+
+    /// <summary>CastShapeAll escribiendo en el búfer del llamante (NonAlloc real).</summary>
+    public static int CastShapeAllInto(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
+        Vector3 direction, float maxDistance, uint mask, ulong excludeEntityId, PhysicsHitFfi[] destino, int flags = 0)
+    {
+        if (_castShapeAll is null || destino.Length == 0) return 0;
+        var handle = GCHandle.Alloc(destino, GCHandleType.Pinned);
+        try
+        {
+            int total = _castShapeAll(kind,
+                a.X, a.Y, a.Z, b.X, b.Y, b.Z, radius,
+                rotation.X, rotation.Y, rotation.Z, rotation.W,
+                direction.X, direction.Y, direction.Z,
+                maxDistance, mask, excludeEntityId,
+                handle.AddrOfPinnedObject(), (uint)destino.Length, flags);
+            if (total < 0) ErrorConsulta(nameof(CastShapeAllInto));
+            return Math.Min(total, destino.Length);
+        }
+        finally { handle.Free(); }
     }
 
     /// <summary>Solape de esfera con máscara de capas (la forma de Unity).</summary>
-    public static ulong[] OverlapSphereMasked(Vector3 center, float radius, uint mask, ulong excludeEntityId)
+    public static ulong[] OverlapSphereMasked(Vector3 center, float radius, uint mask, ulong excludeEntityId, int flags = 0)
     {
         if (_overlapSphereMasked is null) return Array.Empty<ulong>();
-        int capacidad = 256;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new ulong[capacidad];
+            var buffer = BufferIds(256);
             var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _overlapSphereMasked(center.X, center.Y, center.Z, radius,
+                int total = _overlapSphereMasked(center.X, center.Y, center.Z, radius,
                     mask, excludeEntityId,
-                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<ulong>();
-                if (n < buffer.Length || capacidad >= 65536)
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length, flags);
+                if (total < 0) ErrorConsulta(nameof(OverlapSphereMasked));
+                if (total <= buffer.Length)
                 {
-                    var result = new ulong[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new ulong[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferIds(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<ulong>();
     }
 
     /// <summary>Solape de cápsula entre dos puntos con máscara (OverlapCapsule).</summary>
-    public static ulong[] OverlapCapsule(Vector3 p0, Vector3 p1, float radius, uint mask, ulong excludeEntityId)
+    public static ulong[] OverlapCapsule(Vector3 p0, Vector3 p1, float radius, uint mask, ulong excludeEntityId, int flags = 0)
     {
         if (_overlapCapsule is null) return Array.Empty<ulong>();
-        int capacidad = 256;
-        while (true)
+        for (int intento = 0; intento < 2; intento++)
         {
-            var buffer = new ulong[capacidad];
+            var buffer = BufferIds(256);
             var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
             {
-                int n = _overlapCapsule(p0.X, p0.Y, p0.Z, p1.X, p1.Y, p1.Z, radius,
+                int total = _overlapCapsule(p0.X, p0.Y, p0.Z, p1.X, p1.Y, p1.Z, radius,
                     mask, excludeEntityId,
-                    handle.AddrOfPinnedObject(), (uint)buffer.Length);
-                if (n <= 0) return Array.Empty<ulong>();
-                if (n < buffer.Length || capacidad >= 65536)
+                    handle.AddrOfPinnedObject(), (uint)buffer.Length, flags);
+                if (total < 0) ErrorConsulta(nameof(OverlapCapsule));
+                if (total <= buffer.Length)
                 {
-                    var result = new ulong[n];
-                    Array.Copy(buffer, result, n);
+                    var result = new ulong[total];
+                    Array.Copy(buffer, result, total);
                     return result;
                 }
+                BufferIds(total);
             }
-            finally
-            {
-                handle.Free();
-            }
-            capacidad *= 4;
+            finally { handle.Free(); }
         }
+        return Array.Empty<ulong>();
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitBridge")]

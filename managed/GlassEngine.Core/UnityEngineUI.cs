@@ -247,6 +247,17 @@ namespace UnityEngine.UI
 
     public abstract class Graphic : UIBehaviour, ICanvasElement
     {
+        // Registro vivo de gráficos para GraphicRaycaster (hit-test real).
+        internal static readonly System.Collections.Generic.List<Graphic> Registro =
+            new System.Collections.Generic.List<Graphic>();
+
+        protected override void OnEnable()
+        {
+            if (!Registro.Contains(this)) Registro.Add(this);
+        }
+
+        protected override void OnDisable() => Registro.Remove(this);
+
         // El material gráfico por defecto lo proporciona el motor.
         public static Material defaultGraphicMaterial => null;
 

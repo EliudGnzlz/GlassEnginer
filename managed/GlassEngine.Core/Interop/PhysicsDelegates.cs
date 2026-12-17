@@ -139,7 +139,10 @@ public delegate int SetPhysicsTransformDelegate(
     out float hitNormalX,
     out float hitNormalY,
     out float hitNormalZ,
-    out float hitDistance);
+    out float hitDistance,
+    [In, Out] float[] barycentric,
+    out int triangleIndex,
+    int flags);
 
 // Barrido de esfera (auditoría C5): espejo exacto de
 // `glass_physics_cast_sphere` en glass_physics/src/ffi.rs.
@@ -193,7 +196,8 @@ public delegate int OverlapBoxDelegate(
     uint mask,
     ulong excludeEntityId,
     IntPtr outEntities,
-    uint capacity);
+    uint capacity,
+    int flags);
 
 // Entidad → handle de cuerpo (Fase 9): espejo de
 // `glass_physics_body_handle`. Devuelve 0 si no hay cuerpo.
@@ -586,6 +590,10 @@ public struct PhysicsHitFfi
     public float NormalY;
     public float NormalZ;
     public float Distance;
+    public float BaryX;
+    public float BaryY;
+    public float BaryZ;
+    public int TriangleIndex;
 }
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -622,7 +630,8 @@ public delegate int CastRayAllDelegate(
     uint mask,
     ulong excludeEntityId,
     IntPtr outHits,
-    uint capacity);
+    uint capacity,
+    int flags);
 
 // Barrido de forma con máscara (SphereCast/CapsuleCast/BoxCast):
 // primer impacto, mismas salidas que CastRayDelegate.
@@ -653,7 +662,10 @@ public delegate int CastRayAllDelegate(
     out float hitNormalX,
     out float hitNormalY,
     out float hitNormalZ,
-    out float hitDistance);
+    out float hitDistance,
+    [In, Out] float[] barycentric,
+    out int triangleIndex,
+    int flags);
 
 // Como CastShapeDelegate, pero todos los impactos (…CastAll/NonAlloc).
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -677,7 +689,8 @@ public delegate int CastShapeAllDelegate(
     uint mask,
     ulong excludeEntityId,
     IntPtr outHits,
-    uint capacity);
+    uint capacity,
+    int flags);
 
 // Solape de esfera con máscara de capas (la forma de Unity).
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -689,7 +702,8 @@ public delegate int OverlapSphereMaskedDelegate(
     uint mask,
     ulong excludeEntityId,
     IntPtr outEntities,
-    uint capacity);
+    uint capacity,
+    int flags);
 
 // Solape de cápsula entre dos puntos con máscara (OverlapCapsule).
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -704,7 +718,8 @@ public delegate int OverlapCapsuleDelegate(
     uint mask,
     ulong excludeEntityId,
     IntPtr outEntities,
-    uint capacity);
+    uint capacity,
+    int flags);
 
 // Forma del primer collider (causa segfault).
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

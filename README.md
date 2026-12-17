@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.117-beta**.
+Versión actual: **0.10.25.118-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.117-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.117-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.116-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.116-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.118-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.118-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.117-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.117-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.117-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.117-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.117-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.118-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.118-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.118-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -42,6 +42,9 @@ Sistemas implementados hoy, verificados en el código:
 
 ### Compatibilidad Unity / NeoFPS
 
+- Excepciones C# ya no tumban el proceso (0.10.25.118): el host instala una altstack de 1 MiB para el handler SIGSEGV de CoreCLR; la heredada (~SIGSTKSZ) desbordaba al despachar la excepción y un NullReferenceException capturable mataba Play. Medido en DemoFacility: las excepciones se capturan y Play sigue.
+- Raycast como Unity (0.10.25.118): DefaultRaycastLayers=-5 en las sobrecargas sin máscara, IgnoreRaycastLayer, queriesHitTriggers/queriesHitBackfaces y QueryTriggerInteraction reales, Linecast/LinecastNonAlloc y sobrecargas Ray, origen dentro de un collider no se detecta, barycentricCoordinate/triangleIndex en mallas; pipeline de consultas cacheada (sin reconstruir el BVH por rayo) y buffers reutilizables NonAlloc de verdad.
+- Audio/UI funcionales (0.10.25.118): AudioSource aplica mute, volumen/pausa del AudioListener, ganancia del grupo de mixer, atenuación por distancia (min/maxDistance, rolloff), tiempo real y PlayDelayed; CanvasScaler calcula scaleFactor, GraphicRaycaster/PhysicsRaycaster hacen hit-test real y los layout groups/ContentSizeFitter colocan los hijos de verdad.
 - Play de NeoFPS sin caída (0.10.25.117): Instantiate clona también los componentes añadidos por código, handshake de la tabla de callbacks FFI y bool de 1 byte en la frontera; sincronización física→escena de cuerpos cinemáticos, referencias serializadas a prefabs y clones remapeadas, RectTransform/CanvasGroup/UnityEvent serializado.
 - uGUI integrado completo (0.10.25.117): el importador reconoce los scripts integrados de Unity por guid fijo y, en DLL integrada, por fileID (EventSystem, StandaloneInputModule, Text, Image, Button, ScrollRect, Mask, InputField, RawImage, Slider, LayoutElement, ContentSizeFitter, GraphicRaycaster, CanvasScaler, AspectRatioFitter, layout groups y TextMeshProUGUI), con las jerarquías reales de Unity en la fachada (UIBehaviour/Selectable/MaskableGraphic).
 - GetComponents/GetComponentInChildren materializan el componente declarado en escena como GetComponent, y activeInHierarchy recorre la cadena de padres: un hijo de una raíz inactiva ya no despierta antes de la activación. Filtros de audio y Trail/LineRenderer nativos entran como componentes importados.

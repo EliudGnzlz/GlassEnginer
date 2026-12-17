@@ -307,14 +307,29 @@ namespace UnityEngine
         void OnAfterDeserialize();
     }
 
-    /// <summary>Oyente de audio de la escena, como en Unity.</summary>
+    /// <summary>Oyente de audio de la escena, como en Unity. El
+    /// activo se registra al habilitarse y su posición alimenta la
+    /// atenuación espacial de las fuentes; volume/pause se aplican
+    /// de verdad al volumen efectivo de cada AudioSource.</summary>
     public class AudioListener : Behaviour
     {
-        /// <summary>Volumen global (respaldo local v1).</summary>
+        private static AudioListener? _activo;
+
+        /// <summary>Volumen global aplicado a todas las fuentes.</summary>
         public static float volume { get; set; } = 1f;
 
-        /// <summary>Pausa global de audio (respaldo local v1).</summary>
+        /// <summary>Pausa global: las fuentes suenan a volumen 0.</summary>
         public static bool pause { get; set; }
+
+        internal static Vector3 PosicionActual =>
+            _activo != null ? _activo.transform.position : Vector3.zero;
+
+        protected virtual void OnEnable() => _activo = this;
+
+        protected virtual void OnDisable()
+        {
+            if (_activo == this) _activo = null;
+        }
     }
 
     /// <summary>Filtro paso-alto de audio (respaldo local v1, sin aplicar).</summary>

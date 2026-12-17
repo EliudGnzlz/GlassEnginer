@@ -901,6 +901,61 @@ impl Default for ScriptHost {
     }
 }
 
+
+/// Pila alternativa amplia para el manejador SIGSEGV de CoreCLR.
+///
+/// Causa raíz medida (NeoFPS DemoFacility, gdb 2026-12-17): el JIT
+/// usa null-checks implícitos (fault SIGSEGV con si_addr=nil que el
+/// handler de CoreCLR convierte en NullReferenceException). En este
+/// host el segundo fault ocurría DENTRO del handler de libcoreclr
+/// escribiendo bajo rsp en la altstack: la pila alternativa heredada
+/// (la que instala el runtime de Rust para su guard de stack
+/// overflow, ~SIGSTKSZ) es demasiado pequeña para el dispatch de
+/// excepciones de CoreCLR, y una excepción C# capturable tumbaba el
+/// proceso con exit -11 en vez de llegar al try/catch. Con una
+/// altstack de 1 MiB instalada antes de inicializar CoreCLR, el
+/// mismo Play sobrevive y las excepciones se reportan capturadas.
+/// Capacidad general del host, no del paquete: cualquier script
+/// que lance NRE queda capturado como en Unity.
+#[cfg(unix)]
+fn instalar_altstack_amplia() {
+    #[repr(C)]
+    struct StackT {
+        ss_sp: *mut std::ffi::c_void,
+        ss_flags: i32,
+        ss_size: usize,
+    }
+    extern "C" {
+        fn sigaltstack(ss: *const StackT, old_ss: *mut StackT) -> i32;
+    }
+    const TAM: usize = 1024 * 1024;
+    unsafe {
+        let mut actual: StackT = std::mem::zeroed();
+        if sigaltstack(std::ptr::null(), &mut actual) == 0
+            && actual.ss_flags & 2 == 0 // SS_DISABLE
+            && actual.ss_size >= TAM
+        {
+            return;
+        }
+        // Fuga deliberada: la altstack debe vivir todo el proceso.
+        let mem = Box::leak(vec![0u8; TAM].into_boxed_slice());
+        let ss = StackT {
+            ss_sp: mem.as_mut_ptr() as *mut std::ffi::c_void,
+            ss_flags: 0,
+            ss_size: TAM,
+        };
+        if sigaltstack(&ss, std::ptr::null_mut()) == 0 {
+            log::info!("Altstack de {TAM} B instalada para el handler SIGSEGV de CoreCLR");
+        } else {
+            log::warn!("No se pudo instalar la altstack amplia; las excepciones C# podrían tumbar el proceso");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn instalar_altstack_amplia() {}
+
+
 impl ScriptHost {
     pub fn new() -> Self {
         Self {
@@ -946,6 +1001,7 @@ impl ScriptHost {
             return Err(ScriptError::AssemblyNotFound(config_path.display().to_string()));
         }
 
+        instalar_altstack_amplia();
         log::info!("Cargando hostfxr para .NET CoreCLR...");
         // Si el runtime nativo de .NET no está, hostfxr devuelve CoreHostLibMissingFailure.
         let hostfxr = nethost::load_hostfxr().map_err(|e| {

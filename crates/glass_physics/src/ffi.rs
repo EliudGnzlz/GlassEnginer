@@ -628,6 +628,9 @@ pub unsafe extern "C" fn glass_physics_cast_ray_masked(
     out_normal_y: *mut f32,
     out_normal_z: *mut f32,
     out_distance: *mut f32,
+    out_barycentric: *mut f32,
+    out_triangle_index: *mut i32,
+    flags: i32,
 ) -> bool {
     if !all_finite(&[
         origin_x, origin_y, origin_z, dir_x, dir_y, dir_z, max_dist,
@@ -637,12 +640,13 @@ pub unsafe extern "C" fn glass_physics_cast_ray_masked(
     }
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            if let Some(hit) = world.cast_ray_masked(
+            if let Some(hit) = world.cast_ray_masked_opts(
                 [origin_x, origin_y, origin_z],
                 [dir_x, dir_y, dir_z],
                 max_dist,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             ) {
                 unsafe {
                     if !out_entity.is_null() {
@@ -668,6 +672,14 @@ pub unsafe extern "C" fn glass_physics_cast_ray_masked(
                     }
                     if !out_distance.is_null() {
                         *out_distance = hit.distance;
+                    }
+                    if !out_barycentric.is_null() {
+                        *out_barycentric = hit.barycentric[0];
+                        *out_barycentric.add(1) = hit.barycentric[1];
+                        *out_barycentric.add(2) = hit.barycentric[2];
+                    }
+                    if !out_triangle_index.is_null() {
+                        *out_triangle_index = hit.triangle_index;
                     }
                 }
                 return true;
@@ -790,7 +802,7 @@ pub unsafe extern "C" fn glass_physics_overlap_sphere(
                     *out_entities.add(i) = *id;
                 }
             }
-            return n as i32;
+            return found.len() as i32;
         }
     }
     0
@@ -819,6 +831,7 @@ pub unsafe extern "C" fn glass_physics_overlap_box(
     exclude_entity: u64,
     out_entities: *mut u64,
     capacity: u32,
+    flags: i32,
 ) -> i32 {
     if !all_finite(&[
         center_x, center_y, center_z, half_x, half_y, half_z, quat_x, quat_y, quat_z, quat_w,
@@ -829,12 +842,13 @@ pub unsafe extern "C" fn glass_physics_overlap_box(
     }
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            let found = world.overlap_box_rot(
+            let found = world.overlap_box_rot_opts(
                 [center_x, center_y, center_z],
                 [half_x, half_y, half_z],
                 [quat_x, quat_y, quat_z, quat_w],
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             );
             let n = found.len().min(capacity as usize);
             unsafe {
@@ -842,7 +856,7 @@ pub unsafe extern "C" fn glass_physics_overlap_box(
                     *out_entities.add(i) = *id;
                 }
             }
-            return n as i32;
+            return found.len() as i32;
         }
     }
     0
@@ -863,6 +877,8 @@ pub struct PhysicsHitFfi {
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub distance: f32,
+    pub barycentric: [f32; 3],
+    pub triangle_index: i32,
 }
 
 fn forma_desde_ffi(
@@ -1113,6 +1129,7 @@ pub unsafe extern "C" fn glass_physics_cast_ray_all(
     exclude_entity: u64,
     out_hits: *mut PhysicsHitFfi,
     capacity: u32,
+    flags: i32,
 ) -> i32 {
     if !all_finite(&[origin_x, origin_y, origin_z, dir_x, dir_y, dir_z, max_dist])
         || out_hits.is_null()
@@ -1122,12 +1139,13 @@ pub unsafe extern "C" fn glass_physics_cast_ray_all(
     }
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            let hits = world.cast_ray_all(
+            let hits = world.cast_ray_all_opts(
                 [origin_x, origin_y, origin_z],
                 [dir_x, dir_y, dir_z],
                 max_dist,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             );
             let n = hits.len().min(capacity as usize);
             unsafe {
@@ -1137,10 +1155,12 @@ pub unsafe extern "C" fn glass_physics_cast_ray_all(
                         point: hit.point,
                         normal: hit.normal,
                         distance: hit.distance,
+                        barycentric: hit.barycentric,
+                        triangle_index: hit.triangle_index,
                     };
                 }
             }
-            return n as i32;
+            return hits.len() as i32;
         }
     }
     0
@@ -1180,6 +1200,9 @@ pub unsafe extern "C" fn glass_physics_cast_shape(
     out_normal_y: *mut f32,
     out_normal_z: *mut f32,
     out_distance: *mut f32,
+    out_barycentric: *mut f32,
+    out_triangle_index: *mut i32,
+    flags: i32,
 ) -> bool {
     if !all_finite(&[
         a_x, a_y, a_z, b_x, b_y, b_z, radius, quat_x, quat_y, quat_z, quat_w, dir_x, dir_y, dir_z,
@@ -1200,12 +1223,13 @@ pub unsafe extern "C" fn glass_physics_cast_shape(
     };
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            if let Some(hit) = world.cast_forma(
+            if let Some(hit) = world.cast_forma_opts(
                 &forma,
                 [dir_x, dir_y, dir_z],
                 max_dist,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             ) {
                 unsafe {
                     if !out_entity.is_null() {
@@ -1231,6 +1255,14 @@ pub unsafe extern "C" fn glass_physics_cast_shape(
                     }
                     if !out_distance.is_null() {
                         *out_distance = hit.distance;
+                    }
+                    if !out_barycentric.is_null() {
+                        *out_barycentric = hit.barycentric[0];
+                        *out_barycentric.add(1) = hit.barycentric[1];
+                        *out_barycentric.add(2) = hit.barycentric[2];
+                    }
+                    if !out_triangle_index.is_null() {
+                        *out_triangle_index = hit.triangle_index;
                     }
                 }
                 return true;
@@ -1268,6 +1300,7 @@ pub unsafe extern "C" fn glass_physics_cast_shape_all(
     exclude_entity: u64,
     out_hits: *mut PhysicsHitFfi,
     capacity: u32,
+    flags: i32,
 ) -> i32 {
     if !all_finite(&[
         a_x, a_y, a_z, b_x, b_y, b_z, radius, quat_x, quat_y, quat_z, quat_w, dir_x, dir_y, dir_z,
@@ -1289,12 +1322,13 @@ pub unsafe extern "C" fn glass_physics_cast_shape_all(
     };
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            let hits = world.cast_forma_todas(
+            let hits = world.cast_forma_todas_opts(
                 &forma,
                 [dir_x, dir_y, dir_z],
                 max_dist,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             );
             let n = hits.len().min(capacity as usize);
             unsafe {
@@ -1304,10 +1338,12 @@ pub unsafe extern "C" fn glass_physics_cast_shape_all(
                         point: hit.point,
                         normal: hit.normal,
                         distance: hit.distance,
+                        barycentric: hit.barycentric,
+                        triangle_index: hit.triangle_index,
                     };
                 }
             }
-            return n as i32;
+            return hits.len() as i32;
         }
     }
     0
@@ -1329,6 +1365,7 @@ pub unsafe extern "C" fn glass_physics_overlap_sphere_masked(
     exclude_entity: u64,
     out_entities: *mut u64,
     capacity: u32,
+    flags: i32,
 ) -> i32 {
     if !all_finite(&[center_x, center_y, center_z, radius]) || out_entities.is_null() {
         log::error!("glass_physics_overlap_sphere_masked: argumentos no válidos");
@@ -1336,11 +1373,12 @@ pub unsafe extern "C" fn glass_physics_overlap_sphere_masked(
     }
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            let found = world.overlap_sphere(
+            let found = world.overlap_sphere_opts(
                 [center_x, center_y, center_z],
                 radius,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             );
             let n = found.len().min(capacity as usize);
             unsafe {
@@ -1348,7 +1386,7 @@ pub unsafe extern "C" fn glass_physics_overlap_sphere_masked(
                     *out_entities.add(i) = *id;
                 }
             }
-            return n as i32;
+            return found.len() as i32;
         }
     }
     0
@@ -1373,6 +1411,7 @@ pub unsafe extern "C" fn glass_physics_overlap_capsule(
     exclude_entity: u64,
     out_entities: *mut u64,
     capacity: u32,
+    flags: i32,
 ) -> i32 {
     if !all_finite(&[p0_x, p0_y, p0_z, p1_x, p1_y, p1_z, radius]) || out_entities.is_null() {
         log::error!("glass_physics_overlap_capsule: argumentos no válidos");
@@ -1380,12 +1419,13 @@ pub unsafe extern "C" fn glass_physics_overlap_capsule(
     }
     if let Some(sys) = get_global_physics_world() {
         if let Ok(mut world) = sys.lock() {
-            let found = world.overlap_capsule(
+            let found = world.overlap_capsule_opts(
                 [p0_x, p0_y, p0_z],
                 [p1_x, p1_y, p1_z],
                 radius,
                 mask,
                 exclude_entity,
+                crate::world::QueryOptions::from_flags(flags),
             );
             let n = found.len().min(capacity as usize);
             unsafe {
@@ -1393,7 +1433,7 @@ pub unsafe extern "C" fn glass_physics_overlap_capsule(
                     *out_entities.add(i) = *id;
                 }
             }
-            return n as i32;
+            return found.len() as i32;
         }
     }
     0

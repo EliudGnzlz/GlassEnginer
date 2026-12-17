@@ -136,6 +136,33 @@ namespace GlassEngine.Core.Scripts
                 capa0.Length == 1 && capa0[0].transform?.gameObject.name == "DianaA",
                 $"n={capa0.Length}");
 
+            // Defaults Unity: DefaultRaycastLayers=-5, IgnoreRaycastLayer=2,
+            // queriesHitTriggers=true, queriesHitBackfaces=false.
+            Resultado("raycast_defaults_unity",
+                Physics.DefaultRaycastLayers == -5 && Physics.AllLayers == -1
+                && Physics.IgnoreRaycastLayer == 2
+                && Physics.queriesHitTriggers && !Physics.queriesHitBackfaces,
+                $"default={Physics.DefaultRaycastLayers} ignore={Physics.IgnoreRaycastLayer} triggers={Physics.queriesHitTriggers} backfaces={Physics.queriesHitBackfaces}");
+
+            // Sobrecargas Ray / sin máscara / Linecast / LinecastNonAlloc.
+            bool hayRay = Physics.Raycast(new Ray(origen, dir), out RaycastHit hitRay);
+            bool hayBool = Physics.Raycast(origen, dir);
+            bool hayLine = Physics.Linecast(origen, new Vector3(0f, 1f, 20f), out RaycastHit hitLine);
+            var buferLine = new RaycastHit[4];
+            int nLine = Physics.LinecastNonAlloc(origen, new Vector3(0f, 1f, 20f), buferLine);
+            Resultado("raycast_ray_linecast",
+                hayRay && hitRay.transform?.gameObject.name == "DianaA"
+                && hayBool && hayLine && hitLine.transform?.gameObject.name == "DianaA"
+                && nLine >= 1 && buferLine[0].transform?.gameObject.name == "DianaA",
+                $"ray={hayRay} bool={hayBool} line={hayLine} nLine={nLine}");
+
+            // Origen dentro de DianaA (z=5): Unity no la detecta a ella.
+            bool dentro = Physics.Raycast(new Vector3(0f, 1f, 5f), dir,
+                out RaycastHit hitDentro, 100f, (LayerMask)(-1));
+            Resultado("raycast_origen_dentro",
+                !dentro || hitDentro.transform?.gameObject.name != "DianaA",
+                $"dentro={dentro} golpea={hitDentro.transform?.gameObject.name}");
+
             // Barridos de forma.
             bool es = Physics.SphereCast(origen, 0.5f, dir, out RaycastHit hitEs, 100f, (LayerMask)(-1));
             Resultado("spherecast",

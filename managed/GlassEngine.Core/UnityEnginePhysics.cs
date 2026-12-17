@@ -18,6 +18,15 @@ namespace UnityEngine
         public Vector3 point;
         public Vector3 normal;
         public float distance;
+        /// <summary>Baricéntricas del triángulo golpeado (solo MeshCollider; cero si no).</summary>
+        public Vector3 barycentricCoordinate;
+        /// <summary>Índice del triángulo golpeado (solo MeshCollider; -1 si no).</summary>
+        public int triangleIndex;
+        /// <summary>UV0 en el punto de impacto. La forma física no retiene UVs,
+        /// así que vale (0,0) como en Unity sin UV/readable; declarado.</summary>
+        public Vector2 textureCoord;
+        /// <summary>UV1 en el punto de impacto; (0,0) sin UV1, como Unity.</summary>
+        public Vector2 textureCoord2;
 
         /// <summary>Transform de la entidad golpeada (null si no hay hit).</summary>
         public Transform? transform => Physics.TransformDe(EntityId);
@@ -54,12 +63,11 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Fachada estilo Unity sobre GlassEngine.Core.Physics.Physics y los
-    /// puentes de consulta del mundo físico. Las consultas excluyen
-    /// sensores (triggers) y colliders deshabilitados, como Unity con
-    /// QueryTriggerInteraction.Ignore; el parámetro
-    /// `queryTriggerInteraction` se acepta por compatibilidad de firma y
-    /// de momento no cambia el resultado.
+    /// Fachada estilo Unity sobre los puentes de consulta del mundo
+    /// físico. Semántica Unity: máscara por defecto
+    /// DefaultRaycastLayers en raycasts, triggers según
+    /// queriesHitTriggers/QueryTriggerInteraction, backfaces según
+    /// queriesHitBackfaces, origen dentro de un collider no lo detecta.
     /// </summary>
     public static class Physics
     {
@@ -68,6 +76,27 @@ namespace UnityEngine
 
         /// <summary>Máscara de todas las capas (defecto de los Overlap* de Unity).</summary>
         public const int AllLayers = -1;
+
+        /// <summary>Capa Ignore Raycast de Unity (índice, no máscara).</summary>
+        public const int IgnoreRaycastLayer = 2;
+
+        /// <summary>Si las consultas golpean triggers por defecto (Unity: true).</summary>
+        public static bool queriesHitTriggers { get; set; } = true;
+
+        /// <summary>Si los raycasts golpean backfaces de malla (Unity: false).</summary>
+        public static bool queriesHitBackfaces { get; set; } = false;
+
+        // Flags FFI: bit0 = golpear triggers, bit1 = golpear backfaces.
+        private static int Flags(QueryTriggerInteraction qti)
+        {
+            bool triggers = qti switch
+            {
+                QueryTriggerInteraction.Ignore => false,
+                QueryTriggerInteraction.Collide => true,
+                _ => queriesHitTriggers,
+            };
+            return (triggers ? 1 : 0) | (queriesHitBackfaces ? 2 : 0);
+        }
 
         /// <summary>En Unity sincroniza los Transform con la física; aquí se guarda el ajuste (v1).</summary>
         public static bool autoSyncTransforms { get; set; } = false;
@@ -184,6 +213,8 @@ namespace UnityEngine
             point = new Vector3(h.PointX, h.PointY, h.PointZ),
             normal = new Vector3(h.NormalX, h.NormalY, h.NormalZ),
             distance = h.Distance,
+            barycentricCoordinate = new Vector3(h.BaryX, h.BaryY, h.BaryZ),
+            triangleIndex = h.TriangleIndex,
         };
 
         private static RaycastHit[] ConvertirTodos(GlassEngine.Core.Interop.PhysicsHitFfi[] hits)
@@ -250,87 +281,132 @@ namespace UnityEngine
 
         // --- Raycast (un impacto) ---
 
-        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance)
+        private static bool RaycastInterno(Vector3 origin, Vector3 direction, out RaycastHit hit,
+            float maxDistance, LayerMask layerMask, QueryTriggerInteraction qti, ulong excludeEntityId)
         {
-            return Raycast(origin, direction, out hit, maxDistance, (ulong)0);
+            hit = default;
+            hit.triangleIndex = -1;
+            if (!GlassEngine.Core.RuntimeBridge.CastRayMasked(
+                    new InteropVector3(origin.x, origin.y, origin.z),
+                    new InteropVector3(direction.x, direction.y, direction.z),
+                    DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), excludeEntityId,
+                    out ulong entityId, out var point, out var normal, out float distance,
+                    out var bary, out int triangleIndex, Flags(qti)))
+                return false;
+            hit = new RaycastHit
+            {
+                EntityId = entityId,
+                point = new Vector3(point.X, point.Y, point.Z),
+                normal = new Vector3(normal.X, normal.Y, normal.Z),
+                distance = distance,
+                barycentricCoordinate = new Vector3(bary.X, bary.Y, bary.Z),
+                triangleIndex = triangleIndex,
+            };
+            return true;
         }
+
+        /// <summary>Raycast sin máscara: DefaultRaycastLayers, como Unity
+        /// (no golpea la capa Ignore Raycast).</summary>
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance)
+            => RaycastInterno(origin, direction, out hit, maxDistance,
+                (LayerMask)DefaultRaycastLayers, QueryTriggerInteraction.UseGlobal, 0);
 
         public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, ulong excludeEntityId)
-        {
-            hit = default;
-            var o = new InteropVector3(origin.x, origin.y, origin.z);
-            var d = new InteropVector3(direction.x, direction.y, direction.z);
-            if (!CorePhysics.Raycast(o, d, out var coreHit, DistanciaFinita(maxDistance), excludeEntityId))
-            {
-                return false;
-            }
-            hit = new RaycastHit
-            {
-                EntityId = coreHit.EntityId,
-                point = new Vector3(coreHit.Point.X, coreHit.Point.Y, coreHit.Point.Z),
-                normal = new Vector3(coreHit.Normal.X, coreHit.Normal.Y, coreHit.Normal.Z),
-                distance = coreHit.Distance,
-            };
-            return true;
-        }
+            => RaycastInterno(origin, direction, out hit, maxDistance,
+                (LayerMask)DefaultRaycastLayers, QueryTriggerInteraction.UseGlobal, excludeEntityId);
 
-        // --- Sobrecargas con LayerMask (fachada F3, las formas de Unity) ---
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit)
+            => Raycast(origin, direction, out hit, Mathf.Infinity);
 
-        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, LayerMask layerMask)
-        {
-            hit = default;
-            var o = new InteropVector3(origin.x, origin.y, origin.z);
-            var d = new InteropVector3(direction.x, direction.y, direction.z);
-            if (!CorePhysics.RaycastMasked(o, d, out var coreHit, DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0))
-            {
-                return false;
-            }
-            hit = new RaycastHit
-            {
-                EntityId = coreHit.EntityId,
-                point = new Vector3(coreHit.Point.X, coreHit.Point.Y, coreHit.Point.Z),
-                normal = new Vector3(coreHit.Normal.X, coreHit.Normal.Y, coreHit.Normal.Z),
-                distance = coreHit.Distance,
-            };
-            return true;
-        }
+        public static bool Raycast(Ray ray, out RaycastHit hit, float maxDistance)
+            => Raycast(ray.origin, ray.direction, out hit, maxDistance);
 
-        public static bool Raycast(Ray ray, out RaycastHit hit, float maxDistance, LayerMask layerMask)
-        {
-            return Raycast(ray.origin, ray.direction, out hit, maxDistance, layerMask);
-        }
+        public static bool Raycast(Ray ray, out RaycastHit hit)
+            => Raycast(ray.origin, ray.direction, out hit, Mathf.Infinity);
 
         public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, LayerMask layerMask)
-        {
-            return Raycast(origin, direction, out _, maxDistance, layerMask);
-        }
+            => Raycast(origin, direction, out _, maxDistance, layerMask);
+
+        public static bool Raycast(Vector3 origin, Vector3 direction)
+            => Raycast(origin, direction, out _, Mathf.Infinity);
 
         public static bool Raycast(Ray ray, float maxDistance, LayerMask layerMask)
-        {
-            return Raycast(ray.origin, ray.direction, out _, maxDistance, layerMask);
-        }
+            => Raycast(ray.origin, ray.direction, out _, maxDistance, layerMask);
 
-        /// <summary>
-        /// Raycast de 6 argumentos de Unity. El
-        /// QueryTriggerInteraction se acepta por firma y de
-        /// momento no cambia el resultado (declarado, FF-2).
-        /// </summary>
+        public static bool Raycast(Ray ray)
+            => Raycast(ray.origin, ray.direction, out _, Mathf.Infinity);
+
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, LayerMask layerMask)
+            => RaycastInterno(origin, direction, out hit, maxDistance, layerMask,
+                QueryTriggerInteraction.UseGlobal, 0);
+
+        public static bool Raycast(Ray ray, out RaycastHit hit, float maxDistance, LayerMask layerMask)
+            => Raycast(ray.origin, ray.direction, out hit, maxDistance, layerMask);
+
+        /// <summary>Raycast de 6 argumentos de Unity, con
+        /// QueryTriggerInteraction real (UseGlobal/Ignore/Collide).</summary>
         public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit,
             float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction)
-            => Raycast(origin, direction, out hit, maxDistance, layerMask);
+            => RaycastInterno(origin, direction, out hit, maxDistance, layerMask,
+                queryTriggerInteraction, 0);
+
+        public static bool Raycast(Ray ray, out RaycastHit hit, float maxDistance,
+            LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction)
+            => Raycast(ray.origin, ray.direction, out hit, maxDistance, layerMask, queryTriggerInteraction);
+
+        // --- Linecast ---
+
+        /// <summary>Segmento start→end como raycast acotado (Linecast de Unity).</summary>
+        public static bool Linecast(Vector3 start, Vector3 end, out RaycastHit hit,
+            LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+        {
+            Vector3 delta = end - start;
+            float dist = delta.magnitude;
+            if (dist <= 0f) { hit = default; hit.triangleIndex = -1; return false; }
+            return RaycastInterno(start, delta / dist, out hit, dist, layerMask, queryTriggerInteraction, 0);
+        }
+
+        public static bool Linecast(Vector3 start, Vector3 end, out RaycastHit hit)
+            => Linecast(start, end, out hit, (LayerMask)DefaultRaycastLayers);
+
+        public static bool Linecast(Vector3 start, Vector3 end, LayerMask layerMask)
+            => Linecast(start, end, out _, layerMask);
+
+        public static bool Linecast(Vector3 start, Vector3 end)
+            => Linecast(start, end, out _, (LayerMask)DefaultRaycastLayers);
+
+        /// <summary>Todos los impactos del segmento, en el búfer del llamante.</summary>
+        public static int LinecastNonAlloc(Vector3 start, Vector3 end, RaycastHit[] results,
+            LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
+        {
+            Vector3 delta = end - start;
+            float dist = delta.magnitude;
+            if (dist <= 0f || results is null || results.Length == 0) return 0;
+            return RaycastNonAlloc(start, delta / dist, results, dist, layerMask, queryTriggerInteraction);
+        }
+
+        public static int LinecastNonAlloc(Vector3 start, Vector3 end, RaycastHit[] results)
+            => LinecastNonAlloc(start, end, results, (LayerMask)DefaultRaycastLayers);
 
         // --- RaycastAll / RaycastNonAlloc ---
 
-        /// <summary>
-        /// Todos los impactos del rayo, ordenados por distancia
-        /// (RaycastAll de Unity). Un impacto por collider.
-        /// </summary>
+        [ThreadStatic] private static GlassEngine.Core.Interop.PhysicsHitFfi[]? _hitsNonAlloc;
+
+        private static GlassEngine.Core.Interop.PhysicsHitFfi[] BufferNonAlloc(int n)
+        {
+            if (_hitsNonAlloc is null || _hitsNonAlloc.Length < n)
+                _hitsNonAlloc = new GlassEngine.Core.Interop.PhysicsHitFfi[n];
+            return _hitsNonAlloc;
+        }
+
+        /// <summary>Todos los impactos del rayo, ordenados por distancia.</summary>
         public static RaycastHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
             var hits = GlassEngine.Core.RuntimeBridge.CastRayAll(
                 new InteropVector3(origin.x, origin.y, origin.z),
                 new InteropVector3(direction.x, direction.y, direction.z),
-                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0);
+                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0,
+                Flags(queryTriggerInteraction));
             return ConvertirTodos(hits);
         }
 
@@ -343,18 +419,22 @@ namespace UnityEngine
         public static RaycastHit[] RaycastAll(Ray ray, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
             => RaycastAll(ray.origin, ray.direction, maxDistance, layerMask, queryTriggerInteraction);
 
-        /// <summary>
-        /// Como RaycastAll pero escribiendo en el búfer del llamante;
-        /// devuelve cuántos impactos se escribieron (los más cercanos).
-        /// </summary>
+        /// <summary>RaycastAll escribiendo en el búfer del llamante sin
+        /// asignar tras el primer uso (NonAlloc real).</summary>
         public static int RaycastNonAlloc(Vector3 origin, Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
         {
-            if (results is null || results.Length == 0) return 0;
-            var hits = GlassEngine.Core.RuntimeBridge.CastRayAll(
+            if (results is null) throw new ArgumentNullException(nameof(results));
+            if (results.Length == 0) return 0;
+            var buffer = BufferNonAlloc(results.Length);
+            int n = GlassEngine.Core.RuntimeBridge.CastRayAllInto(
                 new InteropVector3(origin.x, origin.y, origin.z),
                 new InteropVector3(direction.x, direction.y, direction.z),
-                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0);
-            return EscribirNonAlloc(hits, results);
+                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0,
+                buffer, Flags(queryTriggerInteraction));
+            n = Math.Min(n, results.Length);
+            for (int i = 0; i < n; i++)
+                results[i] = Convertir(buffer[i]);
+            return n;
         }
 
         public static int RaycastNonAlloc(Vector3 origin, Vector3 direction, RaycastHit[] results, float maxDistance)
@@ -366,9 +446,11 @@ namespace UnityEngine
         // --- Barridos de forma: SphereCast / CapsuleCast / BoxCast ---
 
         private static bool CastForma(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
-            Vector3 direction, out RaycastHit hit, float maxDistance, LayerMask layerMask)
+            Vector3 direction, out RaycastHit hit, float maxDistance, LayerMask layerMask,
+            QueryTriggerInteraction qti = QueryTriggerInteraction.UseGlobal)
         {
             hit = default;
+            hit.triangleIndex = -1;
             if (!GlassEngine.Core.RuntimeBridge.CastShape(kind,
                     new InteropVector3(a.x, a.y, a.z),
                     new InteropVector3(b.x, b.y, b.z),
@@ -376,7 +458,8 @@ namespace UnityEngine
                     new InteropQuaternion(rotation.x, rotation.y, rotation.z, rotation.w),
                     new InteropVector3(direction.x, direction.y, direction.z),
                     DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0,
-                    out ulong entityId, out InteropVector3 point, out InteropVector3 normal, out float distance))
+                    out ulong entityId, out InteropVector3 point, out InteropVector3 normal, out float distance,
+                    out InteropVector3 bary, out int triangleIndex, Flags(qti)))
                 return false;
             hit = new RaycastHit
             {
@@ -384,12 +467,15 @@ namespace UnityEngine
                 point = new Vector3(point.X, point.Y, point.Z),
                 normal = new Vector3(normal.X, normal.Y, normal.Z),
                 distance = distance,
+                barycentricCoordinate = new Vector3(bary.X, bary.Y, bary.Z),
+                triangleIndex = triangleIndex,
             };
             return true;
         }
 
         private static RaycastHit[] CastFormaTodas(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
-            Vector3 direction, float maxDistance, LayerMask layerMask)
+            Vector3 direction, float maxDistance, LayerMask layerMask,
+            QueryTriggerInteraction qti = QueryTriggerInteraction.UseGlobal)
         {
             var hits = GlassEngine.Core.RuntimeBridge.CastShapeAll(kind,
                 new InteropVector3(a.x, a.y, a.z),
@@ -397,27 +483,34 @@ namespace UnityEngine
                 radius,
                 new InteropQuaternion(rotation.x, rotation.y, rotation.z, rotation.w),
                 new InteropVector3(direction.x, direction.y, direction.z),
-                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0);
+                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0, Flags(qti));
             return ConvertirTodos(hits);
         }
 
         private static int CastFormaNonAlloc(int kind, Vector3 a, Vector3 b, float radius, Quaternion rotation,
-            Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask)
+            Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask,
+            QueryTriggerInteraction qti = QueryTriggerInteraction.UseGlobal)
         {
-            if (results is null || results.Length == 0) return 0;
-            var hits = GlassEngine.Core.RuntimeBridge.CastShapeAll(kind,
+            if (results is null) throw new ArgumentNullException(nameof(results));
+            if (results.Length == 0) return 0;
+            var buffer = BufferNonAlloc(results.Length);
+            int n = GlassEngine.Core.RuntimeBridge.CastShapeAllInto(kind,
                 new InteropVector3(a.x, a.y, a.z),
                 new InteropVector3(b.x, b.y, b.z),
                 radius,
                 new InteropQuaternion(rotation.x, rotation.y, rotation.z, rotation.w),
                 new InteropVector3(direction.x, direction.y, direction.z),
-                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0);
-            return EscribirNonAlloc(hits, results);
+                DistanciaFinita(maxDistance), unchecked((uint)layerMask.value), 0,
+                buffer, Flags(qti));
+            n = Math.Min(n, results.Length);
+            for (int i = 0; i < n; i++)
+                results[i] = Convertir(buffer[i]);
+            return n;
         }
 
         /// <summary>Barrido de esfera: como un raycast con grosor (SphereCast de Unity).</summary>
         public static bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastForma(0, origin, Vector3.zero, radius, Quaternion.identity, direction, out hitInfo, maxDistance, layerMask);
+            => CastForma(0, origin, Vector3.zero, radius, Quaternion.identity, direction, out hitInfo, maxDistance, layerMask, queryTriggerInteraction);
 
         public static bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance)
             => SphereCast(origin, radius, direction, out hitInfo, maxDistance, (LayerMask)DefaultRaycastLayers);
@@ -427,7 +520,7 @@ namespace UnityEngine
 
         /// <summary>Todos los impactos del barrido de esfera, por distancia.</summary>
         public static RaycastHit[] SphereCastAll(Vector3 origin, float radius, Vector3 direction, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaTodas(0, origin, Vector3.zero, radius, Quaternion.identity, direction, maxDistance, layerMask);
+            => CastFormaTodas(0, origin, Vector3.zero, radius, Quaternion.identity, direction, maxDistance, layerMask, queryTriggerInteraction);
 
         public static RaycastHit[] SphereCastAll(Vector3 origin, float radius, Vector3 direction, float maxDistance)
             => SphereCastAll(origin, radius, direction, maxDistance, (LayerMask)DefaultRaycastLayers);
@@ -437,7 +530,7 @@ namespace UnityEngine
 
         /// <summary>Como SphereCastAll escribiendo en el búfer del llamante.</summary>
         public static int SphereCastNonAlloc(Vector3 origin, float radius, Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaNonAlloc(0, origin, Vector3.zero, radius, Quaternion.identity, direction, results, maxDistance, layerMask);
+            => CastFormaNonAlloc(0, origin, Vector3.zero, radius, Quaternion.identity, direction, results, maxDistance, layerMask, queryTriggerInteraction);
 
         public static int SphereCastNonAlloc(Vector3 origin, float radius, Vector3 direction, RaycastHit[] results, float maxDistance)
             => SphereCastNonAlloc(origin, radius, direction, results, maxDistance, (LayerMask)DefaultRaycastLayers);
@@ -447,28 +540,28 @@ namespace UnityEngine
 
         /// <summary>Barrido de cápsula entre dos puntos (CapsuleCast de Unity).</summary>
         public static bool CapsuleCast(Vector3 point1, Vector3 point2, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastForma(1, point1, point2, radius, Quaternion.identity, direction, out hitInfo, maxDistance, layerMask);
+            => CastForma(1, point1, point2, radius, Quaternion.identity, direction, out hitInfo, maxDistance, layerMask, queryTriggerInteraction);
 
         public static bool CapsuleCast(Vector3 point1, Vector3 point2, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance)
             => CapsuleCast(point1, point2, radius, direction, out hitInfo, maxDistance, (LayerMask)DefaultRaycastLayers);
 
         /// <summary>Todos los impactos del barrido de cápsula, por distancia.</summary>
         public static RaycastHit[] CapsuleCastAll(Vector3 point1, Vector3 point2, float radius, Vector3 direction, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaTodas(1, point1, point2, radius, Quaternion.identity, direction, maxDistance, layerMask);
+            => CastFormaTodas(1, point1, point2, radius, Quaternion.identity, direction, maxDistance, layerMask, queryTriggerInteraction);
 
         public static RaycastHit[] CapsuleCastAll(Vector3 point1, Vector3 point2, float radius, Vector3 direction, float maxDistance)
             => CapsuleCastAll(point1, point2, radius, direction, maxDistance, (LayerMask)DefaultRaycastLayers);
 
         /// <summary>Como CapsuleCastAll escribiendo en el búfer del llamante.</summary>
         public static int CapsuleCastNonAlloc(Vector3 point1, Vector3 point2, float radius, Vector3 direction, RaycastHit[] results, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaNonAlloc(1, point1, point2, radius, Quaternion.identity, direction, results, maxDistance, layerMask);
+            => CastFormaNonAlloc(1, point1, point2, radius, Quaternion.identity, direction, results, maxDistance, layerMask, queryTriggerInteraction);
 
         public static int CapsuleCastNonAlloc(Vector3 point1, Vector3 point2, float radius, Vector3 direction, RaycastHit[] results, float maxDistance)
             => CapsuleCastNonAlloc(point1, point2, radius, direction, results, maxDistance, (LayerMask)DefaultRaycastLayers);
 
         /// <summary>Barrido de caja orientada (BoxCast de Unity).</summary>
         public static bool BoxCast(Vector3 center, Vector3 halfExtents, Vector3 direction, out RaycastHit hitInfo, Quaternion orientation, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastForma(2, center, halfExtents, 0f, orientation, direction, out hitInfo, maxDistance, layerMask);
+            => CastForma(2, center, halfExtents, 0f, orientation, direction, out hitInfo, maxDistance, layerMask, queryTriggerInteraction);
 
         public static bool BoxCast(Vector3 center, Vector3 halfExtents, Vector3 direction, out RaycastHit hitInfo, Quaternion orientation, float maxDistance)
             => BoxCast(center, halfExtents, direction, out hitInfo, orientation, maxDistance, (LayerMask)DefaultRaycastLayers);
@@ -478,14 +571,14 @@ namespace UnityEngine
 
         /// <summary>Todos los impactos del barrido de caja, por distancia.</summary>
         public static RaycastHit[] BoxCastAll(Vector3 center, Vector3 halfExtents, Vector3 direction, Quaternion orientation, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaTodas(2, center, halfExtents, 0f, orientation, direction, maxDistance, layerMask);
+            => CastFormaTodas(2, center, halfExtents, 0f, orientation, direction, maxDistance, layerMask, queryTriggerInteraction);
 
         public static RaycastHit[] BoxCastAll(Vector3 center, Vector3 halfExtents, Vector3 direction, Quaternion orientation, float maxDistance)
             => BoxCastAll(center, halfExtents, direction, orientation, maxDistance, (LayerMask)DefaultRaycastLayers);
 
         /// <summary>Como BoxCastAll escribiendo en el búfer del llamante.</summary>
         public static int BoxCastNonAlloc(Vector3 center, Vector3 halfExtents, Vector3 direction, RaycastHit[] results, Quaternion orientation, float maxDistance, LayerMask layerMask, QueryTriggerInteraction queryTriggerInteraction = QueryTriggerInteraction.UseGlobal)
-            => CastFormaNonAlloc(2, center, halfExtents, 0f, orientation, direction, results, maxDistance, layerMask);
+            => CastFormaNonAlloc(2, center, halfExtents, 0f, orientation, direction, results, maxDistance, layerMask, queryTriggerInteraction);
 
         public static int BoxCastNonAlloc(Vector3 center, Vector3 halfExtents, Vector3 direction, RaycastHit[] results, Quaternion orientation, float maxDistance)
             => BoxCastNonAlloc(center, halfExtents, direction, results, orientation, maxDistance, (LayerMask)DefaultRaycastLayers);
@@ -497,7 +590,7 @@ namespace UnityEngine
         {
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
                 new InteropVector3(position.x, position.y, position.z),
-                radius, unchecked((uint)layerMask.value), 0);
+                radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EnvolverTodos(ids);
         }
 
@@ -510,7 +603,7 @@ namespace UnityEngine
             if (results is null || results.Length == 0) return 0;
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapSphereMasked(
                 new InteropVector3(position.x, position.y, position.z),
-                radius, unchecked((uint)layerMask.value), 0);
+                radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EscribirNonAlloc(ids, results);
         }
 
@@ -523,7 +616,7 @@ namespace UnityEngine
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapCapsule(
                 new InteropVector3(point0.x, point0.y, point0.z),
                 new InteropVector3(point1.x, point1.y, point1.z),
-                radius, unchecked((uint)layerMask.value), 0);
+                radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EnvolverTodos(ids);
         }
 
@@ -537,7 +630,7 @@ namespace UnityEngine
             ulong[] ids = GlassEngine.Core.RuntimeBridge.OverlapCapsule(
                 new InteropVector3(point0.x, point0.y, point0.z),
                 new InteropVector3(point1.x, point1.y, point1.z),
-                radius, unchecked((uint)layerMask.value), 0);
+                radius, unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EscribirNonAlloc(ids, results);
         }
 
@@ -550,7 +643,7 @@ namespace UnityEngine
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
                 new InteropQuaternion(rotation.x, rotation.y, rotation.z, rotation.w),
-                unchecked((uint)layerMask.value), 0);
+                unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EnvolverTodos(ids);
         }
 
@@ -568,7 +661,7 @@ namespace UnityEngine
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
                 new InteropQuaternion(rotation.x, rotation.y, rotation.z, rotation.w),
-                unchecked((uint)layerMask.value), 0);
+                unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction));
             return EscribirNonAlloc(ids, results);
         }
 
@@ -592,7 +685,7 @@ namespace UnityEngine
                 new InteropVector3(center.x, center.y, center.z),
                 new InteropVector3(halfExtents.x, halfExtents.y, halfExtents.z),
                 new InteropQuaternion(orientation.x, orientation.y, orientation.z, orientation.w),
-                unchecked((uint)layerMask.value), 0).Length > 0;
+                unchecked((uint)layerMask.value), 0, Flags(queryTriggerInteraction)).Length > 0;
 
         public static bool CheckBox(Vector3 center, Vector3 halfExtents, Quaternion orientation)
             => CheckBox(center, halfExtents, orientation, (LayerMask)AllLayers);

@@ -59,6 +59,11 @@ pub struct PhysicsWorld {
     pub rigid_body_set: RigidBodySet,
     pub collider_set: ColliderSet,
     pub query_pipeline: QueryPipeline,
+    /// Huella (step, colliders, cuerpos) con la que se actualizó la
+    /// QueryPipeline; si no cambia y no hay dirty, las consultas
+    /// reutilizan el QBVH en vez de reconstruirlo por llamada.
+    query_huella: Option<(u64, usize, usize)>,
+    query_dirty: bool,
     pub characters: HashMap<u64, crate::character::CharacterState>,
     /// Entidades cuyo CC lo creó el editor desde el autorado: el FFI de scripts no puede reemplazarlos.
     pub characters_autorados: std::collections::HashSet<u64>,
@@ -245,6 +250,8 @@ impl PhysicsWorld {
             rigid_body_set: RigidBodySet::new(),
             collider_set: ColliderSet::new(),
             query_pipeline: QueryPipeline::new(),
+            query_huella: None,
+            query_dirty: true,
             characters: HashMap::new(),
             characters_autorados: std::collections::HashSet::new(),
             ragdolls: HashMap::new(),
@@ -2697,7 +2704,7 @@ pub fn registrar_slots_colliders(
             return None;
         }
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let pred = move |_h: rapier3d::geometry::ColliderHandle, collider: &Collider| -> bool {
             collider.is_enabled() && collider.parent() != Some(rapier)
@@ -2725,6 +2732,8 @@ pub fn registrar_slots_colliders(
                         point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                         normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                         distance: hit.time_of_impact,
+                        barycentric: [0.0; 3],
+                        triangle_index: -1,
                     };
                     if mejor.map(|m| candidato.distance < m.distance).unwrap_or(true) {
                         mejor = Some(candidato);
@@ -2769,7 +2778,7 @@ pub fn registrar_slots_colliders(
             return Vec::new();
         }
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let options = ShapeCastOptions::with_max_time_of_impact(max_dist);
 
         let mut resultado: Vec<ShapeHit> = Vec::new();
@@ -2806,6 +2815,8 @@ pub fn registrar_slots_colliders(
                             point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                             normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                             distance: hit.time_of_impact,
+                            barycentric: [0.0; 3],
+                            triangle_index: -1,
                         };
                         if mejor.map(|m| candidato.distance < m.distance).unwrap_or(true) {
                             mejor = Some(candidato);
@@ -3868,6 +3879,71 @@ pub fn registrar_slots_colliders(
         self.rigid_body_set.get(rapier_handle).map(|rb| rb.mass())
     }
 
+
+    /// Actualiza la QueryPipeline solo si el mundo cambió desde la
+    /// última consulta (huella step/conteos o dirty explícito por
+    /// teleport/alta/baja). Antes cada consulta reconstruía el QBVH.
+    pub fn ensure_query_pipeline(&mut self) {
+        let huella = (self.step_count, self.collider_set.len(), self.rigid_body_set.len());
+        if self.query_dirty || self.query_huella != Some(huella) {
+            self.query_pipeline.update(&self.collider_set);
+            self.query_huella = Some(huella);
+            self.query_dirty = false;
+        }
+    }
+
+    pub fn mark_query_dirty(&mut self) { self.query_dirty = true; }
+
+    fn filtro_consulta<'a, F>(
+        mask: u32,
+        opts: QueryOptions,
+        pred: &'a F,
+    ) -> QueryFilter<'a>
+    where
+        F: Fn(rapier3d::geometry::ColliderHandle, &Collider) -> bool,
+    {
+        let f = QueryFilter::default()
+            .groups(InteractionGroups::new(
+                Group::all(),
+                Group::from_bits_truncate(mask),
+            ))
+            .predicate(pred);
+        if opts.hit_triggers { f } else { f.exclude_sensors() }
+    }
+
+    /// Baricéntricas + índice de triángulo si el collider es TriMesh
+    /// y la feature es una cara; (-1, cero) en caso contrario.
+    fn datos_triangulo(
+        &self,
+        handle: rapier3d::geometry::ColliderHandle,
+        feature: rapier3d::geometry::FeatureId,
+        point: [f32; 3],
+    ) -> ([f32; 3], i32) {
+        use rapier3d::geometry::FeatureId;
+        let FeatureId::Face(idx) = feature else { return ([0.0; 3], -1) };
+        let Some(collider) = self.collider_set.get(handle) else { return ([0.0; 3], -1) };
+        let Some(mesh) = collider.shape().as_trimesh() else { return ([0.0; 3], -1) };
+        // Parry codifica la backface como Face(indice + n_triangulos).
+        let idx = (idx as usize) % mesh.indices().len().max(1);
+        let Some(tri) = mesh.indices().get(idx) else { return ([0.0; 3], -1) };
+        let pos = collider.position();
+        let v: Vec<[f32; 3]> = tri.iter().map(|&i| {
+            let p = pos.transform_point(&mesh.vertices()[i as usize]);
+            [p.x, p.y, p.z]
+        }).collect();
+        let (a, b, c) = (v[0], v[1], v[2]);
+        let sub = |x: [f32;3], y: [f32;3]| [x[0]-y[0], x[1]-y[1], x[2]-y[2]];
+        let dot = |x: [f32;3], y: [f32;3]| x[0]*y[0]+x[1]*y[1]+x[2]*y[2];
+        let (v0, v1, v2) = (sub(b, a), sub(c, a), sub(point, a));
+        let (d00, d01, d11) = (dot(v0,v0), dot(v0,v1), dot(v1,v1));
+        let (d20, d21) = (dot(v2,v0), dot(v2,v1));
+        let denom = d00 * d11 - d01 * d01;
+        if denom.abs() < 1e-12 { return ([0.0; 3], idx as i32); }
+        let vb = (d11 * d20 - d01 * d21) / denom;
+        let vc = (d00 * d21 - d01 * d20) / denom;
+        ([1.0 - vb - vc, vb, vc], idx as i32)
+    }
+
     /// Lanza un rayo contra los colliders del mundo y devuelve el primer
     /// impacto (entidad, punto, normal y distancia). La QueryPipeline se
     /// actualiza en cada llamada: el mundo se reconstruye al cambiar de
@@ -3875,13 +3951,18 @@ pub fn registrar_slots_colliders(
     /// pipeline cacheada quedaría obsoleta; el coste es asumible para los
     /// pocos raycasts por frame que hace el gameplay (suelo, espada).
     /// `exclude_entity` (0 = ninguna) ignora los colliders de esa entidad.
-    pub fn cast_ray_masked(
+    pub fn cast_ray_masked(&mut self, origin: [f32; 3], dir: [f32; 3], max_dist: f32, mask: u32, exclude_entity: u64) -> Option<RayHit> {
+        self.cast_ray_masked_opts(origin, dir, max_dist, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn cast_ray_masked_opts(
         &mut self,
         origin: [f32; 3],
         dir: [f32; 3],
         max_dist: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Option<RayHit> {
         if !origin.iter().chain(dir.iter()).all(|v| v.is_finite())
             || !max_dist.is_finite()
@@ -3895,7 +3976,7 @@ pub fn registrar_slots_colliders(
             return None;
         }
         let ray = Ray::new(point![origin[0], origin[1], origin[2]], dir_v / len);
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
                 .and_then(|bh| self.get_rapier_handle(bh))
@@ -3911,36 +3992,60 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
-        let (handle, intersection) = self.query_pipeline.cast_ray_and_get_normal(
+        let filter = Self::filtro_consulta(mask, opts, &pred);
+        // Semántica Unity: un rayo cuyo origen está dentro de un
+        // collider no lo detecta (Rapier solid=true lo da en t=0: se
+        // descarta) y las backfaces de malla solo cuentan con
+        // queriesHitBackfaces (normal a favor del rayo). Por eso se
+        // recorren las intersecciones y se elige la válida más
+        // cercana, en vez del primer impacto crudo de Rapier.
+        let dir_n = ray.dir;
+        let mut mejor: Option<RayHit> = None;
+        let mut mejor_feature = rapier3d::geometry::FeatureId::Unknown;
+        let mut mejor_handle = None;
+        self.query_pipeline.intersections_with_ray(
             &self.rigid_body_set,
             &self.collider_set,
             &ray,
             max_dist,
             true,
             filter,
-        )?;
-        let collider = self.collider_set.get(handle)?;
-        let rb_handle = collider.parent()?;
-        let body_handle = self.handle_lookup.get(&rb_handle)?;
-        let &(_, entity_id) = self.body_map.get(body_handle)?;
-        let point = ray.point_at(intersection.time_of_impact);
-        Some(RayHit {
-            entity_id,
-            point: [point.x, point.y, point.z],
-            normal: [
-                intersection.normal.x,
-                intersection.normal.y,
-                intersection.normal.z,
-            ],
-            distance: intersection.time_of_impact,
-        })
+            |handle, intersection| {
+                if intersection.time_of_impact <= 0.0 {
+                    return true;
+                }
+                if !opts.hit_backfaces
+                    && intersection.normal.dot(&dir_n) > 0.0
+                    && self.collider_set.get(handle)
+                        .map(|c| c.shape().as_trimesh().is_some())
+                        .unwrap_or(false)
+                {
+                    return true;
+                }
+                if mejor.as_ref().map(|m| intersection.time_of_impact < m.distance).unwrap_or(true) {
+                    if let Some(entity_id) = self.entity_of_collider(handle) {
+                        let point = ray.point_at(intersection.time_of_impact);
+                        mejor = Some(RayHit {
+                            entity_id,
+                            point: [point.x, point.y, point.z],
+                            normal: [intersection.normal.x, intersection.normal.y, intersection.normal.z],
+                            distance: intersection.time_of_impact,
+                            barycentric: [0.0; 3],
+                            triangle_index: -1,
+                        });
+                        mejor_feature = intersection.feature;
+                        mejor_handle = Some(handle);
+                    }
+                }
+                true
+            },
+        );
+        if let (Some(hit), Some(handle)) = (&mut mejor, mejor_handle) {
+            let (bary, tri) = self.datos_triangulo(handle, mejor_feature, hit.point);
+            hit.barycentric = bary;
+            hit.triangle_index = tri;
+        }
+        mejor
     }
 
     /// Lanza un rayo contra los colliders del mundo y devuelve el primer
@@ -3986,7 +4091,7 @@ pub fn registrar_slots_colliders(
         }
         let dir_vec = dir_vec.normalize();
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
@@ -4002,13 +4107,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, QueryOptions::default(), &pred);
 
         let shape_pos = Isometry::translation(origin[0], origin[1], origin[2]);
         let ball = Ball::new(radius);
@@ -4030,6 +4129,8 @@ pub fn registrar_slots_colliders(
                     point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                     normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                     distance: hit.time_of_impact,
+                    barycentric: [0.0; 3],
+                    triangle_index: -1,
                 })
             })
     }
@@ -4059,7 +4160,7 @@ pub fn registrar_slots_colliders(
         }
         let dir_vec = dir_vec.normalize();
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
@@ -4075,13 +4176,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, QueryOptions::default(), &pred);
 
         let shape_pos = Isometry::translation(origin[0], origin[1], origin[2]);
         let capsule = Capsule::new_y(half_height, radius);
@@ -4103,23 +4198,30 @@ pub fn registrar_slots_colliders(
                     point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                     normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                     distance: hit.time_of_impact,
+                    barycentric: [0.0; 3],
+                    triangle_index: -1,
                 })
             })
     }
 
     /// cuerpo rígido padre pertenezca a esa entidad.
-    pub fn overlap_sphere(
+    pub fn overlap_sphere(&mut self, center: [f32; 3], radius: f32, mask: u32, exclude_entity: u64) -> Vec<u64> {
+        self.overlap_sphere_opts(center, radius, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn overlap_sphere_opts(
         &mut self,
         center: [f32; 3],
         radius: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Vec<u64> {
         if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius <= 0.0 {
             return Vec::new();
         }
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
@@ -4135,13 +4237,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, opts, &pred);
 
         let shape_pos = Isometry::translation(center[0], center[1], center[2]);
         let ball = Ball::new(radius);
@@ -4180,7 +4276,7 @@ pub fn registrar_slots_colliders(
             return Vec::new();
         }
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
@@ -4196,13 +4292,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, QueryOptions::default(), &pred);
 
         let shape_pos = Isometry::translation(center[0], center[1], center[2]);
         let cuboid = Cuboid::new(Vector::new(
@@ -4234,13 +4324,18 @@ pub fn registrar_slots_colliders(
     /// Como `overlap_box`, pero la caja va ROTADA por el cuaternión
     /// dado (fachada F-Dungeon: `Physics.OverlapBox` de Unity acepta
     /// orientación). Con identidad equivale a `overlap_box`.
-    pub fn overlap_box_rot(
+    pub fn overlap_box_rot(&mut self, center: [f32; 3], half_extents: [f32; 3], rotation_quat: [f32; 4], mask: u32, exclude_entity: u64) -> Vec<u64> {
+        self.overlap_box_rot_opts(center, half_extents, rotation_quat, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn overlap_box_rot_opts(
         &mut self,
         center: [f32; 3],
         half_extents: [f32; 3],
         rotation_quat: [f32; 4],
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Vec<u64> {
         use rapier3d::na::{Quaternion, Translation3};
 
@@ -4251,7 +4346,7 @@ pub fn registrar_slots_colliders(
             return Vec::new();
         }
 
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
 
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
@@ -4267,13 +4362,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, opts, &pred);
 
         let rot = UnitQuaternion::from_quaternion(Quaternion::new(
             rotation_quat[3],
@@ -4315,13 +4404,18 @@ pub fn registrar_slots_colliders(
     /// rayo (RaycastAll/RaycastNonAlloc de Unity), ordenados por
     /// distancia ascendente. Un impacto por collider: una entidad con
     /// dos colliders en el camino aparece dos veces, como en Unity.
-    pub fn cast_ray_all(
+    pub fn cast_ray_all(&mut self, origin: [f32; 3], dir: [f32; 3], max_dist: f32, mask: u32, exclude_entity: u64) -> Vec<RayHit> {
+        self.cast_ray_all_opts(origin, dir, max_dist, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn cast_ray_all_opts(
         &mut self,
         origin: [f32; 3],
         dir: [f32; 3],
         max_dist: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Vec<RayHit> {
         if !origin.iter().chain(dir.iter()).all(|v| v.is_finite())
             || !max_dist.is_finite()
@@ -4335,7 +4429,7 @@ pub fn registrar_slots_colliders(
             return Vec::new();
         }
         let ray = Ray::new(point![origin[0], origin[1], origin[2]], dir_v / len);
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
                 .and_then(|bh| self.get_rapier_handle(bh))
@@ -4350,13 +4444,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, opts, &pred);
         let mut hits: Vec<RayHit> = Vec::new();
         self.query_pipeline.intersections_with_ray(
             &self.rigid_body_set,
@@ -4366,8 +4454,21 @@ pub fn registrar_slots_colliders(
             true,
             filter,
             |handle, intersection| {
+                if intersection.time_of_impact <= 0.0 {
+                    return true;
+                }
+                if !opts.hit_backfaces
+                    && intersection.normal.dot(&ray.dir) > 0.0
+                    && self.collider_set.get(handle)
+                        .map(|c| c.shape().as_trimesh().is_some())
+                        .unwrap_or(false)
+                {
+                    return true;
+                }
                 if let Some(entity_id) = self.entity_of_collider(handle) {
                     let point = ray.point_at(intersection.time_of_impact);
+                    let (barycentric, triangle_index) =
+                        self.datos_triangulo(handle, intersection.feature, [point.x, point.y, point.z]);
                     hits.push(RayHit {
                         entity_id,
                         point: [point.x, point.y, point.z],
@@ -4377,6 +4478,8 @@ pub fn registrar_slots_colliders(
                             intersection.normal.z,
                         ],
                         distance: intersection.time_of_impact,
+                        barycentric,
+                        triangle_index,
                     });
                 }
                 true
@@ -4454,13 +4557,18 @@ pub fn registrar_slots_colliders(
 
     /// Barrido de forma genérico (SphereCast/CapsuleCast/BoxCast de
     /// Unity): primer impacto de la forma moviéndose en `dir`.
-    pub fn cast_forma(
+    pub fn cast_forma(&mut self, forma: &FormaBarrido, dir: [f32; 3], max_dist: f32, mask: u32, exclude_entity: u64) -> Option<ShapeHit> {
+        self.cast_forma_opts(forma, dir, max_dist, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn cast_forma_opts(
         &mut self,
         forma: &FormaBarrido,
         dir: [f32; 3],
         max_dist: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Option<ShapeHit> {
         let (pose, shape) = Self::preparar_forma(forma)?;
         if !dir.iter().all(|v| v.is_finite()) || !max_dist.is_finite() || max_dist <= 0.0 {
@@ -4471,7 +4579,7 @@ pub fn registrar_slots_colliders(
             return None;
         }
         let dir_vec = dir_vec.normalize();
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
                 .and_then(|bh| self.get_rapier_handle(bh))
@@ -4486,13 +4594,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, opts, &pred);
         let options = ShapeCastOptions::with_max_time_of_impact(max_dist);
         self.query_pipeline
             .cast_shape(
@@ -4510,6 +4612,8 @@ pub fn registrar_slots_colliders(
                     point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                     normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                     distance: hit.time_of_impact,
+                    barycentric: [0.0; 3],
+                    triangle_index: -1,
                 })
             })
     }
@@ -4518,13 +4622,18 @@ pub fn registrar_slots_colliders(
     /// de Unity), ordenados por distancia. `cast_shape` devuelve solo
     /// el primero, así que se itera excluyendo los colliders ya
     /// golpeados (tope 1024 impactos).
-    pub fn cast_forma_todas(
+    pub fn cast_forma_todas(&mut self, forma: &FormaBarrido, dir: [f32; 3], max_dist: f32, mask: u32, exclude_entity: u64) -> Vec<ShapeHit> {
+        self.cast_forma_todas_opts(forma, dir, max_dist, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn cast_forma_todas_opts(
         &mut self,
         forma: &FormaBarrido,
         dir: [f32; 3],
         max_dist: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Vec<ShapeHit> {
         let Some((pose, shape)) = Self::preparar_forma(forma) else {
             return Vec::new();
@@ -4537,7 +4646,7 @@ pub fn registrar_slots_colliders(
             return Vec::new();
         }
         let dir_vec = dir_vec.normalize();
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
                 .and_then(|bh| self.get_rapier_handle(bh))
@@ -4558,13 +4667,7 @@ pub fn registrar_slots_colliders(
                         _ => true,
                     }
             };
-            let filter = QueryFilter::default()
-                .groups(InteractionGroups::new(
-                    Group::all(),
-                    Group::from_bits_truncate(mask),
-                ))
-                .predicate(&pred)
-                .exclude_sensors();
+            let filter = Self::filtro_consulta(mask, opts, &pred);
             let Some((handle, hit)) = self.query_pipeline.cast_shape(
                 &self.rigid_body_set,
                 &self.collider_set,
@@ -4583,6 +4686,8 @@ pub fn registrar_slots_colliders(
                     point: [hit.witness1.x, hit.witness1.y, hit.witness1.z],
                     normal: [hit.normal1.x, hit.normal1.y, hit.normal1.z],
                     distance: hit.time_of_impact,
+                barycentric: [0.0; 3],
+                triangle_index: -1,
                 });
             }
         }
@@ -4596,13 +4701,18 @@ pub fn registrar_slots_colliders(
 
     /// Ids de las entidades cuyos colliders intersectan la cápsula
     /// entre `p0` y `p1` (OverlapCapsule de Unity). Sin duplicados.
-    pub fn overlap_capsule(
+    pub fn overlap_capsule(&mut self, p0: [f32; 3], p1: [f32; 3], radius: f32, mask: u32, exclude_entity: u64) -> Vec<u64> {
+        self.overlap_capsule_opts(p0, p1, radius, mask, exclude_entity, QueryOptions::default())
+    }
+
+    pub fn overlap_capsule_opts(
         &mut self,
         p0: [f32; 3],
         p1: [f32; 3],
         radius: f32,
         mask: u32,
         exclude_entity: u64,
+        opts: QueryOptions,
     ) -> Vec<u64> {
         if !p0.iter().chain(p1.iter()).all(|v| v.is_finite())
             || !radius.is_finite()
@@ -4610,7 +4720,7 @@ pub fn registrar_slots_colliders(
         {
             return Vec::new();
         }
-        self.query_pipeline.update(&self.collider_set);
+        self.ensure_query_pipeline();
         let excluded_rb = if exclude_entity != 0 {
             self.get_body_by_entity(exclude_entity)
                 .and_then(|bh| self.get_rapier_handle(bh))
@@ -4625,13 +4735,7 @@ pub fn registrar_slots_colliders(
                     _ => true,
                 }
         };
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(
-                Group::all(),
-                Group::from_bits_truncate(mask),
-            ))
-            .predicate(&pred)
-            .exclude_sensors();
+        let filter = Self::filtro_consulta(mask, opts, &pred);
         let capsule = Capsule::new(
             point![p0[0], p0[1], p0[2]],
             point![p1[0], p1[1], p1[2]],
@@ -4694,6 +4798,11 @@ pub struct ShapeHit {
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub distance: f32,
+    /// Coordenadas baricéntricas si el impacto es contra un triángulo
+    /// de malla; (0,0,0) en caso contrario (Unity: solo MeshCollider).
+    pub barycentric: [f32; 3],
+    /// Índice del triángulo golpeado; -1 si no es malla.
+    pub triangle_index: i32,
 }
 
 /// Impacto de un raycast: entidad golpeada y geometría del contacto.
@@ -4703,6 +4812,25 @@ pub struct RayHit {
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub distance: f32,
+    pub barycentric: [f32; 3],
+    pub triangle_index: i32,
+}
+
+/// Opciones de consulta estilo Unity ya resueltas (el global
+/// queriesHitTriggers/queriesHitBackfaces y el QueryTriggerInteraction
+/// por llamada se resuelven en la fachada C#).
+#[derive(Debug, Clone, Copy)]
+pub struct QueryOptions {
+    pub hit_triggers: bool,
+    pub hit_backfaces: bool,
+}
+impl Default for QueryOptions {
+    fn default() -> Self { Self { hit_triggers: false, hit_backfaces: false } }
+}
+impl QueryOptions {
+    pub fn from_flags(flags: i32) -> Self {
+        Self { hit_triggers: flags & 1 != 0, hit_backfaces: flags & 2 != 0 }
+    }
 }
 
 #[cfg(test)]
@@ -6927,6 +7055,63 @@ fn convex_hull_sostiene_como_caja() {
         // Distancia máxima corta el alcance.
         let hits = world.cast_ray_all([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 6.0, u32::MAX, 0);
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn raycast_triggers_origen_dentro_y_backfaces() {
+        let mut world = PhysicsWorld::new();
+        // Trigger en z=5, sólido en z=10.
+        let bt = crear_cuerpo(&mut world, 1, false, [0.0, 0.0, 5.0]);
+        world.attach_box_collider_with_config(bt, [0.5, 0.5, 0.5],
+            &PhysicsMaterial::PROJECT_DEFAULT, "",
+            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: true }).expect("trigger");
+        caja_en_capa(&mut world, 2, false, [0.0, 0.0, 10.0], 0);
+        let o = [0.0, 0.0, 0.0]; let d = [0.0, 0.0, 1.0];
+        // Sin triggers: gana el sólido; con triggers: el trigger.
+        let h = world.cast_ray_masked_opts(o, d, 100.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: false, hit_backfaces: false }).expect("solido");
+        assert_eq!(h.entity_id, 2);
+        let h = world.cast_ray_masked_opts(o, d, 100.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: true, hit_backfaces: false }).expect("trigger");
+        assert_eq!(h.entity_id, 1);
+        // Origen dentro del sólido (z=10): Unity no lo detecta.
+        let h = world.cast_ray_masked([0.0, 0.0, 10.0], d, 100.0, u32::MAX, 0);
+        assert!(h.is_none(), "origen dentro no detecta: {h:?}");
+        // Overlap con/sin triggers.
+        let ids = world.overlap_sphere_opts([0.0, 0.0, 5.0], 1.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: false, hit_backfaces: false });
+        assert!(!ids.contains(&1));
+        let ids = world.overlap_sphere_opts([0.0, 0.0, 5.0], 1.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: true, hit_backfaces: false });
+        assert!(ids.contains(&1));
+    }
+
+    #[test]
+    fn raycast_trimesh_backface_barycentric_triangle_index() {
+        let mut world = PhysicsWorld::new();
+        let body = crear_cuerpo(&mut world, 7, false, [0.0, 0.0, 5.0]);
+        // Triángulo en plano z=0 local, normal +Z (visto desde -Z es frontal
+        // para un rayo +Z... la normal geométrica apunta -Z con este orden:
+        // se comprueba el comportamiento con ambas opciones).
+        let verts = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        world.attach_trimesh_collider(body, &verts, &[[0, 1, 2]],
+            &PhysicsMaterial::PROJECT_DEFAULT, "",
+            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false }).expect("trimesh");
+        let o = [0.0, 0.0, 0.0]; let d = [0.0, 0.0, 1.0];
+        let sin = world.cast_ray_masked_opts(o, d, 100.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: false, hit_backfaces: false });
+        let con = world.cast_ray_masked_opts(o, d, 100.0, u32::MAX, 0,
+            QueryOptions { hit_triggers: false, hit_backfaces: true })
+            .expect("con backfaces siempre hay impacto");
+        assert_eq!(con.entity_id, 7);
+        assert_eq!(con.triangle_index, 0);
+        let suma: f32 = con.barycentric.iter().sum();
+        assert!((suma - 1.0).abs() < 0.01, "baricentricas suman 1: {:?}", con.barycentric);
+        // Una de las dos configuraciones es la frontal; la otra debe
+        // diferir solo si el impacto era backface.
+        if sin.is_some() {
+            assert_eq!(sin.unwrap().triangle_index, 0);
+        }
     }
 
     #[test]

@@ -4287,6 +4287,26 @@ private int _layer;
         }
     }
 
+    /// <summary>Curva de atenuación por distancia (Unity).</summary>
+    public enum AudioRolloffMode
+    {
+        Logarithmic = 0,
+        Linear = 1,
+        Custom = 2,
+    }
+
+    internal class AudioDelayedRunner : MonoBehaviour
+    {
+        public void Programar(float delay, System.Action accion)
+            => StartCoroutine(Rutina(delay, accion));
+
+        private System.Collections.IEnumerator Rutina(float delay, System.Action accion)
+        {
+            yield return new WaitForSeconds(delay);
+            accion();
+        }
+    }
+
     public class AudioSource : Behaviour
     {
         private AudioClip _clip;
@@ -4319,7 +4339,64 @@ private int _layer;
         private ulong _handle;
         private bool _paused;
 
-        public bool isPlaying => _handle != 0 && !_paused;
+        private float _inicioReloj;
+        private float _tiempoBase;
+
+        public bool isPlaying
+        {
+            get
+            {
+                if (_handle == 0 || _paused) return false;
+                if (loop) return true;
+                float len = _clip != null ? _clip.length : 0f;
+                return len <= 0f || time < len;
+            }
+        }
+
+        /// <summary>Modo de atenuación con la distancia (Unity).</summary>
+        public AudioRolloffMode rolloffMode { get; set; } = AudioRolloffMode.Logarithmic;
+
+        /// <summary>
+        /// Volumen que realmente suena: mute, volumen de la fuente,
+        /// AudioListener.volume/pause, grupo del mezclador y atenuación
+        /// espacial (spatialBlend/minDistance/maxDistance/rolloff)
+        /// aplicados de verdad al reproducir, no respaldo local.
+        /// </summary>
+        internal float VolumenEfectivo(float escala = 1f)
+        {
+            if (mute || AudioListener.pause) return 0f;
+            float v = volume * escala * AudioListener.volume;
+            if (_outputAudioMixerGroup != null)
+                v *= _outputAudioMixerGroup.GananciaLineal;
+            float blend = Math.Clamp(spatialBlend, 0f, 1f);
+            if (blend > 0f)
+            {
+                Vector3 oyente = AudioListener.PosicionActual;
+                float dist = Vector3.Distance(transform.position, oyente);
+                float atenuacion = rolloffMode switch
+                {
+                    AudioRolloffMode.Linear => dist <= minDistance ? 1f
+                        : dist >= maxDistance ? 0f
+                        : 1f - (dist - minDistance) / Math.Max(0.0001f, maxDistance - minDistance),
+                    AudioRolloffMode.Custom => dist <= minDistance ? 1f
+                        : dist >= maxDistance ? 0f
+                        : minDistance / Math.Max(minDistance, dist),
+                    _ => dist <= minDistance ? 1f
+                        : Math.Clamp(minDistance / Math.Max(minDistance, dist), 0f, 1f),
+                };
+                v *= (1f - blend) + blend * atenuacion;
+            }
+            return Math.Clamp(v, 0f, 1f);
+        }
+
+        private ulong Reproducir(string nombre, float escala, bool bucle)
+        {
+            float v = VolumenEfectivo(escala);
+            if (_outputAudioMixerGroup != null && !string.IsNullOrEmpty(_outputAudioMixerGroup.name))
+                return RuntimeBridge.PlayAudio3DOnBus(nombre, _outputAudioMixerGroup.name,
+                    transform.position, v, pitch, bucle);
+            return RuntimeBridge.PlayAudio3D(nombre, transform.position, v, pitch, bucle);
+        }
 
         public void Play()
         {
@@ -4333,8 +4410,10 @@ private int _layer;
 
             if (_clip != null && !string.IsNullOrEmpty(_clip.name))
             {
-                _handle = RuntimeBridge.PlayAudio3D(_clip.name, transform.position, volume, pitch, loop);
+                _handle = Reproducir(_clip.name, 1f, loop);
                 _paused = false;
+                _tiempoBase = _timeRespaldo;
+                _inicioReloj = Time.realtimeSinceStartup;
             }
         }
 
@@ -4350,7 +4429,7 @@ private int _layer;
         {
             if (clip != null && !string.IsNullOrEmpty(clip.name))
             {
-                RuntimeBridge.PlayAudio3D(clip.name, transform.position, volume * volumeScale, pitch, false);
+                Reproducir(clip.name, volumeScale, false);
             }
         }
 
@@ -4358,9 +4437,22 @@ private int _layer;
         {
             if (_handle != 0 && !_paused)
             {
+                _tiempoBase = time;
                 RuntimeBridge.PauseAudio(_handle);
                 _paused = true;
             }
+        }
+
+        /// <summary>Reproduce tras un retardo en segundos (Unity).</summary>
+        public void PlayDelayed(float delay)
+        {
+            if (delay <= 0f) { Play(); return; }
+            var runner = gameObject != null
+                ? gameObject.GetComponent<AudioDelayedRunner>()
+                  ?? gameObject.AddComponent<AudioDelayedRunner>()
+                : null;
+            if (runner != null) runner.Programar(delay, Play);
+            else Play();
         }
 
         public void UnPause()
@@ -4369,6 +4461,7 @@ private int _layer;
             {
                 RuntimeBridge.ResumeAudio(_handle);
                 _paused = false;
+                _inicioReloj = Time.realtimeSinceStartup;
             }
         }
 
@@ -4379,6 +4472,8 @@ private int _layer;
                 RuntimeBridge.StopAudio(_handle);
                 _handle = 0;
                 _paused = false;
+                _tiempoBase = 0f;
+                _timeRespaldo = 0f;
             }
         }
 
@@ -4430,8 +4525,21 @@ private int _layer;
     /// </summary>
     public float time
     {
-        get => _timeRespaldo;
-        set => _timeRespaldo = value < 0f ? 0f : value;
+        get
+        {
+            if (_handle == 0 || _paused) return _tiempoBase;
+            float t = _tiempoBase + (Time.realtimeSinceStartup - _inicioReloj) * Math.Abs(pitch);
+            float len = _clip != null ? _clip.length : 0f;
+            if (len > 0f)
+                t = loop ? t % len : Math.Min(t, len);
+            return t;
+        }
+        set
+        {
+            _timeRespaldo = value < 0f ? 0f : value;
+            _tiempoBase = _timeRespaldo;
+            _inicioReloj = Time.realtimeSinceStartup;
+        }
     }
 
     /// <summary>

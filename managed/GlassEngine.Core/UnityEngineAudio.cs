@@ -46,6 +46,26 @@ namespace UnityEngine.Audio
         {
             return _parametros.Remove(name);
         }
+
+        private readonly System.Collections.Generic.List<AudioMixerGroup> _grupos = new();
+
+        /// <summary>Registra un grupo en el mezclador.</summary>
+        public AudioMixerGroup AddGroup(string nombre)
+        {
+            var g = new AudioMixerGroup { name = nombre, audioMixer = this };
+            _grupos.Add(g);
+            return g;
+        }
+
+        /// <summary>Grupos cuyo nombre contiene el patrón (Unity).</summary>
+        public AudioMixerGroup[] FindMatchingGroups(string subPath)
+        {
+            var res = new System.Collections.Generic.List<AudioMixerGroup>();
+            foreach (var g in _grupos)
+                if (g.name != null && g.name.Contains(subPath ?? ""))
+                    res.Add(g);
+            return res.ToArray();
+        }
     }
 
     /// <summary>
@@ -53,9 +73,14 @@ namespace UnityEngine.Audio
     /// </summary>
     public class AudioMixerGroup : Object
     {
-        /// <summary>
-        /// Mezclador de audio al que pertenece este grupo.
-        /// </summary>
+        /// <summary>Mezclador al que pertenece este grupo.</summary>
         public AudioMixer audioMixer { get; internal set; }
+
+        /// <summary>Volumen del grupo en dB (0 = unidad, como Unity).
+        /// Se aplica como ganancia lineal al reproducir por el grupo.</summary>
+        public float volumeDb { get; set; }
+
+        internal float GananciaLineal =>
+            volumeDb <= -80f ? 0f : (float)System.Math.Pow(10.0, volumeDb / 20.0);
     }
 }
