@@ -1588,6 +1588,8 @@ impl<'c, 'a> Estado<'c, 'a> {
             (_, 1679637790) => Some("UnityEngine.UI.LayoutElement".to_string()),
             (_, 1741964061) => Some("UnityEngine.UI.ContentSizeFitter".to_string()),
             (_, 1297475563) => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
+            (_, -619905303) => Some("UnityEngine.EventSystems.EventSystem".to_string()),
+            (_, 1077351063) => Some("UnityEngine.EventSystems.StandaloneInputModule".to_string()),
             _ => None,
         };
         let clase_integrada = clase_dll.or_else(|| match guid.as_str() {
