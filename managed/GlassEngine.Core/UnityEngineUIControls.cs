@@ -15,6 +15,25 @@ using UnityEngine.EventSystems;
 
 namespace UnityEngine.UI
 {
+    /// <summary>Datos de fuente serializados de Text, como en Unity
+    /// (m_FontData): campos m_* tal cual los transporta el ripper.</summary>
+    [System.Serializable]
+    public class FontData
+    {
+        public Font m_Font;
+        public int m_FontSize = 14;
+        public FontStyle m_FontStyle = FontStyle.Normal;
+        public TextAnchor m_Alignment = TextAnchor.UpperLeft;
+        public bool m_RichText = true;
+        public float m_LineSpacing = 1f;
+        public HorizontalWrapMode m_HorizontalOverflow = HorizontalWrapMode.Wrap;
+        public VerticalWrapMode m_VerticalOverflow = VerticalWrapMode.Truncate;
+        public bool m_AlignByGeometry;
+        public bool m_BestFit;
+        public int m_MinSize = 10;
+        public int m_MaxSize = 40;
+    }
+
     public class Text : MaskableGraphic
     {
         /// <summary>Pivote según ancla de texto, como en Unity.</summary>
@@ -48,6 +67,35 @@ namespace UnityEngine.UI
         private bool m_BestFit;
         private int m_MinSize = 10;
         private int m_MaxSize = 40;
+
+        /// <summary>FontData serializado (m_FontData): al aplicarlo
+        /// sincroniza los campos sueltos que lee el resto de la API.</summary>
+        public FontData fontData
+        {
+            get => new FontData
+            {
+                m_Font = m_Font, m_FontSize = m_FontSize,
+                m_FontStyle = m_FontStyle, m_Alignment = m_Alignment,
+                m_RichText = m_RichText, m_LineSpacing = m_LineSpacing,
+                m_HorizontalOverflow = m_HorizontalOverflow,
+                m_VerticalOverflow = m_VerticalOverflow,
+                m_AlignByGeometry = m_AlignByGeometry, m_BestFit = m_BestFit,
+                m_MinSize = m_MinSize, m_MaxSize = m_MaxSize,
+            };
+            set
+            {
+                if (value is null) return;
+                m_Font = value.m_Font; m_FontSize = value.m_FontSize;
+                m_FontStyle = value.m_FontStyle; m_Alignment = value.m_Alignment;
+                m_RichText = value.m_RichText; m_LineSpacing = value.m_LineSpacing;
+                m_HorizontalOverflow = value.m_HorizontalOverflow;
+                m_VerticalOverflow = value.m_VerticalOverflow;
+                m_AlignByGeometry = value.m_AlignByGeometry;
+                m_BestFit = value.m_BestFit;
+                m_MinSize = value.m_MinSize; m_MaxSize = value.m_MaxSize;
+                SetVerticesDirty(); SetLayoutDirty(); SetMaterialDirty();
+            }
+        }
 
         private TextGenerator m_TextCache;
         private TextGenerator m_TextCacheForLayout;
@@ -370,6 +418,8 @@ namespace UnityEngine.UI
         private float m_FillAmount = 1f;
         private bool m_FillClockwise = true;
         private bool m_PreserveAspect;
+        private bool m_UseSpriteMesh;
+        private float m_PixelsPerUnitMultiplier = 1f;
 
         public Sprite sprite
         {
@@ -486,6 +536,18 @@ namespace UnityEngine.UI
                 Sprite activo = activeSprite;
                 return activo != null ? activo.pixelsPerUnit : 1f;
             }
+        }
+
+        public bool useSpriteMesh
+        {
+            get => m_UseSpriteMesh;
+            set { if (m_UseSpriteMesh != value) { m_UseSpriteMesh = value; SetVerticesDirty(); } }
+        }
+
+        public float pixelsPerUnitMultiplier
+        {
+            get => m_PixelsPerUnitMultiplier;
+            set { if (m_PixelsPerUnitMultiplier != value) { m_PixelsPerUnitMultiplier = value; SetVerticesDirty(); } }
         }
 
         public override Texture mainTexture => activeSprite?.texture;

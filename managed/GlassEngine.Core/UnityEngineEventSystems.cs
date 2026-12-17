@@ -434,6 +434,18 @@ namespace UnityEngine.EventSystems
         public bool sendNavigationEvents { get; set; } = true;
         public int pixelDragThreshold { get; set; } = 10;
 
+        /// <summary>Alias serializado m_DragThreshold / m_FirstSelected.</summary>
+        public int dragThreshold
+        {
+            get => pixelDragThreshold;
+            set => pixelDragThreshold = value;
+        }
+        public GameObject firstSelected
+        {
+            get => firstSelectedGameObject;
+            set => firstSelectedGameObject = value;
+        }
+
         public GameObject currentSelectedGameObject => s_CurrentSelected;
 
         public bool alreadySelecting => s_AlreadySelecting;

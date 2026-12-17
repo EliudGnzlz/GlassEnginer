@@ -59,10 +59,10 @@ namespace UnityEngine.UI
     public class InputField : Selectable
     {
         private string _text = "";
-        private string _placeholder = "Escribe aquí...";
+        private Graphic? _placeholder;
         private float _fontSize = 18f;
         private Color _color = Color.white;
-        private string _contentType = "Standard";
+        private ContentType _contentType = ContentType.Standard;
         private int _characterLimit = 0;
     
         public InputField() { }
@@ -77,13 +77,14 @@ namespace UnityEngine.UI
             }
         }
     
-        public string placeholder
+        public Graphic? placeholder
         {
             get => _placeholder;
             set
             {
                 _placeholder = value;
-                RuntimeBridge.UiSetInputPlaceholder(EntityId, value);
+                RuntimeBridge.UiSetInputPlaceholder(EntityId,
+                    (value as Text)?.text ?? "");
             }
         }
     
@@ -107,13 +108,19 @@ namespace UnityEngine.UI
             }
         }
     
-        public string contentType
+        public enum ContentType
+        {
+            Standard, Autocorrected, IntegerNumber, DecimalNumber,
+            Alphanumeric, Name, EmailAddress, Password, Pin, Custom
+        }
+
+        public ContentType contentType
         {
             get => _contentType;
             set
             {
                 _contentType = value;
-                RuntimeBridge.UiSetInputContentType(EntityId, value);
+                RuntimeBridge.UiSetInputContentType(EntityId, value.ToString());
             }
         }
     
@@ -126,6 +133,27 @@ namespace UnityEngine.UI
                 RuntimeBridge.UiSetInputCharacterLimit(EntityId, value);
             }
         }
+
+        // Superficie serializada de Unity (m_TextComponent, m_Placeholder,
+        // m_CaretColor...): sin estas propiedades el aplicador de campos
+        // ignoraba 27 valores reales por InputField importado.
+        public enum LineType { SingleLine, MultiLineSubmit, MultiLineNewline }
+        public enum InputType { Standard, AutoCorrect, Password, Pin }
+        public enum CharacterValidation { None, Integer, Decimal, Alphanumeric, Name, EmailAddress }
+        public Text? textComponent { get; set; }
+        public Color caretColor { get; set; } = Color.white;
+        public bool customCaretColor { get; set; }
+        public Color selectionColor { get; set; } = new Color(0.65882355f, 0.80784315f, 1f, 0.7529412f);
+        public float caretBlinkRate { get; set; } = 0.85f;
+        public int caretWidth { get; set; } = 1;
+        public bool readOnly { get; set; }
+        public bool shouldActivateOnSelect { get; set; } = true;
+        public bool hideMobileInput { get; set; }
+        public char asteriskChar { get; set; } = '*';
+        public LineType lineType { get; set; }
+        public InputType inputType { get; set; }
+        public CharacterValidation characterValidation { get; set; }
+        public TouchScreenKeyboardType keyboardType { get; set; }
 
         /// <summary>Evento al terminar la edición, como en Unity.</summary>
         public UnityEngine.Events.UnityEvent<string> onEndEdit { get; } = new();
@@ -182,6 +210,14 @@ namespace UnityEngine.UI
         private ulong _verticalScrollbarId = 0;
         private Vector2 _normalizedPosition = new(0f, 1f);
     
+        /// <summary>Visibilidad de scrollbars, como en Unity.</summary>
+        public enum ScrollbarVisibility { Permanent, AutoHide, AutoHideAndExpandViewport }
+        public ScrollbarVisibility horizontalScrollbarVisibility { get; set; }
+        public ScrollbarVisibility verticalScrollbarVisibility { get; set; }
+        public float horizontalScrollbarSpacing { get; set; }
+        public float verticalScrollbarSpacing { get; set; }
+        public UnityEngine.Events.UnityEvent<Vector2> onValueChanged { get; } = new();
+
         public ScrollRect() { }
     
         public bool horizontal
@@ -346,5 +382,16 @@ namespace UnityEngine.UI
             get => m_ShowMaskGraphic;
             set { m_ShowMaskGraphic = value; RuntimeBridge.UiSetMaskShowMaskGraphic(EntityId, value); }
         }
+    }
+}
+
+namespace UnityEngine
+{
+    /// <summary>Tipo de teclado táctil, como en Unity.</summary>
+    public enum TouchScreenKeyboardType
+    {
+        Default, ASCIICapable, NumbersAndPunctuation, URL,
+        NumberPad, PhonePad, NamePhonePad, EmailAddress,
+        NintendoNetworkAccount, Social, Search, DecimalPad, OneTimeCode
     }
 }

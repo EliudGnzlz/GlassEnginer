@@ -279,6 +279,10 @@ namespace UnityEngine.UI
 
         public bool raycastTarget { get; set; } = true;
 
+        /// <summary>Evento de culling del Graphic, como en Unity (m_OnCullStateChanged).</summary>
+        public UnityEngine.Events.UnityEvent<bool> onCullStateChanged { get; } =
+            new UnityEngine.Events.UnityEvent<bool>();
+
         /// <summary>Ajusta un punto a píxel, como en Unity.</summary>
         public virtual Vector2 PixelAdjustPoint(Vector2 point) => point;
 

@@ -75,6 +75,10 @@ namespace UnityEngine.UI
         public bool ignoreReversedGraphics { get; set; } = true;
         public int blockingMask { get; set; } = -1;
 
+        /// <summary>Objetos que bloquean el raycast, como en Unity.</summary>
+        public enum BlockingObjects { None, TwoD, ThreeD, All }
+        public BlockingObjects blockingObjects { get; set; } = BlockingObjects.None;
+
         /// <summary>
         /// Hit-test real contra los Graphic vivos con raycastTarget:
         /// el punto de pantalla debe caer en el rect del elemento

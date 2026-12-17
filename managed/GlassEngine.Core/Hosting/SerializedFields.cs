@@ -61,9 +61,30 @@ internal static class SerializedFields
         foreach (JsonProperty propiedad in miembros.EnumerateObject())
         {
             string nombre = propiedad.Name;
+            // Internos de Unity que el ripper transporta en campos:
+            // no son datos del script (prefab/GameObject/enabled ya
+            // viven en la entidad convertida). Ignorar en silencio.
+            bool esFachadaUnity = tipo.Namespace is not null
+                && (tipo.Namespace.StartsWith("UnityEngine", StringComparison.Ordinal)
+                    || tipo.Namespace.StartsWith("TMPro", StringComparison.Ordinal));
+            if (esFachadaUnity
+                && nombre is "m_PrefabInternal" or "m_PrefabParentObject"
+                    or "m_GameObject" or "m_Enabled" or "m_Script" or "m_Name"
+                    or "m_ObjectHideFlags" or "m_PrefabInstance" or "m_PrefabAsset"
+                    or "m_EditorHideFlags" or "m_EditorClassIdentifier"
+                    or "m_CorrespondingSourceObject")
+                continue;
             FieldInfo? campo = BuscarCampo(tipo, nombre);
             if (campo is null)
             {
+                // Fachada uGUI/TMP: Unity serializa m_Foo y la
+                // fachada expone la propiedad foo (o el campo
+                // público foo en structs como ColorBlock). Sin
+                // este puente, 330 campos reales de NeoFPS se
+                // ignoraban y el control nacía con defaults.
+                if (AplicarPorPropiedad(destino, tipo, nombre, propiedad.Value,
+                        warnOnce, resolverReferencias))
+                    continue;
                 warnOnce($"fields|{nombreTipo}|{nombre}|sin-campo",
                     $"campos serializados: {nombreTipo} no tiene un campo serializable '{nombre}'; se ignora");
                 continue;
@@ -106,6 +127,74 @@ internal static class SerializedFields
                     $"campos serializados: {nombreTipo}.{campo.Name} ({campo.FieldType.Name}) no admite el valor JSON {propiedad.Value.ValueKind}: {ex.Message}; se ignora");
             }
         }
+    }
+
+    // m_Foo -> propiedad/campo público foo. Devuelve true si el
+    // miembro existe (aunque la conversión avise y se ignore).
+    private static bool AplicarPorPropiedad(object destino, Type tipo, string nombre,
+        JsonElement valor, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias)
+    {
+        if (!nombre.StartsWith("m_", StringComparison.Ordinal) || nombre.Length <= 2)
+            return false;
+        string resto = nombre[2..];
+        // m_UVRect -> uvRect (sigla inicial en minúsculas salvo la
+        // capital que abre la siguiente palabra); resto: m_Foo -> foo.
+        int sigla = 0;
+        while (sigla < resto.Length && char.IsUpper(resto[sigla])) sigla++;
+        string candidato = sigla >= 2 && sigla < resto.Length
+            ? resto[..(sigla - 1)].ToLowerInvariant() + resto[(sigla - 1)..]
+            : char.ToLowerInvariant(resto[0]) + resto[1..];
+        PropertyInfo? propiedad = null;
+        for (Type? nivel = tipo; nivel is not null && propiedad is null; nivel = nivel.BaseType)
+        {
+            propiedad = nivel.GetProperty(candidato,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+        }
+        FieldInfo? campoPublico = propiedad is null
+            ? tipo.GetField(candidato, BindingFlags.Instance | BindingFlags.Public)
+            : null;
+        Type? tipoMiembro = propiedad?.PropertyType ?? campoPublico?.FieldType;
+        if (tipoMiembro is null)
+            return false;
+        string nombreTipo = tipo.FullName ?? tipo.Name;
+        string? razon = RazonNoConvertible(tipoMiembro, valor, resolverReferencias is not null);
+        if (razon is not null)
+        {
+            warnOnce($"fields|{nombreTipo}|{nombre}|no-convertible",
+                $"campos serializados: {nombreTipo}.{candidato} ({tipoMiembro.Name}) no convertible: {razon}; se ignora");
+            return true;
+        }
+        try
+        {
+            object? convertido = Convertir(valor, tipoMiembro, warnOnce, resolverReferencias);
+            object? existente = propiedad is not null
+                ? propiedad.GetValue(destino)
+                : campoPublico!.GetValue(destino);
+            if (convertido is UnityEventBase nuevo
+                && existente is UnityEventBase eventoExistente
+                && !ReferenceEquals(nuevo, eventoExistente))
+            {
+                eventoExistente.Persistentes.Clear();
+                eventoExistente.Persistentes.AddRange(nuevo.Persistentes);
+            }
+            else if (propiedad is not null)
+            {
+                if (propiedad.SetMethod is null)
+                    return false;
+                propiedad.SetValue(destino, convertido);
+            }
+            else
+            {
+                campoPublico!.SetValue(destino, convertido);
+            }
+        }
+        catch (Exception ex)
+        {
+            warnOnce($"fields|{nombreTipo}|{nombre}|conversion",
+                $"campos serializados: {nombreTipo}.{candidato} ({tipoMiembro.Name}) no admite el valor JSON {valor.ValueKind}: {ex.Message}; se ignora");
+        }
+        return true;
     }
 
     // Nombre exacto en toda la jerarquía primero; después, alias [FormerlySerializedAs].
