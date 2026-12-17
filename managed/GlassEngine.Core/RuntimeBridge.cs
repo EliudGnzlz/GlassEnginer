@@ -315,6 +315,7 @@ public static class RuntimeBridge
     public static unsafe void InitAudioBridge(AudioBridgeCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<AudioBridgeCallbacks>("Audio", (IntPtr)callbacks);
         if (callbacks->Play2D != IntPtr.Zero)
             _playAudio2D = Marshal.GetDelegateForFunctionPointer<PlayAudio2DDelegate>(callbacks->Play2D);
         if (callbacks->Play3D != IntPtr.Zero)
@@ -655,6 +656,7 @@ public static class RuntimeBridge
     public static unsafe void InitPhysicsBridge(PhysicsBridgeCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<PhysicsBridgeCallbacks>("Physics", (IntPtr)callbacks);
         if (callbacks->CreateBody != IntPtr.Zero)
             _createRigidBody = Marshal.GetDelegateForFunctionPointer<CreateRigidBodyDelegate>(callbacks->CreateBody);
         if (callbacks->AttachBox != IntPtr.Zero)
@@ -962,6 +964,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static unsafe void InitInputAxesBridge(InputAxesCallbacks* callbacks)
     {
         if (callbacks == null) return;
+        HandshakeTabla<InputAxesCallbacks>("InputAxes", (IntPtr)callbacks);
 
         if (callbacks->Count != IntPtr.Zero)
             _inputAxisCount = Marshal.GetDelegateForFunctionPointer<InputAxisCountDelegate>(callbacks->Count);
@@ -1152,6 +1155,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<ApplicationBridgeCallbacks>("Application", (IntPtr)callbacks);
 
         if (callbacks->IsPlaying != IntPtr.Zero)
         {
@@ -1213,6 +1217,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<LightProbesBridgeCallbacks>("LightProbes", (IntPtr)callbacks);
 
         if (callbacks->Count != IntPtr.Zero)
         {
@@ -1295,6 +1300,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             return;
         }
+        HandshakeTabla<CaptureBridgeCallbacks>("Capture", (IntPtr)callbacks);
 
         if (callbacks->Size != IntPtr.Zero)
         {
@@ -1987,6 +1993,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static void InitMaterialBridge(IntPtr callbacksPtr)
     {
         if (callbacksPtr == IntPtr.Zero) return;
+        HandshakeTabla<MaterialBridgeCallbacks>("Material", callbacksPtr);
         var cb = Marshal.PtrToStructure<MaterialBridgeCallbacks>(callbacksPtr);
         if (cb.MaterialGetShared != IntPtr.Zero)
             _materialGetShared = Marshal.GetDelegateForFunctionPointer<MaterialGetSharedDelegate>(cb.MaterialGetShared);
@@ -2351,6 +2358,7 @@ public static bool UiBridgeAvailable => _uiSetText != null;
 public static unsafe void InitUiBridge(UiBridgeCallbacks* callbacks)
 {
     if (callbacks == null) return;
+    HandshakeTabla<UiBridgeCallbacks>("Ui", (IntPtr)callbacks);
 
     if (callbacks->SetText != IntPtr.Zero)
         _uiSetText = Marshal.GetDelegateForFunctionPointer<UiSetTextDelegate>(callbacks->SetText);
@@ -3878,6 +3886,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr GetEntityLayer;
         public IntPtr SetEntityLayer;
         public IntPtr SetSiblingIndex;
+        public IntPtr HasRectTransform;
+        public IntPtr HasComponent;
+        public IntPtr EntityScriptClasses;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -3887,6 +3898,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneGetEntityLayerDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
     private delegate int SceneSetEntityLayerDelegate(ulong entityId, IntPtr layerUtf8);
     private delegate int SceneSetSiblingIndexDelegate(ulong entityId, int index);
+    private delegate int SceneHasRectTransformDelegate(ulong entityId);
+    private delegate int SceneHasComponentDelegate(ulong entityId, IntPtr nombreUtf8);
+    private delegate int SceneEntityScriptClassesDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -3895,6 +3909,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneGetEntityLayerDelegate? _sceneGetEntityLayer;
     private static SceneSetEntityLayerDelegate? _sceneSetEntityLayer;
     private static SceneSetSiblingIndexDelegate? _sceneSetSiblingIndex;
+    private static SceneHasRectTransformDelegate? _sceneHasRectTransform;
+    private static SceneHasComponentDelegate? _sceneHasComponent;
+    private static SceneEntityScriptClassesDelegate? _sceneEntityScriptClasses;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -3904,6 +3921,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (callbacksPtr == IntPtr.Zero)
             return;
+        HandshakeTabla<SceneQueryCallbacks>("SceneQuery", callbacksPtr);
         var cb = *(SceneQueryCallbacks*)callbacksPtr;
         if (cb.FindEntityByName != IntPtr.Zero)
             _sceneFindEntityByName = Marshal.GetDelegateForFunctionPointer<SceneFindEntityByNameDelegate>(cb.FindEntityByName);
@@ -3919,6 +3937,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneSetEntityLayer = Marshal.GetDelegateForFunctionPointer<SceneSetEntityLayerDelegate>(cb.SetEntityLayer);
         if (cb.SetSiblingIndex != IntPtr.Zero)
             _sceneSetSiblingIndex = Marshal.GetDelegateForFunctionPointer<SceneSetSiblingIndexDelegate>(cb.SetSiblingIndex);
+        if (cb.HasRectTransform != IntPtr.Zero)
+            _sceneHasRectTransform = Marshal.GetDelegateForFunctionPointer<SceneHasRectTransformDelegate>(cb.HasRectTransform);
+        if (cb.HasComponent != IntPtr.Zero)
+            _sceneHasComponent = Marshal.GetDelegateForFunctionPointer<SceneHasComponentDelegate>(cb.HasComponent);
+        if (cb.EntityScriptClasses != IntPtr.Zero)
+            _sceneEntityScriptClasses = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptClassesDelegate>(cb.EntityScriptClasses);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -3979,6 +4003,60 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_sceneGetEntityTag is null) return null;
         return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
+    }
+
+    /// <summary>True si la entidad tiene RectTransform (objeto de UI).</summary>
+    public static bool HasRectTransform(ulong entityId)
+        => _sceneHasRectTransform is not null && _sceneHasRectTransform(entityId) != 0;
+
+    /// <summary>True si la entidad declara el componente nativo indicado.</summary>
+    public static bool HasComponent(ulong entityId, string nombre)
+    {
+        if (_sceneHasComponent is null || nombre is null) return false;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(nombre);
+        try { return _sceneHasComponent(entityId, utf8) != 0; }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+    }
+
+    /// <summary>Clases de script declaradas por la entidad (JSON del puente).</summary>
+    public static string[] EntityScriptClasses(ulong entityId)
+    {
+        if (_sceneEntityScriptClasses is null) return Array.Empty<string>();
+        string? json = ReadNativeString((buf, cap) => _sceneEntityScriptClasses(entityId, buf, cap));
+        if (string.IsNullOrEmpty(json)) return Array.Empty<string>();
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<string[]>(json)
+                ?? Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+
+    /// <summary>
+    /// Materializa ya la instancia de script de la entidad asignable a
+    /// <paramref name="tipo"/> (clon recién creado cuya reconciliación
+    /// aún no corrió): Unity devuelve el componente en el acto. La
+    /// reconciliación posterior reutiliza la instancia (dedupe en
+    /// CreateScriptInstance) y le aplica su sobre.
+    /// </summary>
+    internal static UnityEngine.Component? MaterializarScript(ulong entityId, Type tipo)
+    {
+        foreach (string clase in EntityScriptClasses(entityId))
+        {
+            Type? resuelto = ResolveType(clase);
+            if (resuelto is null || !tipo.IsAssignableFrom(resuelto))
+                continue;
+            int handle = CrearInstanciaScript(entityId, clase);
+            if (handle < 0)
+                continue;
+            lock (_sync)
+            {
+                if (_instances.TryGetValue(handle, out GlassBehaviour? instancia)
+                    && instancia is GlassEngine.Core.Hosting.MonoBehaviourHost host)
+                    return host.Wrapped;
+            }
+        }
+        return null;
     }
 
     /// <summary>
@@ -5395,6 +5473,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     public static void InitHierarchyBridge(IntPtr callbacksPtr)
     {
         if (callbacksPtr == IntPtr.Zero) return;
+        HandshakeTabla<HierarchyBridgeCallbacks>("Hierarchy", callbacksPtr);
         var cb = Marshal.PtrToStructure<HierarchyBridgeCallbacks>(callbacksPtr);
         if (cb.GetParent != IntPtr.Zero)
             _getParent = Marshal.GetDelegateForFunctionPointer<GetParentDelegate>(cb.GetParent);
@@ -5450,6 +5529,36 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         if (_setWorldTransform is null)
             return SetTransform(entityId, ref transform);
         return _setWorldTransform(entityId, ref transform);
+    }
+
+
+    /// <summary>
+    /// Handshake de tabla de callbacks FFI (deuda de la .112), lado
+    /// managed: al recibir una tabla se cuentan los campos no nulos y
+    /// se deja constancia en el log. El lado Rust hace la misma
+    /// comprobación antes de entregar (validar_tabla_callbacks); si
+    /// los conteos difieren entre ambos logs, las structs están
+    /// desalineadas y el defecto se ve en el arranque, no como
+    /// SIGSEGV al primer Play. Un campo nulo se nombra por índice.
+    /// </summary>
+    internal static void HandshakeTabla<T>(string nombre, IntPtr tabla) where T : struct
+    {
+        int campos = Marshal.SizeOf<T>() / IntPtr.Size;
+        if (tabla == IntPtr.Zero)
+        {
+            Log(4, $"Handshake FFI {nombre}: tabla NULA (se esperaban {campos} callbacks)");
+            return;
+        }
+        var nulos = new System.Collections.Generic.List<int>();
+        for (int i = 0; i < campos; i++)
+        {
+            if (Marshal.ReadIntPtr(tabla, i * IntPtr.Size) == IntPtr.Zero)
+                nulos.Add(i);
+        }
+        if (nulos.Count == 0)
+            Log(2, $"Handshake FFI {nombre}: {campos}/{campos} callbacks no nulos recibidos");
+        else
+            Log(4, $"Handshake FFI {nombre}: {nulos.Count} de {campos} callbacks NULOS en índices [{string.Join(",", nulos)}]");
     }
 
     public static void Log(int level, string message)
@@ -5549,6 +5658,25 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             Log(4, "CreateScriptInstance falló: typeName vacío.");
             return -1;
+        }
+        return CrearInstanciaScript(entityId, typeName);
+    }
+
+    internal static int CrearInstanciaScript(ulong entityId, string typeName)
+    {
+
+        // Dedupe: la fachada puede haber materializado ya la instancia
+        // (GetComponent sobre un clon antes de la reconciliación); la
+        // reconciliación reutiliza el handle y le aplica su sobre.
+        lock (_sync)
+        {
+            foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
+            {
+                if (par.Value.EntityId == entityId
+                    && par.Value is GlassEngine.Core.Hosting.MonoBehaviourHost existente
+                    && (existente.Wrapped.GetType().FullName == typeName || existente.Wrapped.GetType().Name == typeName))
+                    return par.Key;
+            }
         }
 
         Type? type = ResolveType(typeName);

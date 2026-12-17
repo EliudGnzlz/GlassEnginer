@@ -73,7 +73,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     internal CoroutineScheduler Coroutines { get; }
 
-    private bool IsActiveAndEnabled => Wrapped.enabled && Wrapped.gameObject.activeSelf;
+    private bool IsActiveAndEnabled => Wrapped.enabled && Wrapped.gameObject.activeInHierarchy;
 
     // ---------------------------------------------------------------
     // Ciclo de vida que llama el motor
@@ -275,7 +275,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     /// </summary>
     internal void EnsureAwake()
     {
-        if (State == HostState.Bound && Wrapped.gameObject.activeSelf)
+        if (State == HostState.Bound && Wrapped.gameObject.activeInHierarchy)
             RunAwake();
     }
 
@@ -330,7 +330,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     /// <summary>Behaviour.enabled (D13): las corrutinas siguen vivas.</summary>
     internal void NotifyEnabledChanged(bool enabled)
     {
-        if (State != HostState.Awake || !Wrapped.gameObject.activeSelf)
+        if (State != HostState.Awake || !Wrapped.gameObject.activeInHierarchy)
             return;
         if (enabled)
             DeliverEnable();
@@ -363,7 +363,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         for (int i = 0; i < s_pending.Count; i++)
         {
             MonoBehaviourHost h = s_pending[i];
-            if (h.State != HostState.Bound || !h.Wrapped.gameObject.activeSelf)
+            if (h.State != HostState.Bound || !h.Wrapped.gameObject.activeInHierarchy)
                 continue;
             try
             {
@@ -572,8 +572,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         return () => method.Invoke(target, null);
     }
 
+    private static readonly bool s_logLifecycle =
+        Environment.GetEnvironmentVariable("GLASS_LOG_LIFECYCLE") == "1";
+
     private object? Call(MethodInfo method, object?[]? args, string what)
     {
+        if (s_logLifecycle)
+            LogError($"[LIFECYCLE] {_type.FullName}.{what} entidad={EntityId}");
         try
         {
             return method.Invoke(Wrapped, args);
@@ -589,6 +594,8 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     private void Run(Action action, string what)
     {
+        if (s_logLifecycle)
+            LogError($"[LIFECYCLE] {_type.FullName}.{what} entidad={EntityId}");
         try
         {
             action();

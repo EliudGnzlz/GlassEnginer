@@ -3142,12 +3142,59 @@ pub extern "C" fn scene_set_sibling_index(entity_id: u64, index: i32) -> i32 {
     }
 }
 
+/// 1 si la entidad tiene RectTransform (UI), 0 si no.
+pub extern "C" fn scene_has_rect_transform(entity_id: u64) -> i32 {
+    i32::from(crate::bridge::has_rect_transform(entity_id))
+}
+
+/// 1 si la entidad declara el componente nativo `nombre`, 0 si no.
+/// # Safety
+/// `nombre` debe ser null o una cadena C UTF-8 válida.
+pub unsafe extern "C" fn scene_has_component(entity_id: u64, nombre: *const c_char) -> i32 {
+    if nombre.is_null() {
+        return 0;
+    }
+    let Ok(nombre) = (unsafe { CStr::from_ptr(nombre) }).to_str() else {
+        return 0;
+    };
+    i32::from(crate::bridge::has_component(entity_id, nombre))
+}
+
+/// Clases de script de la entidad como JSON (array de nombres), con
+/// el patrón de búfer de la casa.
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para `cap` bytes.
+pub unsafe extern "C" fn scene_entity_script_classes(
+    entity_id: u64,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    let clases = crate::bridge::entity_script_classes(entity_id);
+    let mut json = String::from("[");
+    for (i, clase) in clases.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push('"');
+        for c in clase.chars() {
+            if c == '"' || c == '\\' {
+                json.push('\\');
+            }
+            json.push(c);
+        }
+        json.push('"');
+    }
+    json.push(']');
+    unsafe { copy_str_to_buf(&json, out, cap) }
+}
+
 /// Tabla de callbacks de consulta de escena que `host.rs` entrega a
 /// C# de una sola vez (un puntero a struct, como manda la regla de
 /// la casa para puentes con varios callbacks). Los campos son
 /// punteros a función: el diseño en C# de la tabla es el de
 /// `RuntimeBridge.SceneQueryCallbacks` (4 IntPtr en el mismo orden).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SceneQueryCallbacks {
     pub find_entity_by_name: unsafe extern "C" fn(*const c_char, usize) -> u64,
     pub find_entities_by_tag:
@@ -3157,6 +3204,9 @@ pub struct SceneQueryCallbacks {
     pub get_entity_layer: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
     pub set_entity_layer: unsafe extern "C" fn(u64, *const c_char) -> i32,
     pub set_sibling_index: extern "C" fn(u64, i32) -> i32,
+    pub has_rect_transform: extern "C" fn(u64) -> i32,
+    pub has_component: unsafe extern "C" fn(u64, *const c_char) -> i32,
+    pub entity_script_classes: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3168,6 +3218,9 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     get_entity_layer: scene_get_entity_layer,
     set_entity_layer: scene_set_entity_layer,
     set_sibling_index: scene_set_sibling_index,
+    has_rect_transform: scene_has_rect_transform,
+    has_component: scene_has_component,
+    entity_script_classes: scene_entity_script_classes,
 };
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el

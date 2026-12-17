@@ -1734,12 +1734,12 @@ namespace UnityEngine
                 if (original is Transform)
                     return clonRaiz.transform;
 
-                // Un MonoBehaviour de código se devuelve recién clonado;
-                // uno de escena puede ser null hasta que la
-                // reconciliación cree su huésped, el mismo contrato que
-                // GameObject.Spawn.
-                if (comp is MonoBehaviour mono && mono.Host is null
-                    && mapaCodigo.TryGetValue(comp, out Component? clonCodigo))
+                // Un componente de código (MonoBehaviour sin huésped o
+                // cualquier Behaviour añadido con AddComponent, p. ej.
+                // AudioSource) se devuelve recién clonado; uno de escena
+                // puede ser null hasta que la reconciliación cree su
+                // huésped, el mismo contrato que GameObject.Spawn.
+                if (mapaCodigo.TryGetValue(comp, out Component? clonCodigo))
                     return clonCodigo;
                 return clonRaiz.GetComponent(comp.GetType());
             }
@@ -2201,6 +2201,19 @@ namespace UnityEngine
     public class Component : Object
     {
         public GameObject gameObject { get; internal set; } = null!;
+
+        /// <summary>
+        /// True si el componente nació por código (AddComponent) y no de
+        /// la escena ni de la materialización de un componente nativo.
+        /// Instantiate lo usa para clonarlo sobre la entidad duplicada:
+        /// el clon nativo solo trae lo de escena, así que un AudioSource
+        /// (o cualquier Behaviour no-MonoBehaviour) añadido por código
+        /// debe copiarse encima igual que un MonoBehaviour de código, o
+        /// Instantiate(componente) devolvería null y el script que lo
+        /// usa (p. ej. el pool de audio de un manager) moriría al
+        /// primer duplicate.transform.
+        /// </summary>
+        internal bool AnadidoPorCodigo { get; set; }
         public Transform transform => gameObject.transform;
 
         /// <summary>Si la entidad tiene la etiqueta indicada, como en Unity.</summary>
@@ -2377,7 +2390,7 @@ namespace UnityEngine
             System.Collections.Generic.HashSet<ulong>? visitados = null)
         {
             visitados ??= new System.Collections.Generic.HashSet<ulong>();
-            if (!visitados.Add(entityId) || visitados.Count > 512)
+            if (!visitados.Add(entityId))
                 return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
             if (includeInactive || go.activeInHierarchy)
@@ -3131,9 +3144,27 @@ private int _layer;
         /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
         public SceneManagement.Scene scene => SceneManagement.SceneManager.GetActiveScene();
 
-        // v1: sin propagación de actividad por la jerarquía de padres,
-        // activeInHierarchy equivale a activeSelf.
-        public bool activeInHierarchy => activeSelf;
+        /// <summary>
+        /// Como Unity: activo solo si el objeto y todos sus ancestros
+        /// están activos. Sin esto, un hijo de una raíz inactiva
+        /// despertaba (Awake) antes de la activación y sus
+        /// GetComponentInParent no encontraban los componentes de la
+        /// raíz, que para la búsqueda seguía inactiva.
+        /// </summary>
+        public bool activeInHierarchy
+        {
+            get
+            {
+                GameObject? actual = this;
+                for (int i = 0; actual is not null && i < 256; i++)
+                {
+                    if (!actual.activeSelf)
+                        return false;
+                    actual = actual.transform.parent?.gameObject;
+                }
+                return true;
+            }
+        }
 
         private readonly List<Component> _components = new();
 
@@ -3257,7 +3288,13 @@ private int _layer;
         {
             this.name = name;
             this.EntityId = entityId;
-            transform = new Transform { gameObject = this, name = "Transform" };
+            // En Unity el transform de un objeto de UI ES un
+            // RectTransform: el código hace `transform as RectTransform`
+            // sin comprobar null. Si la entidad tiene rect_transform,
+            // el wrapper nace con esa clase.
+            transform = entityId != 0 && RuntimeBridge.HasRectTransform(entityId)
+                ? new RectTransform { gameObject = this, name = "RectTransform" }
+                : new Transform { gameObject = this, name = "Transform" };
             _components.Add(transform);
             if (entityId != 0)
             {
@@ -3481,6 +3518,7 @@ private int _layer;
             }
             comp.gameObject = this;
             comp.name = typeof(T).Name;
+            comp.AnadidoPorCodigo = true;
             _components.Add(comp);
             // Un MonoBehaviour añadido por código recibe Awake/OnEnable
             // en el acto si se juega y el objeto está activo (PS-7).
@@ -3583,6 +3621,35 @@ private int _layer;
                 var boton = UI.Button.MaterializarSiNativo(this);
                 if (boton is not null) return boton;
             }
+            // Script de la entidad aún sin instancia (clon recién
+            // creado): se materializa en el acto como en Unity.
+            if (typeof(MonoBehaviour).IsAssignableFrom(type) && !type.IsAbstract)
+            {
+                Component? script = RuntimeBridge.MaterializarScript(EntityId, type);
+                if (script is not null) return script;
+            }
+            // Componente nativo de la escena (Camera, CanvasGroup,
+            // AudioListener, Light...): el importador lo declara en la
+            // lista de componentes de la entidad y existe como en
+            // Unity aunque ningún script lo haya añadido. Se
+            // materializa una vez y queda en la lista.
+            if (typeof(Component).IsAssignableFrom(type)
+                && type != typeof(Transform) && type != typeof(RectTransform)
+                && type.Namespace is not null
+                && type.Namespace.StartsWith("UnityEngine", System.StringComparison.Ordinal)
+                && type.GetConstructor(System.Type.EmptyTypes) is not null
+                && (RuntimeBridge.HasComponent(EntityId, type.Name)
+                    // El importador nombra ParticleSystem como
+                    // ParticleEmitter en la lista de componentes.
+                    || (type == typeof(ParticleSystem)
+                        && RuntimeBridge.HasComponent(EntityId, "ParticleEmitter"))))
+            {
+                var nativo = (Component)System.Activator.CreateInstance(type)!;
+                nativo.gameObject = this;
+                nativo.name = type.Name;
+                AddComponentInternal(nativo);
+                return nativo;
+            }
             if ((type == typeof(CharacterController) || type == typeof(Collider))
                 && RuntimeBridge.CharacterInfo(EntityId, out _, out _, out _))
             {
@@ -3673,6 +3740,14 @@ private int _layer;
             RecogerComponentes(type, results);
         }
 
+        // Guarda de reentrada: materializar puede disparar Awake y
+        // ese Awake puede volver a pedir componentes de la misma
+        // entidad/tipo; sin guarda era recursion infinita.
+        [System.ThreadStatic]
+        private static System.Collections.Generic.HashSet<(ulong, System.Type)>? _materializandoSet;
+        private static System.Collections.Generic.HashSet<(ulong, System.Type)> _materializando
+            => _materializandoSet ??= new System.Collections.Generic.HashSet<(ulong, System.Type)>();
+
         /// <summary>Lista propia primero y después scripts vivos del huésped, sin duplicados.</summary>
         private void RecogerComponentes(System.Type type, System.Collections.Generic.List<Component> destino)
         {
@@ -3686,6 +3761,20 @@ private int _layer;
                     && type.IsAssignableFrom(script.GetType())
                     && !destino.Contains(script))
                     destino.Add(script);
+            }
+            // Como GetComponent: un componente declarado en la escena
+            // (script o nativo) existe aunque aun no se haya
+            // materializado; sin esto GetComponents/InChildren
+            // devolvia vacio y el script que lo buscaba recibia null
+            // donde Unity devuelve el componente.
+            if (destino.Count == 0 && _materializando.Add((EntityId, type)))
+            {
+                try
+                {
+                    if (BuscarComponente(type) is Component materializado)
+                        destino.Add(materializado);
+                }
+                finally { _materializando.Remove((EntityId, type)); }
             }
         }
 

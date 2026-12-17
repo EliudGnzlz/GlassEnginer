@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text.Json;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.Serialization;
 
 namespace GlassEngine.Core.Hosting;
@@ -148,6 +149,12 @@ internal static class SerializedFields
         // (m_Curve/keys), como los tipos de matemática.
         if (tipo == typeof(AnimationCurve))
             return null;
+        // UnityEvent: dato serializable (m_PersistentCalls), no una
+        // referencia. Dejarlo sin convertir ponía el campo a null y
+        // el primer AddListener del script tumbaba el proceso; en
+        // Unity el campo siempre es una instancia.
+        if (typeof(UnityEventBase).IsAssignableFrom(tipo) && !tipo.IsAbstract)
+            return null;
         // Fachada F7: Sprite y Texture2D son activos con nombre:
         // un campo se convierte desde el nombre del activo (cadena)
         // o desde su forma de objeto (textura/rect/pivote), como
@@ -252,6 +259,30 @@ internal static class SerializedFields
     private static bool TieneRef(JsonElement valor) =>
         valor.ValueKind == JsonValueKind.Object && valor.TryGetProperty("$ref", out _);
 
+    // Raíces de prefab materializadas como asset, por guid: una sola
+    // instancia inactiva por prefab, compartida por todas las
+    // referencias serializadas que apunten a él (como el asset único
+    // de Unity). Instantiate sobre ella clona el subárbol.
+    private static readonly Dictionary<string, GameObject?> s_prefabsAsset = new();
+
+    private static GameObject? RaizPrefabAsset(string guid)
+    {
+        lock (s_prefabsAsset)
+        {
+            if (s_prefabsAsset.TryGetValue(guid, out GameObject? cacheada))
+                return cacheada;
+            GameObject? raiz = null;
+            ulong id = RuntimeBridge.InstantiatePrefab(guid, GlassEngine.Core.Interop.Vector3.Zero);
+            if (id != 0)
+            {
+                raiz = GameObject.MaterializarDeEscena(id);
+                raiz.SetActive(false);
+            }
+            s_prefabsAsset[guid] = raiz;
+            return raiz;
+        }
+    }
+
     private static object? Convertir(JsonElement valor, Type tipo, Action<string, string> warnOnce,
         Func<JsonElement, Type, object?>? resolverReferencias = null)
     {
@@ -288,6 +319,29 @@ internal static class SerializedFields
                     return go;
                 if (typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface)
                     return go.GetComponent(tipo);
+            }
+            // Referencia a un componente/GameObject de un asset prefab
+            // (guid sin entidad de escena): en Unity el campo apunta al
+            // objeto del prefab, fuera de la escena, y el script lo
+            // instancia al usarlo. Aquí se materializa el prefab una
+            // sola vez por guid (raíz inactiva, como un asset) y se
+            // devuelve su componente del tipo pedido; dejarlo en null
+            // tumbaba el OnEnable de cualquier script que lo tocara.
+            if (referencia.TryGetProperty("guid", out JsonElement guidJson)
+                && guidJson.ValueKind == JsonValueKind.String
+                && (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object)
+                    || typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface))
+            {
+                string guid = guidJson.GetString()!;
+                GameObject? raiz = RaizPrefabAsset(guid);
+                if (raiz is not null)
+                {
+                    if (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object))
+                        return raiz;
+                    Component? componente = raiz.GetComponentInChildren(tipo, true);
+                    if (componente is not null)
+                        return componente;
+                }
             }
             warnOnce($"fields|ref-escena|{tipo.FullName}",
                 $"referencia de escena sin entidad resuelta para {tipo.Name}; se deja en null");
@@ -361,6 +415,46 @@ internal static class SerializedFields
             return new Color32(
                 (byte)EnteroComponente(valor, "r"), (byte)EnteroComponente(valor, "g"),
                 (byte)EnteroComponente(valor, "b"), (byte)EnteroComponente(valor, "a"));
+
+        // UnityEvent desde su forma serializada: instancia nueva con
+        // los oyentes persistentes (objetivo $ref + método + estado).
+        if (typeof(UnityEventBase).IsAssignableFrom(tipo))
+        {
+            var evento = (UnityEventBase)Activator.CreateInstance(tipo)!;
+            if (valor.ValueKind == JsonValueKind.Object
+                && valor.TryGetProperty("m_PersistentCalls", out JsonElement persistentes)
+                && persistentes.ValueKind == JsonValueKind.Object
+                && persistentes.TryGetProperty("m_Calls", out JsonElement llamadas)
+                && llamadas.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement llamada in llamadas.EnumerateArray())
+                {
+                    if (llamada.ValueKind != JsonValueKind.Object)
+                        continue;
+                    object? objetivo = llamada.TryGetProperty("m_Target", out JsonElement destino)
+                        ? Convertir(destino, typeof(UnityEngine.Object), warnOnce, resolverReferencias)
+                        : null;
+                    string metodo = llamada.TryGetProperty("m_MethodName", out JsonElement nombre)
+                        && nombre.ValueKind == JsonValueKind.String
+                        ? nombre.GetString()!
+                        : "";
+                    var estado = UnityEventCallState.RuntimeOnly;
+                    if (llamada.TryGetProperty("m_CallState", out JsonElement estadoJson)
+                        && estadoJson.TryGetInt32(out int codigo)
+                        && Enum.IsDefined(typeof(UnityEventCallState), codigo))
+                    {
+                        estado = (UnityEventCallState)codigo;
+                    }
+                    evento.Persistentes.Add(new LlamadaPersistente
+                    {
+                        Objetivo = objetivo,
+                        Metodo = metodo,
+                        Estado = estado,
+                    });
+                }
+            }
+            return evento;
+        }
 
         // Fachada F6: AnimationCurve desde su forma serializada.
         // Dos formas: la de paquete de Unity ({m_Curve: [{time,
@@ -476,6 +570,23 @@ internal static class SerializedFields
         if (tipo.IsArray)
         {
             Type elemento = tipo.GetElementType()!;
+            // Unity empaqueta bool[]/byte[] serializados como cadena
+            // ("0101..." / hex): sin esto el campo quedaba null y el
+            // primer acceso del script tumbaba el proceso.
+            if (valor.ValueKind == JsonValueKind.String && elemento == typeof(bool))
+            {
+                string texto = valor.GetString() ?? "";
+                var booleanos = new bool[texto.Length];
+                for (int j = 0; j < texto.Length; j++)
+                    booleanos[j] = texto[j] != '0';
+                return booleanos;
+            }
+            if (valor.ValueKind == JsonValueKind.String && elemento == typeof(byte))
+            {
+                string texto = valor.GetString() ?? "";
+                try { return Convert.FromHexString(texto); }
+                catch (FormatException) { return Array.Empty<byte>(); }
+            }
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
             int i = 0;
             foreach (JsonElement item in valor.EnumerateArray())

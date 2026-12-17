@@ -1238,6 +1238,40 @@ impl SceneBridge for EngineSceneBridge {
         Some(ent.layer.clone())
     }
 
+    fn has_rect_transform(&self, entity_id: u64) -> bool {
+        let Ok(state) = self.scene_state.lock() else {
+            return false;
+        };
+        state
+            .entities
+            .iter()
+            .find(|e| e.id == entity_id)
+            .is_some_and(|e| e.rect_transform.is_some())
+    }
+
+    fn has_component(&self, entity_id: u64, nombre: &str) -> bool {
+        let Ok(state) = self.scene_state.lock() else {
+            return false;
+        };
+        state
+            .entities
+            .iter()
+            .find(|e| e.id == entity_id)
+            .is_some_and(|e| e.components.iter().any(|c| c == nombre))
+    }
+
+    fn entity_script_classes(&self, entity_id: u64) -> Vec<String> {
+        let Ok(state) = self.scene_state.lock() else {
+            return Vec::new();
+        };
+        state
+            .entities
+            .iter()
+            .find(|e| e.id == entity_id)
+            .map(|e| e.script_classes())
+            .unwrap_or_default()
+    }
+
     fn set_entity_layer(&self, entity_id: u64, layer: &str) -> bool {
         let mut state = match self.scene_state.lock() {
             Ok(s) => s,
@@ -3333,16 +3367,61 @@ impl SceneBridge for EngineSceneBridge {
             return None;
         }
 
-        // Resolución de ruta: si trae '/' o ya termina en
-        // ".prefab.json" se usa tal cual; si no, es un nombre y la
-        // ruta es la convención de la carpeta de prefabs del proyecto.
-        let resolved_path = if path.contains('/') || path.ends_with(".prefab.json") {
+        // Resolución de ruta: un GUID de asset (32 hex) se resuelve por
+        // el registro de importación a su `.prefab.json` — así se
+        // materializan las referencias serializadas a componentes de un
+        // prefab (Unity las resuelve al asset; dejarlas en null tumbaba
+        // cualquier script que las usara en OnEnable). Si trae '/' o ya
+        // termina en ".prefab.json" se usa tal cual; si no, es un nombre
+        // y la ruta es la convención de la carpeta de prefabs.
+        let es_guid = path.len() == 32 && path.chars().all(|c| c.is_ascii_hexdigit());
+        let resolved_path = if es_guid {
+            let ruta = {
+                let mut registro = match self.so_registry.lock() {
+                    Ok(r) => r,
+                    Err(_) => return None,
+                };
+                if registro.is_none() {
+                    *registro = Self::cargar_registro_guids(&self.scene_manager);
+                }
+                registro.as_ref().and_then(|r| r.get(path).cloned())
+            };
+            match ruta {
+                Some(ruta) => {
+                    let relativo = ruta
+                        .strip_prefix("Assets/")
+                        .or_else(|| ruta.strip_prefix("Packages/"))
+                        .unwrap_or(&ruta);
+                    let base = relativo.strip_suffix(".prefab").unwrap_or(relativo);
+                    format!("assets/{base}.prefab.json")
+                }
+                None => {
+                    log::warn!("[InstantiatePrefab] GUID sin asset en el registro: '{path}'");
+                    return None;
+                }
+            }
+        } else if path.contains('/') || path.ends_with(".prefab.json") {
             path.to_string()
         } else {
             format!("assets/prefabs/{path}.prefab.json")
         };
+        // La ruta es relativa a la raíz del proyecto, no al CWD del
+        // editor (que puede ser el repo del motor).
+        let ruta_absoluta = {
+            let raiz = self
+                .scene_manager
+                .lock()
+                .ok()
+                .map(|sm| sm.vfs().root().to_path_buf());
+            match raiz {
+                Some(raiz) if raiz.join(&resolved_path).is_file() => {
+                    raiz.join(&resolved_path).to_string_lossy().into_owned()
+                }
+                _ => resolved_path.clone(),
+            }
+        };
 
-        let mut prefab = match glass_core::Prefab::load_from_file(&resolved_path) {
+        let mut prefab = match glass_core::Prefab::load_from_file(&ruta_absoluta) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!(
@@ -3841,6 +3920,7 @@ fn reconcile_spawned_scripts(
     script_host: &mut ScriptHost,
     scene_state: &Arc<Mutex<SceneState>>,
     pending_script_spawns: &Arc<Mutex<Vec<(u64, String)>>>,
+    sobres_reaplicar: &mut Vec<(i32, String)>,
     anim_runtime: &mut std::collections::HashMap<u64, (String, f32)>,
     skin_joint_buffers: &mut std::collections::HashMap<u64, glass_renderer::JointBuffer>,
     retired_joint_buffers: &mut Vec<glass_renderer::JointBuffer>,
@@ -3889,6 +3969,7 @@ fn reconcile_spawned_scripts(
                     });
                     if let Some(sobre) = sobre {
                         let _ = script_host.apply_script_data(handle, &sobre);
+                        sobres_reaplicar.push((handle, sobre));
                     }
                     log::info!(
                         "Script spawneado '{class_name}' instanciado para entidad {entity_id} (handle {handle})."
@@ -4605,6 +4686,16 @@ struct GlassEngineApp {
     /// alimenta desde el callback FFI de spawn, y la app la drena cada
     /// frame en `reconcile_spawned_scripts`.
     pending_script_spawns: Arc<Mutex<Vec<(u64, String)>>>,
+    /// Sobres de datos ya aplicados que se reaplican una vez tras la
+    /// primera reconciliación de spawns, antes del primer Update: una
+    /// referencia serializada a un componente de un prefab asset se
+    /// resuelve materializando el prefab, pero sus scripts nacen en la
+    /// reconciliación del frame siguiente; en la primera aplicación el
+    /// componente aún no existe y el campo quedaría en null (Unity lo
+    /// resuelve al asset). La reaplicación, con los scripts del prefab
+    /// ya vivos y antes de que corra ningún Awake de usuario, deja el
+    /// campo resuelto.
+    sobres_reaplicar: Vec<(i32, String)>,
     pub is_standalone: bool,
     is_headless_test: bool,
     is_m5_test: bool,
@@ -6446,6 +6537,7 @@ impl GlassEngineApp {
             physics_world,
             lightmap_runtime: None,
             pending_script_spawns: Arc::new(Mutex::new(Vec::new())),
+            sobres_reaplicar: Vec::new(),
             is_standalone,
             is_headless_test,
             is_m5_test,
@@ -11130,6 +11222,7 @@ let resueltos = if body.has_collider {
                     });
                     if let Some(sobre) = sobre {
                         let _ = self.script_host.apply_script_data(handle, &sobre);
+                        self.sobres_reaplicar.push((handle, sobre));
                     }
                     // El jugador se localiza por clase: es la única forma de
                     // recuperar el handle del `RigidBody` que mueve el controlador
@@ -13127,10 +13220,16 @@ let resueltos = if body.has_collider {
         // sueltos: el renderer está prestado en `renderer` desde el inicio
         // del frame y un `&mut self` entero no compilaría aquí.
         if simulation_running && self.script_host.is_initialized {
+            // Sobres de frames anteriores: los que la reconciliación de
+            // este frame añada se reaplican en el siguiente, cuando los
+            // scripts que su primera aplicación haya materializado ya
+            // estén vivos.
+            let sobres_previos = std::mem::take(&mut self.sobres_reaplicar);
             if let Some((handle, entity_id)) = reconcile_spawned_scripts(
                 &mut self.script_host,
                 &self.scene_state,
                 &self.pending_script_spawns,
+                &mut self.sobres_reaplicar,
                 &mut self.anim_runtime,
                 &mut self.skin_joint_buffers,
                 &mut self.retired_joint_buffers,
@@ -13139,6 +13238,13 @@ let resueltos = if body.has_collider {
                 if let Ok(physics) = self.physics_world.lock() {
                     self.player_body_handle = physics.get_body_by_entity(entity_id);
                 }
+            }
+            // Reaplicación única de sobres (ver `sobres_reaplicar`):
+            // con los scripts de los prefabs materializados ya vivos,
+            // las referencias a sus componentes resuelven antes del
+            // primer Awake/OnEnable de usuario.
+            for (handle, sobre) in &sobres_previos {
+                let _ = self.script_host.apply_script_data(*handle, sobre);
             }
             let profile_t_upd = Instant::now();
             self.script_host.update_all(0.016667);

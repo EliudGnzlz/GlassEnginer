@@ -53,21 +53,21 @@ public delegate ulong AttachCylinderColliderDelegate(
     float friction);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool ApplyImpulseDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool ApplyImpulseDelegate(
     ulong bodyHandle,
     float impX,
     float impY,
     float impZ);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool ApplyForceDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool ApplyForceDelegate(
     ulong bodyHandle,
     float forceX,
     float forceY,
     float forceZ);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool GetPhysicsTransformDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool GetPhysicsTransformDelegate(
     ulong bodyHandle,
     out Vector3 position,
     out Quaternion rotation);
@@ -84,15 +84,15 @@ public delegate int SetPhysicsTransformDelegate(
     float rotW);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool RemoveRigidBodyDelegate(ulong bodyHandle);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool RemoveRigidBodyDelegate(ulong bodyHandle);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool GetLinearVelocityDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool GetLinearVelocityDelegate(
     ulong bodyHandle,
     out Vector3 velocity);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool SetLinearVelocityDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool SetLinearVelocityDelegate(
     ulong bodyHandle,
     float velX,
     float velY,
@@ -101,7 +101,7 @@ public delegate bool SetLinearVelocityDelegate(
 // Raycast (juego Plat3D): espejo exacto de `glass_physics_cast_ray` en
 // glass_physics/src/ffi.rs. Devuelve true si hubo impacto.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CastRayDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CastRayDelegate(
     float originX,
     float originY,
     float originZ,
@@ -122,7 +122,7 @@ public delegate bool CastRayDelegate(
 // Raycast con máscara de capas (fachada F3): espejo exacto de
 // `glass_physics_cast_ray_masked`; la máscara va tras maxDistance.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CastRayMaskedDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CastRayMaskedDelegate(
     float originX,
     float originY,
     float originZ,
@@ -144,7 +144,7 @@ public delegate bool CastRayMaskedDelegate(
 // Barrido de esfera (auditoría C5): espejo exacto de
 // `glass_physics_cast_sphere` en glass_physics/src/ffi.rs.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CastSphereDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CastSphereDelegate(
     float originX,
     float originY,
     float originZ,
@@ -202,23 +202,23 @@ public delegate ulong GetBodyHandleDelegate(ulong entityId);
 
 // Crea un personaje kinemático: espejo de `glass_character_create`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CharacterCreateDelegate(ulong entityId, float posX, float posY, float posZ, float radius, float height, float skin, float stepOffset, float slopeLimitDeg, float snap);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CharacterCreateDelegate(ulong entityId, float posX, float posY, float posZ, float radius, float height, float skin, float stepOffset, float slopeLimitDeg, float snap);
 
 // Mueve un personaje kinemático: espejo de `glass_character_move`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CharacterMoveDelegate(ulong entityId, float dx, float dy, float dz, float dt, out float appliedX, out float appliedY, out float appliedZ, out int grounded, out int sliding);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CharacterMoveDelegate(ulong entityId, float dx, float dy, float dz, float dt, out float appliedX, out float appliedY, out float appliedZ, out int grounded, out int sliding);
 
 // Teletransporta un personaje kinemático: espejo de `glass_character_teleport`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CharacterTeleportDelegate(ulong entityId, float posX, float posY, float posZ);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CharacterTeleportDelegate(ulong entityId, float posX, float posY, float posZ);
 
 // Destruye un personaje kinemático: espejo de `glass_character_destroy`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CharacterDestroyDelegate(ulong entityId);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CharacterDestroyDelegate(ulong entityId);
 
 // Consulta un personaje kinemático: espejo de `glass_character_info`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CharacterInfoDelegate(ulong entityId, out float posX, out float posY, out float posZ, out int grounded, out int sliding);
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CharacterInfoDelegate(ulong entityId, out float posX, out float posY, out float posZ, out int grounded, out int sliding);
 
 // Masa del cuerpo: espejo de `glass_physics_set_mass`/`glass_physics_get_mass`.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -464,7 +464,7 @@ public delegate int ClosestPointOnBoundsDelegate(ulong bodyHandle, float x, floa
 
 // espejo de glass_physics_add_relative_force(u64, f32, f32, f32) -> bool (RB/CC 100% RB-2a)
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool AddRelativeForceDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool AddRelativeForceDelegate(
     ulong bodyHandle,
     float forceX,
     float forceY,
@@ -472,7 +472,7 @@ public delegate bool AddRelativeForceDelegate(
 
 // espejo de glass_physics_apply_relative_impulse(u64, f32, f32, f32) -> bool (RB/CC 100% RB-2a)
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool ApplyRelativeImpulseDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool ApplyRelativeImpulseDelegate(
     ulong bodyHandle,
     float impulseX,
     float impulseY,
@@ -627,7 +627,7 @@ public delegate int CastRayAllDelegate(
 // Barrido de forma con máscara (SphereCast/CapsuleCast/BoxCast):
 // primer impacto, mismas salidas que CastRayDelegate.
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate bool CastShapeDelegate(
+[return: MarshalAs(UnmanagedType.U1)] public delegate bool CastShapeDelegate(
     int kind,
     float aX,
     float aY,

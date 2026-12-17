@@ -58,9 +58,9 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 26] = [
-    4, 20, 23, 33, 54, 59, 64, 65, 82, 95, 108, 114, 135, 136, 137, 143, 145, 146, 147, 149,
-    153, 198, 199, 222, 223, 224,
+const CLASES_COMPONENTE: [i32; 37] = [
+    4, 20, 23, 33, 54, 59, 64, 65, 81, 82, 95, 96, 108, 114, 120, 135, 136, 137, 143, 145, 146,
+    147, 149, 153, 154, 164, 165, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225,
 ];
 
 /// Clases de articulación Unity: Hinge 59, Spring 145, Character 147,
@@ -501,10 +501,21 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         149 => "FixedJoint",
         153 => "ConfigurableJoint",
         143 => "CharacterController",
+        81 => "AudioListener",
         82 => "AudioSource",
+        164 => "AudioReverbFilter",
+        165 => "AudioHighPassFilter",
+        169 => "AudioLowPassFilter",
+        170 => "AudioDistortionFilter",
+        96 => "TrailRenderer",
+        120 => "LineRenderer",
+        215 => "ReflectionProbe",
+        218 => "Terrain",
+        154 => "Collider",
         198 | 199 => "ParticleEmitter",
         222 => "CanvasRenderer",
         223 => "Canvas",
+        225 => "CanvasGroup",
         114 => "Script",
         _ => return None,
     })
@@ -941,7 +952,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 82 | 95 | 108 | 198 | 199 | 222 | 223 => {
+                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {
                         anadir_componente(&mut e, nombre);
@@ -1074,6 +1085,12 @@ impl<'c, 'a> Estado<'c, 'a> {
                 // m_CullTransparentMesh, declarado).
             }
             223 => e.canvas = Some(self.canvas(v)),
+            225 => {
+                // CanvasGroup: sin dato propio en el formato v1 (alpha/
+                // interactable serializados se pierden, declarado); el
+                // marcador en `components` basta para que la fachada
+                // materialice el componente como en Unity.
+            }
             95 => e.animator = Some(self.animator(v)),
             114 => {
                 // `monobehaviour` añade "Script"; se deshace si no estaba.
@@ -1560,7 +1577,54 @@ impl<'c, 'a> Estado<'c, 'a> {
                 .sumar("MonoBehaviour sin script referenciado: se omite".to_string());
             return;
         };
-        let Some(clase) = (self.ctx.clase_de_script)(&guid) else {
+        // Scripts integrados de Unity sin .cs en el paquete: su guid
+        // es fijo y la fachada tiene la clase (EventSystem de uGUI).
+        // Scripts en DLL integrada (guid de la DLL): la clase la
+        // distingue el fileID, no el guid. Identificados por campos
+        // serializados en YAML real (Image=m_Sprite, CanvasScaler=
+        // m_UiScaleMode, GraphicRaycaster=m_IgnoreReversedGraphics,
+        // LayoutElement=m_IgnoreLayout, ContentSizeFitter=
+        // m_HorizontalFit, TextMeshProUGUI=m_FontData).
+        let file_id_script = campo(v, "m_Script")
+            .and_then(referencia)
+            .map(|r| r.file_id)
+            .unwrap_or(11500000);
+        let clase_dll = match (guid.as_str(), file_id_script) {
+            (_, -765806418) => Some("UnityEngine.UI.Image".to_string()),
+            (_, 708705254) => Some("TMPro.TextMeshProUGUI".to_string()),
+            (_, 1980459831) => Some("UnityEngine.UI.CanvasScaler".to_string()),
+            (_, 1301386320) => Some("UnityEngine.UI.GraphicRaycaster".to_string()),
+            (_, 1679637790) => Some("UnityEngine.UI.LayoutElement".to_string()),
+            (_, 1741964061) => Some("UnityEngine.UI.ContentSizeFitter".to_string()),
+            (_, 1297475563) => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
+            (_, -619905303) => Some("UnityEngine.EventSystems.EventSystem".to_string()),
+            (_, 1077351063) => Some("UnityEngine.EventSystems.StandaloneInputModule".to_string()),
+            _ => None,
+        };
+        let clase_integrada = clase_dll.or_else(|| match guid.as_str() {
+            // uGUI / EventSystems: guids fijos de Unity, clases en la fachada.
+            "fe87c0e1cc204ed48ad3b37840f39efc" => Some("UnityEngine.UI.Image".to_string()),
+            "5f7201a12d95ffc409449d95f23cf332" => Some("UnityEngine.UI.Text".to_string()),
+            "4e29b1a8efbd4b44bb3f3716e73f07ff" => Some("UnityEngine.UI.Button".to_string()),
+            "1aa08ab6e0800fa44ae55d278d1423e3" => Some("UnityEngine.UI.ScrollRect".to_string()),
+            "31a19414c41e5ae4aae2af33fee712f6" => Some("UnityEngine.UI.Mask".to_string()),
+            "306cc8c2b49d7114eaa3623786fc2126" => Some("UnityEngine.UI.LayoutElement".to_string()),
+            "3245ec927659c4140ac4f8d17403cc18" => Some("UnityEngine.UI.ContentSizeFitter".to_string()),
+            "dc42784cf147c0c48a680349fa168899" => Some("UnityEngine.UI.GraphicRaycaster".to_string()),
+            "0cd44c1031e13a943bb63640046fad76" => Some("UnityEngine.UI.CanvasScaler".to_string()),
+            // Identificados por sus campos serializados en YAML real:
+            "76c392e42b5098c458856cdf6ecaaaa1" => Some("UnityEngine.EventSystems.EventSystem".to_string()),
+            "d199490a83bb2b844b9695cbf13b01ef" => Some("UnityEngine.UI.InputField".to_string()),
+            "1344c3c82d62a2a41a3576d8abb8e3ea" => Some("UnityEngine.UI.RawImage".to_string()),
+            "2a4db7a114972834c8e4117be1d82ba3" => Some("UnityEngine.UI.Slider".to_string()),
+            "86710e43de46f6f4bac7c8e50813a599" => Some("UnityEngine.UI.AspectRatioFitter".to_string()),
+            "4f231c4fb786f3946a6b90b886c48677" => Some("UnityEngine.EventSystems.StandaloneInputModule".to_string()),
+            "f5f67c52d1564df4a8936ccd202a3bd8" => Some("TMPro.TextMeshProUGUI".to_string()),
+            "59f8146938fff824cb5fd77236b75775" => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
+            "30649d3a9faa99c48a7b1166b86bf2a0" => Some("UnityEngine.UI.HorizontalLayoutGroup".to_string()),
+            _ => None,
+        });
+        let Some(clase) = (self.ctx.clase_de_script)(&guid).or(clase_integrada) else {
             self.avisos.sumar(format!(
                 "script no convertido (guid {guid}): el MonoBehaviour se omite"
             ));

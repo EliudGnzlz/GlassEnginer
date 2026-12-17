@@ -1,5 +1,6 @@
 using System;
 using GlassEngine.Core;
+using UnityEngine.EventSystems;
 
 namespace UnityEngine.UI
 {
@@ -11,7 +12,7 @@ namespace UnityEngine.UI
     /// <summary>Imagen cruda del Canvas (RawImage, paquete 1 de controles):
     /// muestra una textura de assets/ con tinte multiplicativo, recortada
     /// por un rect UV normalizado (x, y, w, h). Sin preserveAspect.</summary>
-    public class RawImage : Component
+    public class RawImage : MaskableGraphic
     {
         private Texture? _texture;
         private Color _color = Color.white;
@@ -29,7 +30,7 @@ namespace UnityEngine.UI
             }
         }
     
-        public Color color
+        public new Color color
         {
             get => _color;
             set
@@ -55,7 +56,7 @@ namespace UnityEngine.UI
     /// contenido y límite de caracteres. Sin V6 el tipo y el límite se
     /// aplican al fijar el valor; el tecleo en vivo llega en V6.
     /// </summary>
-    public class InputField : Component
+    public class InputField : Selectable
     {
         private string _text = "";
         private string _placeholder = "Escribe aquí...";
@@ -154,88 +155,108 @@ namespace UnityEngine.UI
     /// Inspector, no un preset. El viewport no recorta solo: necesita
     /// un RectMask2D.
     /// </summary>
-    public class ScrollRect : Component
+    public class ScrollRect : Selectable
     {
-        private bool _horizontal = true;
-        private bool _vertical = true;
-        private string _movementType = "Elastic";
-        private float _elasticity = 0.1f;
-        private bool _inertia = true;
-        private float _decelerationRate = 0.135f;
-        private float _scrollSensitivity = 1.0f;
+        [SerializeField] private bool m_Horizontal = true;
+        [SerializeField] private bool m_Vertical = true;
+        [SerializeField] private MovementType m_MovementType = MovementType.Elastic;
+        [SerializeField] private float m_Elasticity = 0.1f;
+        [SerializeField] private bool m_Inertia = true;
+        [SerializeField] private float m_DecelerationRate = 0.135f;
+        [SerializeField] private float m_ScrollSensitivity = 1.0f;
+        [SerializeField] private RectTransform? m_Viewport;
+        [SerializeField] private Scrollbar? m_HorizontalScrollbar;
+        [SerializeField] private Scrollbar? m_VerticalScrollbar;
+
+        /// <summary>Tipo de movimiento, como en Unity.</summary>
+        public enum MovementType { Unrestricted, Elastic, Clamped }
+
+        /// <summary>Viewport del ScrollRect, como en Unity.</summary>
+        public RectTransform? viewport { get => m_Viewport; set => m_Viewport = value; }
+        /// <summary>Scrollbar horizontal, como en Unity.</summary>
+        public Scrollbar? horizontalScrollbar { get => m_HorizontalScrollbar; set => m_HorizontalScrollbar = value; }
+        /// <summary>Scrollbar vertical, como en Unity.</summary>
+        public Scrollbar? verticalScrollbar { get => m_VerticalScrollbar; set => m_VerticalScrollbar = value; }
         private ulong _content = 0;
-        private ulong _horizontalScrollbar = 0;
-        private ulong _verticalScrollbar = 0;
+        private ulong _horizontalScrollbarId = 0;
+        private ulong _verticalScrollbarId = 0;
         private Vector2 _normalizedPosition = new(0f, 1f);
     
         public ScrollRect() { }
     
         public bool horizontal
         {
-            get => _horizontal;
+            get => m_Horizontal;
             set
             {
-                _horizontal = value;
+                m_Horizontal = value;
                 RuntimeBridge.UiSetScrollRectHorizontal(EntityId, value);
             }
         }
     
         public bool vertical
         {
-            get => _vertical;
+            get => m_Vertical;
             set
             {
-                _vertical = value;
+                m_Vertical = value;
                 RuntimeBridge.UiSetScrollRectVertical(EntityId, value);
             }
         }
     
         public string movement_type
         {
-            get => _movementType;
+            get => m_MovementType.ToString();
             set
             {
-                _movementType = value;
+                if (System.Enum.TryParse(value, out MovementType tipo)) m_MovementType = tipo;
                 RuntimeBridge.UiSetScrollRectMovementType(EntityId, value);
             }
+        }
+
+        /// <summary>Tipo de movimiento, como en Unity.</summary>
+        public MovementType movementType
+        {
+            get => m_MovementType;
+            set { m_MovementType = value; RuntimeBridge.UiSetScrollRectMovementType(EntityId, value.ToString()); }
         }
     
         public float elasticity
         {
-            get => _elasticity;
+            get => m_Elasticity;
             set
             {
-                _elasticity = value;
+                m_Elasticity = value;
                 RuntimeBridge.UiSetScrollRectElasticity(EntityId, value);
             }
         }
     
         public bool inertia
         {
-            get => _inertia;
+            get => m_Inertia;
             set
             {
-                _inertia = value;
+                m_Inertia = value;
                 RuntimeBridge.UiSetScrollRectInertia(EntityId, value);
             }
         }
     
         public float deceleration_rate
         {
-            get => _decelerationRate;
+            get => m_DecelerationRate;
             set
             {
-                _decelerationRate = value;
+                m_DecelerationRate = value;
                 RuntimeBridge.UiSetScrollRectDecelerationRate(EntityId, value);
             }
         }
     
         public float scroll_sensitivity
         {
-            get => _scrollSensitivity;
+            get => m_ScrollSensitivity;
             set
             {
-                _scrollSensitivity = value;
+                m_ScrollSensitivity = value;
                 RuntimeBridge.UiSetScrollRectScrollSensitivity(EntityId, value);
             }
         }
@@ -252,20 +273,20 @@ namespace UnityEngine.UI
     
         public ulong horizontal_scrollbar
         {
-            get => _horizontalScrollbar;
+            get => _horizontalScrollbarId;
             set
             {
-                _horizontalScrollbar = value;
+                _horizontalScrollbarId = value;
                 RuntimeBridge.UiSetScrollRectHorizontalScrollbar(EntityId, value);
             }
         }
     
         public ulong vertical_scrollbar
         {
-            get => _verticalScrollbar;
+            get => _verticalScrollbarId;
             set
             {
-                _verticalScrollbar = value;
+                _verticalScrollbarId = value;
                 RuntimeBridge.UiSetScrollRectVerticalScrollbar(EntityId, value);
             }
         }
@@ -283,15 +304,15 @@ namespace UnityEngine.UI
         /// <summary>Contenido desplazable, como en Unity.</summary>
         public RectTransform? content
         {
-            get => _contentRect;
+            get => m_Content;
             set
             {
-                _contentRect = value;
+                m_Content = value;
                 content_id = value?.gameObject?.EntityId ?? 0;
             }
         }
 
-        private RectTransform? _contentRect;
+        [SerializeField] private RectTransform? m_Content;
 
         /// <summary>Posición normalizada, como en Unity.</summary>
         public Vector2 normalizedPosition
@@ -312,6 +333,18 @@ namespace UnityEngine.UI
         {
             get => _normalizedPosition.y;
             set => normalized_position = new Vector2(_normalizedPosition.x, value);
+        }
+    }
+
+    /// <summary>Máscara uGUI de Unity: recorta hijos con el alfa de su
+    /// Graphic. En Unity es UnityEngine.UI.Mask : UIBehaviour.</summary>
+    public class Mask : UIBehaviour
+    {
+        [SerializeField] private bool m_ShowMaskGraphic = true;
+        public bool showMaskGraphic
+        {
+            get => m_ShowMaskGraphic;
+            set { m_ShowMaskGraphic = value; RuntimeBridge.UiSetMaskShowMaskGraphic(EntityId, value); }
         }
     }
 }
