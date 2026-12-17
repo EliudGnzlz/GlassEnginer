@@ -4258,6 +4258,7 @@ private int _layer;
         private int _samples;
         private int _channels;
         private int _frequency;
+        private float[]? _pcm;
 
         public AudioClip() { name = ""; }
 
@@ -4292,11 +4293,9 @@ private int _layer;
         public int frequency { get { CargarInfo(); return _frequency; } }
 
         /// <summary>
-        /// Crea un clip declarado al estilo de Unity (nombre y
-        /// formato, sin PCM detrás): queda con sus metadatos
-        /// declarados; sonará solo si el motor tiene un recurso con
-        /// ese nombre. `SetData`/`GetData` no tienen equivalente en el
-        /// motor (no hay PCM accesible desde scripts) y no se ofrecen.
+        /// Crea un clip al estilo de Unity. Con SetData guarda PCM
+        /// local accesible por GetData; la reproducción nativa sigue
+        /// por nombre de recurso (divergencia declarada).
         /// </summary>
         public static AudioClip Create(string name, int lengthSamples, int channels, int frequency, bool stream)
         {
@@ -4309,6 +4308,31 @@ private int _layer;
             };
             clip._length = frequency > 0 ? (float)lengthSamples / frequency : 0f;
             return clip;
+        }
+
+        /// <summary>Escribe PCM entrelazado desde offsetSamples, como Unity.</summary>
+        public bool SetData(float[] data, int offsetSamples)
+        {
+            if (data is null || offsetSamples < 0) return false;
+            int canales = Math.Max(1, _channels);
+            int total = Math.Max(0, _samples) * canales;
+            if (total == 0) total = offsetSamples + data.Length;
+            _pcm ??= new float[total];
+            if (_pcm.Length < total) Array.Resize(ref _pcm, total);
+            int n = Math.Min(data.Length, Math.Max(0, _pcm.Length - offsetSamples));
+            if (n <= 0) return false;
+            Array.Copy(data, 0, _pcm, offsetSamples, n);
+            return true;
+        }
+
+        /// <summary>Lee PCM entrelazado desde offsetSamples, como Unity.</summary>
+        public bool GetData(float[] data, int offsetSamples)
+        {
+            if (data is null || offsetSamples < 0 || _pcm is null) return false;
+            int n = Math.Min(data.Length, Math.Max(0, _pcm.Length - offsetSamples));
+            if (n <= 0) return false;
+            Array.Copy(_pcm, offsetSamples, data, 0, n);
+            return true;
         }
     }
 

@@ -114,10 +114,14 @@ namespace UnityEngine
                         return null;
                     string? refGuid = referencia.TryGetProperty("guid", out JsonElement rg)
                         && rg.ValueKind == JsonValueKind.String ? rg.GetString() : null;
-                    ScriptableObject? resuelto = string.IsNullOrWhiteSpace(refGuid)
-                        || string.Equals(refGuid.Trim(), guid, StringComparison.OrdinalIgnoreCase)
+                    bool mismoAsset = string.IsNullOrWhiteSpace(refGuid)
+                        || string.Equals(refGuid.Trim(), guid, StringComparison.OrdinalIgnoreCase);
+                    object? resuelto = mismoAsset
                         ? ResolverDesdeJson(guid, refFileId, raiz, local, warnOnce)
-                        : ResolverReferencia(referencia, warnOnce);
+                        : typeof(ScriptableObject).IsAssignableFrom(tipoCampo)
+                            ? ResolverReferencia(referencia, warnOnce)
+                            : GlassEngine.Core.Hosting.SerializedFields.ResolverReferenciaActivo(
+                                referencia, tipoCampo, warnOnce);
                     return resuelto is not null && tipoCampo.IsInstanceOfType(resuelto)
                         ? resuelto
                         : null;

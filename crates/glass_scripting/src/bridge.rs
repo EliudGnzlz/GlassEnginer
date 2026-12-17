@@ -1195,6 +1195,11 @@ pub trait MaterialBridge: Send + Sync + 'static {
     fn material_last_error(&self) -> String {
         String::new()
     }
+
+    /// Handle del material compartido por nombre de activo, o None.
+    fn material_by_name_handle(&self, _nombre: &str) -> Option<u32> {
+        None
+    }
 }
 
 /// Puente de materiales inerte: usa todos los valores por defecto.
@@ -1294,6 +1299,14 @@ pub(crate) fn material_range_count(entity_id: u64) -> u32 {
         cell.material_range_count(entity_id)
     } else {
         0
+    }
+}
+
+pub(crate) fn material_by_name_handle(nombre: &str) -> Option<u32> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_by_name_handle(nombre)
+    } else {
+        None
     }
 }
 

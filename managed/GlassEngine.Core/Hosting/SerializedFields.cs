@@ -5,7 +5,10 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Serialization;
 using System.Text.Json;
 using UnityEngine;
 using UnityEngine.Events;
@@ -28,6 +31,23 @@ internal static class SerializedFields
         "UnityEngine.MonoBehaviour",
         "UnityEngine.ScriptableObject",
     };
+
+    private static readonly ConditionalWeakTable<object, CamposDesconocidos> s_desconocidos = new();
+    private static readonly object s_regBloqueo = new();
+    private static Dictionary<string, AssetInfo>? s_registro;
+    private static string? s_registroFuente;
+
+    private sealed class CamposDesconocidos
+    {
+        public readonly Dictionary<string, JsonElement> Valores = new(StringComparer.Ordinal);
+    }
+
+    private sealed class AssetInfo
+    {
+        public string Path = string.Empty;
+        public string? Tipo;
+        public bool Carpeta;
+    }
 
     /// <summary>
     /// Aplica cada propiedad de <paramref name="fields"/> al campo homónimo (o
@@ -52,6 +72,31 @@ internal static class SerializedFields
         AplicarMiembros(target, fields, warnOnce, resolverReferencias);
     }
 
+    /// <summary>Campos desconocidos preservados lateralmente para el objeto.</summary>
+    internal static IReadOnlyDictionary<string, JsonElement>? Desconocidos(object target)
+        => s_desconocidos.TryGetValue(target, out CamposDesconocidos? tabla) ? tabla.Valores : null;
+
+    private static void GuardarDesconocido(object destino, string nombre, JsonElement valor)
+    {
+        CamposDesconocidos tabla = s_desconocidos.GetValue(destino, _ => new CamposDesconocidos());
+        lock (tabla.Valores)
+            tabla.Valores[nombre] = valor.Clone();
+    }
+
+    private static bool EsEditorOnly(string nombre)
+    {
+        string n = nombre;
+        if (n.StartsWith("m_", StringComparison.Ordinal) && n.Length > 2)
+            n = n[2..];
+        return n.Equals("expanded", StringComparison.OrdinalIgnoreCase)
+            || n.Equals("uiPosition", StringComparison.OrdinalIgnoreCase)
+            || n.Equals("defaultName", StringComparison.OrdinalIgnoreCase)
+            || n.Equals("collapsed", StringComparison.OrdinalIgnoreCase)
+            || n.StartsWith("expand", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("UiPosition", StringComparison.OrdinalIgnoreCase)
+            || n.Equals("editOffsets", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void AplicarMiembros(object destino, JsonElement miembros, Action<string, string> warnOnce,
         Func<JsonElement, Type, object?>? resolverReferencias = null)
     {
@@ -64,12 +109,17 @@ internal static class SerializedFields
             // Internos de Unity que el ripper transporta en campos:
             // no son datos del script (prefab/GameObject/enabled ya
             // viven en la entidad convertida). Ignorar en silencio.
-            bool esFachadaUnity = tipo.Namespace is not null
-                && (tipo.Namespace.StartsWith("UnityEngine", StringComparison.Ordinal)
-                    || tipo.Namespace.StartsWith("TMPro", StringComparison.Ordinal));
-            if (esFachadaUnity
+            // Solo en Component/ScriptableObject son internos de Unity;
+            // en una clase [Serializable] anidada, m_GameObject (etc.)
+            // es un campo real del usuario y debe aplicarse.
+            if ((destino is Component || destino is ScriptableObject)
                 && nombre is "m_PrefabInternal" or "m_PrefabParentObject"
                     or "m_GameObject" or "m_Enabled" or "m_Script" or "m_Name"
+                    or "m_ObjectHideFlags" or "m_PrefabInstance" or "m_PrefabAsset"
+                    or "m_EditorHideFlags" or "m_EditorClassIdentifier"
+                    or "m_CorrespondingSourceObject")
+                continue;
+            if (nombre is "m_PrefabInternal" or "m_PrefabParentObject"
                     or "m_ObjectHideFlags" or "m_PrefabInstance" or "m_PrefabAsset"
                     or "m_EditorHideFlags" or "m_EditorClassIdentifier"
                     or "m_CorrespondingSourceObject")
@@ -85,8 +135,13 @@ internal static class SerializedFields
                 if (AplicarPorPropiedad(destino, tipo, nombre, propiedad.Value,
                         warnOnce, resolverReferencias))
                     continue;
-                warnOnce($"fields|{nombreTipo}|{nombre}|sin-campo",
-                    $"campos serializados: {nombreTipo} no tiene un campo serializable '{nombre}'; se ignora");
+
+                // Campos desconocidos: tabla lateral para no perder el dato
+                // en reaplicaciones; solo los editor-only callan el aviso.
+                GuardarDesconocido(destino, nombre, propiedad.Value);
+                if (!EsEditorOnly(nombre))
+                    warnOnce($"fields|{nombreTipo}|{nombre}|sin-campo",
+                        $"campos serializados: {nombreTipo} no tiene un campo serializable '{nombre}'; se ignora");
                 continue;
             }
 
@@ -136,7 +191,12 @@ internal static class SerializedFields
         Func<JsonElement, Type, object?>? resolverReferencias)
     {
         if (!nombre.StartsWith("m_", StringComparison.Ordinal) || nombre.Length <= 2)
-            return false;
+        {
+            // Propiedad exacta (AnimationTriggers.normalTrigger,
+            // RectOffset.left): tipos serializables de la fachada
+            // exponen propiedades, no campos.
+            return AplicarPropiedadExacta(destino, tipo, nombre, valor, warnOnce, resolverReferencias);
+        }
         string resto = nombre[2..];
         // m_UVRect -> uvRect (sigla inicial en minúsculas salvo la
         // capital que abre la siguiente palabra); resto: m_Foo -> foo.
@@ -193,6 +253,38 @@ internal static class SerializedFields
         {
             warnOnce($"fields|{nombreTipo}|{nombre}|conversion",
                 $"campos serializados: {nombreTipo}.{candidato} ({tipoMiembro.Name}) no admite el valor JSON {valor.ValueKind}: {ex.Message}; se ignora");
+        }
+        return true;
+    }
+
+
+    private static bool AplicarPropiedadExacta(object destino, Type tipo, string nombre,
+        JsonElement valor, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias)
+    {
+        PropertyInfo? propiedad = null;
+        for (Type? nivel = tipo; nivel is not null && propiedad is null; nivel = nivel.BaseType)
+            propiedad = nivel.GetProperty(nombre,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+        if (propiedad is null || propiedad.SetMethod is null)
+            return false;
+        string nombreTipo = tipo.FullName ?? tipo.Name;
+        string? razon = RazonNoConvertible(propiedad.PropertyType, valor, resolverReferencias is not null);
+        if (razon is not null)
+        {
+            warnOnce($"fields|{nombreTipo}|{nombre}|no-convertible",
+                $"campos serializados: {nombreTipo}.{nombre} ({propiedad.PropertyType.Name}) no convertible: {razon}; se ignora");
+            return true;
+        }
+        try
+        {
+            propiedad.SetValue(destino,
+                Convertir(valor, propiedad.PropertyType, warnOnce, resolverReferencias));
+        }
+        catch (Exception ex)
+        {
+            warnOnce($"fields|{nombreTipo}|{nombre}|conversion",
+                $"campos serializados: {nombreTipo}.{nombre} ({propiedad.PropertyType.Name}) no admite el valor JSON {valor.ValueKind}: {ex.Message}; se ignora");
         }
         return true;
     }
@@ -270,6 +362,13 @@ internal static class SerializedFields
         // el mismo hueco declarado de ScriptableObject.
         if (tipo == typeof(Sprite) || tipo == typeof(Texture2D) || tipo == typeof(Texture))
             return null;
+        // Tipos serializables de UnityEngine/TMPro (structs uGUI/TMP):
+        // ColorBlock/Navigation/SpriteState/AnimationTriggers/RectOffset/FontData.
+        if (EsTipoSerializableUnity(tipo))
+            return null;
+        // Activos por guid: Material/Mesh/AudioMixerGroup/Font.
+        if (EsActivoUnityPorGuid(tipo))
+            return null;
         if (tipo.IsArray)
         {
             if (tipo.GetArrayRank() != 1)
@@ -295,12 +394,12 @@ internal static class SerializedFields
             return "referencia a objeto de Unity (no soportada en v1)";
         if (EsDeSystemOUnity(tipo))
             return "tipo de System/UnityEngine no soportado en v1";
-        if (tipo.IsInterface || tipo.IsAbstract)
+        if ((tipo.IsInterface || tipo.IsAbstract) && SubclaseConcretaUnica(tipo) is null)
             return "interfaz o tipo abstracto";
         if (tipo.ContainsGenericParameters)
             return "tipo genérico abierto";
-        if (!tipo.IsValueType && tipo.GetConstructor(Instancia, null, Type.EmptyTypes, null) is null)
-            return "sin constructor sin parámetros";
+        // Clases sin constructor sin parámetros: se instancian con
+        // FormatterServices.GetUninitializedObject en Convertir.
         return null;
     }
 
@@ -323,7 +422,12 @@ internal static class SerializedFields
         if (!conResolver)
             return RazonNoConvertible(tipo);
         if (EsReferenciaPorGuid(tipo))
-            return valor.ValueKind == JsonValueKind.Null || TieneRef(valor) ? null : "referencia sin forma $ref";
+        {
+            bool permitido = valor.ValueKind == JsonValueKind.Null
+                || TieneRef(valor)
+                || (EsActivoUnityPorGuid(tipo) && valor.ValueKind == JsonValueKind.String);
+            return permitido ? null : "referencia sin forma $ref";
+        }
         return RazonTipoConResolver(tipo);
     }
 
@@ -367,6 +471,42 @@ internal static class SerializedFields
     private static bool TieneRef(JsonElement valor) =>
         valor.ValueKind == JsonValueKind.Object && valor.TryGetProperty("$ref", out _);
 
+    private static bool EsTipoSerializableUnity(Type tipo)
+    {
+        string? ns = tipo.Namespace;
+        if (ns is null)
+            return false;
+        bool esUnity = ns == "UnityEngine" || ns.StartsWith("UnityEngine.", StringComparison.Ordinal)
+            || ns == "TMPro" || ns.StartsWith("TMPro.", StringComparison.Ordinal);
+        if (!esUnity)
+            return false;
+        return tipo.Name is "ColorBlock" or "Navigation" or "SpriteState"
+            or "AnimationTriggers" or "RectOffset" or "FontData";
+    }
+
+    private static bool EsActivoUnityPorGuid(Type tipo)
+    {
+        string? ns = tipo.Namespace;
+        if (ns is null || !(ns == "UnityEngine" || ns.StartsWith("UnityEngine.", StringComparison.Ordinal)))
+            return false;
+        return tipo.Name is "Material" or "Mesh" or "AudioMixerGroup" or "Font";
+    }
+
+    private static bool EsEntero(Type tipo) =>
+        Type.GetTypeCode(tipo) is TypeCode.SByte or TypeCode.Byte or TypeCode.Int16 or TypeCode.UInt16
+            or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64;
+
+    private static object CrearInstancia(Type tipo)
+    {
+        if (tipo.IsValueType)
+            return Activator.CreateInstance(tipo)!;
+        if (tipo.GetConstructor(Instancia, null, Type.EmptyTypes, null) is not null)
+            return Activator.CreateInstance(tipo, nonPublic: true)!;
+#pragma warning disable SYSLIB0050
+        return FormatterServices.GetUninitializedObject(tipo);
+#pragma warning restore SYSLIB0050
+    }
+
     // Raíces de prefab materializadas como asset, por guid: una sola
     // instancia inactiva por prefab, compartida por todas las
     // referencias serializadas que apunten a él (como el asset único
@@ -400,6 +540,322 @@ internal static class SerializedFields
         }
     }
 
+    // ==== Resolución de activos por guid (.glass/guids.json) ====
+    internal static object? ResolverReferenciaActivo(JsonElement referencia, Type tipo,
+        Action<string, string> warnOnce)
+    {
+        if (referencia.ValueKind != JsonValueKind.Object)
+            return null;
+        string? guid = referencia.TryGetProperty("guid", out JsonElement g) && g.ValueKind == JsonValueKind.String
+            ? g.GetString()
+            : null;
+        if (string.IsNullOrEmpty(guid))
+        {
+            warnOnce($"asset|{tipo.FullName}|sin-guid",
+                $"referencia a activo sin guid para {tipo.Name}; se deja en null");
+            return null;
+        }
+        if (typeof(ScriptableObject).IsAssignableFrom(tipo))
+            return ScriptableObject.ResolverReferencia(referencia, warnOnce);
+        return ResolverActivoPorGuid(guid, tipo, warnOnce);
+    }
+
+    private static object? ResolverActivoPorGuid(string guid, Type tipo, Action<string, string> warnOnce)
+    {
+        // Activos integrados de Unity (material/fuente por defecto):
+        // guid 0000000000000000e000.../f000... no viven en el proyecto.
+        if (guid.StartsWith("0000000000000000", StringComparison.Ordinal))
+        {
+            if (tipo == typeof(Material))
+                return CrearActivoGenerico(tipo, "Default-Material");
+            if (tipo.Name == "Font" || tipo == typeof(UnityEngine.Object))
+                return PlaceholderObject(tipo, "Default");
+            return null;
+        }
+        AssetInfo? info = Registro().TryGetValue(guid, out AssetInfo? i) ? i : null;
+        string? ruta = info?.Path;
+        if (string.IsNullOrEmpty(ruta))
+        {
+            warnOnce($"asset|{guid}|sin-registro",
+                $"asset guid {guid} no está en .glass/guids.json: se deja en null");
+            return null;
+        }
+
+        bool carpeta = info!.Carpeta
+            || ruta.EndsWith("/", StringComparison.Ordinal)
+            || ruta.EndsWith("\\", StringComparison.Ordinal)
+            || string.Equals(info.Tipo, "folder", StringComparison.OrdinalIgnoreCase);
+
+        if (carpeta)
+        {
+            if (tipo == typeof(UnityEngine.Object))
+                return PlaceholderObject(tipo, NombreActivo(ruta, guid));
+            warnOnce($"asset|{guid}|carpeta",
+                $"asset guid {guid} es una carpeta; {tipo.Name} queda en null");
+            return null;
+        }
+
+        string nombre = NombreActivo(ruta, guid);
+
+        if (tipo == typeof(UnityEngine.Object))
+        {
+            if (ruta.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                return RaizPrefabAsset(guid);
+            return PlaceholderObject(tipo, guid);
+        }
+
+        if (tipo == typeof(GameObject) || typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface)
+        {
+            if (!ruta.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+            {
+                warnOnce($"asset|{guid}|no-prefab",
+                    $"asset guid {guid} ({ruta}) no es .prefab; {tipo.Name} queda en null");
+                return null;
+            }
+            GameObject? raiz = RaizPrefabAsset(guid);
+            if (raiz is null)
+                return null;
+            if (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object))
+                return raiz;
+            return raiz.GetComponentInChildren(tipo, true);
+        }
+
+        if (tipo == typeof(AudioClip))
+            return new AudioClip(nombre);
+
+        if (tipo == typeof(Texture2D) || tipo == typeof(Texture))
+            return new Texture2D(1, 1) { name = nombre };
+
+        if (tipo == typeof(Sprite))
+            return Sprite.Create(new Texture2D(1, 1) { name = nombre },
+                new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f));
+
+        if (EsActivoUnityPorGuid(tipo))
+            return CrearActivoGenerico(tipo, nombre);
+
+        object? generico = CrearActivoGenerico(tipo, nombre);
+        if (generico is null)
+        {
+            warnOnce($"asset|{guid}|sin-instancia",
+                $"asset guid {guid} ({ruta}) no se pudo materializar como {tipo.Name}");
+        }
+        return generico;
+    }
+
+    private static string NombreActivo(string ruta, string guid)
+    {
+        string nombre = Path.GetFileNameWithoutExtension(ruta);
+        return string.IsNullOrEmpty(nombre) ? guid : nombre;
+    }
+
+    private static object? PlaceholderObject(Type tipo, string guid)
+    {
+        if (tipo.IsAbstract || tipo.IsInterface)
+            return null;
+        try
+        {
+            object obj = CrearInstancia(tipo);
+            AsignarNombre(obj, guid);
+            return obj;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static object? CrearActivoGenerico(Type tipo, string nombre)
+    {
+        if (tipo.Name == "Material")
+        {
+            uint handle = RuntimeBridge.MaterialGetByName(nombre);
+            if (handle != 0)
+                return new Material(handle, nombre, nombre, false);
+            // Sin handle nativo (material no precargado): espejo con
+            // nombre, handle 0; Refresh lo marca no válido sin perder
+            // la identidad del activo referenciado.
+            return new Material(0, nombre, nombre, false);
+        }
+        if (tipo.IsAbstract || tipo.IsInterface)
+            return null;
+        object? instancia = null;
+        try { instancia = Activator.CreateInstance(tipo, nonPublic: true); }
+        catch { /* sin ctor público: se intenta sin inicializar */ }
+        if (instancia is null)
+        {
+            try { instancia = CrearInstancia(tipo); }
+            catch { return null; }
+        }
+        AsignarNombre(instancia, nombre);
+        return instancia;
+    }
+
+    private static void AsignarNombre(object obj, string nombre)
+    {
+        Type t = obj.GetType();
+        PropertyInfo? p = t.GetProperty("name",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (p?.CanWrite == true && p.PropertyType == typeof(string))
+        {
+            p.SetValue(obj, nombre);
+            return;
+        }
+        FieldInfo? f = t.GetField("name",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (f is not null && f.FieldType == typeof(string))
+            f.SetValue(obj, nombre);
+    }
+
+    private static object? InvocarPuente(string metodo, string argumento)
+    {
+        try
+        {
+            MethodInfo? m = typeof(RuntimeBridge).GetMethod(metodo,
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                null, new[] { typeof(string) }, null);
+            return m?.Invoke(null, new object?[] { argumento });
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Dictionary<string, AssetInfo> Registro()
+    {
+        string fuente = Application.dataPath ?? string.Empty;
+        lock (s_regBloqueo)
+        {
+            if (s_registro is not null && s_registroFuente == fuente)
+                return s_registro;
+            s_registro = CargarRegistro();
+            s_registroFuente = fuente;
+            return s_registro;
+        }
+    }
+
+    private static string? BuscarRegistro()
+    {
+        string? data = Application.dataPath;
+        if (string.IsNullOrEmpty(data))
+            return null;
+        string[] candidatos =
+        {
+            Path.Combine(data, ".glass", "guids.json"),
+            Path.Combine(data, "..", ".glass", "guids.json"),
+            Path.Combine(data, "assets", ".glass", "guids.json"),
+            Path.Combine(data, "..", "assets", ".glass", "guids.json"),
+        };
+        foreach (string candidato in candidatos)
+        {
+            if (File.Exists(candidato))
+                return Path.GetFullPath(candidato);
+        }
+        return null;
+    }
+
+    private static Dictionary<string, AssetInfo> CargarRegistro()
+    {
+        var resultado = new Dictionary<string, AssetInfo>(StringComparer.OrdinalIgnoreCase);
+        string? ruta = BuscarRegistro();
+        if (ruta is null)
+            return resultado;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(ruta));
+            JsonElement raiz = doc.RootElement;
+            if (raiz.ValueKind == JsonValueKind.Object)
+            {
+                if (raiz.TryGetProperty("entradas", out JsonElement entradas) && entradas.ValueKind == JsonValueKind.Object)
+                    raiz = entradas;
+                else if (raiz.TryGetProperty("assets", out JsonElement a) && a.ValueKind == JsonValueKind.Object)
+                    raiz = a;
+                else if (raiz.TryGetProperty("guids", out JsonElement g) && g.ValueKind == JsonValueKind.Object)
+                    raiz = g;
+            }
+            if (raiz.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty p in raiz.EnumerateObject())
+                {
+                    AssetInfo? info = LeerInfo(p.Value);
+                    if (info is not null)
+                        resultado[p.Name] = info;
+                }
+            }
+            else if (raiz.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in raiz.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                        continue;
+                    string? guid = item.TryGetProperty("guid", out JsonElement g)
+                        && g.ValueKind == JsonValueKind.String ? g.GetString() : null;
+                    if (string.IsNullOrEmpty(guid))
+                        continue;
+                    AssetInfo? info = LeerInfo(item);
+                    if (info is not null)
+                        resultado[guid] = info;
+                }
+            }
+        }
+        catch
+        {
+            // Registro ilegible: se comporta como vacío; el resolver avisa por guid.
+        }
+        return resultado;
+    }
+
+    private static AssetInfo? LeerInfo(JsonElement valor)
+    {
+        if (valor.ValueKind == JsonValueKind.String)
+        {
+            string? ruta = valor.GetString();
+            if (string.IsNullOrEmpty(ruta))
+                return null;
+            return new AssetInfo
+            {
+                Path = ruta,
+                Carpeta = ruta.EndsWith("/", StringComparison.Ordinal)
+                    || ruta.EndsWith("\\", StringComparison.Ordinal),
+            };
+        }
+        if (valor.ValueKind != JsonValueKind.Object)
+            return null;
+
+        string? rutaObj = null;
+        foreach (string clave in new[] { "path", "assetPath", "file", "ruta", "relativePath", "asset" })
+        {
+            if (valor.TryGetProperty(clave, out JsonElement p) && p.ValueKind == JsonValueKind.String)
+            {
+                rutaObj = p.GetString();
+                break;
+            }
+        }
+        if (string.IsNullOrEmpty(rutaObj)
+            && valor.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String)
+            rutaObj = n.GetString();
+        if (string.IsNullOrEmpty(rutaObj))
+            return null;
+
+        string? tipo = null;
+        foreach (string clave in new[] { "type", "class", "tipo", "kind", "importer" })
+        {
+            if (valor.TryGetProperty(clave, out JsonElement t) && t.ValueKind == JsonValueKind.String)
+            {
+                tipo = t.GetString();
+                break;
+            }
+        }
+        bool carpeta = (tipo is not null && (tipo.Equals("folder", StringComparison.OrdinalIgnoreCase)
+                || (tipo.Equals("DefaultImporter", StringComparison.OrdinalIgnoreCase)
+                    && !Path.HasExtension(rutaObj))))
+            || (valor.TryGetProperty("isFolder", out JsonElement f) && f.ValueKind == JsonValueKind.True)
+            || (valor.TryGetProperty("folder", out JsonElement f2) && f2.ValueKind == JsonValueKind.True)
+            || rutaObj.EndsWith("/", StringComparison.Ordinal)
+            || rutaObj.EndsWith("\\", StringComparison.Ordinal);
+        return new AssetInfo { Path = rutaObj, Tipo = tipo, Carpeta = carpeta };
+    }
+
     private static object? Convertir(JsonElement valor, Type tipo, Action<string, string> warnOnce,
         Func<JsonElement, Type, object?>? resolverReferencias = null)
     {
@@ -429,6 +885,7 @@ internal static class SerializedFields
             // referencia irresoluble marcada null) el campo queda
             // null con aviso, como una referencia rota en Unity.
             if (referencia.TryGetProperty("entity", out JsonElement entidadJson)
+                && entidadJson.ValueKind == JsonValueKind.Number
                 && entidadJson.TryGetUInt64(out ulong entidad) && entidad != 0)
             {
                 GameObject go = GameObject.MaterializarDeEscena(entidad);
@@ -437,28 +894,15 @@ internal static class SerializedFields
                 if (typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface)
                     return go.GetComponent(tipo);
             }
-            // Referencia a un componente/GameObject de un asset prefab
-            // (guid sin entidad de escena): en Unity el campo apunta al
-            // objeto del prefab, fuera de la escena, y el script lo
-            // instancia al usarlo. Aquí se materializa el prefab una
-            // sola vez por guid (raíz inactiva, como un asset) y se
-            // devuelve su componente del tipo pedido; dejarlo en null
-            // tumbaba el OnEnable de cualquier script que lo tocara.
+            // Referencia a activo por guid fuera de ScriptableObject:
+            // AudioClip/Texture/Sprite/Material/Mesh/AudioMixerGroup/Font,
+            // GameObject/Component solo si la ruta es .prefab; carpeta -> placeholder Object.
             if (referencia.TryGetProperty("guid", out JsonElement guidJson)
-                && guidJson.ValueKind == JsonValueKind.String
-                && (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object)
-                    || typeof(Component).IsAssignableFrom(tipo) || tipo.IsInterface))
+                && guidJson.ValueKind == JsonValueKind.String)
             {
-                string guid = guidJson.GetString()!;
-                GameObject? raiz = RaizPrefabAsset(guid);
-                if (raiz is not null)
-                {
-                    if (tipo == typeof(GameObject) || tipo == typeof(UnityEngine.Object))
-                        return raiz;
-                    Component? componente = raiz.GetComponentInChildren(tipo, true);
-                    if (componente is not null)
-                        return componente;
-                }
+                object? activo = ResolverReferenciaActivo(referencia, tipo, warnOnce);
+                if (activo is not null && tipo.IsInstanceOfType(activo))
+                    return activo;
             }
             warnOnce($"fields|ref-escena|{tipo.FullName}",
                 $"referencia de escena sin entidad resuelta para {tipo.Name}; se deja en null");
@@ -491,10 +935,24 @@ internal static class SerializedFields
             return new LayerMask { value = 0 };
         }
 
+        // {m_Bits: n} -> entero (forma serializada de Unity para máscaras).
+        if (valor.ValueKind == JsonValueKind.Object
+            && valor.TryGetProperty("m_Bits", out JsonElement bitsEnteros)
+            && EsEntero(tipo))
+        {
+            // Máscara Unity: bits sin signo que pueden pasar de int.MaxValue.
+            if (tipo == typeof(int) && bitsEnteros.TryGetInt64(out long bitsLargos))
+                return unchecked((int)bitsLargos);
+            return Convertir(bitsEnteros, tipo, warnOnce, resolverReferencias);
+        }
+
         switch (Type.GetTypeCode(tipo))
         {
             case TypeCode.Boolean: return Booleano(valor);
-            case TypeCode.String: return valor.GetString();
+            case TypeCode.String:
+                return valor.ValueKind == JsonValueKind.Number
+                    ? valor.GetRawText()
+                    : valor.GetString();
             case TypeCode.Char: return Caracter(valor);
             case TypeCode.SByte: return (sbyte)Entero(valor, sbyte.MinValue, sbyte.MaxValue);
             case TypeCode.Byte: return (byte)Entero(valor, byte.MinValue, byte.MaxValue);
@@ -574,15 +1032,6 @@ internal static class SerializedFields
         }
 
         // Fachada F6: AnimationCurve desde su forma serializada.
-        // Dos formas: la de paquete de Unity ({m_Curve: [{time,
-        // value, inSlope, outSlope, ...}], m_PreInfinity,
-        // m_PostInfinity}) y la corta de autor ({keys: [...],
-        // preWrapMode, postWrapMode}). Los códigos de «infinito»
-        // de Unity se mapean: 1/3 → Loop (Cycle/CycleWithOffset),
-        // 4 → PingPong (Oscillate) y el resto → ClampForever; el
-        // 2 es el valor por defecto ubicuo en los datos reales y
-        // se comporta como sujeción (los scripts que necesitan
-        // Loop lo fijan por código, como hace NeoFPS).
         if (tipo == typeof(AnimationCurve))
         {
             ExigirObjeto(valor);
@@ -619,10 +1068,7 @@ internal static class SerializedFields
             return curva;
         }
 
-        // Fachada F7: Texture2D desde su nombre (cadena: activo
-        // por nombre, textura 1x1 con ese nombre — la resolución
-        // al activo real es el hueco declarado) o desde un objeto
-        // {name, width, height} con datos de verdad.
+        // Fachada F7: Texture2D desde su nombre o desde un objeto con datos.
         if (tipo == typeof(Texture2D) || tipo == typeof(Texture))
         {
             if (valor.ValueKind == JsonValueKind.String)
@@ -636,10 +1082,7 @@ internal static class SerializedFields
             return tex;
         }
 
-        // Fachada F7: Sprite desde su nombre (cadena) o desde
-        // {texture, rect, pivot, pixelsPerUnit, border} — el
-        // pivote del objeto serializado va en PÍXELES (la forma
-        // de la propiedad), no normalizado como en Create.
+        // Fachada F7: Sprite desde su nombre o desde forma serializada.
         if (tipo == typeof(Sprite))
         {
             if (valor.ValueKind == JsonValueKind.String)
@@ -661,7 +1104,6 @@ internal static class SerializedFields
             Vector4 borde = Vector4.zero;
             if (valor.TryGetProperty("border", out JsonElement bj))
                 borde = (Vector4)Convertir(bj, typeof(Vector4), warnOnce)!;
-            // Create normaliza el pivote: se le pasa en 0..1.
             Vector2 pivoteNorm = new Vector2(
                 region.width > 0f ? pivotePx.x / region.width : 0.5f,
                 region.height > 0f ? pivotePx.y / region.height : 0.5f);
@@ -670,6 +1112,10 @@ internal static class SerializedFields
                 sprite.name = sn.GetString() ?? sprite.name;
             return sprite;
         }
+
+        // Activos por guid en forma de nombre/string (Material/Mesh/AudioMixerGroup/Font).
+        if (EsActivoUnityPorGuid(tipo) && valor.ValueKind == JsonValueKind.String)
+            return CrearActivoGenerico(tipo, valor.GetString() ?? string.Empty);
 
         // Referencia a otro activo (PS-1B): tipos UnityEngine.Object sin conversión propia
         // previa (ScriptableObject, GameObject, Component, Material…). Sin resolver no se
@@ -687,9 +1133,6 @@ internal static class SerializedFields
         if (tipo.IsArray)
         {
             Type elemento = tipo.GetElementType()!;
-            // Unity empaqueta bool[]/byte[] serializados como cadena
-            // ("0101..." / hex): sin esto el campo quedaba null y el
-            // primer acceso del script tumbaba el proceso.
             if (valor.ValueKind == JsonValueKind.String && elemento == typeof(bool))
             {
                 string texto = valor.GetString() ?? "";
@@ -704,17 +1147,13 @@ internal static class SerializedFields
                 try { return Convert.FromHexString(texto); }
                 catch (FormatException) { return Array.Empty<byte>(); }
             }
-            // Arrays primitivos en binario Unity (escenas/prefabs
-            // binarios): el convertidor los transporta como hex de
-            // los bytes little-endian (p. ej. int[] m_GroupSizes de
-            // NeoFPS = "020000000100000001000000"). Sin esto el
-            // campo quedaba sin aplicar y el Start del inventario
-            // tumbaba con NRE.
             if (valor.ValueKind == JsonValueKind.String
                 && ArregloDesdeHex(valor.GetString() ?? "", elemento) is Array empaquetado)
             {
                 return empaquetado;
             }
+            if (valor.ValueKind != JsonValueKind.Array)
+                return Array.CreateInstance(elemento, 0);
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
             int i = 0;
             foreach (JsonElement item in valor.EnumerateArray())
@@ -732,21 +1171,42 @@ internal static class SerializedFields
                     lista.Add(item);
                 return lista;
             }
+            if (valor.ValueKind != JsonValueKind.Array)
+                return lista;
             foreach (JsonElement item in valor.EnumerateArray())
                 lista.Add(Convertir(item, elementoLista, warnOnce, resolverReferencias));
             return lista;
         }
 
-        // Tipo propio (clase o struct): instancia nueva y mismas reglas de campo.
+        // Tipo propio (clase o struct): instancia nueva (sin ctor -> FormatterServices)
+        // y mismas reglas de campo. Cubre ColorBlock/Navigation/SpriteState/
+        // AnimationTriggers/RectOffset/FontData por reflexión.
         ExigirObjeto(valor);
-        object instancia = Activator.CreateInstance(tipo, nonPublic: true)!;
+        Type tipoConcreto = (tipo.IsInterface || tipo.IsAbstract)
+            ? SubclaseConcretaUnica(tipo) ?? tipo
+            : tipo;
+        object instancia = CrearInstancia(tipoConcreto);
         AplicarMiembros(instancia, valor, warnOnce, resolverReferencias);
+        // Sin constructor (GetUninitializedObject) los inicializadores
+        // no corren: una colección serializada ausente en el JSON
+        // quedaría null y el código del usuario (que en Unity la
+        // recibe inicializada por el serializador) lanzaría NRE.
+        // Colección null -> vacía, como Unity.
+        foreach (FieldInfo campo in CamposSerializables(tipoConcreto))
+        {
+            if (campo.GetValue(instancia) is not null)
+                continue;
+            Type ft = campo.FieldType;
+            if (ft.IsArray)
+                campo.SetValue(instancia, Array.CreateInstance(ft.GetElementType()!, 0));
+            else if (EsLista(ft, out _) || (ft.IsGenericType
+                && ft.GetGenericTypeDefinition() == typeof(Dictionary<,>)))
+                campo.SetValue(instancia, Activator.CreateInstance(ft));
+        }
         return instancia;
     }
 
-    // Array primitivo empaquetado en hex little-endian (binario
-    // Unity); null si el elemento no es primitivo numérico o el hex
-    // no cuadra con su tamaño.
+    // Array primitivo empaquetado en hex little-endian (binario Unity); null si no cuadra.
     private static Array? ArregloDesdeHex(string texto, Type elemento)
     {
         int tam = elemento == typeof(sbyte) || elemento == typeof(byte) ? 1
@@ -766,10 +1226,6 @@ internal static class SerializedFields
         for (int i = 0; i < arreglo.Length; i++)
         {
             int o = i * tam;
-            // Cada rama va casteada a object: sin eso el ternario
-            // promueve todos los numéricos a double y SetValue sobre
-            // p. ej. int[] lanza «Cannot widen...» (el hex se
-            // descartaba y m_GroupSizes quedaba vacío).
             object v = elemento == typeof(sbyte) ? (object)(sbyte)bytes[o]
                 : elemento == typeof(byte) ? (object)bytes[o]
                 : elemento == typeof(short) ? (object)BitConverter.ToInt16(bytes, o)
@@ -786,10 +1242,6 @@ internal static class SerializedFields
         return arreglo;
     }
 
-    // Unity serializa los booleanos como 0/1 en su YAML: el JSON
-    // resultante trae un número, no un true/false. Se aceptan ambas
-    // formas (la de autor, true/false, y la de Unity, 0/1); sin esto,
-    // todo campo bool de un asset o escena real se descartaba con aviso.
     private static bool Booleano(JsonElement valor)
     {
         if (valor.ValueKind == JsonValueKind.True)
@@ -852,6 +1304,28 @@ internal static class SerializedFields
             throw new FormatException("se esperaba un objeto JSON");
     }
 
+
+    // [SerializeReference] sin tipo en el JSON: si el ensamblado trae
+    // exactamente una subclase concreta, esa es la instancia Unity.
+    private static Type? SubclaseConcretaUnica(Type tipo)
+    {
+        try
+        {
+            Type? unica = null;
+            foreach (Type candidato in tipo.Assembly.GetTypes())
+            {
+                if (candidato.IsAbstract || candidato.IsInterface
+                    || !tipo.IsAssignableFrom(candidato) || candidato == tipo)
+                    continue;
+                if (unica is not null)
+                    return null;
+                unica = candidato;
+            }
+            return unica;
+        }
+        catch { return null; }
+    }
+
     private static bool EsEscalar(Type tipo) =>
         Type.GetTypeCode(tipo) is TypeCode.Boolean or TypeCode.Char or TypeCode.String
             or TypeCode.SByte or TypeCode.Byte or TypeCode.Int16 or TypeCode.UInt16
@@ -861,7 +1335,6 @@ internal static class SerializedFields
     private static bool EsMatematicaUnity(Type tipo) =>
         tipo == typeof(Vector2) || tipo == typeof(Vector3) || tipo == typeof(Vector4)
         || tipo == typeof(Quaternion) || tipo == typeof(Color)
-        // Fachada F4: vectores enteros y Color32.
         || tipo == typeof(Vector2Int) || tipo == typeof(Vector3Int) || tipo == typeof(Color32);
 
     private static bool EsLista(Type tipo, out Type elemento)

@@ -417,6 +417,7 @@ namespace UnityEngine.UI
         private int m_FillOrigin;
         private float m_FillAmount = 1f;
         private bool m_FillClockwise = true;
+        private bool m_FillCenter = true;
         private bool m_PreserveAspect;
         private bool m_UseSpriteMesh;
         private float m_PixelsPerUnitMultiplier = 1f;
@@ -512,6 +513,13 @@ namespace UnityEngine.UI
                 m_FillClockwise = value;
                 SetVerticesDirty();
             }
+        }
+
+        /// <summary>Como en Unity: el relleno radial incluye el centro.</summary>
+        public bool fillCenter
+        {
+            get => m_FillCenter;
+            set { m_FillCenter = value; SetVerticesDirty(); }
         }
 
         public bool preserveAspect

@@ -172,6 +172,28 @@ pub unsafe extern "C" fn material_last_error(out: *mut c_char, cap: usize) -> i3
     .unwrap_or(BRIDGE_ERR_BRIDGE)
 }
 
+/// Handle del material compartido por nombre de activo, o 0.
+#[no_mangle]
+/// # Safety
+/// `ptr` debe ser null o apuntar a `len` bytes legibles durante la llamada.
+pub unsafe extern "C" fn material_get_by_name(ptr: *const c_char, len: usize) -> i32 {
+    let addr = ptr as usize;
+    std::panic::catch_unwind(move || {
+        if addr == 0 {
+            return 0;
+        }
+        let nombre = match unsafe { leer_str_entrada(addr as *const c_char, len) } {
+            Ok(s) => s,
+            Err(e) => {
+                crate::bridge::material_set_ffi_error(e);
+                return 0;
+            }
+        };
+        crate::bridge::material_by_name_handle(&nombre).unwrap_or(0) as i32
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
 #[cfg(test)]
 mod material_tests {
     use super::*;

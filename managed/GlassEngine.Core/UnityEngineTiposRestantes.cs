@@ -463,11 +463,23 @@ namespace UnityEngine.Animations
         public float weight;
     }
 
+    /// <summary>Interfaz común de constraints, como en Unity.</summary>
+    public interface IConstraint
+    {
+        bool constraintActive { get; set; }
+        float weight { get; set; }
+        int sourceCount { get; }
+        int AddSource(ConstraintSource source);
+        ConstraintSource GetSource(int index);
+        void SetSource(int index, ConstraintSource source);
+        void RemoveSource(int index);
+    }
+
     /// <summary>
-    /// Restricción de padre, como en Unity. Divergencia v1: datos
-    /// en respaldo local, sin aplicar al transform todavía.
+    /// Base de constraints. Divergencia v1: datos en respaldo
+    /// local, sin aplicar al transform todavía.
     /// </summary>
-    public class ParentConstraint : Behaviour
+    public abstract class ConstraintBase : Behaviour, IConstraint
     {
         private readonly List<ConstraintSource> _fuentes = new();
 
@@ -496,4 +508,50 @@ namespace UnityEngine.Animations
         /// <summary>Quita la fuente por índice, como en Unity.</summary>
         public void RemoveSource(int index) => _fuentes.RemoveAt(index);
     }
+
+    /// <summary>Restricción de padre, como en Unity.</summary>
+    public class ParentConstraint : ConstraintBase { }
+
+    /// <summary>Restricción de posición, como en Unity.</summary>
+    public class PositionConstraint : ConstraintBase
+    {
+        public Vector3 translationOffset { get; set; }
+        public Axis translationAxis { get; set; } = Axis.X | Axis.Y | Axis.Z;
+    }
+
+    /// <summary>Restricción de rotación, como en Unity.</summary>
+    public class RotationConstraint : ConstraintBase
+    {
+        public Vector3 rotationOffset { get; set; }
+        public Axis rotationAxis { get; set; } = Axis.X | Axis.Y | Axis.Z;
+    }
+
+    /// <summary>Restricción de escala, como en Unity.</summary>
+    public class ScaleConstraint : ConstraintBase
+    {
+        public Vector3 scaleOffset { get; set; } = Vector3.one;
+        public Axis scalingAxis { get; set; } = Axis.X | Axis.Y | Axis.Z;
+    }
+
+    /// <summary>Restricción de apuntado, como en Unity.</summary>
+    public class AimConstraint : ConstraintBase
+    {
+        public Vector3 aimVector { get; set; } = Vector3.forward;
+        public Vector3 upVector { get; set; } = Vector3.up;
+        public Vector3 worldUpVector { get; set; } = Vector3.up;
+        public Transform? worldUpObject { get; set; }
+        public Axis rotationAxis { get; set; } = Axis.X | Axis.Y | Axis.Z;
+    }
+
+    /// <summary>Restricción de mirada, como en Unity.</summary>
+    public class LookAtConstraint : ConstraintBase
+    {
+        public float roll { get; set; }
+        public bool useUpObject { get; set; }
+        public Transform? worldUpObject { get; set; }
+    }
+
+    /// <summary>Ejes de constraint, como en Unity.</summary>
+    [System.Flags]
+    public enum Axis { None = 0, X = 1, Y = 2, Z = 4 }
 }

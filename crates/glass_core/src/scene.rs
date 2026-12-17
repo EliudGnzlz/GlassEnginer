@@ -6589,12 +6589,14 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
             .rev()
             .collect();
         while let Some(e) = pila.pop() {
-            // Frontera: una instancia anidada no se entra ni se empareja.
-            if e.prefab_source.is_some() {
-                continue;
-            }
+            // La raíz anidada SÍ es objetivo de overrides del padre
+            // (variante Unity: scripts/script_data de la raíz), pero
+            // no se desciende dentro de ella: su interior es suyo.
             if e.prefab_local_id == Some(local_id) {
                 return Some(e.id);
+            }
+            if e.prefab_source.is_some() {
+                continue;
             }
             pila.extend(
                 e.children
@@ -6713,6 +6715,12 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
 
         // 3. Borrar las quitadas que el asset nuevo vuelve a traer.
         for local in &overrides.quitadas {
+            // La raíz nunca es una quitada de su propia instancia
+            // (Unity: la raíz siempre existe); un diff viejo que la
+            // liste no debe borrar el subárbol entero.
+            if *local == local_raiz {
+                continue;
+            }
             let Some(objetivo) = self.id_en_subarbol_prefab(raiz_id, *local, local_raiz) else {
                 continue;
             };
@@ -6926,7 +6934,11 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
             .descendant_entities
             .iter()
             .map(|e| e.id)
-            .filter(|id| !locales_vistos.contains(id) && !bajo_anidada_asset.contains(id))
+            .filter(|id| {
+                *id != local_raiz
+                    && !locales_vistos.contains(id)
+                    && !bajo_anidada_asset.contains(id)
+            })
             .collect();
 
         Some(PrefabOverrides {

@@ -911,6 +911,11 @@ fn nombre_por_clase(clase: i32) -> String {
         223 => "Canvas",
         225 => "CanvasGroup",
         224 => "RectTransform",
+        1773428102 => "ParentConstraint",
+        895512359 => "AimConstraint",
+        1818360608 => "PositionConstraint",
+        1818360609 => "RotationConstraint",
+        1818360610 => "ScaleConstraint",
         1001 => "PrefabInstance",
         _ => return format!("Clase{}", clase),
     };

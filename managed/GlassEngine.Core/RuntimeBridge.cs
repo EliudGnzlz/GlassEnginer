@@ -1978,6 +1978,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     private static MaterialReleaseInstanceDelegate? _materialReleaseInstance;
     private static MaterialRangeCountDelegate? _materialRangeCount;
     private static MaterialLastErrorDelegate? _materialLastError;
+    private static MaterialGetByNameDelegate? _materialGetByName;
 
     /// <summary>True cuando Rust conecto el puente de materiales.</summary>
     public static bool MaterialBridgeAvailable => _materialGetShared is not null;
@@ -2013,6 +2014,8 @@ private static InputAxisCountDelegate? _inputAxisCount;
             _materialRangeCount = Marshal.GetDelegateForFunctionPointer<MaterialRangeCountDelegate>(cb.MaterialRangeCount);
         if (cb.MaterialLastError != IntPtr.Zero)
             _materialLastError = Marshal.GetDelegateForFunctionPointer<MaterialLastErrorDelegate>(cb.MaterialLastError);
+        if (cb.MaterialGetByName != IntPtr.Zero)
+            _materialGetByName = Marshal.GetDelegateForFunctionPointer<MaterialGetByNameDelegate>(cb.MaterialGetByName);
 
         Log(2, "GlassEngine.Core MaterialBridge inicializado exitosamente desde Rust.");
     }
@@ -2112,6 +2115,19 @@ private static InputAxisCountDelegate? _inputAxisCount;
 
     }
 
+    /// <summary>Handle del material compartido por nombre de activo, o 0.</summary>
+    public static uint MaterialGetByName(string nombre)
+    {
+        if (_materialGetByName is null || string.IsNullOrEmpty(nombre)) return 0;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(nombre);
+        try
+        {
+            return unchecked((uint)_materialGetByName(
+                utf8, (UIntPtr)System.Text.Encoding.UTF8.GetByteCount(nombre)));
+        }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+    }
+
 [StructLayout(LayoutKind.Sequential)]
 public struct HierarchyBridgeCallbacks
 {
@@ -2138,6 +2154,7 @@ public struct MaterialBridgeCallbacks
     public IntPtr MaterialReleaseInstance;
     public IntPtr MaterialRangeCount;
     public IntPtr MaterialLastError;
+    public IntPtr MaterialGetByName;
 }
 
 [StructLayout(LayoutKind.Sequential)]

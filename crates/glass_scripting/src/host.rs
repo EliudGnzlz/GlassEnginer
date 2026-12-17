@@ -562,6 +562,7 @@ struct MaterialBridgeCallbacks {
     material_release_instance: *const c_void,
     material_range_count: *const c_void,
     material_last_error: *const c_void,
+    material_get_by_name: *const c_void,
 }
 
 /// Inicializador managed del puente de materiales (`InitMaterialBridge`).
@@ -1564,6 +1565,7 @@ impl ScriptHost {
                     material_release_instance: crate::bindings::material_release_instance as *const c_void,
                     material_range_count: crate::bindings::material_range_count as *const c_void,
                     material_last_error: crate::bindings::material_last_error as *const c_void,
+                    material_get_by_name: crate::bindings::material_get_by_name as *const c_void,
                 }));
             }
         } else {

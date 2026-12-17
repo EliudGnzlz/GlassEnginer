@@ -675,19 +675,16 @@ fn cargar_imagenes(
 /// nodo que lleve malla Y piel. Sin ese nodo, el modelo es rígido y se
 /// devuelve `None` (el resto del motor ni se entera de que existe esto).
 ///
-/// Límite declarado: UNA piel por modelo (si el archivo declara más, se
-/// usa la primera y se avisa). Una piel por encima de
+/// Varias pieles se fusionan por offset de joints (ver cuerpo). Por encima de
 /// `skin::MAX_JOINTS` articulaciones es un ERROR de importación claro,
 /// no una corrupción silenciosa.
 fn parse_skin(
     document: &gltf::Document,
     buffers: &[gltf::buffer::Data],
-) -> Result<Option<crate::skin::SkinData>, String> {
+) -> Result<Option<(crate::skin::SkinData, std::collections::HashMap<usize, u16>)>, String> {
     use crate::skin::{GltfNodeData, SkinData, MAX_JOINTS};
 
     let node_list: Vec<gltf::Node> = document.nodes().collect();
-    // Padres desde los hijos: el documento no garantiza que un padre tenga
-    // un índice menor que sus hijos.
     let mut parents: Vec<Option<usize>> = vec![None; node_list.len()];
     for node in &node_list {
         for child in node.children() {
@@ -695,62 +692,72 @@ fn parse_skin(
         }
     }
 
-    let mut found: Option<(usize, gltf::Skin)> = None;
-    let mut skin_nodes = 0usize;
+    // Pieles usadas por nodos con malla, en orden de aparición. La
+    // misma piel compartida por varios nodos (xbot: Beta_Joints +
+    // Beta_Surface) es UNA piel: no avisa. Pieles distintas se
+    // fusionan concatenando joints+IBM y desplazando JOINTS_0 de
+    // cada primitiva por su offset; los canales de animación
+    // apuntan a nodos (sin cambio). Si el total excede MAX_JOINTS
+    // es error claro, nunca truncado silencioso.
+    let mut mesh_node: Option<usize> = None;
+    let mut offsets: std::collections::HashMap<usize, u16> = Default::default();
+    let mut joints: Vec<usize> = Vec::new();
+    let mut inverse_bind_matrices: Vec<[f32; 16]> = Vec::new();
+    // Dedupe por contenido (joints+IBM idénticos = misma piel).
+    let mut vistas: Vec<(Vec<usize>, Vec<[f32; 16]>, u16)> = Vec::new();
     for node in &node_list {
-        if node.skin().is_some() {
-            skin_nodes += 1;
-            if node.mesh().is_some() && found.is_none() {
-                found = Some((node.index(), node.skin().unwrap()));
-            }
+        let (Some(skin), Some(_)) = (node.skin(), node.mesh()) else { continue };
+        if mesh_node.is_none() {
+            mesh_node = Some(node.index());
         }
+        if offsets.contains_key(&skin.index()) {
+            continue;
+        }
+        let js: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+        if js.is_empty() {
+            return Err("La piel del glTF no declara articulaciones".into());
+        }
+        let reader = skin.reader(|buffer| Some(&buffers[buffer.index()]));
+        let ibm: Vec<[f32; 16]> = reader
+            .read_inverse_bind_matrices()
+            .map(|iter| {
+                iter.map(|m| {
+                    let mut flat = [0.0f32; 16];
+                    for c in 0..4 {
+                        flat[c * 4..c * 4 + 4].copy_from_slice(&m[c]);
+                    }
+                    flat
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+        if ibm.len() != js.len() {
+            return Err(format!(
+                "La piel declara {} articulaciones pero {} matrices inversas de unión",
+                js.len(),
+                ibm.len()
+            ));
+        }
+        if let Some((_, _, off)) = vistas.iter().find(|(vj, vi, _)| *vj == js && *vi == ibm) {
+            offsets.insert(skin.index(), *off);
+            continue;
+        }
+        if joints.len() + js.len() > MAX_JOINTS {
+            return Err(format!(
+                "Las pieles fusionadas suman {} articulaciones y el máximo del motor es {} (skin::MAX_JOINTS)",
+                joints.len() + js.len(),
+                MAX_JOINTS
+            ));
+        }
+        let off = joints.len() as u16;
+        offsets.insert(skin.index(), off);
+        vistas.push((js.clone(), ibm.clone(), off));
+        joints.extend(js);
+        inverse_bind_matrices.extend(ibm);
     }
-    if skin_nodes > 1 {
-        log::warn!(
-            "glTF con {} nodos con piel: el motor usa solo la primera piel de un modelo (límite declarado)",
-            skin_nodes
-        );
-    }
-    let Some((mesh_node, skin)) = found else {
+    let Some(mesh_node) = mesh_node else {
         return Ok(None);
     };
-
-    let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
-    if joints.len() > MAX_JOINTS {
-        return Err(format!(
-            "La piel tiene {} articulaciones y el máximo del motor es {} (skin::MAX_JOINTS)",
-            joints.len(),
-            MAX_JOINTS
-        ));
-    }
-    if joints.is_empty() {
-        return Err("La piel del glTF no declara articulaciones".into());
-    }
-
-    let reader = skin.reader(|buffer| Some(&buffers[buffer.index()]));
-    // Las matrices de la crate vienen como [[f32;4];4] por columnas:
-    // concatenar las columnas da el [f32;16] column-major de glass_core.
-    let inverse_bind_matrices: Vec<[f32; 16]> = reader
-        .read_inverse_bind_matrices()
-        .map(|iter| {
-            iter.map(|m| {
-                let mut flat = [0.0f32; 16];
-                for c in 0..4 {
-                    flat[c * 4..c * 4 + 4].copy_from_slice(&m[c]);
-                }
-                flat
-            })
-            .collect()
-        })
-        .unwrap_or_default();
-    if inverse_bind_matrices.len() != joints.len() {
-        return Err(format!(
-            "La piel declara {} articulaciones pero {} matrices inversas de unión",
-            joints.len(),
-            inverse_bind_matrices.len()
-        ));
-    }
-
     let nodes: Vec<GltfNodeData> = node_list
         .iter()
         .map(|n| {
@@ -763,13 +770,15 @@ fn parse_skin(
             }
         })
         .collect();
-
-    Ok(Some(SkinData {
-        nodes,
-        joints,
-        inverse_bind_matrices,
-        mesh_node,
-    }))
+    Ok(Some((
+        SkinData {
+            nodes,
+            joints,
+            inverse_bind_matrices,
+            mesh_node,
+        },
+        offsets,
+    )))
 }
 
 /// Recoge los valores de salida de un canal quedándose, si el sampler es
@@ -1367,6 +1376,7 @@ fn merge_primitive(
     buffers: &[gltf::buffer::Data],
     transform: Option<&[f32; 16]>,
     has_skin: bool,
+    joint_offset: u16,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
     primitive_materials: &mut Vec<Option<usize>>,
@@ -1430,7 +1440,11 @@ fn merge_primitive(
     let prim_joints: Vec<[u16; 4]> = if has_skin {
         reader
             .read_joints(0)
-            .map(|j| j.into_u16().collect())
+            .map(|j| {
+                j.into_u16()
+                    .map(|a| a.map(|x| x.saturating_add(joint_offset)))
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -1598,7 +1612,10 @@ impl MeshLoader {
         // necesita saber si debe leer JOINTS_0/WEIGHTS_0. Un error aquí
         // (p. ej. demasiadas articulaciones) invalida la importación
         // entera con un mensaje claro.
-        let skin = parse_skin(&document, &buffers)?;
+        let (skin, skin_offsets) = match parse_skin(&document, &buffers)? {
+            Some((skin, offsets)) => (Some(skin), offsets),
+            None => (None, Default::default()),
+        };
         let has_skin = skin.is_some();
         // Los clips solo tienen sentido con el grafo de nodos de la piel.
         let animations = if has_skin {
@@ -1645,15 +1662,19 @@ impl MeshLoader {
                     ]
                 })
             };
-            let mut fusionadas: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+            let mut fusionadas: std::collections::HashMap<(usize, u16), Vec<usize>> = Default::default();
             let mut estaticas: std::collections::HashSet<usize> = Default::default();
             for node in document.nodes() {
                 let Some(mesh) = node.mesh() else { continue };
                 let mi = mesh.index();
                 let g = global_de(&node);
                 if con_piel.contains(&mi) {
+                    let joint_offset = node
+                        .skin()
+                        .and_then(|sk| skin_offsets.get(&sk.index()).copied())
+                        .unwrap_or(0);
                     let ranges = fusionadas
-                        .entry(mi)
+                        .entry((mi, joint_offset))
                         .or_insert_with(|| {
                             let primera = primitive_ranges.len();
                             for primitive in mesh.primitives() {
@@ -1662,6 +1683,7 @@ impl MeshLoader {
                                     &buffers,
                                     None,
                                     has_skin,
+                                    joint_offset,
                                     &mut vertices,
                                     &mut indices,
                                     &mut primitive_materials,
@@ -1688,6 +1710,7 @@ impl MeshLoader {
                             &buffers,
                             Some(&g),
                             has_skin,
+                            0,
                             &mut vertices,
                             &mut indices,
                             &mut primitive_materials,
@@ -1707,7 +1730,7 @@ impl MeshLoader {
             // Mallas no referenciadas por ningún nodo: fusión
             // histórica sin transformar, sin objeto.
             for mesh in document.meshes() {
-                if fusionadas.contains_key(&mesh.index()) || estaticas.contains(&mesh.index()) {
+                if fusionadas.keys().any(|(mi, _)| *mi == mesh.index()) || estaticas.contains(&mesh.index()) {
                     continue;
                 }
                 for primitive in mesh.primitives() {
@@ -1716,6 +1739,7 @@ impl MeshLoader {
                         &buffers,
                         None,
                         has_skin,
+                        0,
                         &mut vertices,
                         &mut indices,
                         &mut primitive_materials,
@@ -1747,6 +1771,7 @@ impl MeshLoader {
                             &buffers,
                             Some(&g),
                             has_skin,
+                            0,
                             &mut vertices,
                             &mut indices,
                             &mut primitive_materials,
@@ -1776,6 +1801,7 @@ impl MeshLoader {
                         &buffers,
                         None,
                         has_skin,
+                        0,
                         &mut vertices,
                         &mut indices,
                         &mut primitive_materials,

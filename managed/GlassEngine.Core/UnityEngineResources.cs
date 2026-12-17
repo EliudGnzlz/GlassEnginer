@@ -274,23 +274,29 @@ namespace UnityEngine
                 if (fileId == 0)
                     return null;
 
-                ScriptableObject? resuelto;
+                object? resuelto;
                 if (string.IsNullOrWhiteSpace(guid)
                     || string.Equals(guid.Trim(), guidActual, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Mismo asset: se resuelve desde el JSON que ya se
-                    // está cargando.
                     resuelto = ScriptableObject.ResolverDesdeJson(
                         guidActual, fileId, raizActual, resolver, sesion.Avisar);
                 }
+                else if (typeof(ScriptableObject).IsAssignableFrom(tipoCampo))
+                {
+                    resuelto = ScriptableObject.ResolverReferencia(referencia, sesion.Avisar);
+                }
                 else
                 {
-                    // Otro asset: el registro compartido (puente nativo).
-                    resuelto = ScriptableObject.ResolverReferencia(referencia, sesion.Avisar);
+                    // AudioClip/Texture/Material/etc dentro de un SO:
+                    // activo por guid, no ScriptableObject.
+                    resuelto = GlassEngine.Core.Hosting.SerializedFields.ResolverReferenciaActivo(
+                        referencia, tipoCampo, sesion.Avisar);
                 }
                 if (resuelto is null)
                     return null;
-                return Compatible(resuelto, tipoCampo, archivo, sesion, avisar: true);
+                return resuelto is ScriptableObject so
+                    ? Compatible(so, tipoCampo, archivo, sesion, avisar: true)
+                    : tipoCampo.IsInstanceOfType(resuelto) ? resuelto : null;
             };
             return resolver;
         }

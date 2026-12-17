@@ -26,6 +26,10 @@ namespace UnityEngine.UI
         public RectTransform? handleRect { get; set; }
         public Direction direction { get; set; } = Direction.LeftToRight;
         public bool wholeNumbers { get; set; }
+        /// <summary>Legacy serializado de Unity (m_Size): se conserva.</summary>
+        public float size { get; set; }
+        /// <summary>Legacy serializado de Unity (m_NumberOfSteps).</summary>
+        public int numberOfSteps { get; set; }
         public SliderEvent onValueChanged { get; } = new SliderEvent();
 
         public float minValue

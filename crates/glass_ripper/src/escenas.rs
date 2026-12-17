@@ -516,6 +516,13 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         222 => "CanvasRenderer",
         223 => "Canvas",
         225 => "CanvasGroup",
+        // Constraints (ClassID grandes de Unity, referencia oficial):
+        // sin esto el componente se omitía y GetComponent devolvía null.
+        1773428102 => "ParentConstraint",
+        895512359 => "AimConstraint",
+        1818360608 => "PositionConstraint",
+        1818360609 => "RotationConstraint",
+        1818360610 => "ScaleConstraint",
         114 => "Script",
         _ => return None,
     })

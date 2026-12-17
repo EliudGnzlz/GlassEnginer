@@ -76,3 +76,7 @@ public delegate int MaterialRangeCountDelegate(ulong entityId);
 /// </summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int MaterialLastErrorDelegate(IntPtr buffer, UIntPtr capacity);
+
+/// <summary>Handle del material compartido por nombre de activo, o 0.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int MaterialGetByNameDelegate(IntPtr nameUtf8, UIntPtr nameLen);

@@ -65,6 +65,10 @@ namespace UnityEngine.UI
         public float dynamicPixelsPerUnit { get; set; } = 1f;
         public float fallbackScreenDPI { get; set; } = 96f;
         public float defaultSpriteDPI { get; set; } = 96f;
+
+        /// <summary>Unidad física de Unity para ConstantPhysicalSize.</summary>
+        public enum Unit { Centimeters = 0, Millimeters = 1, Inches = 2, Points = 3, Picas = 4 }
+        public Unit physicalUnit { get; set; } = Unit.Points;
     }
 
     /// <summary>

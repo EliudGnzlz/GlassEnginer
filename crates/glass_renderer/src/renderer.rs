@@ -3893,8 +3893,8 @@ impl GlassRenderer {
                     if let Some(name) = rest.strip_suffix(".frag.spv") {
                         if !vistos.insert(name.to_string()) {
                             if de_libreria {
-                                log::warn!(
-                                    "Renderer: el grafo de proyecto '{}' tapa al de la librería del motor del mismo nombre",
+                                log::info!(
+                                    "Renderer: el grafo de proyecto (precedencia diseñada) '{}' tapa al de la librería del motor del mismo nombre",
                                     name
                                 );
                             }

@@ -463,6 +463,22 @@ impl MaterialBridge for EngineMaterialBridge {
         resultado
     }
 
+    fn material_by_name_handle(&self, nombre: &str) -> Option<u32> {
+        if nombre.is_empty() || !bloquear(&self.materiales).contains_key(nombre) {
+            return None;
+        }
+        if let Some(h) = self.buscar_handle(|e| {
+            matches!(e, EntradaHandle::Compartido { nombre: n, .. } if n == nombre)
+        }) {
+            return Some(h);
+        }
+        let h = self.crear_handle(EntradaHandle::Compartido {
+            nombre: nombre.to_string(),
+            generacion: 1,
+        });
+        (h != 0).then_some(h)
+    }
+
     fn material_release_instance(&self, handle: u32) -> bool {
         match self.resolver_handle(handle) {
             Some(EntradaHandle::Instancia { entidad, rango, .. }) => {
@@ -14237,7 +14253,13 @@ for name in wanted {
         // estado válido: se grita una sola vez en el registro en vez
         // de dejar el 3D en negro en silencio (defecto D3).
         let cube_mesh_opt = cache.meshes.get("cube");
-        if cube_mesh_opt.is_none() {
+        // Antes de la precarga es el estado normal del primer frame
+        // (pantalla de carga): no es error. Tras precargar, sí.
+        #[cfg(feature = "editor")]
+        let precarga_hecha = self.precarga_hecha;
+        #[cfg(not(feature = "editor"))]
+        let precarga_hecha = true;
+        if cube_mesh_opt.is_none() && precarga_hecha {
             static AVISO_CUBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !AVISO_CUBE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::error!(
