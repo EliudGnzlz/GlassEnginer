@@ -5911,6 +5911,22 @@ private int _layer;
             this.height = height;
         }
 
+        public Rect(Vector2 position, Vector2 size)
+        {
+            x = position.x;
+            y = position.y;
+            width = size.x;
+            height = size.y;
+        }
+
+        public Rect(Rect source)
+        {
+            x = source.x;
+            y = source.y;
+            width = source.width;
+            height = source.height;
+        }
+
         public static Rect zero => new(0f, 0f, 0f, 0f);
         public static Rect one => new(0f, 0f, 1f, 1f);
 

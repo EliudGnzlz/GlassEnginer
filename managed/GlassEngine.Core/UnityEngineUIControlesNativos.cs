@@ -16,7 +16,7 @@ namespace UnityEngine.UI
     {
         private Texture? _texture;
         private Color _color = Color.white;
-        private Vector4 _uvRect = new(0f, 0f, 1f, 1f);
+        private Rect _uvRect = new(0f, 0f, 1f, 1f);
     
         public RawImage() { }
     
@@ -40,13 +40,15 @@ namespace UnityEngine.UI
             }
         }
     
-        public Vector4 uvRect
+        /// <summary>Rect UV normalizado, como en Unity (Rect).</summary>
+        public Rect uvRect
         {
             get => _uvRect;
             set
             {
                 _uvRect = value;
-                RuntimeBridge.UiSetRawImageUvRect(EntityId, value.x, value.y, value.z, value.w);
+                RuntimeBridge.UiSetRawImageUvRect(
+                    EntityId, value.x, value.y, value.width, value.height);
             }
         }
     }

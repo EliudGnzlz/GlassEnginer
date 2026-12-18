@@ -4275,6 +4275,17 @@ fn textura_sprite_overlay(
         .ok()
         .and_then(|bytes| image::load_from_memory(&bytes).ok())
         .map(|img| {
+            // egui panica si un lado supera su maximo (2048): un
+            // sprite de fondo 5040x2160 (Military HUD) tumbaba el
+            // editor al abrir la escena. Se reduce solo la textura
+            // del overlay; el tamano devuelto sigue siendo el real
+            // para preserve_aspect.
+            let (w0, h0) = (img.width(), img.height());
+            let img = if w0.max(h0) > 2048 {
+                img.thumbnail(2048, 2048)
+            } else {
+                img
+            };
             let rgba = img.to_rgba8();
             let (w, h) = (rgba.width(), rgba.height());
             let horneado = hornear_sprite_overlay(rgba.as_raw(), tinte);
@@ -4285,7 +4296,7 @@ fn textura_sprite_overlay(
                 color,
                 egui::TextureOptions::LINEAR,
             );
-            (tex, (w, h))
+            (tex, (w0, h0))
         });
     cache.insert(clave, textura.clone());
     textura

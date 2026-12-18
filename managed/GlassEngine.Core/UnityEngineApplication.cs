@@ -306,6 +306,23 @@ namespace UnityEngine
 
         // En el jugador cierra la aplicación; en el editor detiene el modo Play.
         // La petición la ejecuta el bucle del anfitrión, por lo que no es inmediata.
+        /// <summary>Abre la URL en el navegador del sistema, como en Unity.</summary>
+        public static void OpenURL(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            try
+            {
+                System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(url)
+                    { UseShellExecute = true });
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"Application.OpenURL: no se pudo abrir '{url}': {ex.Message}");
+            }
+        }
+
         public static void Quit()
         {
             if (RuntimeBridge.ApplicationBridgeAvailable)
