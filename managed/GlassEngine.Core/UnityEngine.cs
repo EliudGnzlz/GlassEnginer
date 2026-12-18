@@ -829,12 +829,14 @@ namespace UnityEngine
         public static float Max(float a, float b) => MathF.Max(a, b);
         public static float Max(params float[] values)
         {
+            if (values.Length == 0) return 0f;
             float m = float.NegativeInfinity;
             foreach (float v in values) m = MathF.Max(m, v);
             return m;
         }
         public static int Max(params int[] values)
         {
+            if (values.Length == 0) return 0;
             int m = int.MinValue;
             foreach (int v in values) m = Math.Max(m, v);
             return m;
@@ -842,12 +844,14 @@ namespace UnityEngine
         public static float Min(float a, float b) => MathF.Min(a, b);
         public static float Min(params float[] values)
         {
+            if (values.Length == 0) return 0f;
             float m = float.PositiveInfinity;
             foreach (float v in values) m = MathF.Min(m, v);
             return m;
         }
         public static int Min(params int[] values)
         {
+            if (values.Length == 0) return 0;
             int m = int.MaxValue;
             foreach (int v in values) m = Math.Min(m, v);
             return m;
@@ -2305,12 +2309,16 @@ namespace UnityEngine
             gameObject.BroadcastMessage(methodName, value);
         public void BroadcastMessage(string methodName, SendMessageOptions options) =>
             gameObject.BroadcastMessage(methodName, options);
+        public void BroadcastMessage(string methodName, object value, SendMessageOptions options) =>
+            gameObject.BroadcastMessage(methodName, value, options);
         public void SendMessageUpwards(string methodName) =>
             gameObject.SendMessageUpwards(methodName);
         public void SendMessageUpwards(string methodName, object value) =>
             gameObject.SendMessageUpwards(methodName, value);
         public void SendMessageUpwards(string methodName, SendMessageOptions options) =>
             gameObject.SendMessageUpwards(methodName, options);
+        public void SendMessageUpwards(string methodName, object value, SendMessageOptions options) =>
+            gameObject.SendMessageUpwards(methodName, value, options);
 
         /// <summary>
         /// True si el componente nació por código (AddComponent) y no de
@@ -3243,7 +3251,7 @@ namespace UnityEngine
             {
                 foreach (var comp in new System.Collections.Generic.List<Component>(go._components))
                 {
-                    if (comp is Transform)
+                    if (comp is not MonoBehaviour)
                         continue;
                     var tipo = comp.GetType();
                     System.Reflection.MethodInfo? metodo = null;
