@@ -6308,6 +6308,21 @@ fn pase_canvas_world(
 }
 
 impl GlassEngineApp {
+    /// Raiz assets para sprites UI: la del proyecto en el editor;
+    /// en el juego, la primera raiz de busqueda (VFS/motor).
+    fn assets_root_ui(&self) -> std::path::PathBuf {
+        #[cfg(feature = "editor")]
+        {
+            self.editor_layout.project.assets_root.clone()
+        }
+        #[cfg(not(feature = "editor"))]
+        {
+            raices_assets_busqueda(None, &self.scene_manager, &self.raiz_motor)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| std::path::PathBuf::from("assets"))
+        }
+    }
     pub fn new(
         flags: LaunchFlags,
         scene_to_load: Option<String>,
@@ -12143,6 +12158,7 @@ let resueltos = if body.has_collider {
             }
         }
 
+        let assets_root_ui = self.assets_root_ui();
         let (window, vk_ctx, renderer) = match (
             &self.window,
             &self.vulkan_context,
@@ -16402,7 +16418,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     EstadoPaseCamera {
                         ui: EstadoUiPase {
                             scene_state: &self.scene_state,
-                            assets_root: self.editor_layout.project.assets_root.clone(),
+                            assets_root: assets_root_ui.clone(),
                             ui_images_key: &mut self.ui_images_key,
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
@@ -16427,7 +16443,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     EstadoPaseCamera {
                         ui: EstadoUiPase {
                             scene_state: &self.scene_state,
-                            assets_root: self.editor_layout.project.assets_root.clone(),
+                            assets_root: assets_root_ui.clone(),
                             ui_images_key: &mut self.ui_images_key,
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
@@ -16486,7 +16502,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         EstadoPaseCamera {
                             ui: EstadoUiPase {
                                 scene_state: &self.scene_state,
-                                assets_root: self.editor_layout.project.assets_root.clone(),
+                                assets_root: assets_root_ui.clone(),
                                 ui_images_key: &mut self.ui_images_key,
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
@@ -16511,7 +16527,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         EstadoPaseCamera {
                             ui: EstadoUiPase {
                                 scene_state: &self.scene_state,
-                                assets_root: self.editor_layout.project.assets_root.clone(),
+                                assets_root: assets_root_ui.clone(),
                                 ui_images_key: &mut self.ui_images_key,
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
@@ -16730,7 +16746,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             render_ui_pase(
                 EstadoUiPase {
                     scene_state: &self.scene_state,
-                    assets_root: self.editor_layout.project.assets_root.clone(),
+                    assets_root: assets_root_ui.clone(),
                     ui_images_key: &mut self.ui_images_key,
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
@@ -16764,7 +16780,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             render_ui_pase(
                 EstadoUiPase {
                     scene_state: &self.scene_state,
-                    assets_root: self.editor_layout.project.assets_root.clone(),
+                    assets_root: assets_root_ui.clone(),
                     ui_images_key: &mut self.ui_images_key,
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
