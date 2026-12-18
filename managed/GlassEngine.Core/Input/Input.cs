@@ -62,6 +62,19 @@ public static class Input
         _fallbackAnyDown = false;
     }
 
+    /// <summary>Input.ResetInputAxes de Unity: ejes y flancos a cero.</summary>
+    public static void ResetInputAxes()
+    {
+        _fallbackNombreEstado.Clear();
+        _fallbackNombreDown.Clear();
+        _fallbackNombreUp.Clear();
+        _fallbackKeyEstado.Clear();
+        _fallbackKeyDown.Clear();
+        _fallbackKeyUp.Clear();
+        _fallbackAnyEstado = false;
+        _fallbackAnyDown = false;
+    }
+
     private static bool TryRead(out InputData input)
     {
         if (_getInput == null)

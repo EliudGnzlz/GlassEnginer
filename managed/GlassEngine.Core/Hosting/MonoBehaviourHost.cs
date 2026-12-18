@@ -354,6 +354,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             if (snapshot[i] is MonoBehaviourHost h && h.State != HostState.Destroyed)
                 h.SafePump(Phase.EndOfFrame);
         }
+        CicloVidaCodigo.BombearFinFrame();
 
         UnityEngine.Time.BeginFrame(dt);
         s_frameDeltaTime = dt;
@@ -413,12 +414,14 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             if (snapshot[i] is MonoBehaviourHost h && h.State != HostState.Destroyed)
                 h.SafePump(Phase.Fixed);
         }
+        CicloVidaCodigo.BombearFijo();
         UnityEngine.Time.deltaTime = s_frameDeltaTime;
     }
 
     /// <summary>Gancho 3, tras todos los Update: bomba Update y luego LateUpdate de todos.</summary>
     internal static void AfterUpdates(IReadOnlyList<GlassBehaviour> snapshot)
     {
+        CicloVidaCodigo.DespacharUpdateCodigo();
         CoroutineScheduler.AdvancePhase(Phase.Update);
         for (int i = 0; i < snapshot.Count; i++)
         {
@@ -439,6 +442,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
                 LogError($"Error interno en LateUpdate de '{h._type.Name}': {ex.GetType().Name}: {ex.Message}");
             }
         }
+        CicloVidaCodigo.BombearUpdateYLate();
     }
 
     /// <summary>
@@ -463,6 +467,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             LogWarn($"ResetAll: {detached} huéspedes seguían vivos y se han desenganchado sin OnDestroy.");
 
         s_pending.Clear();
+        CicloVidaCodigo.Reset();
         MonoBehaviourRegistry.Clear();
         s_errors.Clear();
         s_warnedOnce.Clear();

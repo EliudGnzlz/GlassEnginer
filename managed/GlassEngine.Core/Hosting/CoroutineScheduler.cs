@@ -28,7 +28,7 @@ internal enum CoroutineStatus
 /// </summary>
 internal sealed class CoroutineRoutine
 {
-    internal CoroutineRoutine(MonoBehaviourHost owner, IEnumerator root, string? methodName)
+    internal CoroutineRoutine(object owner, IEnumerator root, string? methodName)
     {
         Owner = owner;
         Root = root;
@@ -45,7 +45,7 @@ internal sealed class CoroutineRoutine
     /// <summary>Solo tiene valor si se arrancó por nombre.</summary>
     internal string? MethodName { get; }
 
-    internal MonoBehaviourHost Owner { get; }
+    internal object Owner { get; }
 
     internal CoroutineStatus Status { get; set; } = CoroutineStatus.Running;
 
@@ -96,12 +96,12 @@ internal sealed class CoroutineScheduler
     // arranca o para rutinas.
     private readonly List<CoroutineRoutine> _snapshot = new();
 
-    internal CoroutineScheduler(MonoBehaviourHost host)
+    internal CoroutineScheduler(object owner)
     {
-        Host = host;
+        Host = owner;
     }
 
-    internal MonoBehaviourHost Host { get; }
+    internal object Host { get; }
 
     /// <summary>
     /// Crea la rutina y la ejecuta de forma síncrona hasta el primer yield.

@@ -498,9 +498,9 @@ fn combinar(a: Option<bool>, b: Option<bool>, f: impl Fn(bool, bool) -> bool) ->
 ///
 /// Los paquetes de Unity se fijan por presencia en el material importado:
 /// `UNITY_POST_PROCESSING_STACK_V2` no está definido porque el paquete Post
-/// Processing no viene en el material, y `ENABLE_LEGACY_INPUT_MANAGER` no
-/// está definido porque no hay evidencia de que el proyecto de origen activara
-/// la entrada legada.
+/// Processing no viene en el material. La entrada va en modo Both
+/// (Input System + legada, como exige la extensión de NeoFPS), así que
+/// `ENABLE_INPUT_SYSTEM` y `ENABLE_LEGACY_INPUT_MANAGER` valen true.
 ///
 /// Los defines opcionales del proyecto NeoFPS medidos en la importación no
 /// están definidos en ningún material del paquete (no hay `.asmdef`, `.rsp`
@@ -518,7 +518,7 @@ fn evaluar_termino(termino: &str) -> Option<bool> {
     match termino {
         // El motor soporta Input System (fachada UnityInputSystem)
         // junto al Input clásico: Active Input Handling = Both.
-        "true" | "ENABLE_INPUT_SYSTEM" => Some(true),
+        "true" | "ENABLE_INPUT_SYSTEM" | "ENABLE_LEGACY_INPUT_MANAGER" => Some(true),
         "false" | "UNITY_EDITOR" => Some(false),
         "UNITY_STANDALONE" | "UNITY_STANDALONE_WIN" => Some(true),
         "UNITY_ANDROID"
@@ -533,7 +533,6 @@ fn evaluar_termino(termino: &str) -> Option<bool> {
         | "UNITY_EDITOR_LINUX"
         | "UNITY_EDITOR_OSX"
         | "UNITY_POST_PROCESSING_STACK_V2"
-        | "ENABLE_LEGACY_INPUT_MANAGER"
         | "NEOFPS_FORCE_QUALITY"
         | "NEOFPS_FORCE_LIGHTWEIGHT"
         | "NEOFPS_LIGHTWEIGHT"
@@ -1111,19 +1110,19 @@ fn sintaxis_rota_no_resuelve() {
     }
 
     #[test]
-    fn legado_de_entrada_apagado() {
+    fn legado_de_entrada_encendido_both() {
         let r = convertir_script(
             "Assets/A.cs",
             "#if ENABLE_LEGACY_INPUT_MANAGER\nint viejo;\n#else\nint nuevo;\n#endif\n",
         );
-        assert_eq!(r.codigo.as_deref(), Some("int nuevo;\n"));
+        assert_eq!(r.codigo.as_deref(), Some("int viejo;\n"));
         assert!(bloqueantes(&r).is_empty());
 
         let r = convertir_script(
             "Assets/A.cs",
-            "#if !ENABLE_LEGACY_INPUT_MANAGER\nint nuevo;\n#endif\n",
+            "#if !ENABLE_LEGACY_INPUT_MANAGER\nint nuevo;\n#else\nint viejo;\n#endif\n",
         );
-        assert_eq!(r.codigo.as_deref(), Some("int nuevo;\n"));
+        assert_eq!(r.codigo.as_deref(), Some("int viejo;\n"));
         assert!(bloqueantes(&r).is_empty());
     }
 

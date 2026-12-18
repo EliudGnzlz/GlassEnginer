@@ -9,10 +9,12 @@
 // OnDestroy siempre una vez, aunque nunca despertara. Ninguna excepción
 // del usuario sale de aquí.
 //
-// Límites declarados: sin huésped no hay bomba de corrutinas (un Start
-// que devuelve IEnumerator se avisa una vez por tipo y no se ejecuta) y
-// Update/FixedUpdate/LateUpdate de componentes de código no tickan (eso
-// exige registrar un huésped en el motor, frente propio).
+// Cada componente despierto tiene su propio CoroutineScheduler y el
+// registro de vivos se bombea en las fases del huésped (BeginFrame:
+// EndOfFrame; AfterFixedStep: FixedUpdate + corrutinas Fixed;
+// AfterUpdates: Update, corrutinas Update y LateUpdate), así que
+// corrutinas, Invoke y Update/FixedUpdate/LateUpdate de código corren
+// como en Unity. SetActive(false) y Destroy hacen StopAll.
 
 using System;
 using System.Collections;
@@ -27,8 +29,8 @@ internal static class CicloVidaCodigo
     // Cola de Start pendientes; _cicloStart marca pertenencia.
     private static readonly List<MonoBehaviour> s_startPendientes = new();
 
-    // Aviso de corrutina una vez por tipo.
-    private static readonly HashSet<Type> s_avisoCorrutina = new();
+    // Componentes de código despiertos y vivos (tick + corrutinas).
+    private static readonly List<MonoBehaviour> s_vivos = new();
 
     private const int MaxProfundidad = 64;
 
@@ -108,7 +110,10 @@ internal static class CicloVidaCodigo
                 foreach (Component comp in CopiarComponentes(nodo))
                 {
                     if (comp is MonoBehaviour mb && mb.Host is null)
+                    {
+                        mb._corrutinasCodigo?.StopAll();
                         EntregarOnDisable(mb);
+                    }
                 }
             }
         }
@@ -145,6 +150,8 @@ internal static class CicloVidaCodigo
         // Marcar antes de llamar: OnDisable/OnDestroy pueden reentrar en Destroy.
         mb._cicloDestruido = true;
         mb._cicloStart = false;
+        mb._corrutinasCodigo?.StopAll();
+        s_vivos.Remove(mb);
 
         if (mb._cicloEnableEntregado)
             EntregarOnDisable(mb);
@@ -209,6 +216,54 @@ internal static class CicloVidaCodigo
         }
     }
 
+    /// <summary>Bomba EndOfFrame de corrutinas de código (BeginFrame).</summary>
+    internal static void BombearFinFrame() => Bombear(Phase.EndOfFrame, null);
+
+    /// <summary>FixedUpdate de código + corrutinas Fixed (AfterFixedStep).</summary>
+    internal static void BombearFijo() => Bombear(Phase.Fixed, m => m.FixedUpdate);
+
+    /// <summary>Update de código, antes de la bomba Update (AfterUpdates).</summary>
+    internal static void DespacharUpdateCodigo() => Despachar(m => m.Update);
+
+    /// <summary>Corrutinas Update y LateUpdate de código (AfterUpdates).</summary>
+    internal static void BombearUpdateYLate()
+    {
+        Bombear(Phase.Update, null);
+        Despachar(m => m.LateUpdate);
+    }
+
+    private static void Bombear(Phase fase, Func<MagicMethods, MethodInfo?>? metodo)
+    {
+        if (metodo is not null)
+            Despachar(metodo);
+        foreach (MonoBehaviour mb in new List<MonoBehaviour>(s_vivos))
+        {
+            if (mb._cicloDestruido)
+                continue;
+            try { mb._corrutinasCodigo?.Pump(fase); }
+            catch (Exception ex) { Debug.LogError($"Error en corrutinas de '{mb.GetType().Name}': {ex.Message}"); }
+        }
+    }
+
+    private static void Despachar(Func<MagicMethods, MethodInfo?> metodo)
+    {
+        foreach (MonoBehaviour mb in new List<MonoBehaviour>(s_vivos))
+        {
+            if (mb._cicloDestruido || !mb.enabled || !ActivoEnJerarquia(mb.gameObject))
+                continue;
+            InvocarSeguro(mb, metodo(MagicMethods.For(mb.GetType())), "Update");
+        }
+    }
+
+    /// <summary>Reset entre sesiones de Play: sin vivos ni Start pendientes.</summary>
+    internal static void Reset()
+    {
+        foreach (MonoBehaviour mb in s_vivos)
+            mb._corrutinasCodigo?.StopAll();
+        s_vivos.Clear();
+        s_startPendientes.Clear();
+    }
+
     private static void Despertar(MonoBehaviour mb)
     {
         if (mb._cicloAwake || mb._cicloDestruido || mb.Host is not null)
@@ -216,6 +271,9 @@ internal static class CicloVidaCodigo
 
         // Marcar antes de Awake: puede AddComponent/SetActive/Destroy.
         mb._cicloAwake = true;
+        mb._corrutinasCodigo ??= new CoroutineScheduler(mb);
+        if (!s_vivos.Contains(mb))
+            s_vivos.Add(mb);
         MagicMethods magia = MagicMethods.For(mb.GetType());
         InvocarSeguro(mb, magia.Awake, "Awake");
         if (mb._cicloDestruido)
@@ -257,14 +315,17 @@ internal static class CicloVidaCodigo
         if (metodo is null)
             return;
 
-        // Sin huésped no hay bomba de corrutinas: un Start que devuelve
-        // IEnumerator se avisa una vez por tipo y no se ejecuta.
         if (typeof(IEnumerator).IsAssignableFrom(metodo.ReturnType))
         {
-            if (s_avisoCorrutina.Add(mb.GetType()))
+            try
             {
-                Debug.LogError(
-                    $"Start de '{mb.GetType().Name}' devuelve IEnumerator; sin huésped no hay bomba de corrutinas y no se ejecuta.");
+                if (metodo.Invoke(mb, null) is IEnumerator rutina)
+                    mb.StartCoroutine(rutina);
+            }
+            catch (Exception ex)
+            {
+                Exception real = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+                Debug.LogError($"Error en Start de '{mb.GetType().Name}': {real.Message}");
             }
             return;
         }

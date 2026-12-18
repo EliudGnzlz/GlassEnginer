@@ -58,9 +58,10 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 37] = [
+const CLASES_COMPONENTE: [i32; 42] = [
     4, 20, 23, 33, 54, 59, 64, 65, 81, 82, 95, 96, 108, 114, 120, 135, 136, 137, 143, 145, 146,
-    147, 149, 153, 154, 164, 165, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225,
+    147, 149, 153, 154, 164, 165, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225, 895512359,
+    1773428102, 1818360608, 1818360609, 1818360610,
 ];
 
 /// Clases de articulación Unity: Hinge 59, Spring 145, Character 147,
@@ -489,6 +490,7 @@ fn minmax(v: Option<&Value>, def: [f32; 2]) -> [f32; 2] {
 fn nombre_componente(clase: i32) -> Option<&'static str> {
     Some(match clase {
         20 => "Camera",
+        33 => "MeshFilter",
         108 => "Light",
         95 => "Animator",
         23 | 137 => "MeshRenderer",
@@ -953,7 +955,12 @@ impl<'c, 'a> Estado<'c, 'a> {
                         });
                     }
                 }
-                33 => filtro = campo(v, "m_Mesh"),
+                33 => {
+                    filtro = campo(v, "m_Mesh");
+                    anadir_componente(&mut e, "MeshFilter");
+                    self.componente_por_fileid
+                        .insert(c.file_id, "MeshFilter".to_string());
+                }
                 23 | 137 => {
                     if renderer.is_some() {
                         self.avisos
@@ -962,7 +969,8 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225 => {
+                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225
+                | 895512359 | 1773428102 | 1818360608 | 1818360609 | 1818360610 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {
                         anadir_componente(&mut e, nombre);
@@ -970,11 +978,22 @@ impl<'c, 'a> Estado<'c, 'a> {
                     }
                 }
                 114 => {
-                    let tenia_script = e.script.is_some();
+                    let antes = e.scripts.len();
                     self.aplicar_componente_doc(&mut e, c);
-                    if !tenia_script && e.script.is_some() {
+                    if e.scripts.len() > antes {
                         anadir_componente(&mut e, "Script");
-                        self.componente_por_fileid.insert(c.file_id, "Script".to_string());
+                        let clase = e
+                            .scripts
+                            .last()
+                            .map(|d| {
+                                d.class_name
+                                    .rsplit('.')
+                                    .next()
+                                    .unwrap_or(&d.class_name)
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| "Script".to_string());
+                        self.componente_por_fileid.insert(c.file_id, clase);
                     }
                 }
                 54 | 64 | 65 | 135 | 136 | 143 => {
@@ -1746,6 +1765,7 @@ fn ejecutar_nucleo(
         docs.iter().map(|d| (d.file_id, d)).collect();
     let mut added_gos: HashSet<i64> = HashSet::new();
     let mut added_comps: HashSet<i64> = HashSet::new();
+    let mut added_comps_por_instancia: HashMap<i64, Vec<i64>> = HashMap::new();
     for d in docs
         .iter()
         .filter(|d| d.clase == 1001 && !d.stripped && d.nombre != "Prefab")
@@ -1760,6 +1780,28 @@ fn ejecutar_nucleo(
         };
         added_gos.extend(refs_modificacion(m, "m_AddedGameObjects"));
         added_comps.extend(refs_modificacion(m, "m_AddedComponents"));
+        // Formato viejo de Unity: sin m_AddedComponents; el componente
+        // añadido a una variante/instancia es un documento cuyo
+        // m_GameObject es el GO stripped de esa instancia.
+        if let Some(stripped) = stripped_de.get(&d.file_id) {
+            let gos_stripped: HashSet<i64> = stripped
+                .iter()
+                .filter(|g| g.clase == 1)
+                .map(|g| g.file_id)
+                .collect();
+            for lista in componentes.values() {
+                for c in lista {
+                    if gos_stripped.contains(&id_ref(&c.valor, "m_GameObject"))
+                        && added_comps.insert(c.file_id)
+                    {
+                        added_comps_por_instancia
+                            .entry(d.file_id)
+                            .or_default()
+                            .push(c.file_id);
+                    }
+                }
+            }
+        }
     }
     let mut added_componentes: HashMap<i64, Vec<&DocumentoUnity>> = HashMap::new();
     for go in &added_gos {
@@ -2021,7 +2063,15 @@ fn ejecutar_nucleo(
             anadidos.objetos.push(GameObjectAnadido { entidad, padre });
         }
         let mut datos_anadidos: Vec<(&DocumentoUnity, u64, Option<i64>)> = Vec::new();
-        for f in refs_modificacion(modificacion, "m_AddedComponents") {
+        let mut refs_anadidos = refs_modificacion(modificacion, "m_AddedComponents");
+        if let Some(extra) = added_comps_por_instancia.get(&d.file_id) {
+            for f in extra {
+                if !refs_anadidos.contains(f) {
+                    refs_anadidos.push(*f);
+                }
+            }
+        }
+        for f in refs_anadidos {
             let Some(&doc) = doc_por_fileid.get(&f) else {
                 informe_anadidos.push(format!(
                     "componente añadido (fileID {f}) no está en el archivo: omitido"

@@ -1286,6 +1286,166 @@ namespace UnityEngine
         JoystickButton17 = 367,
         JoystickButton18 = 368,
         JoystickButton19 = 369,
+        Joystick1Button0 = 370,
+        Joystick1Button1 = 371,
+        Joystick1Button2 = 372,
+        Joystick1Button3 = 373,
+        Joystick1Button4 = 374,
+        Joystick1Button5 = 375,
+        Joystick1Button6 = 376,
+        Joystick1Button7 = 377,
+        Joystick1Button8 = 378,
+        Joystick1Button9 = 379,
+        Joystick1Button10 = 380,
+        Joystick1Button11 = 381,
+        Joystick1Button12 = 382,
+        Joystick1Button13 = 383,
+        Joystick1Button14 = 384,
+        Joystick1Button15 = 385,
+        Joystick1Button16 = 386,
+        Joystick1Button17 = 387,
+        Joystick1Button18 = 388,
+        Joystick1Button19 = 389,
+        Joystick2Button0 = 390,
+        Joystick2Button1 = 391,
+        Joystick2Button2 = 392,
+        Joystick2Button3 = 393,
+        Joystick2Button4 = 394,
+        Joystick2Button5 = 395,
+        Joystick2Button6 = 396,
+        Joystick2Button7 = 397,
+        Joystick2Button8 = 398,
+        Joystick2Button9 = 399,
+        Joystick2Button10 = 400,
+        Joystick2Button11 = 401,
+        Joystick2Button12 = 402,
+        Joystick2Button13 = 403,
+        Joystick2Button14 = 404,
+        Joystick2Button15 = 405,
+        Joystick2Button16 = 406,
+        Joystick2Button17 = 407,
+        Joystick2Button18 = 408,
+        Joystick2Button19 = 409,
+        Joystick3Button0 = 410,
+        Joystick3Button1 = 411,
+        Joystick3Button2 = 412,
+        Joystick3Button3 = 413,
+        Joystick3Button4 = 414,
+        Joystick3Button5 = 415,
+        Joystick3Button6 = 416,
+        Joystick3Button7 = 417,
+        Joystick3Button8 = 418,
+        Joystick3Button9 = 419,
+        Joystick3Button10 = 420,
+        Joystick3Button11 = 421,
+        Joystick3Button12 = 422,
+        Joystick3Button13 = 423,
+        Joystick3Button14 = 424,
+        Joystick3Button15 = 425,
+        Joystick3Button16 = 426,
+        Joystick3Button17 = 427,
+        Joystick3Button18 = 428,
+        Joystick3Button19 = 429,
+        Joystick4Button0 = 430,
+        Joystick4Button1 = 431,
+        Joystick4Button2 = 432,
+        Joystick4Button3 = 433,
+        Joystick4Button4 = 434,
+        Joystick4Button5 = 435,
+        Joystick4Button6 = 436,
+        Joystick4Button7 = 437,
+        Joystick4Button8 = 438,
+        Joystick4Button9 = 439,
+        Joystick4Button10 = 440,
+        Joystick4Button11 = 441,
+        Joystick4Button12 = 442,
+        Joystick4Button13 = 443,
+        Joystick4Button14 = 444,
+        Joystick4Button15 = 445,
+        Joystick4Button16 = 446,
+        Joystick4Button17 = 447,
+        Joystick4Button18 = 448,
+        Joystick4Button19 = 449,
+        Joystick5Button0 = 450,
+        Joystick5Button1 = 451,
+        Joystick5Button2 = 452,
+        Joystick5Button3 = 453,
+        Joystick5Button4 = 454,
+        Joystick5Button5 = 455,
+        Joystick5Button6 = 456,
+        Joystick5Button7 = 457,
+        Joystick5Button8 = 458,
+        Joystick5Button9 = 459,
+        Joystick5Button10 = 460,
+        Joystick5Button11 = 461,
+        Joystick5Button12 = 462,
+        Joystick5Button13 = 463,
+        Joystick5Button14 = 464,
+        Joystick5Button15 = 465,
+        Joystick5Button16 = 466,
+        Joystick5Button17 = 467,
+        Joystick5Button18 = 468,
+        Joystick5Button19 = 469,
+        Joystick6Button0 = 470,
+        Joystick6Button1 = 471,
+        Joystick6Button2 = 472,
+        Joystick6Button3 = 473,
+        Joystick6Button4 = 474,
+        Joystick6Button5 = 475,
+        Joystick6Button6 = 476,
+        Joystick6Button7 = 477,
+        Joystick6Button8 = 478,
+        Joystick6Button9 = 479,
+        Joystick6Button10 = 480,
+        Joystick6Button11 = 481,
+        Joystick6Button12 = 482,
+        Joystick6Button13 = 483,
+        Joystick6Button14 = 484,
+        Joystick6Button15 = 485,
+        Joystick6Button16 = 486,
+        Joystick6Button17 = 487,
+        Joystick6Button18 = 488,
+        Joystick6Button19 = 489,
+        Joystick7Button0 = 490,
+        Joystick7Button1 = 491,
+        Joystick7Button2 = 492,
+        Joystick7Button3 = 493,
+        Joystick7Button4 = 494,
+        Joystick7Button5 = 495,
+        Joystick7Button6 = 496,
+        Joystick7Button7 = 497,
+        Joystick7Button8 = 498,
+        Joystick7Button9 = 499,
+        Joystick7Button10 = 500,
+        Joystick7Button11 = 501,
+        Joystick7Button12 = 502,
+        Joystick7Button13 = 503,
+        Joystick7Button14 = 504,
+        Joystick7Button15 = 505,
+        Joystick7Button16 = 506,
+        Joystick7Button17 = 507,
+        Joystick7Button18 = 508,
+        Joystick7Button19 = 509,
+        Joystick8Button0 = 510,
+        Joystick8Button1 = 511,
+        Joystick8Button2 = 512,
+        Joystick8Button3 = 513,
+        Joystick8Button4 = 514,
+        Joystick8Button5 = 515,
+        Joystick8Button6 = 516,
+        Joystick8Button7 = 517,
+        Joystick8Button8 = 518,
+        Joystick8Button9 = 519,
+        Joystick8Button10 = 520,
+        Joystick8Button11 = 521,
+        Joystick8Button12 = 522,
+        Joystick8Button13 = 523,
+        Joystick8Button14 = 524,
+        Joystick8Button15 = 525,
+        Joystick8Button16 = 526,
+        Joystick8Button17 = 527,
+        Joystick8Button18 = 528,
+        Joystick8Button19 = 529,
     }
 
     public static class Input
@@ -1302,6 +1462,12 @@ namespace UnityEngine
         public static float GetAxis(string axisName) => GlassEngine.Core.Input.GetAxis(axisName);
 
         public static bool GetButton(string buttonName) => GlassEngine.Core.Input.GetButton(buttonName);
+
+        /// <summary>Sin joysticks en esta plataforma: lista vacía, como Unity sin mandos.</summary>
+        public static string[] GetJoystickNames() => System.Array.Empty<string>();
+
+        /// <summary>Reinicia los ejes virtuales a cero (semántica Unity).</summary>
+        public static void ResetInputAxes() => GlassEngine.Core.Input.ResetInputAxes();
 
         public static Vector2 mousePosition => GlassEngine.Core.Input.mousePosition;
 
@@ -4151,6 +4317,10 @@ private int _layer;
             internal bool _cicloStart;
             internal bool _cicloDestruido;
 
+            // Planificador propio de corrutinas para componentes de
+            // código sin huésped (CicloVidaCodigo lo bombea por fases).
+            internal GlassEngine.Core.Hosting.CoroutineScheduler? _corrutinasCodigo;
+
             internal override void OnEnabledChanged(bool value)
             {
                 if (Host is not null)
@@ -4178,7 +4348,7 @@ private int _layer;
                 if (host is null)
                     return null!;
 
-                return host.Coroutines.Start(routine, null)!;
+                return host.Start(routine, null)!;
             }
 
             public Coroutine StartCoroutine(string methodName) => StartCoroutine(methodName, null);
@@ -4223,7 +4393,7 @@ private int _layer;
                     return null!;
                 }
 
-                return host.Coroutines.Start(rutina, methodName)!;
+                return host.Start(rutina, methodName)!;
             }
 
             /// <summary>Para la rutina cuyo Root es este enumerador (solo las de este script).</summary>
@@ -4231,7 +4401,7 @@ private int _layer;
             {
                 if (routine is null)
                     return;
-                Host?.Coroutines.StopByRoot(routine);
+                Planificador()?.StopByRoot(routine);
             }
 
             /// <summary>Para la rutina de este handle si pertenece a este script.</summary>
@@ -4239,7 +4409,7 @@ private int _layer;
             {
                 if (routine is null)
                     return;
-                Host?.Coroutines.Stop(routine);
+                Planificador()?.Stop(routine);
             }
 
             /// <summary>Para solo las rutinas arrancadas con StartCoroutine(string), como en Unity.</summary>
@@ -4247,10 +4417,13 @@ private int _layer;
             {
                 if (methodName is null)
                     return;
-                Host?.Coroutines.StopByName(methodName);
+                Planificador()?.StopByName(methodName);
             }
 
-            public void StopAllCoroutines() => Host?.Coroutines.StopAll();
+            public void StopAllCoroutines() => Planificador()?.StopAll();
+
+            internal GlassEngine.Core.Hosting.CoroutineScheduler? Planificador()
+                => Host?.Coroutines ?? _corrutinasCodigo;
 
         // Registro interno de invocaciones vivas: nombre -> lista de invocaciones programadas.
             private readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<_InvocacionProgramada>> _invocaciones =
@@ -4366,7 +4539,7 @@ private int _layer;
 
                 _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
                 _Registrar(methodName, inv);
-                inv.corrutina = StartCoroutine(_RutinaInvoke(inv, time));
+                inv.corrutina = Planificador()?.Start(_RutinaInvoke(inv, time), null)!;
             }
 
             /// <summary>
@@ -4383,7 +4556,7 @@ private int _layer;
 
                 _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
                 _Registrar(methodName, inv);
-                inv.corrutina = StartCoroutine(_RutinaInvokeRepeating(inv, time, repeatRate));
+                inv.corrutina = Planificador()?.Start(_RutinaInvokeRepeating(inv, time, repeatRate), null)!;
             }
 
             /// <summary>
@@ -4435,9 +4608,9 @@ private int _layer;
             }
 
             /// <summary>Host válido para arrancar corrutinas; loguea y devuelve null si no lo hay.</summary>
-            private GlassEngine.Core.Hosting.MonoBehaviourHost? HostParaCorrutinas()
+            private GlassEngine.Core.Hosting.CoroutineScheduler? HostParaCorrutinas()
             {
-                var host = Host;
+                var host = Planificador();
                 if (host is null)
                 {
                     Debug.LogError(

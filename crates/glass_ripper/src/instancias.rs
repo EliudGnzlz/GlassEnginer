@@ -380,6 +380,24 @@ pub fn expandir_instancia(
                         .and_then(|id| id_a_indice.get(id))
                         .and_then(|&i| clones.get_mut(i))
                         .ok_or_else(|| format!("fileID {file_id}: entidad {id_asset} fuera del asset"))?;
+                    // Script retirado: sale de la lista de scripts por
+                    // clase (el nombre resuelto es la clase, no "Script").
+                    let es_script = ent.scripts.iter().any(|d| {
+                        d.class_name.rsplit('.').next().unwrap_or(&d.class_name) == nombre
+                    });
+                    if es_script {
+                        let mut todos = ent.all_scripts();
+                        if let Some(pos) = todos.iter().position(|d| {
+                            d.class_name.rsplit('.').next().unwrap_or(&d.class_name) == nombre
+                        }) {
+                            todos.remove(pos);
+                        }
+                        ent.set_scripts(todos);
+                        if ent.scripts.is_empty() {
+                            ent.components.retain(|c| c != "Script");
+                        }
+                        return Ok(format!("{nombre} en {}", ent.name));
+                    }
                     let pos = ent
                         .components
                         .iter()
