@@ -83,7 +83,18 @@ pub fn build_ui_scene_images(
     // 2) decodificación (los fallos se registran y se saltan)
     let mut decodificadas: Vec<(String, image::RgbaImage)> = Vec::new();
     for nombre in nombres {
-        let ruta = assets_root.join(&nombre);
+        // El nombre puede venir con prefijo assets/ (forma del
+        // importador) o relativo a la raiz: probar ambas.
+        let limpio = nombre
+            .strip_prefix("assets/")
+            .or_else(|| nombre.strip_prefix("Assets/"))
+            .unwrap_or(&nombre);
+        let ruta = assets_root.join(limpio);
+        let ruta = if ruta.exists() {
+            ruta
+        } else {
+            assets_root.join(&nombre)
+        };
         match image::ImageReader::open(&ruta) {
             Ok(reader) => match reader.decode() {
                 Ok(dinamica) => decodificadas.push((nombre, dinamica.to_rgba8())),

@@ -5355,6 +5355,10 @@ struct RtCanvas {
 /// el pase es función libre: los préstamos que el llamador pasa son disjuntos.
 struct EstadoUiPase<'a> {
     scene_state: &'a std::sync::Arc<std::sync::Mutex<SceneState>>,
+    /// Raiz assets del proyecto abierto: los sprites UI se resuelven
+    /// contra ella, no contra el CWD (Military HUD: 48 sprites no
+    /// abrian porque el editor corre desde el repo).
+    assets_root: std::path::PathBuf,
     ui_images_key: &'a mut String,
     ui_images_map: &'a mut crate::ui_v2::UiSceneImages,
     ui_font_atlases: &'a mut std::collections::HashMap<String, glass_renderer::SdfAtlas>,
@@ -5412,7 +5416,7 @@ fn preparar_ui_estado(
             let built = match estado.scene_state.lock() {
                 Ok(scene) => crate::ui_v2::build_ui_scene_images(
                     &scene,
-                    std::path::Path::new("assets"),
+                    &estado.assets_root,
                 ),
                 Err(_) => (crate::ui_v2::UiSceneImages::new(), None),
             };
@@ -16398,6 +16402,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     EstadoPaseCamera {
                         ui: EstadoUiPase {
                             scene_state: &self.scene_state,
+                            assets_root: self.editor_layout.project.assets_root.clone(),
                             ui_images_key: &mut self.ui_images_key,
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
@@ -16422,6 +16427,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                     EstadoPaseCamera {
                         ui: EstadoUiPase {
                             scene_state: &self.scene_state,
+                            assets_root: self.editor_layout.project.assets_root.clone(),
                             ui_images_key: &mut self.ui_images_key,
                             ui_images_map: &mut self.ui_images_map,
                             ui_font_atlases: &mut self.ui_font_atlases,
@@ -16480,6 +16486,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         EstadoPaseCamera {
                             ui: EstadoUiPase {
                                 scene_state: &self.scene_state,
+                                assets_root: self.editor_layout.project.assets_root.clone(),
                                 ui_images_key: &mut self.ui_images_key,
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
@@ -16504,6 +16511,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
                         EstadoPaseCamera {
                             ui: EstadoUiPase {
                                 scene_state: &self.scene_state,
+                                assets_root: self.editor_layout.project.assets_root.clone(),
                                 ui_images_key: &mut self.ui_images_key,
                                 ui_images_map: &mut self.ui_images_map,
                                 ui_font_atlases: &mut self.ui_font_atlases,
@@ -16722,6 +16730,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             render_ui_pase(
                 EstadoUiPase {
                     scene_state: &self.scene_state,
+                    assets_root: self.editor_layout.project.assets_root.clone(),
                     ui_images_key: &mut self.ui_images_key,
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
@@ -16755,6 +16764,7 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
             render_ui_pase(
                 EstadoUiPase {
                     scene_state: &self.scene_state,
+                    assets_root: self.editor_layout.project.assets_root.clone(),
                     ui_images_key: &mut self.ui_images_key,
                     ui_images_map: &mut self.ui_images_map,
                     ui_font_atlases: &mut self.ui_font_atlases,
