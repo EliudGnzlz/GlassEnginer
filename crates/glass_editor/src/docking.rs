@@ -390,7 +390,21 @@ impl EditorDockingLayout {
     /// actual no tiene pestaña de Juego, no hace nada.
     pub fn focus_game_tab(&mut self) {
         if let Some(path) = self.dock_state.find_tab(&EditorTab::GameView) {
-            let _ = self.dock_state.set_active_tab(path);
+            // Si Juego quedó flotante (arrastre de pestaña), Play la
+            // reacopla a la superficie principal: una ventana flotante
+            // diminuta deja el juego sin área clicable y el hit-test
+            // UI mapea contra un rect que no es el visible.
+            if !path.surface.is_main() {
+                let _ = self.dock_state.remove_tab(path);
+                self.dock_state.push_to_first_leaf(EditorTab::GameView);
+                if let Some(nueva) =
+                    self.dock_state.find_tab(&EditorTab::GameView)
+                {
+                    let _ = self.dock_state.set_active_tab(nueva);
+                }
+            } else {
+                let _ = self.dock_state.set_active_tab(path);
+            }
         }
     }
 

@@ -4973,7 +4973,25 @@ pub fn derivar_ui_desde_scripts(
     }
     for script in e.all_scripts() {
         let campos = &script.campos;
-        match script.class_name.as_str() {
+        // Botón personalizado: un script de proyecto que hereda de
+        // Selectable (firma serializada m_Interactable/m_Transition/
+        // m_Colors/m_TargetGraphic) y expone m_OnClick es, para el
+        // hit-test y el control, un Button aunque su clase no sea
+        // UnityEngine.UI.Button (p. ej. widgets MultiInput de un
+        // paquete). Sin esto su Image se come el clic y el control
+        // no se reconoce. Toggle/Slider usan m_OnValueChanged, no
+        // m_OnClick, así que no se pisan.
+        let es_boton_personalizado = campos.contains_key("m_OnClick")
+            && campos.contains_key("m_Interactable")
+            && campos.contains_key("m_Transition")
+            && campos.contains_key("m_Colors")
+            && campos.contains_key("m_TargetGraphic");
+        let clase = if es_boton_personalizado {
+            "UnityEngine.UI.Button"
+        } else {
+            script.class_name.as_str()
+        };
+        match clase {
             "UnityEngine.UI.Image" => {
                 let sprite = guid_ref(campos.get("m_Sprite"))
                     .and_then(|g| resolver_sprite(&g))
@@ -12866,5 +12884,48 @@ mod sombras_dato_escena {
         // Idempotente: no pisa lo derivado/autorado.
         derivar_ui_desde_scripts(&mut e, &|_| Some("x.png".into()));
         assert_eq!(e.ui_text.as_ref().unwrap().text, "Spawn");
+    }
+
+    #[test]
+    fn derivar_ui_boton_personalizado_selectable() {
+        // Script de proyecto que hereda de Selectable con m_OnClick:
+        // debe derivar ui_button aunque no sea UnityEngine.UI.Button.
+        let mut e = EntityData::new(2, "SpawnButton".into(), vec!["Script".into()]);
+        let mut btn = ScriptComponentData {
+            class_name: "MultiInputButton".into(),
+            ..ScriptComponentData::default()
+        };
+        for (k, v) in [
+            ("m_OnClick", serde_json::json!({})),
+            ("m_Interactable", serde_json::json!(1)),
+            ("m_Transition", serde_json::json!(1)),
+            ("m_Colors", serde_json::json!({})),
+            ("m_TargetGraphic", serde_json::json!({})),
+        ] {
+            btn.campos.insert(k.into(), v);
+        }
+        e.add_script(btn);
+        derivar_ui_desde_scripts(&mut e, &|_| None);
+        assert!(e.ui_button.is_some(), "ui_button derivado de subclase");
+        assert!(e.components.iter().any(|c| c == "Button"));
+
+        // Un Selectable sin m_OnClick (Toggle/Slider) no se convierte.
+        let mut t = EntityData::new(3, "Toggle".into(), vec!["Script".into()]);
+        let mut tog = ScriptComponentData {
+            class_name: "MiToggle".into(),
+            ..ScriptComponentData::default()
+        };
+        for (k, v) in [
+            ("m_OnValueChanged", serde_json::json!({})),
+            ("m_Interactable", serde_json::json!(1)),
+            ("m_Transition", serde_json::json!(1)),
+            ("m_Colors", serde_json::json!({})),
+            ("m_TargetGraphic", serde_json::json!({})),
+        ] {
+            tog.campos.insert(k.into(), v);
+        }
+        t.add_script(tog);
+        derivar_ui_desde_scripts(&mut t, &|_| None);
+        assert!(t.ui_button.is_none());
     }
 }
