@@ -172,6 +172,50 @@ internal sealed class MaterialJson
 /// </summary>
 public sealed class Material
 {
+    /// <summary>Verdadero si la referencia no es nula, como el
+    /// fake-null de UnityEngine.Object.</summary>
+    public static implicit operator bool(Material material) => material is not null;
+
+    private readonly System.Collections.Generic.Dictionary<string, Color> _coloresRespaldo =
+        new System.Collections.Generic.Dictionary<string, Color>();
+    private readonly System.Collections.Generic.Dictionary<string, float> _floatsRespaldo =
+        new System.Collections.Generic.Dictionary<string, float>();
+
+    public Color GetColor(string name) =>
+        name is "_Color" or "_BaseColor" ? color
+        : _coloresRespaldo.TryGetValue(name, out var c) ? c : Color.white;
+    public Color GetColor(int nameID) => GetColor(nameID.ToString());
+    public void SetColor(string name, Color value)
+    {
+        if (name is "_Color" or "_BaseColor") color = value;
+        else _coloresRespaldo[name] = value;
+    }
+    public void SetColor(int nameID, Color value) => SetColor(nameID.ToString(), value);
+    public float GetFloat(string name) =>
+        _floatsRespaldo.TryGetValue(name, out var f) ? f : 0f;
+    public float GetFloat(int nameID) => GetFloat(nameID.ToString());
+    public void SetFloat(string name, float value) => _floatsRespaldo[name] = value;
+    public void SetFloat(int nameID, float value) => SetFloat(nameID.ToString(), value);
+    private readonly System.Collections.Generic.HashSet<string> _keywords =
+        new System.Collections.Generic.HashSet<string>();
+    public void EnableKeyword(string keyword) => _keywords.Add(keyword);
+    public void DisableKeyword(string keyword) => _keywords.Remove(keyword);
+    public bool IsKeywordEnabled(string keyword) => _keywords.Contains(keyword);
+    public string[] shaderKeywords
+    {
+        get => System.Linq.Enumerable.ToArray(_keywords);
+        set
+        {
+            _keywords.Clear();
+            if (value != null)
+                foreach (var k in value) _keywords.Add(k);
+        }
+    }
+    public bool HasProperty(string name) =>
+        name is "_Color" or "_BaseColor" or "_MainTex" ||
+        _coloresRespaldo.ContainsKey(name) || _floatsRespaldo.ContainsKey(name);
+    public bool HasProperty(int nameID) => HasProperty(nameID.ToString());
+
     private Color _albedo = Color.white;
     private string? _texture;
     private float _metallic;
@@ -247,7 +291,7 @@ public sealed class Material
         }
         catch (JsonException ex)
         {
-            RuntimeBridge.Log(1, "Material.Refresh: JSON invalido del motor: " + ex.Message);
+            RuntimeBridge.Log(3, "Material.Refresh: JSON invalido del motor: " + ex.Message);
             IsValid = false;
             return false;
         }
@@ -594,7 +638,7 @@ public Color color
     {
         if (!IsValid)
         {
-            RuntimeBridge.Log(1, "Material." + campo + ": el material no es valido (handle obsoleto o destruido); escritura ignorada.");
+            RuntimeBridge.Log(3, "Material." + campo + ": el material no es valido (handle obsoleto o destruido); escritura ignorada.");
             return false;
         }
         return true;
@@ -614,7 +658,7 @@ public Color color
         int rc = RuntimeBridge.MaterialSetJson(Handle, json);
         if (rc == 0) return true;
 
-        RuntimeBridge.Log(1, "Material." + campo + ": " + RuntimeBridge.MaterialLastError());
+        RuntimeBridge.Log(3, "Material." + campo + ": " + RuntimeBridge.MaterialLastError());
 
         // Si el handle ha quedado obsoleto, Refresh() falla: marcamos el material como invalido.
         if (!Refresh())

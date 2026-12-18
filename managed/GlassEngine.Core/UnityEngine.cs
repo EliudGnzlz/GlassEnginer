@@ -127,6 +127,23 @@ namespace UnityEngine
         );
 
         public static float Dot(Vector2 lhs, Vector2 rhs) => lhs.x * rhs.x + lhs.y * rhs.y;
+        public static float Distance(Vector2 a, Vector2 b) => (a - b).magnitude;
+
+        /// <summary>Ángulo en grados entre dos vectores, como en Unity.</summary>
+        public static float Angle(Vector2 from, Vector2 to)
+        {
+            float denom = (float)Math.Sqrt(from.sqrMagnitude * to.sqrMagnitude);
+            if (denom < 1e-15f) return 0f;
+            float cos = Math.Clamp(Dot(from, to) / denom, -1f, 1f);
+            return (float)(Math.Acos(cos) * (180.0 / Math.PI));
+        }
+
+        public static float SignedAngle(Vector2 from, Vector2 to)
+        {
+            float angulo = Angle(from, to);
+            float cruz = from.x * to.y - from.y * to.x;
+            return cruz < 0f ? -angulo : angulo;
+        }
 
         public static Vector2 Lerp(Vector2 a, Vector2 b, float t)
         {
@@ -155,6 +172,10 @@ namespace UnityEngine
         public Vector3(float x, float y) { this.x = x; this.y = y; this.z = 0f; }
 
         public static Vector3 zero => new(0f, 0f, 0f);
+        public static Vector3 positiveInfinity => new(
+            float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        public static Vector3 negativeInfinity => new(
+            float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
         public static Vector3 one => new(1f, 1f, 1f);
         public static Vector3 forward => new(0f, 0f, 1f);
         public static Vector3 back => new(0f, 0f, -1f);
@@ -806,7 +827,31 @@ namespace UnityEngine
         public static float Lerp(float a, float b, float t) => a + (b - a) * Clamp01(t);
         public static float Abs(float f) => MathF.Abs(f);
         public static float Max(float a, float b) => MathF.Max(a, b);
+        public static float Max(params float[] values)
+        {
+            float m = float.NegativeInfinity;
+            foreach (float v in values) m = MathF.Max(m, v);
+            return m;
+        }
+        public static int Max(params int[] values)
+        {
+            int m = int.MinValue;
+            foreach (int v in values) m = Math.Max(m, v);
+            return m;
+        }
         public static float Min(float a, float b) => MathF.Min(a, b);
+        public static float Min(params float[] values)
+        {
+            float m = float.PositiveInfinity;
+            foreach (float v in values) m = MathF.Min(m, v);
+            return m;
+        }
+        public static int Min(params int[] values)
+        {
+            int m = int.MaxValue;
+            foreach (int v in values) m = Math.Min(m, v);
+            return m;
+        }
 
         // Sobrecargas de enteros (F-Dungeon): sin ellas, Max(1, n)
         // ligaba con la de flotantes y el resultado no cabía en un
@@ -1256,6 +1301,10 @@ namespace UnityEngine
 
         public static Vector2 mousePosition => GlassEngine.Core.Input.mousePosition;
 
+        /// <summary>Acelerómetro: sin sensor en esta plataforma, cero
+        /// como en un equipo sin acelerómetro.</summary>
+        public static Vector3 acceleration => Vector3.zero;
+
         public static Vector2 mouseScrollDelta => GlassEngine.Core.Input.mouseScrollDelta;
 
         public static bool GetMouseButton(int button) => GlassEngine.Core.Input.GetMouseButton(button);
@@ -1338,9 +1387,9 @@ namespace UnityEngine
     {
         public static void Log(object message) => RuntimeBridge.Log(2, message?.ToString() ?? "null");
         public static void Log(object message, Object context) => Log(message);
-        public static void LogWarning(object message) => RuntimeBridge.Log(1, message?.ToString() ?? "null");
+        public static void LogWarning(object message) => RuntimeBridge.Log(3, message?.ToString() ?? "null");
         public static void LogWarning(object message, Object context) => LogWarning(message);
-        public static void LogError(object message) => RuntimeBridge.Log(0, message?.ToString() ?? "null");
+        public static void LogError(object message) => RuntimeBridge.Log(4, message?.ToString() ?? "null");
         public static void LogError(object message, Object context) => LogError(message);
 
         private static string Formatear(string formato, object[] args)
@@ -1422,6 +1471,10 @@ namespace UnityEngine
     public class Object
     {
         public string name { get; set; } = "GameObject";
+
+        /// <summary>Atajo de Unity a Debug.Log, heredado por todo
+        /// MonoBehaviour.</summary>
+        public static void print(object message) => Debug.Log(message);
 
         /// <summary>Marcas de ocultación/guardado estilo Unity (solo el dato en v1).</summary>
         public HideFlags hideFlags { get; set; } = HideFlags.None;
@@ -1605,6 +1658,25 @@ namespace UnityEngine
             AplicarPadreConservandoLocal(clonRaiz, original, parent);
             DespertarClon(clonRaiz);
             return clon!;
+        }
+
+        /// <summary>Instancia como hijo del padre; con
+        /// worldPositionStays conserva el transform de mundo del
+        /// original, sin él usa su local (Unity).</summary>
+        public static Object Instantiate(Object original, Transform parent, bool worldPositionStays)
+        {
+            var clon = InstanciarNucleo(original, out var clonRaiz);
+            if (worldPositionStays && clonRaiz is not null)
+                clonRaiz.transform.SetParent(parent, true);
+            else
+                AplicarPadreConservandoLocal(clonRaiz, original, parent);
+            DespertarClon(clonRaiz);
+            return clon!;
+        }
+
+        public static T Instantiate<T>(T original, Transform parent, bool worldPositionStays) where T : Object
+        {
+            return (T)Instantiate((Object)original!, parent, worldPositionStays);
         }
 
         /// <summary>Forma genérica de <see cref="Instantiate(Object)"/>.</summary>
@@ -1941,6 +2013,10 @@ namespace UnityEngine
         public static T FindFirstObjectByType<T>() where T : Object
             => FindObjectOfType<T>(false);
 
+        public static T FindFirstObjectByType<T>(FindObjectsInactive inactive) where T : Object
+            => FindFirstObjectByType<T>(inactive == FindObjectsInactive.Include);
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object
+            => FindFirstObjectByType<T>(inactive == FindObjectsInactive.Include);
         public static T FindFirstObjectByType<T>(bool includeInactive) where T : Object
             => FindObjectOfType<T>(includeInactive);
 
@@ -1967,6 +2043,9 @@ namespace UnityEngine
 
         public static T[] FindObjectsByType<T>(FindObjectsSortMode sortMode) where T : Object
             => FindObjectsByType<T>(false, sortMode);
+
+        public static T[] FindObjectsByType<T>(FindObjectsInactive inactive, FindObjectsSortMode sortMode) where T : Object
+            => FindObjectsByType<T>(inactive == FindObjectsInactive.Include, sortMode);
 
         public static T[] FindObjectsByType<T>(bool includeInactive, FindObjectsSortMode sortMode) where T : Object
         {
@@ -2190,6 +2269,13 @@ namespace UnityEngine
         InstanceID
     }
 
+    /// <summary>Si FindObjectsByType incluye objetos inactivos (Unity).</summary>
+    public enum FindObjectsInactive
+    {
+        Exclude,
+        Include
+    }
+
     /// <summary>
     /// Primitivas integradas del motor: cada valor nombra el modelo del
     /// AssetCache con esa forma y su collider inferido (la esfera choca
@@ -2207,6 +2293,24 @@ namespace UnityEngine
     public class Component : Object
     {
         public GameObject gameObject { get; internal set; } = null!;
+        public void SendMessage(string methodName) => gameObject.SendMessage(methodName);
+        public void SendMessage(string methodName, object value) =>
+            gameObject.SendMessage(methodName, value);
+        public void SendMessage(string methodName, SendMessageOptions options) =>
+            gameObject.SendMessage(methodName, options);
+        public void SendMessage(string methodName, object value, SendMessageOptions options) =>
+            gameObject.SendMessage(methodName, value, options);
+        public void BroadcastMessage(string methodName) => gameObject.BroadcastMessage(methodName);
+        public void BroadcastMessage(string methodName, object value) =>
+            gameObject.BroadcastMessage(methodName, value);
+        public void BroadcastMessage(string methodName, SendMessageOptions options) =>
+            gameObject.BroadcastMessage(methodName, options);
+        public void SendMessageUpwards(string methodName) =>
+            gameObject.SendMessageUpwards(methodName);
+        public void SendMessageUpwards(string methodName, object value) =>
+            gameObject.SendMessageUpwards(methodName, value);
+        public void SendMessageUpwards(string methodName, SendMessageOptions options) =>
+            gameObject.SendMessageUpwards(methodName, options);
 
         /// <summary>
         /// True si el componente nació por código (AddComponent) y no de
@@ -2467,8 +2571,17 @@ namespace UnityEngine
         internal virtual void OnEnabledChanged(bool value) { }
     }
 
-    public class Transform : Component
+    public class Transform : Component, System.Collections.IEnumerable
     {
+        /// <summary>Enumerar un Transform recorre sus hijos directos,
+        /// como en Unity (foreach (Transform hijo in transform)).</summary>
+        public System.Collections.IEnumerator GetEnumerator()
+        {
+            int n = childCount;
+            for (int i = 0; i < n; i++)
+                yield return GetChild(i);
+        }
+
         // Durante el tick (bloque «FFI por lotes») estas tres
         // propiedades trabajan sobre la caché del frame: leer y
         // escribir no cruza la frontera. Fuera del tick, o si la
@@ -2690,6 +2803,35 @@ namespace UnityEngine
         {
             get => rotation.eulerAngles;
             set => rotation = Quaternion.Euler(value.x, value.y, value.z);
+        }
+
+        /// <summary>Matriz local→mundo (posición, rotación y escala
+        /// compuestas), como en Unity.</summary>
+        public Matrix4x4 localToWorldMatrix => Matrix4x4.TRS(position, rotation, lossyScale);
+
+        /// <summary>Matriz mundo→local, inversa de la anterior.</summary>
+        public Matrix4x4 worldToLocalMatrix => localToWorldMatrix.inverse;
+
+        /// <summary>Fija posición y rotación de mundo de una vez.</summary>
+        public void SetPositionAndRotation(Vector3 newPosition, Quaternion newRotation)
+        {
+            position = newPosition;
+            rotation = newRotation;
+        }
+
+        /// <summary>Fija posición y rotación locales de una vez.</summary>
+        /// <summary>Gira alrededor de un punto y eje, como en Unity.</summary>
+        public void RotateAround(Vector3 point, Vector3 axis, float angle)
+        {
+            Quaternion q = Quaternion.AngleAxis(angle, axis);
+            position = point + q * (position - point);
+            rotation = q * rotation;
+        }
+
+        public void SetLocalPositionAndRotation(Vector3 newLocalPosition, Quaternion newLocalRotation)
+        {
+            localPosition = newLocalPosition;
+            localRotation = newLocalRotation;
         }
 
         public Vector3 localEulerAngles
@@ -3042,9 +3184,121 @@ namespace UnityEngine
     }
     }
 
+    public enum SendMessageOptions
+    {
+        RequireReceiver,
+        DontRequireReceiver
+    }
+
     public class GameObject : Object
     {
         public ulong EntityId { get; internal set; }
+        /// <summary>El propio objeto, como en Unity.</summary>
+        public GameObject gameObject => this;
+        /// <summary>Marca estática (dato; el horneado la consume).</summary>
+        public bool isStatic { get; set; }
+
+        public void SendMessage(string methodName) =>
+            EnviarMensaje(methodName, null, SendMessageOptions.RequireReceiver, 0);
+        public void SendMessage(string methodName, object value) =>
+            EnviarMensaje(methodName, value, SendMessageOptions.RequireReceiver, 0);
+        public void SendMessage(string methodName, SendMessageOptions options) =>
+            EnviarMensaje(methodName, null, options, 0);
+        public void SendMessage(string methodName, object value, SendMessageOptions options) =>
+            EnviarMensaje(methodName, value, options, 0);
+        public void BroadcastMessage(string methodName) =>
+            EnviarMensaje(methodName, null, SendMessageOptions.RequireReceiver, 1);
+        public void BroadcastMessage(string methodName, object value) =>
+            EnviarMensaje(methodName, value, SendMessageOptions.RequireReceiver, 1);
+        public void BroadcastMessage(string methodName, SendMessageOptions options) =>
+            EnviarMensaje(methodName, null, options, 1);
+        public void BroadcastMessage(string methodName, object value, SendMessageOptions options) =>
+            EnviarMensaje(methodName, value, options, 1);
+        public void SendMessageUpwards(string methodName) =>
+            EnviarMensaje(methodName, null, SendMessageOptions.RequireReceiver, 2);
+        public void SendMessageUpwards(string methodName, object value) =>
+            EnviarMensaje(methodName, value, SendMessageOptions.RequireReceiver, 2);
+        public void SendMessageUpwards(string methodName, SendMessageOptions options) =>
+            EnviarMensaje(methodName, null, options, 2);
+        public void SendMessageUpwards(string methodName, object value, SendMessageOptions options) =>
+            EnviarMensaje(methodName, value, options, 2);
+
+        // alcance: 0 propio, 1 propio+hijos, 2 propio+padres (Unity).
+        private void EnviarMensaje(string methodName, object? value,
+            SendMessageOptions options, int alcance)
+        {
+            var destinos = new System.Collections.Generic.List<GameObject>();
+            if (alcance == 2)
+            {
+                for (GameObject? actual = this; actual is not null;
+                     actual = actual.transform.parent?.gameObject)
+                    destinos.Add(actual);
+            }
+            else
+            {
+                RecogerDestino(this, alcance == 1, destinos);
+            }
+            int recibidos = 0;
+            foreach (var go in destinos)
+            {
+                foreach (var comp in new System.Collections.Generic.List<Component>(go._components))
+                {
+                    if (comp is Transform)
+                        continue;
+                    var tipo = comp.GetType();
+                    System.Reflection.MethodInfo? metodo = null;
+                    foreach (var m in tipo.GetMethods(
+                        System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.NonPublic))
+                    {
+                        if (m.Name != methodName)
+                            continue;
+                        var pars = m.GetParameters();
+                        if (value is null && pars.Length == 0)
+                        { metodo = m; break; }
+                        if (value is not null && pars.Length == 1 &&
+                            pars[0].ParameterType.IsInstanceOfType(value))
+                        { metodo = m; break; }
+                        if (value is not null && pars.Length == 0 && metodo is null)
+                            metodo = m;
+                    }
+                    if (metodo is null)
+                        continue;
+                    recibidos++;
+                    try
+                    {
+                        metodo.Invoke(comp,
+                            metodo.GetParameters().Length == 0
+                                ? null : new object?[] { value });
+                    }
+                    catch (System.Exception ex)
+                    {
+                        var real = ex is System.Reflection.TargetInvocationException
+                            { InnerException: { } inner } ? inner : ex;
+                        Debug.LogError(
+                            $"Error en {methodName} de '{tipo.Name}': {real.Message}");
+                    }
+                }
+            }
+            if (recibidos == 0 && options == SendMessageOptions.RequireReceiver)
+                Debug.LogError(
+                    $"SendMessage {methodName} has no receiver!");
+        }
+
+        private static void RecogerDestino(GameObject go, bool conHijos,
+            System.Collections.Generic.List<GameObject> destino)
+        {
+            destino.Add(go);
+            if (!conHijos)
+                return;
+            for (int i = 0; i < go.transform.childCount; i++)
+            {
+                var hijo = go.transform.GetChild(i);
+                if (hijo is not null)
+                    RecogerDestino(hijo.gameObject, true, destino);
+            }
+        }
         public Transform transform { get; }
         public string tag { get; set; } = "Untagged";
 
@@ -3197,7 +3451,11 @@ private int _layer;
         {
             GameObject? mejor = null;
             ulong mejorId = 0;
-            foreach (var par in _entityMap)
+            // Foto: activeInHierarchy puede materializar wrappers
+            // (transform.parent) y registrarlos en el mapa durante
+            // la enumeración (cazado con Highway Racer en SpawnPlayer).
+            foreach (var par in new System.Collections.Generic.List<
+                System.Collections.Generic.KeyValuePair<ulong, GameObject>>(_entityMap))
             {
                 var go = par.Value;
                 if (go is null || !go.activeInHierarchy) continue;
@@ -3241,7 +3499,8 @@ private int _layer;
             if (tag is null) return System.Array.Empty<GameObject>();
 
             var encontrados = new System.Collections.Generic.List<(ulong id, GameObject go)>();
-            foreach (var par in _entityMap)
+            foreach (var par in new System.Collections.Generic.List<
+                System.Collections.Generic.KeyValuePair<ulong, GameObject>>(_entityMap))
             {
                 var go = par.Value;
                 if (go is null || !go.activeInHierarchy) continue;
@@ -4413,8 +4672,8 @@ private int _layer;
         /// </summary>
         internal float VolumenEfectivo(float escala = 1f)
         {
-            if (mute || AudioListener.pause) return 0f;
-            float v = volume * escala * AudioListener.volume;
+            if (mute || (AudioListener.pause && !ignoreListenerPause)) return 0f;
+            float v = volume * escala * (ignoreListenerVolume ? 1f : AudioListener.volume);
             if (_outputAudioMixerGroup != null)
                 v *= _outputAudioMixerGroup.GananciaLineal;
             float blend = Math.Clamp(spatialBlend, 0f, 1f);
@@ -4600,6 +4859,14 @@ private int _layer;
     /// Silencia la fuente. Respaldo local; el mezclador aún no lo aplica en v1.
     /// </summary>
     public bool mute { get; set; }
+
+    /// <summary>Si true, la pausa global del oyente no silencia esta
+    /// fuente (Unity). Se aplica en VolumenEfectivo.</summary>
+    public bool ignoreListenerPause { get; set; }
+
+    /// <summary>Si true, el volumen global del oyente no afecta a
+    /// esta fuente (Unity). Se aplica en VolumenEfectivo.</summary>
+    public bool ignoreListenerVolume { get; set; }
 
     /// <summary>
     /// Distancia mínima de atenuación. Defecto Unity: 1. Respaldo local.
@@ -5377,6 +5644,11 @@ private int _layer;
         /// se ignoran. Si el hash no tiene nombre registrado o colisionó, avisa
         /// y no hace nada.
         /// </summary>
+        public void Play(int stateNameHash) => Play(stateNameHash, -1, 0f);
+        public void Play(int stateNameHash, int layer) => Play(stateNameHash, layer, 0f);
+        public void Play(string stateName, int layer) => Play(stateName);
+        public void Play(string stateName, int layer, float normalizedTime) => Play(stateName);
+
         public void Play(int stateNameHash, int layer, float normalizedTime)
         {
             if (normalizedTime != 0f)
@@ -6345,6 +6617,21 @@ public enum LightType
         // el puente aún sin enlazar). Los valores locales son la verdad
         // hasta el primer setter.
         public Light() { }
+
+        private bool _enabled = true;
+        /// <summary>Encendida/apagada, como en Unity (Behaviour.enabled).</summary>
+        public bool enabled
+        {
+            get => _enabled;
+            set
+            {
+                _enabled = value;
+                RuntimeBridge.LightSetIntensity(EntityId, value ? _intensity : 0f);
+            }
+        }
+
+        /// <summary>Modo de render de la luz (dato, como en Unity).</summary>
+        public LightRenderMode renderMode { get; set; } = LightRenderMode.Auto;
 
         public Color color
         {

@@ -228,6 +228,38 @@ namespace UnityEngine
     /// Estela tras un objeto en movimiento, como en Unity.
     /// Divergencia v1: datos fieles en respaldo local, sin dibujo.
     /// </summary>
+    /// <summary>Renderer de un sistema de partículas, como en Unity:
+    /// tipo propio para que los scripts lo distingan de otros
+    /// renderers (is/as/GetComponent).</summary>
+    public class ParticleSystemRenderer : Renderer
+    {
+        public ParticleSystemRenderMode renderMode { get; set; } = ParticleSystemRenderMode.Billboard;
+        public float lengthScale { get; set; } = 2f;
+        public float velocityScale { get; set; }
+        public float cameraVelocityScale { get; set; }
+        public float normalDirection { get; set; } = 1f;
+        public float minParticleSize { get; set; }
+        public float maxParticleSize { get; set; } = 0.5f;
+        public ParticleSystemRenderSpace alignment { get; set; } = ParticleSystemRenderSpace.View;
+        public Vector3 pivot { get; set; }
+        public bool enableGPUInstancing { get; set; }
+        public bool allowRoll { get; set; } = true;
+        public bool freeformStretching { get; set; }
+        public bool rotateWithStretchDirection { get; set; } = true;
+        public Mesh mesh { get; set; }
+        public Material trailMaterial { get; set; }
+    }
+
+    public enum ParticleSystemRenderMode
+    {
+        Billboard, Stretch, HorizontalBillboard, VerticalBillboard, Mesh, None
+    }
+
+    public enum ParticleSystemRenderSpace
+    {
+        View, World, Local, Facing, Velocity
+    }
+
     public class TrailRenderer : Renderer
     {
         /// <summary>Segundos que vive la estela.</summary>

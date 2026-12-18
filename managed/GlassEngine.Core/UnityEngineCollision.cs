@@ -34,6 +34,19 @@ namespace UnityEngine;
                 Mathf.Abs(max.z - min.z));
         }
 
+        /// <summary>Punto de la caja más cercano al dado, como en Unity.</summary>
+        public Vector3 ClosestPoint(Vector3 point) => new(
+            Math.Clamp(point.x, min.x, max.x),
+            Math.Clamp(point.y, min.y, max.y),
+            Math.Clamp(point.z, min.z, max.z));
+
+        /// <summary>Distancia al cuadrado a la caja (0 dentro), como en Unity.</summary>
+        public float SqrDistance(Vector3 point)
+        {
+            Vector3 d = ClosestPoint(point) - point;
+            return d.sqrMagnitude;
+        }
+
         public bool Contains(Vector3 point)
             => point.x >= min.x && point.x <= max.x
             && point.y >= min.y && point.y <= max.y
@@ -43,6 +56,15 @@ namespace UnityEngine;
             => min.x <= other.max.x && max.x >= other.min.x
             && min.y <= other.max.y && max.y >= other.min.y
             && min.z <= other.max.z && max.z >= other.min.z;
+
+        public void Encapsulate(Bounds bounds)
+        {
+            Encapsulate(bounds.min);
+            Encapsulate(bounds.max);
+        }
+
+        public void Expand(float amount) => extents += new Vector3(amount, amount, amount) * 0.5f;
+        public void Expand(Vector3 amount) => extents += amount * 0.5f;
 
         public void Encapsulate(Vector3 point)
         {
@@ -426,6 +448,15 @@ public class Collision
     public ContactPoint GetContact(int index) => contacts[index];
 
     /// <summary>Sustituye el contenido de <paramref name="contacts"/> y devuelve cuántos hay.</summary>
+    public int GetContacts(ContactPoint[] contacts)
+    {
+        if (contacts is null)
+            throw new ArgumentNullException(nameof(contacts));
+        int n = Math.Min(contacts.Length, this.contacts.Length);
+        Array.Copy(this.contacts, contacts, n);
+        return n;
+    }
+
     public int GetContacts(List<ContactPoint> contacts)
     {
         if (contacts is null)

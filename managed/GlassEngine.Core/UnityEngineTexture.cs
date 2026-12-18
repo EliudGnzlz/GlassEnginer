@@ -1101,6 +1101,10 @@ namespace UnityEngine
 
     public sealed class Sprite : Object
     {
+        /// <summary>El Image plano de la fachada guarda el sprite por
+        /// nombre; esta conversión deja asignarle un Sprite real.</summary>
+        public static implicit operator string(Sprite sprite) => sprite?.name ?? string.Empty;
+
         public Texture2D texture { get; private set; }
         public Rect rect { get; private set; }
         public Vector2 pivot { get; private set; }

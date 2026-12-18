@@ -479,6 +479,20 @@ namespace UnityEngine
                 set => _sistema._emissionEnabled = value;
             }
 
+            public float rateOverTimeMultiplier
+            {
+                get => _sistema._emissionRateOverTime.constant;
+                set => _sistema._emissionRateOverTime =
+                    new MinMaxCurve(value);
+            }
+
+            public float rateOverDistanceMultiplier
+            {
+                get => _sistema._emissionRateOverDistance.constant;
+                set => _sistema._emissionRateOverDistance =
+                    new MinMaxCurve(value);
+            }
+
             public MinMaxCurve rateOverTime
             {
                 get => _sistema._emissionRateOverTime;

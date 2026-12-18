@@ -400,24 +400,31 @@ namespace UnityEngine
                     CrearComponenteClon(componente, clon, mapa, mapaComponentes, pares);
             }
 
+            // Emparejar por nombre, no por conteo/índice: el wrapper
+            // del original (prefab) puede no tener materializados
+            // todos los hijos que el clon nativo sí trae, y al revés
+            // (cazado con Highway Racer: Wheel_FL 0 vs 8, Lights 8
+            // vs 0; omitir el subárbol perdía componentes de código).
             int hijosOriginal = original.transform.childCount;
             int hijosClon = clon.transform.childCount;
-            if (hijosOriginal != hijosClon)
+            var clonPorNombre = new Dictionary<string, Queue<Transform>>();
+            for (int i = 0; i < hijosClon; i++)
             {
-                Debug.LogError(
-                    $"[Clonado] La estructura de '{original.name}' no coincide con el clon nativo " +
-                    $"(hijos {hijosOriginal} vs {hijosClon}); se omite el subárbol.");
-                return;
+                Transform? hc = clon.transform.GetChild(i);
+                if (hc is null) continue;
+                if (!clonPorNombre.TryGetValue(hc.gameObject.name, out var cola))
+                    clonPorNombre[hc.gameObject.name] = cola = new Queue<Transform>();
+                cola.Enqueue(hc);
             }
             for (int i = 0; i < hijosOriginal; i++)
             {
                 Transform? hijoOriginal = original.transform.GetChild(i);
-                Transform? hijoClon = clon.transform.GetChild(i);
-                if (hijoOriginal is null || hijoClon is null)
-                {
-                    Debug.LogError($"[Clonado] No se pudo emparejar el hijo {i} de '{original.name}'.");
+                if (hijoOriginal is null)
                     continue;
-                }
+                if (!clonPorNombre.TryGetValue(hijoOriginal.gameObject.name, out var cola)
+                    || cola.Count == 0)
+                    continue;
+                Transform hijoClon = cola.Dequeue();
                 ClonarComponentesDeCodigoNodo(
                     hijoOriginal.gameObject, hijoClon.gameObject,
                     mapa, mapaComponentes, pares, visitados, profundidad + 1);

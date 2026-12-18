@@ -344,9 +344,12 @@ internal sealed class CoroutineScheduler
         if (!s_excepcionesVistas.Add(clave))
             return;
 
+        string stack = ex.StackTrace ?? string.Empty;
+        string[] lineas = stack.Split('\n');
+        if (lineas.Length > 10) stack = string.Join("\n", lineas[..10]);
         UnityEngine.Debug.LogError(
             $"[Corrutinas] Excepción en la corrutina {nombre}; se detiene solo esta rutina " +
-            $"(las repeticiones idénticas no se vuelven a loguear):\n{ex.GetType().Name}: {ex.Message}");
+            $"(las repeticiones idénticas no se vuelven a loguear):\n{ex.GetType().Name}: {ex.Message}\n{stack}");
     }
 
     private static void WarnUnknownYield(Type tipo)

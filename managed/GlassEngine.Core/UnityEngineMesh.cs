@@ -17,6 +17,8 @@ public class Mesh : Object
     private Vector2[] _uv = Array.Empty<Vector2>();
     private int[] _triangles = Array.Empty<int>();
     private Color32[] _colors32 = Array.Empty<Color32>();
+    private Color[] _colors = Array.Empty<Color>();
+    private Vector4[] _tangents = Array.Empty<Vector4>();
     private Bounds _bounds;
 
     /// <summary>Colores por vértice (32 bits), como en Unity.</summary>
@@ -24,6 +26,20 @@ public class Mesh : Object
     {
         get => _colors32;
         set => _colors32 = value ?? Array.Empty<Color32>();
+    }
+
+    /// <summary>Colores por vértice, como en Unity.</summary>
+    public Color[] colors
+    {
+        get => _colors;
+        set => _colors = value ?? Array.Empty<Color>();
+    }
+
+    /// <summary>Tangentes por vértice, como en Unity.</summary>
+    public Vector4[] tangents
+    {
+        get => _tangents;
+        set => _tangents = value ?? Array.Empty<Vector4>();
     }
 
     /// <summary>Posiciones de los vértices.</summary>
@@ -125,6 +141,24 @@ public class Mesh : Object
 
     /// <summary>Fija los vértices desde una lista.</summary>
     public void SetVertices(List<Vector3> inVertices) => vertices = inVertices.ToArray();
+    public void SetVertices(Vector3[] inVertices) => vertices = inVertices;
+    public void SetNormals(List<Vector3> inNormals) => normals = inNormals.ToArray();
+    public void SetNormals(Vector3[] inNormals) => normals = inNormals;
+    public void SetTangents(List<Vector4> inTangents) => tangents = inTangents.ToArray();
+    public void SetTangents(Vector4[] inTangents) => tangents = inTangents;
+    public void SetColors(List<Color> inColors) => colors = inColors.ToArray();
+    public void SetColors(Color[] inColors) => colors = inColors;
+    public void SetColors(List<Color32> inColors) => colors32 = inColors.ToArray();
+    public void SetColors(Color32[] inColors) => colors32 = inColors;
+    public void SetUVs(int channel, List<Vector2> uvs) { if (channel == 0) uv = uvs.ToArray(); }
+    public void SetUVs(int channel, Vector2[] uvs) { if (channel == 0) uv = uvs; }
+    public void SetTriangles(int[] inTriangles, int submesh) => triangles = inTriangles;
+
+    private bool _dinamica;
+    /// <summary>Marca la malla como dinámica (Unity): dato fiel.</summary>
+    public void MarkDynamic() => _dinamica = true;
+    public bool isReadable => true;
+    public bool canAccess => true;
 
     /// <summary>Fija los triángulos de la submalla indicada (v1: solo la 0).</summary>
     public void SetTriangles(List<int> inTriangles, int submesh) => triangles = inTriangles.ToArray();

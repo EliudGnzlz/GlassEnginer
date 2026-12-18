@@ -88,14 +88,14 @@ public class MeshRenderer : Renderer
         uint handle = RuntimeBridge.MaterialGetInstance(EntityId, rango);
         if (handle == 0)
         {
-            RuntimeBridge.Log(1, $"MeshRenderer: no se pudo obtener la instancia del rango {rango} (entidad {EntityId}).");
+            RuntimeBridge.Log(3, $"MeshRenderer: no se pudo obtener la instancia del rango {rango} (entidad {EntityId}).");
             return;
         }
 
         int rc = RuntimeBridge.MaterialSetJson(handle, valor.JsonCompleto());
         if (rc != 0)
         {
-            RuntimeBridge.Log(1, $"MeshRenderer: fallo al asignar material en rango {rango} (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
+            RuntimeBridge.Log(3, $"MeshRenderer: fallo al asignar material en rango {rango} (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
         }
     }
 
@@ -117,7 +117,7 @@ public class MeshRenderer : Renderer
         {
             if (!RuntimeBridge.MaterialBridgeAvailable)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.material: puente de materiales no conectado.");
+                RuntimeBridge.Log(3, "MeshRenderer.material: puente de materiales no conectado.");
                 return;
             }
 
@@ -132,7 +132,7 @@ public class MeshRenderer : Renderer
 
             if (RangeCount == 0)
             {
-                RuntimeBridge.Log(1, $"MeshRenderer.material: la entidad {EntityId} no tiene rangos de malla.");
+                RuntimeBridge.Log(3, $"MeshRenderer.material: la entidad {EntityId} no tiene rangos de malla.");
                 return;
             }
 
@@ -173,7 +173,7 @@ public class MeshRenderer : Renderer
         {
             if (!RuntimeBridge.MaterialBridgeAvailable)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.materials: puente de materiales no conectado.");
+                RuntimeBridge.Log(3, "MeshRenderer.materials: puente de materiales no conectado.");
                 return;
             }
 
@@ -194,7 +194,7 @@ public class MeshRenderer : Renderer
                 Material? mat = value[i];
                 if (mat is null)
                 {
-                    RuntimeBridge.Log(1, $"MeshRenderer.materials: elemento {i} es null; se ignora.");
+                    RuntimeBridge.Log(3, $"MeshRenderer.materials: elemento {i} es null; se ignora.");
                     continue;
                 }
 
@@ -221,26 +221,26 @@ public class MeshRenderer : Renderer
         {
             if (!RuntimeBridge.MaterialBridgeAvailable)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.sharedMaterial: puente de materiales no conectado.");
+                RuntimeBridge.Log(3, "MeshRenderer.sharedMaterial: puente de materiales no conectado.");
                 return;
             }
 
             if (value is null)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.sharedMaterial: asignar null no esta soportado.");
+                RuntimeBridge.Log(3, "MeshRenderer.sharedMaterial: asignar null no esta soportado.");
                 return;
             }
 
             if (value.BaseName is null)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.sharedMaterial: el material no tiene nombre de activo; no se puede asignar como compartido.");
+                RuntimeBridge.Log(3, "MeshRenderer.sharedMaterial: el material no tiene nombre de activo; no se puede asignar como compartido.");
                 return;
             }
 
             int rc = RuntimeBridge.MaterialSetShared(EntityId, 0, value.BaseName);
             if (rc != 0)
             {
-                RuntimeBridge.Log(1, $"MeshRenderer.sharedMaterial: fallo al asignar '{value.BaseName}' (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
+                RuntimeBridge.Log(3, $"MeshRenderer.sharedMaterial: fallo al asignar '{value.BaseName}' (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
             }
         }
     }
@@ -278,13 +278,13 @@ public class MeshRenderer : Renderer
         {
             if (!RuntimeBridge.MaterialBridgeAvailable)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.sharedMaterials: puente de materiales no conectado.");
+                RuntimeBridge.Log(3, "MeshRenderer.sharedMaterials: puente de materiales no conectado.");
                 return;
             }
 
             if (value is null)
             {
-                RuntimeBridge.Log(1, "MeshRenderer.sharedMaterials: asignar null no esta soportado.");
+                RuntimeBridge.Log(3, "MeshRenderer.sharedMaterials: asignar null no esta soportado.");
                 return;
             }
 
@@ -295,14 +295,14 @@ public class MeshRenderer : Renderer
                 string? baseName = mat?.BaseName;
                 if (mat is null || baseName is null)
                 {
-                    RuntimeBridge.Log(1, $"MeshRenderer.sharedMaterials: elemento {i} es null o no tiene nombre de activo; se ignora.");
+                    RuntimeBridge.Log(3, $"MeshRenderer.sharedMaterials: elemento {i} es null o no tiene nombre de activo; se ignora.");
                     continue;
                 }
 
                 int rc = RuntimeBridge.MaterialSetShared(EntityId, (uint)i, baseName);
                 if (rc != 0)
                 {
-                    RuntimeBridge.Log(1, $"MeshRenderer.sharedMaterials: fallo al asignar '{baseName}' en rango {i} (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
+                    RuntimeBridge.Log(3, $"MeshRenderer.sharedMaterials: fallo al asignar '{baseName}' en rango {i} (entidad {EntityId}): {RuntimeBridge.MaterialLastError()}");
                 }
             }
         }

@@ -3574,7 +3574,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_instantiatePrefab is null)
         {
-            Log(0, "[InstantiatePrefab] Puente de prefabs no inicializado (falta InitPrefabBridge).");
+            Log(4, "[InstantiatePrefab] Puente de prefabs no inicializado (falta InitPrefabBridge).");
             return 0;
         }
         IntPtr pathPtr = Marshal.StringToCoTaskMemUTF8(nameOrPath);
@@ -3621,7 +3621,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_entityClone is null)
         {
-            Log(0, "[CloneEntity] Puente de clonación no inicializado (falta InitCloneBridge).");
+            Log(4, "[CloneEntity] Puente de clonación no inicializado (falta InitCloneBridge).");
             return 0;
         }
         return _entityClone(entityId);

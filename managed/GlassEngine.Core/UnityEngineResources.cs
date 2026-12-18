@@ -22,6 +22,9 @@ namespace UnityEngine
         /// sin extensión). null con aviso si no existe o no es cargable; null sin aviso
         /// si existe pero no es asignable a <typeparamref name="T"/>.
         /// </summary>
+        /// <summary>Forma no genérica de Unity: devuelve Object.</summary>
+        public static Object Load(string path) => Load<Object>(path);
+
         public static T Load<T>(string path) where T : Object
         {
             try

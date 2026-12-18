@@ -21,6 +21,12 @@ public class Renderer : Component
         set => _enabled = value;
     }
 
+    /// <summary>Índice de lightmap horneado (-1 sin lightmap), como en Unity.</summary>
+    public int lightmapIndex { get; set; } = -1;
+    public int realtimeLightmapIndex { get; set; } = -1;
+    public Vector4 lightmapScaleOffset { get; set; } = new Vector4(1f, 1f, 0f, 0f);
+    public Vector4 realtimeLightmapScaleOffset { get; set; } = new Vector4(1f, 1f, 0f, 0f);
+
 private Material? _material;
 private Material? _sharedMaterial;
 

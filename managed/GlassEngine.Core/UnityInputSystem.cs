@@ -113,6 +113,45 @@ namespace UnityEngine.InputSystem
     using UnityEngine.InputSystem.Controls;
     using UnityEngine.InputSystem.Utilities;
 
+    /// <summary>Entrada estática del Input System (Unity).</summary>
+    public static class InputSystem
+    {
+        // Jerarquía de layouts conocida: hijo -> padres.
+        private static readonly System.Collections.Generic.Dictionary<string, string[]> Padres =
+            new System.Collections.Generic.Dictionary<string, string[]>
+            {
+                { "DualSenseGamepadHID", new[] { "Gamepad", "InputDevice" } },
+                { "DualShockGamepad", new[] { "Gamepad", "InputDevice" } },
+                { "XInputController", new[] { "Gamepad", "InputDevice" } },
+                { "Gamepad", new[] { "InputDevice" } },
+                { "Keyboard", new[] { "InputDevice" } },
+                { "Mouse", new[] { "Pointer", "InputDevice" } },
+                { "Pointer", new[] { "InputDevice" } },
+                { "Touchscreen", new[] { "Pointer", "InputDevice" } },
+                { "Joystick", new[] { "InputDevice" } },
+                { "Pen", new[] { "Pointer", "InputDevice" } },
+            };
+
+        /// <summary>Si el layout primero hereda del segundo (Unity),
+        /// p. ej. DualSenseGamepadHID hereda de Gamepad.</summary>
+        /// <summary>Aviso de cambios de acciones/maps/assets (Unity).</summary>
+        public static event System.Action<object, InputActionChange>? onActionChange;
+
+        internal static void NotificarCambio(object obj, InputActionChange cambio) =>
+            onActionChange?.Invoke(obj, cambio);
+
+        public static bool IsFirstLayoutBasedOnSecond(
+            string firstLayoutName, string secondLayoutName)
+        {
+            if (string.IsNullOrEmpty(firstLayoutName) ||
+                string.IsNullOrEmpty(secondLayoutName))
+                return false;
+            if (firstLayoutName == secondLayoutName) return true;
+            return Padres.TryGetValue(firstLayoutName, out var padres) &&
+                   System.Array.IndexOf(padres, secondLayoutName) >= 0;
+        }
+    }
+
     public enum InputActionType { Value = 0, Button = 1, PassThrough = 2 }
     public enum InputActionPhase
     {
@@ -154,6 +193,7 @@ namespace UnityEngine.InputSystem
         public string? processors { get; set; }
         public bool isComposite { get; set; }
         public bool isPartOfComposite { get; set; }
+        public string? expectedControlType { get; set; }
         [Flags]
         public enum DisplayStringOptions
         {
@@ -357,6 +397,29 @@ namespace UnityEngine.InputSystem
         }
 
         internal void AddBinding(InputBinding b) => _bindings.Add(b);
+
+        internal void AplicarOverride(string bindingId, string path)
+        {
+            for (int i = 0; i < _bindings.Count; i++)
+                if (_bindings[i].id.ToString() == bindingId)
+                {
+                    var b = _bindings[i];
+                    b.overridePath = string.IsNullOrEmpty(path) ? null : path;
+                    _bindings[i] = b;
+                    InputSystem.NotificarCambio(
+                        this, InputActionChange.BoundControlsChanged);
+                }
+        }
+
+        internal void QuitarOverrides()
+        {
+            for (int i = 0; i < _bindings.Count; i++)
+            {
+                var b = _bindings[i];
+                b.overridePath = null;
+                _bindings[i] = b;
+            }
+        }
         public void Enable()
         {
             if (enabled) return;
@@ -554,6 +617,9 @@ namespace UnityEngine.InputSystem
         public string name { get; }
         public Guid id { get; internal set; }
         public bool enabled { get; private set; }
+        internal InputActionAsset? _asset;
+        /// <summary>Asset dueño del mapa, si lo hay (Unity).</summary>
+        public InputActionAsset? asset => _asset;
         public IReadOnlyList<InputAction> actions => _acciones;
         public IEnumerable<InputBinding> bindings
         {
@@ -572,6 +638,16 @@ namespace UnityEngine.InputSystem
         {
             accion.actionMap = this;
             _acciones.Add(accion);
+        }
+
+        internal void AplicarOverride(string bindingId, string path)
+        {
+            foreach (var a in _acciones) a.AplicarOverride(bindingId, path);
+        }
+
+        internal void QuitarOverrides()
+        {
+            foreach (var a in _acciones) a.QuitarOverrides();
         }
         public InputAction? FindAction(string nameOrId,
             bool throwIfNotFound = false)
@@ -653,6 +729,39 @@ namespace UnityEngine.InputSystem
 
         public IReadOnlyList<InputActionMap> actionMaps => _mapas;
         public InputBinding? bindingMask { get; set; }
+
+        /// <summary>Overrides de binding como JSON (formato Unity:
+        /// {"bindings":[{"id":..,"path":..}]}), para guardarlos en
+        /// PlayerPrefs y restaurarlos.</summary>
+        public string SaveBindingOverridesAsJson()
+        {
+            var partes = new List<string>();
+            foreach (var b in bindings)
+                if (!string.IsNullOrEmpty(b.overridePath))
+                    partes.Add("{\"id\":\"" + b.id + "\",\"path\":\"" +
+                               b.overridePath + "\"}");
+            return "{\"bindings\":[" + string.Join(",", partes) + "]}";
+        }
+
+        public void LoadBindingOverridesFromJson(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return;
+            foreach (System.Text.RegularExpressions.Match m in
+                System.Text.RegularExpressions.Regex.Matches(json,
+                    "\"id\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"path\"\\s*:\\s*\"([^\"]*)\""))
+            {
+                string id = m.Groups[1].Value;
+                string path = m.Groups[2].Value;
+                foreach (var mapa in _mapas)
+                    mapa.AplicarOverride(id, path);
+            }
+        }
+
+        public void RemoveAllBindingOverrides()
+        {
+            foreach (var mapa in _mapas)
+                mapa.QuitarOverrides();
+        }
         public ReadOnlyArray<InputDevice>? devices { get; set; }
         public ReadOnlyArray<InputControlScheme> controlSchemes =>
             new ReadOnlyArray<InputControlScheme>(_esquemas.ToArray());
@@ -799,6 +908,7 @@ namespace UnityEngine.InputSystem
                                 binding.id = bid;
                             accion.AddBinding(binding);
                         }
+                    mapa._asset = this;
                     _mapas.Add(mapa);
                 }
             if (raiz.TryGetProperty("controlSchemes", out var esquemas))
@@ -830,6 +940,13 @@ namespace UnityEngine.InputSystem
         public class RebindingOperation : IDisposable
         {
             public InputAction? action { get; internal set; }
+            public int bindingIndex { get; internal set; } = -1;
+            /// <summary>Tipo de control esperado según el binding (Unity).</summary>
+            public string expectedControlType =>
+                action != null && bindingIndex >= 0 &&
+                bindingIndex < action.bindings.Count
+                    ? action.bindings[bindingIndex].expectedControlType ?? string.Empty
+                    : string.Empty;
             public bool completed { get; private set; }
             public bool canceled { get; private set; }
             public RebindingOperation OnComplete(
@@ -852,12 +969,32 @@ namespace UnityEngine.InputSystem
         }
         public static RebindingOperation PerformInteractiveRebinding(
             this InputAction action, int bindingIndex = -1) =>
-            new RebindingOperation { action = action };
+            new RebindingOperation { action = action, bindingIndex = bindingIndex };
         public static string GetBindingDisplayString(
             this InputAction action, int bindingIndex = 0) =>
             bindingIndex >= 0 && bindingIndex < action.bindings.Count
                 ? action.bindings[bindingIndex].ToDisplayString()
                 : string.Empty;
+        public static string GetBindingDisplayString(
+            this InputAction action, int bindingIndex,
+            out string deviceLayoutName, out string controlPath,
+            InputBinding.DisplayStringOptions options = 0)
+        {
+            deviceLayoutName = string.Empty;
+            controlPath = string.Empty;
+            if (bindingIndex < 0 || bindingIndex >= action.bindings.Count)
+                return string.Empty;
+            var b = action.bindings[bindingIndex];
+            string path = b.effectivePath;
+            int barra = path.IndexOf('/');
+            if (path.StartsWith("<") && barra > 0)
+            {
+                deviceLayoutName = path.Substring(1, barra - 2);
+                controlPath = path.Substring(barra + 1);
+            }
+            else controlPath = path;
+            return b.ToDisplayString(options);
+        }
         public static void ApplyBindingOverride(this InputAction action,
             int bindingIndex, string path) { }
         public static void RemoveBindingOverride(this InputAction action,

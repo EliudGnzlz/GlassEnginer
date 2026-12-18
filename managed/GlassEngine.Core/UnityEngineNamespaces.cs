@@ -113,10 +113,22 @@ namespace TMPro
 namespace UnityEngine.AI
 {
     /// <summary>Camino de NavMesh (puntos calculados).</summary>
+    public enum NavMeshPathStatus
+    {
+        PathComplete,
+        PathPartial,
+        PathInvalid
+    }
+
     public class NavMeshPath
     {
         public Vector3[] corners { get; internal set; } = Array.Empty<Vector3>();
-        public int status { get; internal set; }
+        public NavMeshPathStatus status { get; internal set; } = NavMeshPathStatus.PathInvalid;
+        public void ClearCorners()
+        {
+            corners = Array.Empty<Vector3>();
+            status = NavMeshPathStatus.PathInvalid;
+        }
     }
 
     /// <summary>Impacto de NavMesh.</summary>
@@ -271,6 +283,12 @@ namespace UnityEngine.Rendering.Universal
     }
 
     /// <summary>Calcomanía URP (datos del proyector).</summary>
+    public enum DecalScaleMode
+    {
+        ScaleInvariant,
+        InheritFromHierarchy
+    }
+
     public class DecalProjector : MonoBehaviour
     {
         public Material? material { get; set; }
@@ -278,6 +296,13 @@ namespace UnityEngine.Rendering.Universal
         public Vector3 pivot { get; set; }
         public float drawDistance { get; set; } = 1000f;
         public float fadeScale { get; set; } = 1f;
+        public DecalScaleMode scaleMode { get; set; } = DecalScaleMode.ScaleInvariant;
+        public float startFadeDistance { get; set; }
+        public float endFadeDistance { get; set; }
+        public float angleFade { get; set; } = 180f;
+        public uint renderingLayerMask { get; set; } = 1;
+        public Vector2 uvScale { get; set; } = Vector2.one;
+        public Vector2 uvBias { get; set; }
     }
 }
 
@@ -300,6 +325,13 @@ namespace UnityEngine
             new float[height, width];
         public float GetHeight(int x, int y) => 0f;
         public float GetInterpolatedHeight(float x, float y) => 0f;
+        public int alphamapWidth { get; set; } = 512;
+        public int alphamapHeight { get; set; } = 512;
+        public int alphamapLayers { get; set; } = 1;
+        public int alphamapResolution { get; set; } = 512;
+        public float[,,] GetAlphamaps(int x, int y, int width, int height) =>
+            new float[height, width, alphamapLayers];
+        public void SetAlphamaps(int x, int y, float[,,] map) { }
     }
 
     /// <summary>
@@ -307,6 +339,12 @@ namespace UnityEngine
     /// altura (plano a la altura del transform sin heightmap nativo,
     /// declarado).
     /// </summary>
+    /// <summary>Collider del terreno, como en Unity.</summary>
+    public class TerrainCollider : Collider
+    {
+        public TerrainData? terrainData { get; set; }
+    }
+
     public class Terrain : Behaviour
     {
         private static readonly List<Terrain> _activos = new List<Terrain>();

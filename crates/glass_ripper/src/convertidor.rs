@@ -79,7 +79,7 @@ pub fn convertir_script(ruta_relativa: &str, texto: &str) -> ResultadoScript {
 
     let (lineas, salto_final) = partir_lineas(texto);
 
-    let pre = match preprocesar(&lineas) {
+    let mut pre = match preprocesar(&lineas) {
         Ok(p) => p,
         Err(m) => {
             return ResultadoScript {
@@ -96,11 +96,28 @@ pub fn convertir_script(ruta_relativa: &str, texto: &str) -> ResultadoScript {
     // `using UnityEditor;` dentro) no convierte en «de editor» un
     // script de runtime con una sección solo-editor.
     if let Some(num) = buscar_using_editor(&pre.lineas) {
-        return resultado_editor(
+        // Un `using UnityEditor;` sin guardar pero sin ningún tipo
+        // de editor en el código efectivo es un resto inofensivo
+        // (patrón real en paquetes: la clase es de runtime y el
+        // using quedó de una sección de gizmos borrada). En Unity
+        // ese script compila en el jugador solo si el using va
+        // guardado; aquí se retira la línea y el script convierte.
+        // Si sí usa tipos de editor fuera de rama UNITY_EDITOR,
+        // sigue clasificado de editor.
+        if usa_tipos_editor(&pre.lineas) {
+            return resultado_editor(
+                num,
+                "using UnityEditor",
+                "script de editor (using UnityEditor): no se convierte al motor",
+            );
+        }
+        pre.lineas.retain(|(n, _)| *n != num);
+        pre.avisos.push(marca(
             num,
             "using UnityEditor",
-            "script de editor (using UnityEditor): no se convierte al motor",
-        );
+            "using UnityEditor sin uso retirado: el script es de runtime",
+            false,
+        ));
     }
 
     let mut marcas = pre.avisos;
@@ -525,7 +542,14 @@ fn evaluar_termino(termino: &str) -> Option<bool> {
         | "VISUALISE_MOVEMENT"
         | "SETTINGS_USES_JSON"
         | "AGGRESIVE_CURSOR_LOCK" => Some(false),
-        _ => version_unity(termino),
+        // Símbolo desconocido: como en Unity, un símbolo de
+        // preprocesador no definido vale falso. Los paquetes traen
+        // símbolos propios (p. ej. de addons opcionales) que en un
+        // proyecto limpio no están definidos; bloquear el script
+        // entero por eso rompía la compilación de los que lo
+        // referencian. La rama no elegida se descarta, igual que
+        // haría el compilador de Unity sin ese define.
+        _ => Some(version_unity(termino).unwrap_or(false)),
     }
 }
 
@@ -725,6 +749,67 @@ fn buscar_using_editor(lineas: &[(usize, &str)]) -> Option<usize> {
         }
     }
     None
+}
+
+/// Tipos del namespace UnityEditor que un script puede nombrar sin
+/// cualificar gracias al `using`. Si aparece alguno (o un uso
+/// cualificado `UnityEditor.…` fuera del propio using), el script
+/// sí depende del editor.
+const TIPOS_EDITOR: &[&str] = &[
+    "Handles",
+    "EditorGUI",
+    "EditorGUILayout",
+    "AssetDatabase",
+    "Selection",
+    "MenuItem",
+    "CustomEditor",
+    "CustomPropertyDrawer",
+    "PropertyDrawer",
+    "DecoratorDrawer",
+    "EditorWindow",
+    "EditorUtility",
+    "EditorApplication",
+    "EditorPrefs",
+    "SerializedObject",
+    "SerializedProperty",
+    "PrefabUtility",
+    "Undo",
+    "SceneView",
+    "BuildPipeline",
+    "PlayerSettings",
+    "AssetImporter",
+    "ModelImporter",
+    "TextureImporter",
+    "MonoScript",
+    "ScriptableWizard",
+    "Editor",
+    "DrawGizmo",
+    "InitializeOnLoad",
+    "InitializeOnLoadMethod",
+    "DidReloadScripts",
+];
+
+fn usa_tipos_editor(lineas: &[(usize, &str)]) -> bool {
+    let mut enmascarador = Enmascarador::default();
+    for (_, linea) in lineas.iter() {
+        let cs: Vec<char> = enmascarador.enmascarar(linea).chars().collect();
+        let ids = identificadores(&cs);
+        for (k, (palabra, _, _)) in ids.iter().enumerate() {
+            if TIPOS_EDITOR.contains(&palabra.as_str()) {
+                return true;
+            }
+            // Uso cualificado UnityEditor.X que no sea el propio using.
+            if palabra.as_str() == "UnityEditor"
+                && ids
+                    .get(k + 1)
+                    .is_some_and(|(sig, _, _)| sig != "using")
+                && !(k > 0 && ids[k - 1].0.as_str() == "using")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Resultado de calcular qué alias de desambiguación UI hay que
@@ -963,15 +1048,14 @@ mod tests {
         assert!(r.marcas.is_empty(), "{:?}", r.marcas);
         assert_eq!(r.codigo.as_deref(), Some("int a;\nint c;\n"));
 
-        let r = convertir_script("Assets/A.cs", "#if ALGO_DESCONOCIDO\nint a;\n#endif\n");
-        assert!(r.codigo.is_none());
-        let b = bloqueantes(&r);
-        assert_eq!(b.len(), 1);
-        assert_eq!(b[0].linea, 1);
-        assert_eq!(
-            b[0].motivo,
-            "símbolo de preprocesador no resoluble: ALGO_DESCONOCIDO"
+        // Símbolo desconocido = no definido, como en Unity: la rama
+        // se descarta y el #else se conserva, sin bloquear.
+        let r = convertir_script(
+            "Assets/A.cs",
+            "#if ALGO_DESCONOCIDO\nint a;\n#else\nint b;\n#endif\n",
         );
+        assert_eq!(r.codigo.as_deref(), Some("int b;\n"));
+        assert!(bloqueantes(&r).is_empty(), "{:?}", r.marcas);
 
         // Con paréntesis, `(UNITY_EDITOR)` se resuelve a `false`: la rama
         // se descarta y el script convierte sin marcas bloqueantes.
@@ -1065,14 +1149,27 @@ fn sintaxis_rota_no_resuelve() {
         let r = convertir_script("Assets\\Editor\\T.cs", "class T { }");
         assert!(r.es_editor);
 
+        // Using UnityEditor sin ningún tipo de editor: resto
+        // inofensivo, se retira la línea y el script convierte.
         let r = convertir_script(
             "Assets/X/Tool.cs",
             "using UnityEngine;\nusing UnityEditor;\npublic class T { }\n",
         );
-        assert!(r.es_editor);
-        assert!(r.codigo.is_none());
+        assert!(!r.es_editor);
+        assert_eq!(
+            r.codigo.as_deref(),
+            Some("using UnityEngine;\npublic class T { }\n")
+        );
         assert_eq!(r.marcas[0].linea, 2);
         assert!(!r.marcas[0].bloqueante);
+
+        // Con tipos de editor de verdad sí clasifica de editor.
+        let r = convertir_script(
+            "Assets/X/Tool.cs",
+            "using UnityEditor;\npublic class T { void M() { Handles.DrawLine(a, b); } }\n",
+        );
+        assert!(r.es_editor);
+        assert!(r.codigo.is_none());
 
         let r = convertir_script(
             "Assets/EditorTools/T.cs",

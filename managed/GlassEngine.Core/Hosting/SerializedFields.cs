@@ -1152,6 +1152,10 @@ internal static class SerializedFields
             {
                 return empaquetado;
             }
+            if (valor.ValueKind == JsonValueKind.Object
+                && valor.TryGetProperty("Array", out JsonElement envuelto)
+                && envuelto.ValueKind == JsonValueKind.Array)
+                valor = envuelto;
             if (valor.ValueKind != JsonValueKind.Array)
                 return Array.CreateInstance(elemento, 0);
             Array arreglo = Array.CreateInstance(elemento, valor.GetArrayLength());
@@ -1171,6 +1175,10 @@ internal static class SerializedFields
                     lista.Add(item);
                 return lista;
             }
+            if (valor.ValueKind == JsonValueKind.Object
+                && valor.TryGetProperty("Array", out JsonElement envuelta)
+                && envuelta.ValueKind == JsonValueKind.Array)
+                valor = envuelta;
             if (valor.ValueKind != JsonValueKind.Array)
                 return lista;
             foreach (JsonElement item in valor.EnumerateArray())

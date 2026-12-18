@@ -17396,7 +17396,13 @@ self.salir_del_proceso = true;
                     self.egui_ctx.request_repaint();
                 }
             }
+            // Nunca autoguardar con foto de Play viva: entre el Stop
+            // (play_state ya es Edit) y la restauración de fin de
+            // frame la escena sigue siendo la de Play, y escribirla
+            // contamina la autorada con entidades spawneadas
+            // (cazado con Highway Racer: 541 -> 1545 entidades).
             let toca_autoguardar = sucia
+                && self.play_snapshot.is_none()
                 && !editor_layout.dialogo_guardar_cierre
                 && editor_layout.autosave_minutos > 0
                 && self.ultimo_autoguardado.elapsed()

@@ -124,6 +124,7 @@ namespace UnityEngine
     public static class Gizmos
     {
         public static Color color { get; set; } = Color.white;
+        public static Matrix4x4 matrix { get; set; } = Matrix4x4.identity;
 
         public static void DrawLine(Vector3 from, Vector3 to) { }
         public static void DrawRay(Vector3 from, Vector3 direction) { }
