@@ -1,13 +1,16 @@
-//! Regresión del defecto FP_Arms (2026-12-02): la malla con piel no se
-//! dibujaba porque las IBM que escribía el lector eran `geometry_to_bone`
-//! de ufbx, que llevan dentro la global del nodo-malla. En reposo la
-//! matriz de piel salía la global del nodo-malla en vez de identidad
-//! (en FP_Arms ×100, malla de ~150 m con la cámara dentro).
+//! Regresión del defecto FP_Arms (2026-12-02) y su corrección raíz
+//! (2026-12-19, viewmodel NeoFPS): la IBM es `geometry_to_bone` del
+//! cluster FBX (bind pose real, semántica `Mesh.bindposes` de Unity)
+//! conjugada por la escala de unidades. El ×100 de FP_Arms era la
+//! traslación en cm sin escalar; sustituirla por la inversa de la
+//! global en reposo solo cuadra si reposo == bind pose, y en los
+//! viewmodels el árbol viene en pose de agarre con la malla en
+//! T-pose: piel identidad y brazos en T tapando la cámara.
 //!
-//! El contrato que se verifica aquí es el que documenta `skin.rs`: la
-//! IBM de cada articulación es la inversa de su global en reposo, sin la
-//! global del nodo-malla. En reposo, `global(articulación) * IBM` debe
-//! ser identidad para todas las articulaciones del modelo.
+//! En xbot el reposo sí es la bind pose, así que aquí
+//! `global(articulación) * IBM` debe seguir siendo identidad para
+//! todas las articulaciones: caza tanto el ×100 como una IBM
+//! corrupta, sin imponer identidad donde no toca.
 
 use std::path::PathBuf;
 

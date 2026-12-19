@@ -55,8 +55,8 @@ pub fn leer_escena_con_recortes(
     // pero el motor hornea la global solo en los modelos sin piel: la
     // escala se hornea AQUÍ (posiciones, traslaciones de nodo y de
     // animación), como hace Blender al exportar, y el resultado queda
-    // en metros. Las inversas de unión salen del árbol de nodos, que ya
-    // va en metros, así que no llevan escalado propio.
+    // en metros. Las inversas de unión se conjugan por la misma
+    // escala (ver `ibm_desde_geometry_to_bone`).
     let escala_unidades = {
         let original = escena.settings.original_unit_meters;
         if original > 0.0 && original.is_finite() {
@@ -86,9 +86,16 @@ pub fn leer_escena_con_recortes(
         .collect();
 
     // Primero se reúne una numeración única de huesos para toda la escena.
-    // Las inversas de unión NO se sacan aquí: se calculan después, desde
-    // el árbol de nodos ya construido (ver `globales_nodos` más abajo).
+    // La IBM de cada hueso sale del cluster FBX (`geometry_to_bone`:
+    // vértice local de malla -> espacio del hueso en bind pose, la
+    // misma semántica que `Mesh.bindposes` de Unity), NO de la inversa
+    // de la global en reposo del árbol: el árbol puede venir en pose
+    // de animación (viewmodels NeoFPS: nodos en pose de agarre, malla
+    // en T-pose) y entonces esa inversa da piel identidad y la malla
+    // se queda en T-pose tapando la cámara. Solo coinciden cuando
+    // reposo == bind pose.
     let mut huesos = Vec::<u32>::new();
+    let mut ibm_por_hueso = Vec::<Option<[f32; 16]>>::new();
     let mut posiciones_huesos = HashMap::<u32, usize>::new();
     let mut clusters_por_malla = HashMap::<u32, Vec<Option<usize>>>::new();
 
@@ -134,10 +141,27 @@ pub fn leer_escena_con_recortes(
                     }
                     let posicion = huesos.len();
                     huesos.push(id_hueso);
+                    ibm_por_hueso.push(None);
                     posiciones_huesos.insert(id_hueso, posicion);
                     posicion
                 }
             };
+            // Primera IBM que reclame el hueso; si otra malla trae una
+            // distinta para el mismo hueso (espacio de geometría
+            // propio), el modelo de una sola piel no puede con ambas:
+            // se conserva la primera y se avisa, no se pisa en silencio.
+            let ibm = ibm_desde_geometry_to_bone(&cluster.geometry_to_bone, escala_unidades);
+            match ibm_por_hueso[posicion] {
+                None => ibm_por_hueso[posicion] = Some(ibm),
+                Some(previa) if previa != ibm => {
+                    avisos.push(format!(
+                        "el hueso «{}» tiene IBM distinta en la malla «{}»; se conserva la primera",
+                        &*hueso_ref.as_ref().element.name,
+                        &*malla.element.name
+                    ));
+                }
+                _ => {}
+            }
             mapa_local.push(Some(posicion));
         }
 
@@ -398,20 +422,21 @@ pub fn leer_escena_con_recortes(
         }
     }
 
-    // Inversas de unión desde el árbol de nodos: la IBM de cada
-    // articulación es la inversa de su global en reposo, en metros,
-    // SIN la global del nodo-malla (así lo documenta `skin.rs` y así
-    // las escribe Blender). La versión anterior usaba
-    // `geometry_to_bone` de ufbx, que lleva dentro la global del
-    // nodo-malla: en reposo la matriz de piel salía esa global en vez
-    // de identidad (FP_Arms: ×100, malla de ~150 m con la cámara
-    // dentro, invisible). Las traslaciones del árbol ya van en metros
-    // (escala de unidades aplicada arriba), así que no se escala nada
-    // más. Al no depender del espacio de geometría de cada malla, la
-    // diferencia de IBMs entre mallas desaparece sola.
+    // Inversas de unión desde los clusters FBX (ver arriba). El
+    // ×100 histórico de FP_Arms no era la global del nodo-malla: era
+    // la traslación de `geometry_to_bone` en centímetros aplicada a
+    // vértices ya en metros. La conjugación por escala de unidades
+    // en `ibm_desde_geometry_to_bone` lo resuelve sin renunciar a la
+    // bind pose real. Sin cluster (no debería pasar: todo hueso
+    // nace de un cluster) se cae a la inversa de la global en
+    // reposo, que es correcta solo si reposo == bind.
     let globales = globales_nodos(&nodos);
     let mut inversas = Vec::with_capacity(huesos.len());
-    for id_hueso in &huesos {
+    for (posicion, id_hueso) in huesos.iter().enumerate() {
+        if let Some(ibm) = ibm_por_hueso.get(posicion).copied().flatten() {
+            inversas.push(ibm);
+            continue;
+        }
         let inversa = indices_nodos
             .get(id_hueso)
             .copied()
@@ -1020,6 +1045,36 @@ const IDENTIDAD: [f32; 16] = [
 /// Globales de nodo en reposo, con la misma composición que el motor
 /// (`skin.rs::compute_globals`): local = T·R·S, global = padre · local.
 /// Las traslaciones de `NodoIr` ya van en metros.
+/// IBM en metros desde `geometry_to_bone` de ufbx (matriz por filas
+/// m00..m23, traslación en m03/m13/m23, en unidades de la fuente).
+/// Los vértices y las traslaciones de nodo ya se escalaron a metros
+/// con `escala_unidades`, así que la IBM se conjuga por esa escala:
+/// `S · g2b · S⁻¹` con S=diag(s,s,s,1) deja la parte lineal intacta
+/// y multiplica la traslación por s. Sin esto, una fuente en cm
+/// (s=0.01) produce piel ×100. Salida en el orden columna-mayor del
+/// motor (traslación en [12..15]).
+fn ibm_desde_geometry_to_bone(g2b: &ufbx::Matrix, escala_unidades: f32) -> [f32; 16] {
+    let s = escala_unidades as f64;
+    [
+        g2b.m00 as f32,
+        g2b.m10 as f32,
+        g2b.m20 as f32,
+        0.0,
+        g2b.m01 as f32,
+        g2b.m11 as f32,
+        g2b.m21 as f32,
+        0.0,
+        g2b.m02 as f32,
+        g2b.m12 as f32,
+        g2b.m22 as f32,
+        0.0,
+        (g2b.m03 * s) as f32,
+        (g2b.m13 * s) as f32,
+        (g2b.m23 * s) as f32,
+        1.0,
+    ]
+}
+
 fn globales_nodos(nodos: &[crate::modelo::NodoIr]) -> Vec<[f32; 16]> {
     fn global_de(
         indice: usize,
@@ -1176,6 +1231,42 @@ mod pruebas {
         m.iter()
             .zip(IDENTIDAD.iter())
             .all(|(a, b)| (a - b).abs() <= tolerancia)
+    }
+
+    /// Viewmodel tipo NeoFPS en miniatura: malla en T-pose, hueso del
+    /// árbol ya en pose de agarre y fuente en cm. La IBM del cluster
+    /// (traslación -150 cm) debe salir con traslación -1.5 m y parte
+    /// lineal intacta; la piel en reposo NO debe ser identidad (eso
+    /// dejaba los brazos en T-pose), ni ×100 (eso era no escalar).
+    #[test]
+    fn ibm_de_cluster_en_cm_escala_traslacion_y_no_es_identidad() {
+        // geometry_to_bone por filas: rotación 90° Z + traslación
+        // (0, -150, 0) cm.
+        let g2b = ufbx::Matrix {
+            m00: 0.0,
+            m01: -1.0,
+            m02: 0.0,
+            m03: 0.0,
+            m10: 1.0,
+            m11: 0.0,
+            m12: 0.0,
+            m13: -150.0,
+            m20: 0.0,
+            m21: 0.0,
+            m22: 1.0,
+            m23: 0.0,
+        };
+        let ibm = ibm_desde_geometry_to_bone(&g2b, 0.01);
+        assert!(
+            (ibm[13] + 1.5).abs() < 1e-6,
+            "traslación en metros: {}",
+            ibm[13]
+        );
+        assert_eq!(ibm[0], 0.0);
+        assert_eq!(ibm[1], 1.0);
+        assert_eq!(ibm[4], -1.0);
+        assert_eq!(ibm[5], 0.0);
+        assert!(!es_identidad(ibm, 1e-4));
     }
 
     /// El caso FP_Arms en miniatura: el nodo-malla «arms» con rotación
