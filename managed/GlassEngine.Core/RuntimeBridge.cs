@@ -7588,6 +7588,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
             }
         }
+        // Unity entrega el manifiesto del contacto: un Enter/Stay sin
+        // puntos individuales pero con punto/normal medios sintetiza un
+        // ContactPoint, para que GetContact(0) no explote en scripts que
+        // lo asumen (RCCP_Audio). Exit conserva vacío, como Unity.
+        if (puntos is null && kind != 2 && !trigger)
+            puntos = new[] { new ContactPoint { point = punto, normal = normal, separation = 0f, impulse = impulso } };
         var collision = new Collision(otherEntityId, trigger, otherName, punto, normal, impulso, relVel, puntos);
         try
         {

@@ -900,7 +900,13 @@ impl EngineSceneBridge {
             Some(p) if p > 0 => &relativo[..inicio + p],
             _ => relativo,
         };
-        let destino = format!("{base}.so.json");
+        // Un .inputactions se lee tal cual: es el JSON del
+        // InputActionAsset que C# materializa (no hay .so.json).
+        let destino = if relativo.ends_with(".inputactions") {
+            relativo.to_string()
+        } else {
+            format!("{base}.so.json")
+        };
         let raiz = self
             .scene_manager
             .lock()
@@ -14809,7 +14815,12 @@ for name in wanted {
                         // se pinta magenta, inconfundible. Las entidades
                         // sin nombre de modelo usan el cubo como
                         // primitiva legítima y no se tocan.
-                        let modelo_ausente = model_key.is_some() && !using_model;
+                        // Magenta solo si ya se intentó cargar y falló: un
+                        // stem aún sin intentar se carga bajo demanda en
+                        // este mismo frame (clones recién spawneados) y
+                        // pintarlo magenta un frame era ruido falso.
+                        let modelo_ausente = model_key.is_some() && !using_model
+                            && model_key.map(|k| self.recarga_bajo_demanda.contains(k)).unwrap_or(false);
                         if modelo_ausente {
                             let nombre_modelo = model_key.unwrap();
                             if self.modelos_ausentes_avisados.insert(nombre_modelo.to_string()) {

@@ -774,9 +774,11 @@ namespace UnityEngine
         // como Unity: `linear` interpreta el color como sRGB y lo pasa a
         // lineal; `gamma` hace lo inverso. Curva sRGB exacta por tramos
         // (la misma que Mathf.GammaToLinearSpace en Unity).
+        [System.Text.Json.Serialization.JsonIgnore]
         public Color linear => new(
             SrgbALineal(r), SrgbALineal(g), SrgbALineal(b), a);
 
+        [System.Text.Json.Serialization.JsonIgnore]
         public Color gamma => new(
             LinealASrgb(r), LinealASrgb(g), LinealASrgb(b), a);
 

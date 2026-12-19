@@ -64,6 +64,20 @@ namespace UnityEngine
                     $"ScriptableObject con guid {guid} no está en el índice de assets (.glass/guids.json) o su .so.json no se puede leer: se deja en null");
                 return null;
             }
+            // Un .inputactions es un InputActionAsset (ScriptableObject en
+            // Unity): su JSON trae maps/actions, no objects. Se materializa
+            // con FromJson y se comparte por (guid, fileID) como el resto.
+            if (json.Contains("\"maps\""))
+            {
+                lock (s_bloqueoCompartidos)
+                {
+                    if (s_compartidos.TryGetValue((guid, fileId), out ScriptableObject? ya))
+                        return ya;
+                    var asset = UnityEngine.InputSystem.InputActionAsset.FromJson(json);
+                    s_compartidos[(guid, fileId)] = asset;
+                    return asset;
+                }
+            }
             try
             {
                 using JsonDocument doc = JsonDocument.Parse(json);
