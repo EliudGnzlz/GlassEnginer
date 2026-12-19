@@ -3793,6 +3793,23 @@ fn avanzar_animadores_fsm(
 ) -> SalidaAvanceAnimadores {
     est.pose.clear();
     est.root_pin.clear();
+    // Unity: Animator en padre sin mesh anima huesos/mallas hijas; clips
+    // se resuelven del primer descendiente con modelo.
+    let modelo_desc: std::collections::HashMap<u64, String> = {
+        let padres: std::collections::HashMap<u64, Option<u64>> =
+            scene.entities.iter().map(|e| (e.id, e.parent)).collect();
+        let mut m = std::collections::HashMap::new();
+        for e in &scene.entities {
+            if let Some(mesh) = e.mesh.as_ref().filter(|x| !x.model.is_empty()) {
+                let mut cur = Some(e.id);
+                while let Some(id) = cur {
+                    m.entry(id).or_insert_with(|| mesh.model.clone());
+                    cur = padres.get(&id).copied().flatten();
+                }
+            }
+        }
+        m
+    };
     let mut eventos_out: Vec<(u64, glass_core::animator::FiredAnimEvent)> = Vec::new();
     let mut cambios_out: Vec<(u64, glass_core::animator::StateChangeEvent)> = Vec::new();
     for ent in scene.entities.iter_mut() {
@@ -3802,11 +3819,9 @@ fn avanzar_animadores_fsm(
         if !anim.playing {
             continue;
         }
-        let clips: &[glass_renderer::AnimationClip] = ent
-            .mesh
-            .as_ref()
-            .filter(|m| !m.model.is_empty())
-            .and_then(|m| cache.animations.get(&m.model))
+        let clips: &[glass_renderer::AnimationClip] = modelo_desc
+            .get(&ent.id)
+            .and_then(|m| cache.animations.get(m))
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         let duration = |name: &str| clips.iter().find(|c| c.name == name).map(|c| c.duration);
@@ -3855,10 +3870,9 @@ fn avanzar_animadores_fsm(
                     .map(|s| s.root_motion)
                     .unwrap_or(false);
                 if rm_activo {
-                    if let Some(skin) = ent
-                        .mesh
-                        .as_ref()
-                        .and_then(|m| cache.skins.get(&m.model))
+                    if let Some(skin) = modelo_desc
+                        .get(&ent.id)
+                        .and_then(|m| cache.skins.get(m))
                     {
                         let resueltos: Vec<(
                             Option<&glass_renderer::AnimationClip>,
@@ -14779,6 +14793,10 @@ for name in wanted {
                 let mut lod_cache: std::collections::HashMap<String, std::rc::Rc<(std::collections::HashMap<usize, (String, u32)>, std::collections::HashMap<String, Vec<u32>>)>> = std::collections::HashMap::new();
 
 
+                let padres_frame: std::collections::HashMap<u64, Option<u64>> =
+                    scene.entities.iter().map(|e| (e.id, e.parent)).collect();
+                let animadores_frame: std::collections::HashMap<u64, glass_core::scene::AnimatorData> =
+                    scene.entities.iter().filter_map(|e| e.animator.clone().map(|a| (e.id, a))).collect();
                 for ent in &scene.entities {
                     // Una entidad inactiva no se dibuja: la física y el
                     // Canvas ya respetaban `active`, y el render era el
@@ -15334,7 +15352,21 @@ for name in wanted {
                             // primero del modelo si el campo está vacío o el
                             // nombre no existe. Sin componente Animator no hay
                             // clip: la entidad se dibuja en bind pose.
-                            let animator = ent.animator.as_ref();
+                            // Unity: Animator del ancestro anima la
+                            // malla con piel hija (viewmodel).
+                            let (anim_owner, animator_owned) = {
+                                let mut cur = Some(ent.id);
+                                let mut found = (ent.id, None);
+                                while let Some(id) = cur {
+                                    if let Some(a) = animadores_frame.get(&id) {
+                                        found = (id, Some(a.clone()));
+                                        break;
+                                    }
+                                    cur = padres_frame.get(&id).copied().flatten();
+                                }
+                                found
+                            };
+                            let animator = animator_owned.as_ref();
                             let clip: Option<&glass_renderer::AnimationClip> =
                                 animator.and_then(|a| {
                                     if a.clip.is_empty() {
@@ -15350,7 +15382,7 @@ for name in wanted {
                             // entidad; cambiar de clip lo reinicia a 0.
                             let entry = self
                                 .anim_runtime
-                                .entry(ent.id)
+                                .entry(anim_owner)
                                 .or_insert_with(|| (String::new(), 0.0));
                             let clip_name = clip.map(|c| c.name.as_str()).unwrap_or("");
                             if entry.0 != clip_name {
@@ -15368,7 +15400,16 @@ for name in wanted {
                             // crossfade libre en curso, se mezcla el clip
                             // saliente contra el entrante clásico. En
                             // cualquier otro caso, el camino de siempre.
-                            let matrices = if let Some(samples) = self.anim_pose.get(&ent.id) {
+                            let pose_samples = {
+                                let mut cur = Some(ent.id);
+                                let mut found = None;
+                                while let Some(id) = cur {
+                                    if let Some(v) = self.anim_pose.get(&id) { found = Some(v.clone()); break; }
+                                    cur = padres_frame.get(&id).copied().flatten();
+                                }
+                                found
+                            };
+                            let matrices = if let Some(samples) = pose_samples.as_ref() {
                                 // Fase 4: la decisión del pase previo es
                                 // una lista de samples (clip, tiempo, peso):
                                 // un clip, dos en un fundido, o los hijos
@@ -15385,7 +15426,7 @@ for name in wanted {
                                     .collect();
                                 if self
                                     .anim_root_pin
-                                    .get(&ent.id)
+                                    .get(&anim_owner)
                                     .copied()
                                     .unwrap_or(false)
                                 {
@@ -15397,9 +15438,9 @@ for name in wanted {
                                         skin, &resueltos,
                                     )
                                 }
-                            } else if self.anim_free_fade.contains_key(&ent.id) {
+                            } else if self.anim_free_fade.contains_key(&anim_owner) {
                                 let (from_name, from_t, w, done) = {
-                                    let f = self.anim_free_fade.get_mut(&ent.id).unwrap();
+                                    let f = self.anim_free_fade.get_mut(&anim_owner).unwrap();
                                     f.elapsed += anim_dt;
                                     f.from_time +=
                                         anim_dt * animator.map(|a| a.speed).unwrap_or(1.0);
@@ -15419,7 +15460,7 @@ for name in wanted {
                                     w,
                                 );
                                 if done {
-                                    self.anim_free_fade.remove(&ent.id);
+                                    self.anim_free_fade.remove(&anim_owner);
                                 }
                                 m
                             } else {
