@@ -14104,7 +14104,16 @@ let resueltos = if body.has_collider {
             self.reloj_expulsion_previo = Some(ahora_frame);
             let delta_ms = delta_expulsion_ms(bruto_ms, &mut self.reloj_expulsion_resto_ms);
             cache.advance_time_ms(delta_ms);
-            let evicted = cache.evict_idle(&renderer.device, &mut alloc, 10_000, &protected);
+            // En Play no se expulsa: una textura puede estar enlazada por
+            // un material/set de una entidad dibujada aunque su modelo no
+            // figure en la escena (protegido incompleto), y destruirla
+            // deja el descriptor inválido (VUID-vkCmdDraw-None-08114,
+            // Highway hw22). La expulsión procedural sigue en edición.
+            let evicted = if simulation_running {
+                Vec::new()
+            } else {
+                cache.evict_idle(&renderer.device, &mut alloc, 10_000, &protected)
+            };
             for nombre in &evicted {
                 self.modelos_expulsados.insert(nombre.clone());
             }
