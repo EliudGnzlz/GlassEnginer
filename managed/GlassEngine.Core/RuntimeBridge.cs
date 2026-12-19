@@ -7149,11 +7149,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 Log(4, $"Error en MonoBehaviourHost.BeginFrame: {ex.Message}");
             }
 
-            _fixedAccumulator += deltaTime;
+            // El acumulador fijo recibe el dt capado a
+            // maximumDeltaTime; los pasos por frame se limitan a 3
+            // para no entrar en espiral en máquinas lentas (el
+            // exceso se descarta, como maximumDeltaTime en Unity).
+            // Update sí recibe el dt capado completo.
+            _fixedAccumulator += System.Math.Min(deltaTime, UnityEngine.Time.maximumDeltaTime);
             int pasos = 0;
-
-            // Los pasos fijos van antes de Update y se limitan a 3
-            // para evitar la espiral de retraso.
             while (_fixedAccumulator >= FixedStep && pasos < 3)
             {
                 foreach (KeyValuePair<int, GlassBehaviour> instance in instances)

@@ -31,6 +31,7 @@ pub const ESTRUCTURALES: &[&str] = &[
     // Depende del registro global de entrada que otros tests pueblan en
     // paralelo: su texto cambia según el orden de ejecución.
     "glass_get_input_axes",
+    "glass_input_state",
     "glass_capture_viewport",
     "glass_console_log",
     "glass_profiler_snapshot",
@@ -236,8 +237,8 @@ fn caracterizacion_contra_doradas() {
     let herramientas = herramientas_listadas(&listado);
     assert_eq!(
         herramientas.len(),
-        112,
-        "tools/list debe enumerar 112 herramientas; enumeró {}",
+        113,
+        "tools/list debe enumerar 113 herramientas; enumeró {}",
         herramientas.len()
     );
     let unicas: BTreeSet<&str> = herramientas.iter().map(String::as_str).collect();

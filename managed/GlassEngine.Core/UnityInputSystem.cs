@@ -364,6 +364,8 @@ namespace UnityEngine.InputSystem
 
         private readonly List<InputBinding> _bindings = new List<InputBinding>();
         private bool _antes;
+        private bool _pressedLatch;
+        private bool _releasedLatch;
 
         public string name { get; }
         public Guid id { get; internal set; }
@@ -424,6 +426,11 @@ namespace UnityEngine.InputSystem
         {
             if (enabled) return;
             enabled = true;
+            // Unity: habilitar con el control ya pulsado no dispara
+            // performed (initialStateCheck=false por defecto).
+            _antes = BotonBinding(0);
+            _pressedLatch = false;
+            _releasedLatch = false;
             RegistroAcciones.Registrar(this);
             onActionChange?.Invoke(this, InputActionChange.ActionEnabled);
         }
@@ -432,6 +439,8 @@ namespace UnityEngine.InputSystem
             if (!enabled) return;
             enabled = false;
             _antes = false;
+            _pressedLatch = false;
+            _releasedLatch = false;
             onActionChange?.Invoke(this, InputActionChange.ActionDisabled);
         }
 
@@ -566,23 +575,33 @@ namespace UnityEngine.InputSystem
         }
 
         public bool IsPressed() => enabled && BotonBinding(0);
-        public bool WasPressedThisFrame() => enabled && BotonBinding(1);
-        public bool WasReleasedThisFrame() => enabled && BotonBinding(2);
+        public bool WasPressedThisFrame() => enabled && (_pressedLatch || BotonBinding(1));
+        public bool WasReleasedThisFrame() => enabled && (_releasedLatch || BotonBinding(2));
 
         internal void Poll()
         {
             if (!enabled) return;
+            // El flanco se deriva de la transición de estado de la
+            // acción (como Unity), no solo de la máscara down del
+            // snapshot: si el down se publicó en un frame cuyo
+            // UpdateInput no corrió, la transición held lo recupera.
+            _pressedLatch = false;
+            _releasedLatch = false;
             bool ahora = IsPressed();
             if (ahora && !_antes)
             {
+                _pressedLatch = true;
                 started?.Invoke(new CallbackContext(new InputActionCallbackContext
                     { action = this, started = true }));
                 performed?.Invoke(new CallbackContext(new InputActionCallbackContext
                     { action = this, performed = true }));
             }
             if (!ahora && _antes)
+            {
+                _releasedLatch = true;
                 canceled?.Invoke(new CallbackContext(new InputActionCallbackContext
                     { action = this, canceled = true }));
+            }
             _antes = ahora;
         }
 

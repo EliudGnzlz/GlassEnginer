@@ -685,6 +685,7 @@ impl McpServer {
                         tools::definicion_por_orden(110),
                         tools::definicion_por_orden(111),
                         tools::definicion_por_orden(293),
+                        tools::definicion_por_orden(294),
                     ]
                 });
                 // Puerta del complemento: sin la herramienta 3D no se anuncian sus tools.

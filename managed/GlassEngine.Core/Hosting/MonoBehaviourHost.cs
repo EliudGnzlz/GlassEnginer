@@ -393,6 +393,18 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             }
         }
 
+        // Componentes de código añadidos fuera de Play (proxies de
+        // managers de [RuntimeInitializeOnLoadMethod] cargados en
+        // Edit): despiertan antes del primer Update jugando.
+        try
+        {
+            CicloVidaCodigo.FlushPendientesSinJugar();
+        }
+        catch (Exception ex)
+        {
+            LogError($"Error interno despertando pendientes sin jugar: {ex.GetType().Name}: {ex.Message}");
+        }
+
         // Start diferido de MonoBehaviour añadidos por código (PS-7).
         try
         {
@@ -599,10 +611,14 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         }
     }
 
+    private static readonly bool s_logFrame =
+        Environment.GetEnvironmentVariable("GLASS_FRAME_LOG") is not null;
+
     private void Run(Action action, string what)
     {
         if (s_logLifecycle)
             LogError($"[LIFECYCLE] {_type.FullName}.{what} entidad={EntityId}");
+        long t0 = s_logFrame ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         try
         {
             action();
@@ -610,6 +626,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         catch (Exception ex)
         {
             ReportException(what, ex);
+        }
+        if (s_logFrame)
+        {
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0)
+                * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms > 100.0)
+                LogWarn($"[frame-lento] {_type.FullName}.{what} entidad={EntityId} {ms:F0}ms");
         }
     }
 

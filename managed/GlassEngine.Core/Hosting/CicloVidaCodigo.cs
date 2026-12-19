@@ -32,15 +32,52 @@ internal static class CicloVidaCodigo
     // Componentes de código despiertos y vivos (tick + corrutinas).
     private static readonly List<MonoBehaviour> s_vivos = new();
 
+    // Añadidos fuera de Play (p. ej. proxies de managers creados por
+    // [RuntimeInitializeOnLoadMethod] al cargar la escena en Edit):
+    // en Unity esos ganchos corren ya jugando y el componente despierta
+    // en el acto; aquí la carga en Edit los dejaba sin Awake/OnEnable
+    // para siempre y, p. ej., un InputActionAsset nunca se habilitaba.
+    // Se despiertan en el primer BeginFrame de Play si están activos.
+    private static readonly List<MonoBehaviour> s_pendientesSinJugar = new();
+
     private const int MaxProfundidad = 64;
 
     /// <summary>Tras AddComponent: despierta en el acto si se juega y el objeto está activo.</summary>
     internal static void AlAnadir(MonoBehaviour mb)
     {
-        if (mb.Host is not null || !Application.isPlaying)
+        if (mb.Host is not null || mb._cicloAwake || mb._cicloDestruido)
             return;
+        if (!Application.isPlaying)
+        {
+            if (!s_pendientesSinJugar.Contains(mb))
+                s_pendientesSinJugar.Add(mb);
+            return;
+        }
         if (ActivoEnJerarquia(mb.gameObject))
             Despertar(mb);
+    }
+
+    /// <summary>
+    /// Primer BeginFrame jugando: despierta los componentes de código
+    /// añadidos fuera de Play que estén activos (Awake+OnEnable, Start
+    /// diferido como cualquier AddComponent). Los inactivos quedan en
+    /// cola hasta activarse; los destruidos o con huésped salen.
+    /// </summary>
+    internal static void FlushPendientesSinJugar()
+    {
+        if (s_pendientesSinJugar.Count == 0 || !Application.isPlaying)
+            return;
+        var foto = new List<MonoBehaviour>(s_pendientesSinJugar);
+        s_pendientesSinJugar.Clear();
+        foreach (MonoBehaviour mb in foto)
+        {
+            if (mb.Destruido || mb._cicloDestruido || mb._cicloAwake || mb.Host is not null)
+                continue;
+            if (ActivoEnJerarquia(mb.gameObject))
+                Despertar(mb);
+            else if (!s_pendientesSinJugar.Contains(mb))
+                s_pendientesSinJugar.Add(mb);
+        }
     }
 
     /// <summary>
@@ -262,6 +299,7 @@ internal static class CicloVidaCodigo
             mb._corrutinasCodigo?.StopAll();
         s_vivos.Clear();
         s_startPendientes.Clear();
+        s_pendientesSinJugar.Clear();
     }
 
     private static void Despertar(MonoBehaviour mb)

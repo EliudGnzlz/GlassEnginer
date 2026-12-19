@@ -4900,6 +4900,13 @@ struct GlassEngineApp {
     last_occlusion_check: std::time::Instant,
     /// Último instante en que se avanzaron las animaciones (para el dt).
     last_anim_instant: Instant,
+    /// Reloj de simulación como Unity: el dt de scripts/física es el
+    /// tiempo real entre frames (capado luego por maximumDeltaTime),
+    /// no un 1/60 fijo; con frame lento un dt fijo congela timers,
+    /// movimiento y recargas. None fuera de Play: el primer frame
+    /// usa 1/60 y no hereda el tiempo de edición/carga.
+    ultimo_instante_simulacion: Option<Instant>,
+    acumulador_fisica: f32,
     /// Buffers de articulación retirados (cambio de escena o piel con otro
     /// nº de articulaciones): destruirlos en el acto podría pillar un
     /// frame aún en vuelo que los está leyendo, así que esperan aquí a que
@@ -6672,6 +6679,8 @@ impl GlassEngineApp {
             occlusion_applied: std::collections::HashMap::new(),
             last_occlusion_check: std::time::Instant::now(),
             last_anim_instant: Instant::now(),
+            ultimo_instante_simulacion: None,
+            acumulador_fisica: 0.0,
             retired_joint_buffers: Vec::new(),
             player_body_handle: None,
             profile_frame: 0,
@@ -13389,6 +13398,21 @@ let resueltos = if body.has_collider {
         // y dispone los de las entidades destruidas. Se llama por campos
         // sueltos: el renderer está prestado en `renderer` desde el inicio
         // del frame y un `&mut self` entero no compilaría aquí.
+        // dt real del frame como Unity (Time.deltaTime se capa en la
+        // fachada con maximumDeltaTime; unscaled conserva el real).
+        let dt_frame = if simulation_running {
+            let ahora = Instant::now();
+            let dt = self
+                .ultimo_instante_simulacion
+                .map(|antes| (ahora - antes).as_secs_f32())
+                .unwrap_or(1.0 / 60.0);
+            self.ultimo_instante_simulacion = Some(ahora);
+            dt.max(0.0)
+        } else {
+            self.ultimo_instante_simulacion = None;
+            self.acumulador_fisica = 0.0;
+            1.0 / 60.0
+        };
         marca_frame("inicio-update", profile_t0);
         if simulation_running && self.script_host.is_initialized {
             // Sobres de frames anteriores: los que la reconciliación de
@@ -13419,7 +13443,7 @@ let resueltos = if body.has_collider {
             }
         marca_frame("tras-spawn", profile_t0);
             let profile_t_upd = Instant::now();
-            self.script_host.update_all(0.016667);
+            self.script_host.update_all(dt_frame);
             profile_update_us = profile_t_upd.elapsed().as_micros() as u64;
         }
 
@@ -13431,7 +13455,22 @@ let resueltos = if body.has_collider {
         if simulation_running {
             if let Ok(mut physics) = self.physics_world.lock() {
                 marca_frame("antes-step", profile_t0);
-                physics.step(0.016667);
+                // Física como Unity: pasos fijos acumulados desde el
+                // dt real capado a maximumDeltaTime (1/30 s por defecto). El
+                // solver se limita a 1 paso por frame para no entrar
+                // en espiral en máquinas lentas (Unity descarta el
+                // exceso con maximumDeltaTime); los scripts sí
+                // reciben el dt capado completo.
+                self.acumulador_fisica += dt_frame.min(1.0 / 30.0);
+                let mut pasos_fisica = 0;
+                while self.acumulador_fisica >= 1.0 / 60.0 && pasos_fisica < 1 {
+                    physics.step(1.0 / 60.0);
+                    self.acumulador_fisica -= 1.0 / 60.0;
+                    pasos_fisica += 1;
+                }
+                if pasos_fisica == 1 {
+                    self.acumulador_fisica %= 1.0 / 60.0;
+                }
                 marca_frame("tras-step", profile_t0);
                 let mut sync_transforms = physics.sync_all_transforms_interpolated();
                 if let Ok(mut scene) = self.scene_state.lock() {

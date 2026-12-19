@@ -167,6 +167,13 @@ fn schema_glass_get_input_axes() -> Value {
     })
 }
 
+fn schema_glass_input_state() -> Value {
+    json!({
+        "type": "object",
+        "properties": {}
+    })
+}
+
 fn schema_glass_set_ui_text() -> Value {
     json!({
         "type": "object",
@@ -865,6 +872,57 @@ fn handler_glass_get_input_axes(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     )
 }
 
+fn handler_glass_input_state(_ctx: &mut ToolCtx<'_>) -> McpResponse {
+    let st = glass_scripting::get_input_state();
+    let nombres = |mask: [u64; 2]| -> Vec<&'static str> {
+        (0..glass_scripting::input_axes::KEY_COUNT)
+            .filter(|i| mask[i / 64] & (1u64 << (i % 64)) != 0)
+            .filter_map(glass_scripting::input_axes::key_name_for_index)
+            .collect()
+    };
+    let defs = glass_scripting::input_axes::axis_defs();
+    let ejes: Vec<Value> = defs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            json!({
+                "name": d.name,
+                "value": st.axes.get(i).copied().unwrap_or(0.0),
+                "raw": st.axes_raw.get(i).copied().unwrap_or(0.0),
+                "button": st.buttons & (1u32 << i.min(31)) != 0,
+            })
+        })
+        .collect();
+    let texto = serde_json::to_string_pretty(&json!({
+        "move_x": st.move_x,
+        "move_z": st.move_z,
+        "jump": st.jump,
+        "run": st.run,
+        "camera": st.camera,
+        "keys_held": nombres(st.keys_held),
+        "keys_down": nombres(st.keys_down),
+        "keys_up": nombres(st.keys_up),
+        "mouse_buttons": st.mouse_buttons,
+        "mouse_buttons_down": st.mouse_buttons_down,
+        "mouse_buttons_up": st.mouse_buttons_up,
+        "mouse_x": st.mouse_x,
+        "mouse_y": st.mouse_y,
+        "mouse_delta_x": st.mouse_delta_x,
+        "mouse_delta_y": st.mouse_delta_y,
+        "axes": ejes,
+    }))
+    .unwrap_or_default();
+    McpResponse::success(
+        None,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": format!("Estado de entrada en vivo (último frame publicado):\n{texto}")
+            }]
+        }),
+    )
+}
+
 fn handler_glass_set_ui_text(ctx: &mut ToolCtx<'_>) -> McpResponse {
     let args = ctx.args;
     let entity_id = match args.get("entity_id").and_then(|n| n.as_u64()) {
@@ -1238,6 +1296,14 @@ pub static DEFS_RESTO: &[ToolDef] = &[
         handler: handler_glass_get_input_axes,
         mutante: false,
         orden: 72,
+    },
+    ToolDef {
+        nombre: "glass_input_state",
+        descripcion: r#"Devuelve el estado de entrada en vivo del último frame publicado por la app: teclas mantenidas/pulsadas/soltadas por nombre canónico, botones y posición/delta del ratón, ejes configurables con valor y botón, y move_x/move_z/jump/run/camera. Para diagnosticar si una tecla o clic llega al motor durante Play."#,
+        input_schema: schema_glass_input_state,
+        handler: handler_glass_input_state,
+        mutante: false,
+        orden: 294,
     },
     ToolDef {
         nombre: "glass_set_ui_text",

@@ -67,6 +67,49 @@ internal static class MonoBehaviourRegistry
             hosts[i].NotifyActiveChanged(active);
     }
 
+    /// <summary>
+    /// SetActive de una raíz cuyo estado efectivo cambió: como en
+    /// Unity, OnEnable/OnDisable llega también a los hosts de escena
+    /// de los descendientes cuyo activeInHierarchy cambió. Un hijo
+    /// con activeSelf=false corta su subárbol (no estaba efectivo y
+    /// sigue sin estarlo). Activación en pre-orden, desactivación en
+    /// post-orden, igual que CicloVidaCodigo para código sin huésped.
+    /// Sin esto, un menú/popup ocultado desactivando su padre dejaba
+    /// contextos de input empujados para siempre (OnDisable del hijo
+    /// nunca corría) y el personaje quedaba sin entrada.
+    /// </summary>
+    internal static void NotifyActiveChangedSubtree(UnityEngine.GameObject root, bool active)
+    {
+        var nodes = new List<UnityEngine.GameObject>();
+        Collect(root, nodes, new HashSet<UnityEngine.GameObject>(ReferenceEqualityComparer.Instance), 0, postOrder: !active);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i].EntityId != 0)
+                NotifyActiveChanged(nodes[i].EntityId, active);
+        }
+    }
+
+    private static void Collect(
+        UnityEngine.GameObject go, List<UnityEngine.GameObject> nodes,
+        HashSet<UnityEngine.GameObject> visited, int depth, bool postOrder)
+    {
+        if (depth > 64 || !visited.Add(go))
+            return;
+        if (!postOrder)
+            nodes.Add(go);
+        UnityEngine.Transform t = go.transform;
+        for (int i = 0; i < t.childCount; i++)
+        {
+            UnityEngine.Transform? child = t.GetChild(i);
+            // Hijo inactivo por sí mismo: su subárbol no cambió de
+            // estado efectivo con este SetActive.
+            if (child is not null && child.gameObject.activeSelf)
+                Collect(child.gameObject, nodes, visited, depth + 1, postOrder);
+        }
+        if (postOrder)
+            nodes.Add(go);
+    }
+
     internal static void Clear()
     {
         s_hosts.Clear();

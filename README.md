@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.120-beta**.
+Versión actual: **0.10.25.121-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.120-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.120-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.119-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.119-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.121-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.121-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.120-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.120-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.120-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.120-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.120-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.121-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.121-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.121-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -42,6 +42,7 @@ Sistemas implementados hoy, verificados en el código:
 
 ### Compatibilidad Unity / NeoFPS
 
+- NeoFPS limpio sin errores (0.10.25.121): reimportado desde cero, en DemoFacility spawnea, camina, corre, se agacha, salta, mira, dispara con impacto y recarga (cargador 29→30 medido) con cero errores. Capacidades generales: SetActive propaga OnEnable/OnDisable a todo el subárbol como Unity, los componentes de código creados antes de Play despiertan al jugar, el reloj de simulación usa el dt real entre frames capado por maximumDeltaTime, flancos Input System por transición de estado y herramienta MCP glass_input_state (113 herramientas).
 - NeoFPS jugable básico medido (0.10.25.120): en DemoFacility el popup previo aparece, el clic en Spawn crea el personaje, se mueve con W, queda apoyado en el suelo y dispara con consumo de munición medido por el camino real. El hito se apoya en capacidades generales del motor: clon de asset activo como Unity, materialización síncrona de campos serializados, UI uGUI derivada para pintado y clics, fachada UnityEngine.InputSystem con acciones y bindings reales, conversor de clases de script por MCP, MeshCollider desde m_Mesh aunque no haya renderer, Instantiate síncrono e Input de ratón completo.
 - Excepciones C# ya no tumban el proceso (0.10.25.118): el host instala una altstack de 1 MiB para el handler SIGSEGV de CoreCLR; la heredada (~SIGSTKSZ) desbordaba al despachar la excepción y un NullReferenceException capturable mataba Play. Medido en DemoFacility: las excepciones se capturan y Play sigue.
 - Raycast como Unity (0.10.25.118): DefaultRaycastLayers=-5 en las sobrecargas sin máscara, IgnoreRaycastLayer, queriesHitTriggers/queriesHitBackfaces y QueryTriggerInteraction reales, Linecast/LinecastNonAlloc y sobrecargas Ray, origen dentro de un collider no se detecta, barycentricCoordinate/triangleIndex en mallas; pipeline de consultas cacheada (sin reconstruir el BVH por rayo) y buffers reutilizables NonAlloc de verdad.

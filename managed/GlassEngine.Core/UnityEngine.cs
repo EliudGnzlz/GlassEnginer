@@ -1068,7 +1068,10 @@ namespace UnityEngine
         /// </summary>
         public static float fixedUnscaledTime => timeScale > 0f ? fixedTime / timeScale : fixedTime;
         public static float smoothDeltaTime => deltaTime;
-        public static float maximumDeltaTime { get; set; } = 1f / 3f;
+        // Defecto del motor 1/30 s (Unity permite configurarlo por
+        // proyecto; 1/3 s en frames muy lentos dispara timers y
+        // física en un solo frame). Un proyecto puede subirlo.
+        public static float maximumDeltaTime { get; set; } = 1f / 30f;
         public static int captureDeltaTime { get; set; } = 0;
         public static bool inFixedTimeStep => false;
         public static double timeAsDouble => time;
@@ -1096,7 +1099,11 @@ namespace UnityEngine
             unscaledDeltaTime = dt;
             unscaledTime += dt;
             s_desdeCargaNivel += dt * s_timeScale;
-            float escalado = dt * s_timeScale;
+            // Como Unity: deltaTime se capa a maximumDeltaTime
+            // aunque el frame real tarde más;
+            // unscaledDeltaTime conserva el dt real.
+            float capado = System.Math.Min(dt, maximumDeltaTime);
+            float escalado = capado * s_timeScale;
             time += escalado;
             deltaTime = escalado;
             fixedTime += fixedDeltaTime * s_timeScale;
@@ -3928,13 +3935,17 @@ private int _layer;
         public void SetActive(bool active)
         {
             bool changed = activeSelf != active;
+            bool wasEffective = activeInHierarchy;
             activeSelf = active;
             if (EntityId != 0)
             {
                 RuntimeBridge.SetEntityActive(EntityId, active);
-                // D13: OnEnable/OnDisable de los huéspedes, solo si el estado cambió.
-                if (changed)
-                    GlassEngine.Core.Hosting.MonoBehaviourRegistry.NotifyActiveChanged(EntityId, active);
+                // D13: OnEnable/OnDisable de los huéspedes de todo el
+                // subárbol cuyo estado efectivo cambió, como en Unity
+                // (desactivar un padre deshabilita a los hijos activos).
+                // Si un ancestro sigue inactivo, nada cambió de verdad.
+                if (changed && wasEffective != activeInHierarchy)
+                    GlassEngine.Core.Hosting.MonoBehaviourRegistry.NotifyActiveChangedSubtree(this, active);
             }
             // Los MonoBehaviour de código sin huésped no pasan por el
             // registro de entidades: su ciclo lo despacha CicloVidaCodigo
