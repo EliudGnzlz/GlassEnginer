@@ -14109,7 +14109,11 @@ let resueltos = if body.has_collider {
             // figure en la escena (protegido incompleto), y destruirla
             // deja el descriptor inválido (VUID-vkCmdDraw-None-08114,
             // Highway hw22). La expulsión procedural sigue en edición.
-            let evicted = if simulation_running {
+            // Tampoco con escena cargada: un set de mapas de material puede
+            // enlazar la textura de un modelo no referenciado por la escena
+            // y destruirla invalida el descriptor (hw23: 64 ERROR). Solo
+            // se expulsa sin escena que referencie modelos (mundo descartado).
+            let evicted = if simulation_running || !protected.is_empty() {
                 Vec::new()
             } else {
                 cache.evict_idle(&renderer.device, &mut alloc, 10_000, &protected)
