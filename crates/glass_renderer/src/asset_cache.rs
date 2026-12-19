@@ -82,6 +82,14 @@ pub struct AssetCache {
     /// Descriptor sets del set 7 (mapas de material) ya compuestos, por
     /// la tupla exacta de claves de los 4 slots.
     material_maps_sets: Mutex<HashMap<MaterialMapsKey, vk::DescriptorSet>>,
+    /// Sets retirados de la caché pero NO liberados: un lote ya
+    /// construido puede enlazarlos en frames en vuelo; liberarlos
+    /// invalida el descriptor (VUID-vkCmdDraw-None-08114). Se
+    /// liberan con el pool al destruir la caché.
+    sets_retirados: Mutex<Vec<vk::DescriptorSet>>,
+    /// Texturas reemplazadas sin destruir (misma razón: vistas
+    /// enlazadas por sets/lotes en vuelo).
+    texturas_retiradas: Vec<GpuTexture>,
     /// Set de la textura blanca 1×1 por defecto: lo que se enlaza cuando la
     /// entidad no tiene textura, para que el shader siempre tenga un set
     /// válido y el color plano se comporte como antes.
@@ -122,6 +130,8 @@ impl Default for AssetCache {
             data_textures: HashMap::new(),
             flat_normal_texture: None,
             material_maps_sets: Mutex::new(HashMap::new()),
+            sets_retirados: Mutex::new(Vec::new()),
+            texturas_retiradas: Vec::new(),
             default_set: None,
             default_texture: None,
             sampler: None,
@@ -494,8 +504,8 @@ impl AssetCache {
         match MeshLoader::upload_texture_to_gpu(device, allocator, img, queue, command_pool) {
             Ok(tex) => {
                 let view = tex.image_view;
-                if let Some(mut old) = self.textures.insert(tex_key.clone(), tex) {
-                    old.destroy(device, allocator);
+                if let Some(old) = self.textures.insert(tex_key.clone(), tex) {
+                    self.texturas_retiradas.push(old);
                 }
                 // Los sets de mapas de material que usan esta imagen como
                 // emisivo (slot 3) quedan obsoletos al recargarla.
@@ -548,8 +558,8 @@ impl AssetCache {
             vk::Format::R8G8B8A8_UNORM,
         ) {
             Ok(tex) => {
-                if let Some(mut old) = self.data_textures.insert(tex_key.clone(), tex) {
-                    old.destroy(device, allocator);
+                if let Some(old) = self.data_textures.insert(tex_key.clone(), tex) {
+                    self.texturas_retiradas.push(old);
                 }
                 self.purgar_sets_mapas_de(device, &tex_key);
                 self.touch(&key);
@@ -633,17 +643,14 @@ impl AssetCache {
             .filter(|slots| slots.iter().any(|s| s.as_ref() == Some(clave)))
             .cloned()
             .collect();
-        if let Some(pool) = self.descriptor_pool {
+        // Retirar sin liberar: el set puede estar enlazado por lotes
+        // ya construidos o frames en vuelo (Highway hw25).
+        let _ = device;
+        if let Ok(mut retirados) = self.sets_retirados.lock() {
             for key in &obsoletos {
                 if let Some(set) = sets.remove(key) {
-                    unsafe {
-                        let _ = device.free_descriptor_sets(pool, &[set]);
-                    }
+                    retirados.push(set);
                 }
-            }
-        } else {
-            for key in &obsoletos {
-                sets.remove(key);
             }
         }
     }
