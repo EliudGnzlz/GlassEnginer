@@ -13500,12 +13500,42 @@ let resueltos = if body.has_collider {
             if let Ok(mut physics) = self.physics_world.lock() {
                 marca_frame("antes-step", profile_t0);
                 // Física como Unity: pasos fijos acumulados desde el
-                // dt real capado a maximumDeltaTime (1/30 s por defecto). El
+                // dt real capado a maximumDeltaTime (1/3 s, defecto Unity). El
                 // solver se limita a 1 paso por frame para no entrar
                 // en espiral en máquinas lentas (Unity descarta el
                 // exceso con maximumDeltaTime); los scripts sí
                 // reciben el dt capado completo.
-                self.acumulador_fisica += dt_frame.min(1.0 / 30.0);
+                // Transform escrito por script (Instantiate con
+                // posicion, respawn, teleport) manda sobre el
+                // cuerpo como en Unity: si la escena y el cuerpo
+                // divergen, el cuerpo se teletransporta antes del
+                // paso; si no, la sincronia cuerpo->escena pisaba
+                // el spawn y el coche nacia en el origen del prefab.
+                {
+                    let cuerpos: std::collections::HashMap<u64, [f32; 3]> = physics
+                        .sync_all_transforms()
+                        .into_iter()
+                        .map(|(id, tf)| (id, tf.position))
+                        .collect();
+                    if let Ok(scene) = self.scene_state.lock() {
+                        let matrices = scene.compute_world_matrices();
+                        for ent in &scene.entities {
+                            let Some(pos_cuerpo) = cuerpos.get(&ent.id) else { continue };
+                            let Some(matriz) = matrices.get(&ent.id) else { continue };
+                            let pos_escena = glass_core::mat4_translation(*matriz);
+                            let d2 = (0..3)
+                                .map(|i| (pos_escena[i] - pos_cuerpo[i]).powi(2))
+                                .sum::<f32>();
+                            if d2 > 0.0001 {
+                                if let Some(bh) = physics.get_body_by_entity(ent.id) {
+                                    let rot = glass_core::mat4_to_quat(*matriz);
+                                    physics.set_transform(bh, pos_escena, rot);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.acumulador_fisica += dt_frame.min(1.0 / 3.0);
                 let mut pasos_fisica = 0;
                 while self.acumulador_fisica >= 1.0 / 60.0 && pasos_fisica < 1 {
                     physics.step(1.0 / 60.0);

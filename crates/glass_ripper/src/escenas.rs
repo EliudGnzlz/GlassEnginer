@@ -1663,11 +1663,27 @@ impl<'c, 'a> Estado<'c, 'a> {
             "86710e43de46f6f4bac7c8e50813a599" => Some("UnityEngine.UI.AspectRatioFitter".to_string()),
             "4f231c4fb786f3946a6b90b886c48677" => Some("UnityEngine.EventSystems.StandaloneInputModule".to_string()),
             "f5f67c52d1564df4a8936ccd202a3bd8" => Some("TMPro.TextMeshProUGUI".to_string()),
+            // TMP de otra version del paquete (Highway): mismo
+            // componente, guid distinto de DLL.
+            "f4688fdb7df04437aeb418b961361dc5" => Some("TMPro.TextMeshProUGUI".to_string()),
             "59f8146938fff824cb5fd77236b75775" => Some("UnityEngine.UI.VerticalLayoutGroup".to_string()),
             "30649d3a9faa99c48a7b1166b86bf2a0" => Some("UnityEngine.UI.HorizontalLayoutGroup".to_string()),
             _ => None,
         });
-        let Some(clase) = (self.ctx.clase_de_script)(&guid).or(clase_integrada) else {
+        // TMP identificado por campos serializados, no solo por
+        // guid/fileID: m_text junto a m_fontAsset es TMP en
+        // cualquier version (m_FontData es UI.Text, no TMP).
+        let clase_campos = if campo(v, "m_text").is_some()
+            && campo(v, "m_fontAsset").is_some()
+        {
+            Some("TMPro.TextMeshProUGUI".to_string())
+        } else {
+            None
+        };
+        let Some(clase) = (self.ctx.clase_de_script)(&guid)
+            .or(clase_integrada)
+            .or(clase_campos)
+        else {
             self.avisos.sumar(format!(
                 "script no convertido (guid {guid}): el MonoBehaviour se omite"
             ));

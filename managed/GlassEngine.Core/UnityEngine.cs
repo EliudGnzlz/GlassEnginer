@@ -1068,10 +1068,11 @@ namespace UnityEngine
         /// </summary>
         public static float fixedUnscaledTime => timeScale > 0f ? fixedTime / timeScale : fixedTime;
         public static float smoothDeltaTime => deltaTime;
-        // Defecto del motor 1/30 s (Unity permite configurarlo por
-        // proyecto; 1/3 s en frames muy lentos dispara timers y
-        // física en un solo frame). Un proyecto puede subirlo.
-        public static float maximumDeltaTime { get; set; } = 1f / 30f;
+        // Defecto de Unity: 1/3 s (docs.unity.com, Handling
+        // variation in time). La fisica y FixedUpdate se acotan
+        // aparte por pasos/frame, no bajando este reloj: con 1/30
+        // un WaitForSeconds(4) exige 120 frames lentos.
+        public static float maximumDeltaTime { get; set; } = 1f / 3f;
         public static int captureDeltaTime { get; set; } = 0;
         public static bool inFixedTimeStep => false;
         public static double timeAsDouble => time;
@@ -2688,8 +2689,17 @@ namespace UnityEngine
             if (!visitados.Add(entityId))
                 return;
             var go = GameObject.GetOrCreateConNombreReal(entityId);
-            if (includeInactive || go.activeInHierarchy)
+            // Como Unity (GetComponentInChildren): el objeto sobre
+            // el que se llama siempre se busca, aunque este
+            // inactivo; en los hijos manda activeSelf en la cadena
+            // desde la raiz buscada, no activeInHierarchy global
+            // (un padre que se desactiva en Awake sigue viendo a
+            // sus hijos activos).
+            bool esRaiz = visitados.Count == 1;
+            if (includeInactive || esRaiz || go.activeSelf)
                 lista.AddRange(go.GetComponents(type));
+            if (!includeInactive && !esRaiz && !go.activeSelf)
+                return;
             int n = RuntimeBridge.GetChildCount(entityId);
             for (int i = 0; i < n; i++)
             {
@@ -3528,6 +3538,12 @@ private int _layer;
         {
             return numerica;
         }
+        // El importador puede guardar "Layer 11" cuando el proyecto
+        // no nombra la capa: el indice viaja en el propio nombre.
+        if (nombre.StartsWith("Layer ", System.StringComparison.Ordinal)
+            && int.TryParse(nombre.Substring(6), out int conPrefijo)
+            && conPrefijo >= 0 && conPrefijo <= 31)
+            return conPrefijo;
         int indice = LayerMask.NameToLayer(nombre);
         return indice >= 0 ? indice : 0;
     }
@@ -4084,6 +4100,32 @@ private int _layer;
             {
                 Component? script = RuntimeBridge.MaterializarScript(EntityId, type);
                 if (script is not null) return script;
+            }
+            // Base nativa pedida (Renderer, Collider...): la
+            // entidad declara la forma concreta (MeshRenderer,
+            // SkinnedMeshRenderer) y en Unity la base la devuelve.
+            if (type == typeof(Renderer))
+            {
+                foreach (string forma in new[] { "MeshRenderer", "SkinnedMeshRenderer" })
+                {
+                    if (!RuntimeBridge.HasComponent(EntityId, forma)) continue;
+                    System.Type? concreta = forma == "MeshRenderer"
+                        ? typeof(MeshRenderer) : typeof(SkinnedMeshRenderer);
+                    var rend = (Component)System.Activator.CreateInstance(concreta)!;
+                    rend.gameObject = this; rend.name = forma;
+                    AddComponentInternal(rend);
+                    return rend;
+                }
+            }
+            if (type == typeof(MeshFilter) && RuntimeBridge.HasComponent(EntityId, "MeshFilter"))
+            {
+                var mf = new MeshFilter { gameObject = this, name = "MeshFilter" };
+                // La entidad declara malla: sharedMesh existe como
+                // en Unity (vertices reales pendientes del puente
+                // de geometria; vacio, no null).
+                mf.sharedMesh = new Mesh { name = name };
+                AddComponentInternal(mf);
+                return mf;
             }
             // Componente nativo de la escena (Camera, CanvasGroup,
             // AudioListener, Light...): el importador lo declara en la
