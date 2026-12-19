@@ -4499,6 +4499,10 @@ struct GlassEngineApp {
     /// play_state del frame anterior, para detectar transiciones.
     #[cfg(feature = "editor")]
     prev_play_state: glass_editor::PlayState,
+    /// Ganchos [RuntimeInitializeOnLoadMethod] de esta sesión de Play
+    /// ya disparados (antes del primer tick, como en Unity).
+    #[cfg(feature = "editor")]
+    hooks_play_disparados: bool,
     /// Clases de script cuyo descriptor ya se pidió al huésped .NET
     /// (acierte o no): evita repetir la consulta cada frame.
     #[cfg(feature = "editor")]
@@ -6502,6 +6506,8 @@ impl GlassEngineApp {
             play_snapshot: None,
             #[cfg(feature = "editor")]
             prev_play_state: glass_editor::PlayState::Edit,
+            #[cfg(feature = "editor")]
+            hooks_play_disparados: false,
             #[cfg(feature = "editor")]
             descriptores_script_pedidos: std::collections::HashSet::new(),
             #[cfg(feature = "editor")]
@@ -9428,8 +9434,14 @@ fn lanzar_hub_al_salir() {
                     self.descriptores_script_pedidos.clear();
                     self.clases_script_raiz = None;
                 }
-                // [RuntimeInitializeOnLoadMethod] AfterAssembliesLoaded.
-                let _ = self.script_host.run_runtime_init_hooks(2);
+                // [RuntimeInitializeOnLoadMethod] NO se dispara al
+                // cargar el ensamblado: en Unity los ganchos corren al
+                // arrancar el Player y al entrar en Play, nunca en
+                // Edit. Dispararlos aquí inicializaba managers sin
+                // jugar (proxy sin despertar, StartCoroutine «not
+                // hosted», registros duplicados). La secuencia la
+                // disparan handle_play_transitions (Editor) y
+                // bootstrap_scene_scripts_and_physics (standalone).
             }
             Err(e) => log::error!(
                 "No se pudo cargar el ensamblado de scripts del proyecto {}: {e}",
@@ -10697,12 +10709,13 @@ fn lanzar_hub_al_salir() {
                 self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
-                // [RuntimeInitializeOnLoadMethod]: al entrar en Play la
-                // escena arranca otra vez — BeforeSceneLoad antes de
-                // reconstruir el mundo y AfterSceneLoad al final del
-                // brazo, con las instancias ya tickando en el frame
-                // siguiente.
-                let _ = self.script_host.run_runtime_init_hooks(1);
+                // [RuntimeInitializeOnLoadMethod]: la secuencia de
+                // arranque (SubsystemRegistration, AfterAssembliesLoaded,
+                // BeforeSplashScreen, BeforeSceneLoad) ya corrió antes
+                // del primer tick de Play en render_frame, como en
+                // Unity: aquí, al final del frame, los Awake ya habrían
+                // corrido sin sus managers inicializados. AfterSceneLoad
+                // va al final de este brazo.
                 // El mundo de Play nace de la escena autorada TAL COMO ESTÁ
                 // al pulsar Jugar: sin esta reconstrucción, Play reutilizaba
                 // el mundo armado al cargar el proyecto (o el restaurado en
@@ -10801,6 +10814,7 @@ fn lanzar_hub_al_salir() {
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
 
+                self.hooks_play_disparados = false;
                 if let Some(foto) = self.play_snapshot.take() {
                     self.restore_play_snapshot(foto);
                 }
@@ -11231,12 +11245,22 @@ let resueltos = if body.has_collider {
                 .collect()
         };
         self.rebuild_physics_from_scene();
-        // [RuntimeInitializeOnLoadMethod]: BeforeSceneLoad corre
-        // antes de instanciar los scripts de la escena y
-        // AfterSceneLoad justo después, como en Unity.
-        let _ = self.script_host.run_runtime_init_hooks(1);
+        // [RuntimeInitializeOnLoadMethod]: secuencia de arranque de
+        // Unity solo en standalone (arranque del Player):
+        // SubsystemRegistration, AfterAssembliesLoaded,
+        // BeforeSplashScreen y BeforeSceneLoad antes de instanciar
+        // los scripts, AfterSceneLoad justo después. En el Editor
+        // abrir una escena en Edit no los dispara (los dispara la
+        // entrada en Play) y cargarla jugando tampoco los repite.
+        if self.is_standalone {
+            for momento in [4, 2, 3, 1] {
+                let _ = self.script_host.run_runtime_init_hooks(momento);
+            }
+        }
         self.instantiate_scene_scripts(&scripted);
-        let _ = self.script_host.run_runtime_init_hooks(0);
+        if self.is_standalone {
+            let _ = self.script_host.run_runtime_init_hooks(0);
+        }
     }
 
     /// Registra un fallo de .NET: guarda el estado y, en el editor, pinta la
@@ -13379,16 +13403,36 @@ let resueltos = if body.has_collider {
         // D3m3tr10: su escena de 5 entidades volvió de Play con
         // 1.005). handle_play_transitions solo toma la foto si esta
         // no existe (vías que no pasen por este punto).
+        // La condición no es la transición Edit->Playing: el estado
+        // puede cambiar a mitad de frame (MCP/UI) y
+        // handle_play_transitions actualiza prev_play_state al final
+        // de ese frame sin que ningún tick haya corrido jugando; al
+        // frame siguiente la transición ya no existe y foto y ganchos
+        // se perderían. Manda el flag de sesión: primer frame con
+        // play_state != Edit y ganchos sin disparar.
         #[cfg(feature = "editor")]
         if !self.is_standalone
-            && self.play_snapshot.is_none()
-            && matches!(
-                play_transition(self.prev_play_state, self.editor_layout.viewport.play_state),
-                PlayTransition::EnterPlay
-            )
+            && self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit
+            && !self.hooks_play_disparados
         {
-            if let Ok(scene) = self.scene_state.lock() {
-                self.play_snapshot = Some((*scene).clone());
+            if self.play_snapshot.is_none() {
+                if let Ok(scene) = self.scene_state.lock() {
+                    self.play_snapshot = Some((*scene).clone());
+                }
+            }
+            // [RuntimeInitializeOnLoadMethod] como en Unity: al entrar
+            // en Play la secuencia de arranque (SubsystemRegistration,
+            // AfterAssembliesLoaded, BeforeSplashScreen,
+            // BeforeSceneLoad) corre ANTES de que ningún Awake de la
+            // escena se despierte en el primer tick. Dispararla al
+            // final del frame (handle_play_transitions) dejaba los
+            // managers sin inicializar para ese primer lote.
+            self.hooks_play_disparados = true;
+            for momento in [4, 2, 3, 1] {
+                let corridos = self.script_host.run_runtime_init_hooks(momento);
+                log::info!(
+                    "[RuntimeInitializeOnLoadMethod] momento {momento}: {corridos:?} gancho(s) antes del primer tick de Play"
+                );
             }
         }
         // 1b. Driver de prueba del CC autorado (editor): mueve al personaje seleccionado con WASD antes del paso de física, como haría un script.

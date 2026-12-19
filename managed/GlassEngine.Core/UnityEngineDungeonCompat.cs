@@ -96,6 +96,9 @@ namespace UnityEngine
             }
         }
 
+        /// <summary>Rotación aleatoria uniforme (alias de Unity).</summary>
+        public static Quaternion rotation => rotationUniform;
+
         /// <summary>Rotación aleatoria uniforme.</summary>
         public static Quaternion rotationUniform
         {

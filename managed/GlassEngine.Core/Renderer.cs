@@ -116,6 +116,15 @@ public virtual Bounds bounds =>
 /// <summary>Bounds locales (respaldo v1).</summary>
 public virtual Bounds localBounds => new Bounds(Vector3.zero, Vector3.one);
 
+/// <summary>Recalcula los bounds locales desde la malla, como Unity
+/// (MeshRenderer.ResetLocalBounds). El motor no cachea bounds
+/// locales propios: localBounds se deriva al leer, así que
+/// restablecer es no-op funcional.</summary>
+public virtual void ResetLocalBounds() { }
+
+/// <summary>Recalcula los bounds mundiales, como Unity.</summary>
+public virtual void ResetBounds() { }
+
 /// <summary>Oclusión dinámica permitida (respaldo v1).</summary>
 public bool allowOcclusionWhenDynamic { get; set; } = true;
 }

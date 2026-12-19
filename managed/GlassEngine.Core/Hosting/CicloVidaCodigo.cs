@@ -117,6 +117,24 @@ internal static class CicloVidaCodigo
         }
     }
 
+    /// <summary>
+    /// StartCoroutine sobre un componente de código aún sin despertar
+    /// (añadido fuera de Play y pedido antes del Flush del primer
+    /// BeginFrame): en Unity AddComponent despierta en el acto si el
+    /// objeto está activo, así que aquí se despierta en el acto y la
+    /// corrutina tiene planificador. Sin jugar o inactivo no hace
+    /// nada (Unity tampoco arranca la corrutina).
+    /// </summary>
+    internal static void AsegurarDespierto(MonoBehaviour mb)
+    {
+        if (mb.Host is not null || mb._cicloAwake || mb._cicloDestruido)
+            return;
+        if (!Application.isPlaying || !ActivoEnJerarquia(mb.gameObject))
+            return;
+        s_pendientesSinJugar.Remove(mb);
+        Despertar(mb);
+    }
+
     /// <summary>SetActive cambió: despertar/OnEnable al activar, OnDisable al desactivar.</summary>
     internal static void AlCambiarActivo(GameObject go, bool activo)
     {

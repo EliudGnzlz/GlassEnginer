@@ -122,6 +122,24 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         Run(_update, "Update");
     }
 
+    /// <summary>
+    /// Update de [ExecuteAlways] en modo edición. Los scripts
+    /// importados son el ensamblado de runtime (el importador retira
+    /// las ramas UNITY_EDITOR, donde vive el guard
+    /// `if (Application.isPlaying) Awake_()`): despertar Awake/Start
+    /// en Edit ejecutaría código de jugador sin sus managers
+    /// [RuntimeInitializeOnLoadMethod], que solo corren al entrar en
+    /// Play. En Edit solo corre Update; Awake/OnEnable/Start se
+    /// difieren al primer BeginFrame de Play, como el resto.
+    /// </summary>
+    internal void UpdateEnEdicion(float deltaTime)
+    {
+        if (_update is null || State == HostState.Destroyed || !IsActiveAndEnabled)
+            return;
+        UnityEngine.Time.deltaTime = deltaTime;
+        Run(_update, "Update");
+    }
+
     public override void OnCollisionEnter(Collision collision) => DeliverContact(_magic.CollisionEnter, collision, "OnCollisionEnter");
 
     public override void OnCollisionStay(Collision collision) => DeliverContact(_magic.CollisionStay, collision, "OnCollisionStay");
@@ -378,6 +396,18 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             }
         }
         s_pending.RemoveAll(static h => h.State != HostState.Bound);
+
+        // [RuntimeInitializeOnLoadMethod] AfterSceneLoad: tras los
+        // Awake/OnEnable de la escena y antes del primer Start, como
+        // en Unity. Al final del frame ya sería tarde para los Start.
+        try
+        {
+            RuntimeInitHooks.EjecutarAfterSceneLoadSiPendiente((nivel, mensaje) => RuntimeBridge.Log(nivel, mensaje));
+        }
+        catch (Exception ex)
+        {
+            LogError($"Error interno en AfterSceneLoad: {ex.GetType().Name}: {ex.Message}");
+        }
 
         for (int i = 0; i < snapshot.Count; i++)
         {

@@ -7092,9 +7092,17 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         // las entradas de contacto y de clic.
         try
         {
-            if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host)
+            if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost host
+                && !UnityEngine.Application.isPlaying)
             {
-                host.EnsureAwake();
+                // [ExecuteAlways] en Edit: solo Update, sin despertar
+                // Awake/Start de runtime (ver UpdateEnEdicion).
+                host.UpdateEnEdicion(deltaTime);
+                return;
+            }
+            if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost hostJugando)
+            {
+                hostJugando.EnsureAwake();
             }
 
             instance.StartIfNeeded();

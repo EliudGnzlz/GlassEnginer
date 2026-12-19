@@ -4621,6 +4621,10 @@ private int _layer;
             /// <summary>Host válido para arrancar corrutinas; loguea y devuelve null si no lo hay.</summary>
             private GlassEngine.Core.Hosting.CoroutineScheduler? HostParaCorrutinas()
             {
+                // Componente de código añadido fuera de Play y aún sin
+                // despertar: Unity lo habría despertado en AddComponent.
+                if (Host is null && _corrutinasCodigo is null)
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.AsegurarDespierto(this);
                 var host = Planificador();
                 if (host is null)
                 {

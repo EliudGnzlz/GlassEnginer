@@ -262,11 +262,8 @@ pub fn expandir_instancia(
                 }
             } else if path.starts_with("m_LocalEulerAnglesHint.") || path == "m_RootOrder" {
                 // Redundantes con el cuaternión o con el orden de documento.
-            } else if path == "prefabGuid"
-                || path == "m_PrefabStrongID"
-                || path.starts_with("m_Children.")
-            {
-                // Metadatos del prefab o de la jerarquía, sin efecto en la escena.
+            } else if path.starts_with("m_Children.") {
+                // Jerarquía: la fija la estructura clonada, no el override.
             } else if let Some((cual, componente)) = campo_rect(&path) {
                 if let (Some(v), Some(ent)) = (valor.and_then(valor_f32), clones.get_mut(ent_idx))
                 {
@@ -321,6 +318,15 @@ pub fn expandir_instancia(
                         }
                     }
                 }
+            } else if clones.get_mut(ent_idx).is_some_and(|ent| {
+                aplicar_override_script(ent, objetivo.file_id, &path, item, resolutores)
+            }) {
+                // Campo serializado de script: en Unity la instancia o
+                // variante hereda el valor del prefab base y el override
+                // gana. Descartarlo dejaba el valor del base (p. ej. el
+                // m_PrefabStrongID de las variantes, duplicado entre
+                // prefabs raíz distintos).
+                aplicadas += 1;
             } else {
                 *sin_mapeo.entry(path).or_insert(0) += 1;
             }
@@ -607,6 +613,228 @@ pub fn expandir_instancia(
         avisos,
         informe,
     }
+}
+
+/// Segmento de un `propertyPath` de Unity: nombre de campo, índice de
+/// array (`Array.data[i]`) o tamaño (`Array.size`).
+#[derive(Debug, Clone, PartialEq)]
+enum SegmentoPath {
+    Campo(String),
+    Indice(usize),
+    Tamano,
+}
+
+fn segmentos_path(path: &str) -> Option<Vec<SegmentoPath>> {
+    let mut salida = Vec::new();
+    let mut resto = path;
+    while !resto.is_empty() {
+        if let Some(tras) = resto.strip_prefix("Array.data[") {
+            let fin = tras.find(']')?;
+            salida.push(SegmentoPath::Indice(tras[..fin].parse().ok()?));
+            resto = &tras[fin + 1..];
+        } else if resto == "Array.size" {
+            salida.push(SegmentoPath::Tamano);
+            resto = "";
+        } else {
+            let fin = resto.find('.').unwrap_or(resto.len());
+            let nombre = &resto[..fin];
+            if nombre.is_empty() {
+                return None;
+            }
+            // Forma `campo[i]` sin el tramo Array.data.
+            if let Some(abrir) = nombre.find('[') {
+                if !nombre.ends_with(']') {
+                    return None;
+                }
+                salida.push(SegmentoPath::Campo(nombre[..abrir].to_string()));
+                salida.push(SegmentoPath::Indice(
+                    nombre[abrir + 1..nombre.len() - 1].parse().ok()?,
+                ));
+            } else {
+                salida.push(SegmentoPath::Campo(nombre.to_string()));
+            }
+            resto = &resto[fin..];
+        }
+        if let Some(tras) = resto.strip_prefix('.') {
+            resto = tras;
+            if resto.is_empty() {
+                return None;
+            }
+        } else if !resto.is_empty() {
+            return None;
+        }
+    }
+    (!salida.is_empty()).then_some(salida)
+}
+
+/// Valor JSON de un override: `objectReference` viaja como `$ref` (la
+/// anotación de referencias locales posterior remapea el fileID al
+/// clon); el `value` es siempre texto en Unity y se parsea según el
+/// tipo que ya trae el campo destino (sin campo previo se infiere
+/// entero, flotante o texto, en ese orden).
+fn valor_override(item: &Value, actual: Option<&serde_json::Value>) -> serde_json::Value {
+    // Unity escribe SIEMPRE objectReference en la modificación: con
+    // referencia real manda ella (value va vacío); con {fileID: 0} el
+    // override es escalar y manda value. Solo sin value es null.
+    if let Some(r) = campo(item, "objectReference").and_then(referencia) {
+        if r.file_id != 0 || r.guid.is_some() {
+            return serde_json::json!({"$ref": {
+                "guid": r.guid,
+                "fileID": r.file_id,
+                "type": r.tipo,
+            }});
+        }
+        if campo(item, "value").and_then(texto_valor).is_none() {
+            return serde_json::Value::Null;
+        }
+    }
+    let Some(texto) = campo(item, "value").and_then(texto_valor) else {
+        return serde_json::Value::Null;
+    };
+    let t = texto.trim();
+    match actual {
+        Some(serde_json::Value::Bool(_)) => {
+            serde_json::json!(matches!(t, "1" | "true" | "True"))
+        }
+        Some(serde_json::Value::Number(n)) if n.is_i64() || n.is_u64() => t
+            .parse::<i64>()
+            .map(|i| serde_json::json!(i))
+            .unwrap_or_else(|_| serde_json::json!(texto)),
+        Some(serde_json::Value::Number(_)) => t
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::json!(texto)),
+        Some(serde_json::Value::String(_)) => serde_json::json!(texto),
+        _ => {
+            if let Ok(i) = t.parse::<i64>() {
+                serde_json::json!(i)
+            } else if let Ok(f) = t.parse::<f64>() {
+                serde_json::Number::from_f64(f)
+                    .map(serde_json::Value::Number)
+                    .unwrap_or_else(|| serde_json::json!(texto))
+            } else {
+                serde_json::json!(texto)
+            }
+        }
+    }
+}
+
+/// Escribe `nuevo` en `actual` siguiendo los segmentos restantes,
+/// creando objetos/arrays intermedios como haría la serialización de
+/// Unity. `Array.size` redimensiona (rellena con null; los
+/// `Array.data[i]` del mismo bloque llenan después).
+fn escribir_en_path(
+    actual: &mut serde_json::Value,
+    segmentos: &[SegmentoPath],
+    item: &Value,
+) -> bool {
+    let Some((primero, resto)) = segmentos.split_first() else {
+        *actual = valor_override(item, Some(actual));
+        return true;
+    };
+    match primero {
+        SegmentoPath::Campo(nombre) => {
+            if !actual.is_object() {
+                *actual = serde_json::json!({});
+            }
+            let mapa = actual.as_object_mut().expect("objeto recién creado");
+            let entrada = mapa
+                .entry(nombre.clone())
+                .or_insert(serde_json::Value::Null);
+            escribir_en_path(entrada, resto, item)
+        }
+        SegmentoPath::Indice(i) => {
+            if !actual.is_array() {
+                *actual = serde_json::json!([]);
+            }
+            let lista = actual.as_array_mut().expect("array recién creado");
+            if lista.len() <= *i {
+                lista.resize_with(i + 1, || serde_json::Value::Null);
+            }
+            escribir_en_path(&mut lista[*i], resto, item)
+        }
+        SegmentoPath::Tamano => {
+            if !resto.is_empty() {
+                return false;
+            }
+            let Some(n) = campo(item, "value")
+                .and_then(texto_valor)
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            else {
+                return false;
+            };
+            if !actual.is_array() {
+                *actual = serde_json::json!([]);
+            }
+            actual
+                .as_array_mut()
+                .expect("array recién creado")
+                .resize_with(n, || serde_json::Value::Null);
+            true
+        }
+    }
+}
+
+/// Aplica un override `m_Modifications` sobre el campo serializado del
+/// script destino. El destino se identifica por el fileID del
+/// componente (resolutor → clase); sin resolutor, solo si un único
+/// script de la entidad declara el campo raíz. Devuelve false si el
+/// override no es de un campo de script (queda «sin mapeo»).
+fn aplicar_override_script(
+    ent: &mut EntityData,
+    file_id: i64,
+    path: &str,
+    item: &Value,
+    resolutores: &ResolutoresInstancia,
+) -> bool {
+    let Some(segmentos) = segmentos_path(path) else {
+        return false;
+    };
+    let Some(SegmentoPath::Campo(raiz)) = segmentos.first() else {
+        return false;
+    };
+    let mut scripts = ent.all_scripts();
+    if scripts.is_empty() {
+        return false;
+    }
+    let clase_destino = resolutores
+        .componente_de_fileid
+        .and_then(|resolver| resolver(file_id))
+        .map(|(_, nombre)| nombre);
+    let indice = match &clase_destino {
+        Some(clase) => scripts.iter().position(|d| {
+            d.class_name.rsplit('.').next().unwrap_or(&d.class_name) == clase
+        }),
+        None => {
+            let candidatos: Vec<usize> = scripts
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.campos.contains_key(raiz))
+                .map(|(i, _)| i)
+                .collect();
+            (candidatos.len() == 1).then(|| candidatos[0])
+        }
+    };
+    let Some(indice) = indice else {
+        return false;
+    };
+    // Con clase destino conocida el campo existe en el script aunque
+    // el base no lo trajera en campos (valor por defecto omitido);
+    // sin clase, solo se toca un campo ya declarado.
+    if clase_destino.is_none() && !scripts[indice].campos.contains_key(raiz) {
+        return false;
+    }
+    let entrada = scripts[indice]
+        .campos
+        .entry(raiz.clone())
+        .or_insert(serde_json::Value::Null);
+    if !escribir_en_path(entrada, &segmentos[1..], item) {
+        return false;
+    }
+    ent.set_scripts(scripts);
+    true
 }
 
 /// Extrae los GUIDs de los bloques `m_SourcePrefab` de un texto Unity.
@@ -1454,9 +1682,82 @@ m_Modifications:
         assert_eq!(rt.pivot, [0.75, d.pivot[1]]);
         assert_eq!(rt.anchored_position, d.anchored_position);
         assert_eq!(rt.anchor_max, d.anchor_max);
-        assert!(!exp.avisos.iter().any(|a| {
-            a.contains("prefabGuid") || a.contains("m_PrefabStrongID")
-        }));
+        // Sin script destino esos overrides ya no se descartan en
+        // silencio: quedan declarados como sin mapeo.
+        assert!(exp.avisos.iter().any(|a| a.contains("m_PrefabStrongID")));
+    }
+
+    #[test]
+    fn override_campo_script_variante_gana_al_base() {
+        // Variante de prefab: hereda campos del base y su override de
+        // m_PrefabStrongID (y de un array y una referencia) gana, como
+        // en Unity. Antes se descartaba y las variantes compartían ID.
+        let (material, modelo) = sin_resolutores();
+        let componente = |f: i64| -> Option<(u64, String)> {
+            (f == 300).then(|| (10, "MiScript".to_string()))
+        };
+        let resolutores = ResolutoresInstancia {
+            material: &material,
+            modelo: &modelo,
+            componente_de_fileid: Some(&componente as &dyn Fn(i64) -> Option<(u64, String)>),
+        };
+        let mut fuente = prefab_fabricado();
+        fuente.entidad_por_fileid.insert(300, 10);
+        fuente.guid_fuente = "5586913d6e0ce934da6bed04cc353246".to_string();
+        let mut datos = glass_core::scene::ScriptComponentData {
+            class_name: "MiScript".to_string(),
+            ..Default::default()
+        };
+        datos.campos.insert(
+            "m_PrefabStrongID".to_string(),
+            serde_json::json!(-111),
+        );
+        datos.campos.insert(
+            "m_Valores".to_string(),
+            serde_json::json!([1, 2]),
+        );
+        datos.campos.insert(
+            "m_Destino".to_string(),
+            serde_json::Value::Null,
+        );
+        fuente.prefab.root_entity.set_scripts(vec![datos]);
+        let modv = modificacion(
+            r#"
+m_Modifications:
+- target: {fileID: 300, guid: 5586913d6e0ce934da6bed04cc353246, type: 3}
+  propertyPath: m_PrefabStrongID
+  value: -544291863
+  objectReference: {fileID: 0}
+- target: {fileID: 300}
+  propertyPath: m_Valores.Array.size
+  value: "3"
+- target: {fileID: 300}
+  propertyPath: m_Valores.Array.data[2]
+  value: "9"
+- target: {fileID: 300}
+  propertyPath: m_Destino
+  objectReference: {fileID: 200}
+"#,
+        );
+        let mut siguiente = 1;
+        let exp = expandir_instancia(
+            &fuente,
+            &modv,
+            &mut siguiente,
+            &resolutores,
+            None,
+            &AnadidosInstancia::default(),
+        );
+        assert_eq!(exp.aplicadas, 4, "avisos: {:?}", exp.avisos);
+        let campos = &exp.entidades[0].all_scripts()[0].campos;
+        assert_eq!(campos["m_PrefabStrongID"], serde_json::json!(-544291863));
+        assert_eq!(campos["m_Valores"], serde_json::json!([1, 2, 9]));
+        // Referencia local remapeada a la entidad clonada del hijo.
+        let hijo_id = exp.entidades[1].id;
+        assert_eq!(
+            campos["m_Destino"]["$ref"]["entity"],
+            serde_json::json!(hijo_id)
+        );
     }
 
     fn normalizar(q: [f32; 4]) -> [f32; 4] {

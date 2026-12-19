@@ -18,6 +18,12 @@ internal static class RuntimeInitHooks
     private static readonly List<(RuntimeInitializeLoadType Tipo, MethodInfo Metodo)> s_ganchos = new();
     private static readonly HashSet<MethodInfo> s_vistos = new();
 
+    // AfterSceneLoad pendiente de esta sesión de Play: en Unity corre
+    // tras el Awake/OnEnable de la escena y antes del primer Start.
+    // Dispararlo al final del primer frame (tras el tick) dejaba los
+    // Start sin lo que esos ganchos cargan (p. ej. settings).
+    private static bool s_afterSceneLoadPendiente = false;
+
     /// <summary>Recoge los ganchos de un ensamblado (idempotente).</summary>
     public static void Recolectar(Assembly assembly)
     {
@@ -87,6 +93,11 @@ internal static class RuntimeInitHooks
             }
         }
 
+        if (tipo == RuntimeInitializeLoadType.BeforeSceneLoad)
+            s_afterSceneLoadPendiente = true;
+        else if (tipo == RuntimeInitializeLoadType.AfterSceneLoad)
+            s_afterSceneLoadPendiente = false;
+
         int corridos = 0;
         foreach ((RuntimeInitializeLoadType t, MethodInfo metodo) in s_ganchos)
         {
@@ -106,5 +117,18 @@ internal static class RuntimeInitHooks
             }
         }
         return corridos;
+    }
+
+    /// <summary>
+    /// BeginFrame: tras los Awake diferidos y antes de los Start,
+    /// dispara AfterSceneLoad si esta sesión de Play lo tiene
+    /// pendiente (orden de Unity al cargar la primera escena).
+    /// </summary>
+    public static void EjecutarAfterSceneLoadSiPendiente(Action<int, string> log)
+    {
+        if (!s_afterSceneLoadPendiente)
+            return;
+        s_afterSceneLoadPendiente = false;
+        Ejecutar(RuntimeInitializeLoadType.AfterSceneLoad, log);
     }
 }
