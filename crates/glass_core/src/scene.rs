@@ -1256,6 +1256,14 @@ pub struct AmbientComponent {
     pub equator: [f32; 3],
     pub ground: [f32; 3],
     pub intensity: f32,
+    /// Material de skybox de la escena (Unity
+    /// `RenderSettings.m_SkyboxMaterial`): nombre del activo
+    /// `assets/materials/<nombre>.material.json`. Solo se dibuja si
+    /// su `skybox_kind` es "procedural" y la cámara de juego limpia
+    /// con ClearFlags Skybox (1), como en Unity. None = sin skybox
+    /// (el clear cae al background, comportamiento anterior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skybox_material: Option<String>,
 }
 
 impl Default for AmbientComponent {
@@ -1265,6 +1273,7 @@ impl Default for AmbientComponent {
             equator: URP_AMBIENT_EQUATOR,
             ground: URP_AMBIENT_GROUND,
             intensity: URP_AMBIENT_INTENSITY,
+            skybox_material: None,
         }
     }
 }
@@ -1380,7 +1389,7 @@ pub enum AmbientSource {
 }
 
 /// Resultado de resolver el ambiente efectivo de una escena.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedAmbient {
     pub sky: [f32; 3],
     pub equator: [f32; 3],
@@ -1391,6 +1400,10 @@ pub struct ResolvedAmbient {
     pub source: AmbientSource,
     /// Portadores activos adicionales ignorados (gana el primero).
     pub extra_carriers: usize,
+    /// Skybox declarado por el portador ganador
+    /// (`AmbientComponent.skybox_material`); None en Legacy o si el
+    /// portador no declara skybox. Nombre vacío se sanea a None.
+    pub skybox_material: Option<String>,
 }
 
 impl ResolvedAmbient {
@@ -1404,6 +1417,7 @@ impl ResolvedAmbient {
             intensity: None,
             source: AmbientSource::Legacy,
             extra_carriers: 0,
+            skybox_material: None,
         }
     }
 }
@@ -1442,6 +1456,11 @@ pub fn resolve_ambient(entities: &[EntityData]) -> ResolvedAmbient {
         intensity: Some(intensity),
         source: AmbientSource::Explicit,
         extra_carriers: carriers.len() - 1,
+        skybox_material: first
+            .skybox_material
+            .as_ref()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty()),
     }
 }
 
@@ -1476,6 +1495,7 @@ pub fn migrate_scene_ambient(entities: &mut Vec<EntityData>, new_id: u64) -> Opt
         equator: LEGACY_AMBIENT_EQUATOR,
         ground: LEGACY_AMBIENT_GROUND,
         intensity,
+        skybox_material: None,
     });
     entities.push(carrier);
     Some(intensity)
@@ -12188,6 +12208,7 @@ mod g1_ambient_tests {
             equator: [0.4, 0.5, 0.6],
             ground: [0.7, 0.8, 0.9],
             intensity: 3.0,
+            skybox_material: Some("CieloDia".to_string()),
         };
         let json = serde_json::to_string(&amb).unwrap();
         let back: AmbientComponent = serde_json::from_str(&json).unwrap();
@@ -12221,6 +12242,7 @@ mod g1_ambient_tests {
             equator: [0.4, 0.5, 0.6],
             ground: [0.7, 0.8, 0.9],
             intensity: 2.0,
+            skybox_material: Some("CieloDia".to_string()),
         };
         let entities = vec![
             entity_with_ambient(None),
@@ -12231,6 +12253,7 @@ mod g1_ambient_tests {
         assert_eq!(resolved.equator, amb.equator);
         assert_eq!(resolved.ground, amb.ground);
         assert_eq!(resolved.intensity, Some(2.0));
+        assert_eq!(resolved.skybox_material.as_deref(), Some("CieloDia"));
         assert_eq!(resolved.source, AmbientSource::Explicit);
         assert_eq!(resolved.extra_carriers, 0);
     }
@@ -12271,6 +12294,7 @@ mod g1_ambient_tests {
             equator: [f32::NEG_INFINITY, 0.5, -0.0001],
             ground: [0.0, 1.0, 2.0],
             intensity: f32::NAN,
+            skybox_material: Some("  ".to_string()),
         };
         let entities = vec![entity_with_ambient(Some(amb))];
         let resolved = resolve_ambient(&entities);
@@ -12279,6 +12303,8 @@ mod g1_ambient_tests {
         assert_eq!(resolved.equator, [0.0, 0.5, 0.0]);
         assert_eq!(resolved.ground, [0.0, 1.0, 2.0]);
         assert_eq!(resolved.intensity, Some(1.0));
+        // Nombre de skybox en blanco se sanea a None.
+        assert_eq!(resolved.skybox_material, None);
     }
 
     #[test]

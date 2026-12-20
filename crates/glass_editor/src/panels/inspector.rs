@@ -1740,6 +1740,7 @@ pub fn json_defecto_componente(ent: &EntityData, tipo: TipoComponente) -> Option
             equator: glass_core::scene::LEGACY_AMBIENT_EQUATOR,
             ground: glass_core::scene::LEGACY_AMBIENT_GROUND,
             intensity: glass_core::scene::LEGACY_AMBIENT_INTENSITY_LIT,
+            skybox_material: None,
         }),
         TipoComponente::Post => a_json(&glass_core::scene::PostComponent {
             exposure: glass_core::scene::LEGACY_POST_EXPOSURE,
@@ -14743,6 +14744,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 equator: glass_core::scene::LEGACY_AMBIENT_EQUATOR,
                                 ground: glass_core::scene::LEGACY_AMBIENT_GROUND,
                                 intensity: glass_core::scene::LEGACY_AMBIENT_INTENSITY_LIT,
+                                skybox_material: None,
                             });
                             entity.components.push("Ambiente".into());
                             self.show_add_component_menu = false;

@@ -13950,9 +13950,9 @@ let resueltos = if body.has_collider {
                 .and_then(|cid| scene.entities.iter().find(|e| e.id == cid));
 
                 let mut eye_g: Option<[f32; 4]> = None;
-                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4])> = None;
+                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])> = None;
                 let vp_g = if let Some(cam) = cam_target {
-                    let (cp, fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
+                    let (cp, fwd, up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_g = Some([cp[0], cp[1], cp[2], 1.0]);
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
@@ -13969,6 +13969,8 @@ let resueltos = if body.has_collider {
                         near,
                         far,
                         cam.camera.as_ref().map(|c| c.background).unwrap_or([0.06, 0.09, 0.14, 1.0]),
+                        cam.camera.as_ref().map(|c| c.clear_flags).unwrap_or(1),
+                        up,
                     ));
                     Some(matmul(&proj_g, &view_g))
                 } else {
@@ -14027,9 +14029,9 @@ let resueltos = if body.has_collider {
                 // Ambas ramas asignan una sola vez antes de leer:
                 // inicialización diferida (sin mut).
                 let eye_c: Option<[f32; 4]>;
-                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4])> = None;
+                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])> = None;
                 let vp_g = if let Some(cam) = scene.active_camera() {
-                    let (cp, fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
+                    let (cp, fwd, up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_c = Some([cp[0], cp[1], cp[2], 1.0]);
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
@@ -14043,6 +14045,8 @@ let resueltos = if body.has_collider {
                         near,
                         far,
                         cam.camera.as_ref().map(|c| c.background).unwrap_or([0.06, 0.09, 0.14, 1.0]),
+                        cam.camera.as_ref().map(|c| c.clear_flags).unwrap_or(1),
+                        up,
                     ));
                     Some(matmul(&proj_g, &view_g))
                 } else {
@@ -14119,18 +14123,123 @@ let resueltos = if body.has_collider {
 
         // Clear de la vista de juego desde la cámara activa (Unity
         // CameraClearFlags): SolidColor (2) = background; Skybox (1)
-        // = background como fallback declarado (no se dibuja skybox
-        // todavía); DepthOnly (3)/Nothing (4) = background, porque
-        // el render pass limpia color siempre (sin pase LOAD de
-        // color por cámara). Sin cámara, fondo heredado (None).
+        // = skybox procedural de la escena si lo declara (abajo), con
+        // el background como fallback; DepthOnly (3)/Nothing (4) =
+        // background, porque el render pass limpia color siempre
+        // (sin pase LOAD de color por cámara). Sin cámara, fondo
+        // heredado (None).
         {
-            let clear = cam_juego_info.map(|(_, _, _, _, _, _, bg)| {
+            let clear = cam_juego_info.map(|(_, _, _, _, _, _, bg, _, _)| {
                 let sane = |v: f32| {
                     if v.is_finite() { v.clamp(0.0, 16.0) } else { 0.0 }
                 };
                 [sane(bg[0]), sane(bg[1]), sane(bg[2]), 1.0]
             });
             renderer.set_game_clear(clear);
+        }
+
+        // Skybox procedural (Unity Skybox/Procedural): solo si la
+        // cámara de juego limpia con ClearFlags Skybox (1) y la
+        // escena declara material en AmbientComponent.skybox_material
+        // (RenderSettings.m_SkyboxMaterial importado) con
+        // skybox_kind "procedural". El sol es la direccional
+        // principal (m_Sun fileID 0): light_dir/light_color del
+        // frame. Sin material o con otro clear, None y el fondo es
+        // el clear de siempre. Solo vista de juego v1.
+        let mut skybox_activo: Option<String> = None;
+        {
+            let nombre_skybox = if cam_juego_info.is_some_and(|c| c.7 == 1) {
+                self.scene_state
+                    .lock()
+                    .ok()
+                    .and_then(|scene| scene.ambient_settings().skybox_material)
+            } else {
+                None
+            };
+            let material_skybox = nombre_skybox.as_ref().and_then(|nombre| {
+                let en_cache = self
+                    .materiales
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(nombre)
+                    .cloned();
+                if en_cache.is_some() {
+                    return en_cache;
+                }
+                // Primer frame con skybox: la carga por `wanted` de
+                // materiales corre más abajo en este mismo frame;
+                // cargar aquí evita un frame de fondo plano.
+                #[cfg(feature = "editor")]
+                let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
+                #[cfg(not(feature = "editor"))]
+                let raiz_proyecto: Option<&std::path::Path> = None;
+                let raices = raices_assets_busqueda(
+                    raiz_proyecto,
+                    &self.scene_manager,
+                    &self.raiz_motor,
+                );
+                let crudo = Self::cargar_crudo_desde_raices(&raices, nombre)?;
+                let resuelto =
+                    Self::resolver_material_desde_raices(&raices, nombre, crudo).ok()?;
+                self.materiales
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(nombre.clone(), resuelto.clone());
+                Some(resuelto)
+            });
+            let frame_skybox = match (cam_juego_info, nombre_skybox, material_skybox) {
+                (Some(cam), Some(nombre), Some(mat))
+                    if mat.skybox_kind == "procedural" =>
+                {
+                    skybox_activo = Some(nombre);
+                    let fwd = cam.2;
+                    let cruz = |a: [f32; 3], b: [f32; 3]| {
+                        [
+                            a[1] * b[2] - a[2] * b[1],
+                            a[2] * b[0] - a[0] * b[2],
+                            a[0] * b[1] - a[1] * b[0],
+                        ]
+                    };
+                    let norm = |v: [f32; 3], defecto: [f32; 3]| {
+                        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                        if len.is_finite() && len > 1e-6 {
+                            [v[0] / len, v[1] / len, v[2] / len]
+                        } else {
+                            defecto
+                        }
+                    };
+                    let right = norm(cruz(fwd, cam.8), [1.0, 0.0, 0.0]);
+                    let up = norm(cruz(right, fwd), [0.0, 1.0, 0.0]);
+                    let sane = |v: f32, defecto: f32| {
+                        if v.is_finite() { v } else { defecto }
+                    };
+                    Some(glass_renderer::SkyboxFrame {
+                        camera_right: right,
+                        camera_up: up,
+                        camera_forward: norm(fwd, [0.0, 0.0, -1.0]),
+                        tan_half_fov: (cam.3.to_radians() / 2.0).tan().clamp(0.01, 10.0),
+                        sun_dir: norm(
+                            [light_dir[0], light_dir[1], light_dir[2]],
+                            [0.0, 1.0, 0.0],
+                        ),
+                        sun_color: [
+                            sane(light_color[0], 0.0),
+                            sane(light_color[1], 0.0),
+                            sane(light_color[2], 0.0),
+                        ],
+                        tint: mat.skybox_tint.map(|v| sane(v, 0.5)),
+                        ground: mat.skybox_ground.map(|v| sane(v, 0.35)),
+                        exposure: sane(mat.skybox_exposure, 1.3).clamp(0.0, 8.0),
+                        atmosphere: sane(mat.skybox_atmosphere, 1.0).clamp(0.0, 5.0),
+                        sun_disk: mat.skybox_sun_disk.clamp(0, 2),
+                        sun_size: sane(mat.skybox_sun_size, 0.04).clamp(0.0, 1.0),
+                        sun_convergence: sane(mat.skybox_sun_convergence, 5.0)
+                            .clamp(1.0, 10.0),
+                    })
+                }
+                _ => None,
+            };
+            renderer.set_game_skybox(frame_skybox);
         }
 
         // El tiempo del motor (R6-A): ya no viaja en `light_color.w`
@@ -14335,6 +14444,13 @@ let resueltos = if body.has_collider {
                     let wanted: Vec<String> = match self.scene_state.lock() {
                         Ok(scene) => {
                             let mut v: Vec<String> = Vec::new();
+                            // El material del skybox también se
+                            // carga por la vía normal de materiales.
+                            if let Some(nombre) =
+                                scene.ambient_settings().skybox_material
+                            {
+                                v.push(nombre);
+                            }
                             for m in scene
                                 .entities
                                 .iter()
@@ -16276,6 +16392,9 @@ for name in wanted {
                 game_near: cam_juego_info.map(|c| c.4).unwrap_or(0.0),
                 game_far: cam_juego_info.map(|c| c.5).unwrap_or(0.0),
                 game_clear: cam_juego_info.map(|c| c.6).unwrap_or([0.0; 4]),
+                game_clear_flags: cam_juego_info.map(|c| c.7).unwrap_or(0),
+                skybox_active: skybox_activo.is_some(),
+                skybox_material: skybox_activo.clone().unwrap_or_default(),
             });
 
             // ------------------------------------------------------------

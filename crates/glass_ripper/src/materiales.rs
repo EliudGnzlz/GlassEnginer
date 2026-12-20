@@ -16,6 +16,12 @@ use crate::RipperError;
 const GUID_RECURSOS_EXTRA: &str = "0000000000000000f000000000000000";
 /// fileID del shader Standard dentro de los recursos extra.
 const FILE_ID_STANDARD: i64 = 46;
+/// fileID del shader Skybox/Procedural dentro de los recursos extra
+/// (docs Unity «Procedural skybox»: Sun None/Simple/High Quality,
+/// Sun Size, Sun Size Convergence, Atmosphere Thickness, Sky Tint,
+/// Ground, Exposure; el disco usa la rotación de la luz direccional
+/// principal / Sun Source de RenderSettings).
+const FILE_ID_SKYBOX_PROCEDURAL: i64 = 106;
 /// GUID del shader Lit de URP.
 const GUID_URP_LIT: &str = "933532a4fcc9baf4fa0491de14d08ed7";
 
@@ -55,13 +61,25 @@ fn convertir_material_valor(
     resolver: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
     let _ = ruta;
-    let shader = Shader::detectar(material);
-    if let Shader::Generico(guid, file_id) = &shader {
-        avisos.push(format!(
-            "shader sin mapa de propiedades (guid {guid} fileID {file_id}): se convierte por propiedades convencionales"
-        ));
-    }
+    let mut shader = Shader::detectar(material);
     let mut propiedades = Propiedades::leer(material, &mut avisos);
+    // Otro Skybox/* de Unity (Cubemap, Panoramic, 6 Sided o una copia
+    // del procedural fuera de los recursos extra): sin equivalente
+    // todavía. Se declara con aviso y `skybox_kind = "unsupported"`
+    // en vez de importarlo como PBR blanco en silencio.
+    if matches!(shader, Shader::Generico(..)) && es_firma_skybox(&propiedades) {
+        shader = Shader::SkyboxNoSoportado;
+    }
+    match &shader {
+        Shader::Generico(guid, file_id) => avisos.push(format!(
+            "shader sin mapa de propiedades (guid {guid} fileID {file_id}): se convierte por propiedades convencionales"
+        )),
+        Shader::SkyboxNoSoportado => avisos.push(
+            "shader Skybox/* no procedural (Cubemap/Panoramic/6 Sided o copia): sin equivalente en el motor todavía; se importa como skybox no soportado y no se dibuja"
+                .to_string(),
+        ),
+        _ => {}
+    }
     if matches!(shader, Shader::Generico(..)) {
         normalizar_generico(&mut propiedades);
     }
@@ -75,6 +93,10 @@ fn convertir_material_valor(
 enum Shader {
     Standard,
     UrpLit,
+    /// Skybox/Procedural integrado de Unity (fileID 106).
+    SkyboxProcedural,
+    /// Otro Skybox/* detectado por su firma de propiedades.
+    SkyboxNoSoportado,
     /// Shader sin mapa conocido; guid y fileID solo para el aviso.
     Generico(String, i64),
 }
@@ -93,6 +115,10 @@ impl Shader {
             .unwrap_or(0);
         if guid.eq_ignore_ascii_case(GUID_RECURSOS_EXTRA) && file_id == FILE_ID_STANDARD {
             Self::Standard
+        } else if guid.eq_ignore_ascii_case(GUID_RECURSOS_EXTRA)
+            && file_id == FILE_ID_SKYBOX_PROCEDURAL
+        {
+            Self::SkyboxProcedural
         } else if guid.eq_ignore_ascii_case(GUID_URP_LIT) {
             Self::UrpLit
         } else {
@@ -103,7 +129,7 @@ impl Shader {
     /// Color que se traduce a `albedo`.
     fn color_base(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_Color",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_Color",
             Self::UrpLit => "_BaseColor",
         }
     }
@@ -111,7 +137,7 @@ impl Shader {
     /// Color base de la otra familia de shader: se ignora en silencio.
     fn color_gemelo(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_BaseColor",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_BaseColor",
             Self::UrpLit => "_Color",
         }
     }
@@ -119,7 +145,7 @@ impl Shader {
     /// Textura que se traduce a `texture`, `tiling` y `offset`.
     fn textura_base(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_MainTex",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_MainTex",
             Self::UrpLit => "_BaseMap",
         }
     }
@@ -127,7 +153,7 @@ impl Shader {
     /// Textura base de la otra familia de shader: se ignora en silencio.
     fn textura_gemela(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_BaseMap",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_BaseMap",
             Self::UrpLit => "_MainTex",
         }
     }
@@ -135,7 +161,7 @@ impl Shader {
     /// Float de suavidad; `roughness` = 1 − suavidad.
     fn suavidad(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_Glossiness",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_Glossiness",
             Self::UrpLit => "_Smoothness",
         }
     }
@@ -143,7 +169,7 @@ impl Shader {
     /// Suavidad de la otra familia de shader: se ignora en silencio.
     fn suavidad_gemela(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_Smoothness",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_Smoothness",
             Self::UrpLit => "_Glossiness",
         }
     }
@@ -151,7 +177,7 @@ impl Shader {
     /// Float que decide si el material es transparente.
     fn modo(&self) -> &'static str {
         match self {
-            Self::Standard | Self::Generico(..) => "_Mode",
+            Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..) => "_Mode",
             Self::UrpLit => "_Surface",
         }
     }
@@ -162,8 +188,8 @@ impl Shader {
     fn transparente(&self, valor: f32, avisos: &mut Vec<String>) -> bool {
         match (self, valor.round() as i64) {
             (_, 0) => false,
-            (Self::Standard | Self::Generico(..), 2 | 3) | (Self::UrpLit, 1) => true,
-            (Self::Standard | Self::Generico(..), 1) => false,
+            (Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..), 2 | 3) | (Self::UrpLit, 1) => true,
+            (Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..), 1) => false,
             _ => {
                 avisos.push(format!(
                     "{} con valor no reconocido ({valor}): se importa como opaco",
@@ -178,7 +204,7 @@ impl Shader {
     fn recorte(&self, valor: f32) -> bool {
         matches!(
             (self, valor.round() as i64),
-            (Self::Standard | Self::Generico(..), 1)
+            (Self::Standard | Self::SkyboxProcedural | Self::SkyboxNoSoportado | Self::Generico(..), 1)
         )
     }
 }
@@ -331,6 +357,84 @@ const FLOTANTES_INERTES: &[(&str, f32)] = &[
 
 const TOLERANCIA_INERTE: f32 = 1e-6;
 
+/// Firma de propiedades de un Skybox/* de Unity que no es el
+/// procedural integrado: colores del procedural en un shader ajeno,
+/// las seis caras del 6 Sided, o el par `_Tex` + `_Tint`/`_Rotation`
+/// del Cubemap/Panoramic. Un material PBR normal no trae ninguna.
+fn es_firma_skybox(propiedades: &Propiedades) -> bool {
+    let color = |n: &str| propiedades.colores.iter().any(|(c, _)| c == n);
+    let flotante = |n: &str| propiedades.flotantes.iter().any(|(c, _)| c == n);
+    let textura = |n: &str| {
+        propiedades
+            .texturas
+            .iter()
+            .any(|(c, v)| c == n && tiene_textura(v))
+    };
+    color("_SkyTint")
+        || color("_GroundColor")
+        || flotante("_AtmosphereThickness")
+        || flotante("_SunDisk")
+        || ["_FrontTex", "_BackTex", "_LeftTex", "_RightTex", "_UpTex", "_DownTex"]
+            .iter()
+            .any(|n| textura(n))
+        || (textura("_Tex") && (color("_Tint") || flotante("_Rotation")))
+}
+
+/// Aplica Skybox/Procedural (fileID 106) sobre los campos `skybox_*`
+/// del material, con los rangos de las propiedades de Unity. Lo que
+/// el material no declara conserva el default de Unity; una
+/// propiedad ajena al shader se avisa, no se pierde en silencio.
+fn aplicar_skybox_procedural(
+    datos: &mut MaterialData,
+    propiedades: &Propiedades,
+    avisos: &mut Vec<String>,
+) {
+    datos.skybox_kind = "procedural".to_string();
+    for (nombre, entorno) in &propiedades.texturas {
+        if tiene_textura(entorno) {
+            avisos.push(sin_equivalente(nombre));
+        }
+    }
+    for (nombre, valor) in &propiedades.flotantes {
+        let Some(x) = numero(valor) else {
+            avisos.push(format!("la propiedad {nombre} no es numérica: se ignora"));
+            continue;
+        };
+        match nombre.as_str() {
+            "_Exposure" => datos.skybox_exposure = x.clamp(0.0, 8.0),
+            "_AtmosphereThickness" => datos.skybox_atmosphere = x.clamp(0.0, 5.0),
+            "_SunDisk" => datos.skybox_sun_disk = (x.round() as i32).clamp(0, 2),
+            "_SunSize" => datos.skybox_sun_size = x.clamp(0.0, 1.0),
+            "_SunSizeConvergence" => datos.skybox_sun_convergence = x.clamp(1.0, 10.0),
+            // Propiedades guardadas de un shader anterior (Standard/
+            // URP): Unity las conserva en el .mat pero el shader
+            // skybox no las lee; no pierden nada ni avisan.
+            n if FLOTANTES_MAPEADOS.contains(&n)
+                || FLOTANTES_INERTES.iter().any(|(i, _)| *i == n)
+                || matches!(n, "_Glossiness" | "_Smoothness" | "_Mode" | "_Surface") => {}
+            _ => avisos.push(sin_equivalente(nombre)),
+        }
+    }
+    for (nombre, valor) in &propiedades.colores {
+        let destino = match nombre.as_str() {
+            "_SkyTint" => &mut datos.skybox_tint,
+            "_GroundColor" => &mut datos.skybox_ground,
+            // Colores guardados del shader anterior: inertes aquí.
+            "_Color" | "_BaseColor" | "_EmissionColor" | "_SpecColor" => continue,
+            _ => {
+                avisos.push(sin_equivalente(nombre));
+                continue;
+            }
+        };
+        match color(valor) {
+            Some(rgba) => *destino = [rgba[0], rgba[1], rgba[2]],
+            None => avisos.push(format!(
+                "el color {nombre} tiene un formato no reconocido: se ignora"
+            )),
+        }
+    }
+}
+
 /// Aplica el mapa de propiedades del shader sobre `datos`.
 fn aplicar(
     datos: &mut MaterialData,
@@ -339,6 +443,17 @@ fn aplicar(
     resolver: &dyn Fn(&str) -> Option<String>,
     avisos: &mut Vec<String>,
 ) {
+    match shader {
+        Shader::SkyboxProcedural => {
+            aplicar_skybox_procedural(datos, propiedades, avisos);
+            return;
+        }
+        Shader::SkyboxNoSoportado => {
+            datos.skybox_kind = "unsupported".to_string();
+            return;
+        }
+        _ => {}
+    }
     // Flujo especular solo si `_WorkflowMode` existe, es numérico y vale < 0.5.
     let flujo_especular = propiedades
         .flotantes
@@ -1275,5 +1390,44 @@ Material:
         let (_, avisos) = convertir_r_a(URP_ZWRITE_CERO);
         assert_eq!(avisos.len(), 1, "avisos: {avisos:?}");
         assert!(avisos[0].contains("_ZWrite"), "aviso: {}", avisos[0]);
+    }
+
+    const SKYBOX_PROCEDURAL: &str = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 6\n  m_Name: CieloDia\n  m_Shader: {fileID: 106, guid: 0000000000000000f000000000000000, type: 0}\n  m_ShaderKeywords: _SUNDISK_HIGH_QUALITY\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs: []\n    m_Floats:\n    - _Glossiness: 0.5\n    - _Metallic: 0\n    - _Mode: 0\n    - _AtmosphereThickness: 1\n    - _Exposure: 1\n    - _SunDisk: 2\n    - _SunSize: 0.05\n    - _SunSizeConvergence: 5\n    m_Colors:\n    - _Color: {r: 1, g: 1, b: 1, a: 1}\n    - _GroundColor: {r: 0.321, g: 0.367, b: 0.441, a: 1}\n    - _SkyTint: {r: 0.187, g: 0.252, b: 0.257, a: 1}\n";
+
+    #[test]
+    fn skybox_procedural_fileid_106_mapea_propiedades() {
+        let (datos, avisos) = convertir_r_a(SKYBOX_PROCEDURAL);
+        assert_eq!(datos.skybox_kind, "procedural");
+        assert!(cerca_n(&datos.skybox_tint, &[0.187, 0.252, 0.257]));
+        assert!(cerca_n(&datos.skybox_ground, &[0.321, 0.367, 0.441]));
+        assert!(cerca(datos.skybox_exposure, 1.0));
+        assert!(cerca(datos.skybox_atmosphere, 1.0));
+        assert_eq!(datos.skybox_sun_disk, 2);
+        assert!(cerca(datos.skybox_sun_size, 0.05));
+        assert!(cerca(datos.skybox_sun_convergence, 5.0));
+        assert!(avisos.is_empty(), "avisos: {avisos:?}");
+    }
+
+    #[test]
+    fn skybox_procedural_sin_propiedades_usa_defaults_unity() {
+        let texto = SKYBOX_PROCEDURAL.replace(
+            "    m_Floats:\n    - _Glossiness: 0.5\n    - _Metallic: 0\n    - _Mode: 0\n    - _AtmosphereThickness: 1\n    - _Exposure: 1\n    - _SunDisk: 2\n    - _SunSize: 0.05\n    - _SunSizeConvergence: 5\n",
+            "    m_Floats: []\n",
+        );
+        let (datos, _) = convertir_r_a(&texto);
+        assert_eq!(datos.skybox_kind, "procedural");
+        assert!(cerca(datos.skybox_exposure, 1.3));
+        assert_eq!(datos.skybox_sun_disk, 2);
+        assert!(cerca(datos.skybox_sun_size, 0.04));
+    }
+
+    const SKYBOX_CUBEMAP: &str = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 6\n  m_Name: CieloCubo\n  m_Shader: {fileID: 103, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs:\n    - _Tex:\n        m_Texture: {fileID: 8900000, guid: 8a3f0c1d2e4b5a6978c0d1e2f3a4b5c6, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    m_Floats:\n    - _Exposure: 1\n    - _Rotation: 0\n    m_Colors:\n    - _Tint: {r: 0.5, g: 0.5, b: 0.5, a: 0.5}\n";
+
+    #[test]
+    fn skybox_no_procedural_avisa_y_queda_no_soportado() {
+        let (datos, avisos) = convertir_r_a(SKYBOX_CUBEMAP);
+        assert_eq!(datos.skybox_kind, "unsupported");
+        assert_eq!(avisos.len(), 1, "avisos: {avisos:?}");
+        assert!(avisos[0].contains("Skybox/* no procedural"), "aviso: {}", avisos[0]);
     }
 }

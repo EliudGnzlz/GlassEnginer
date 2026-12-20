@@ -565,7 +565,10 @@ fn handler_glass_render_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
         "game_fov_deg": stats.game_fov_deg,
         "game_near": stats.game_near,
         "game_far": stats.game_far,
-        "game_clear": stats.game_clear
+        "game_clear": stats.game_clear,
+        "game_clear_flags": stats.game_clear_flags,
+        "skybox_active": stats.skybox_active,
+        "skybox_material": stats.skybox_material
     });
     if stats.entities_considered == 0 {
         datos.as_object_mut().unwrap().insert(

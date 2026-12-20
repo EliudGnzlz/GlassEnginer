@@ -56,6 +56,54 @@ const PBR_LEGACY_FRAG_SPV: &[u8] =
 const PBR_INSTANCED_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.vert.spv");
 const PBR_INSTANCED_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.frag.spv");
 const PBR_INSTANCED_LEGACY_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced_legacy.frag.spv");
+/// Skybox procedural estilo Unity (fileID 106): triángulo de pantalla
+/// completa + dispersión Rayleigh/Mie por píxel.
+const SKYBOX_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/skybox_procedural.vert.spv");
+const SKYBOX_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/skybox_procedural.frag.spv");
+
+/// Skybox procedural del frame para la vista de juego: base de la
+/// cámara (para reconstruir el rayo por píxel), dirección/color del
+/// sol (la direccional principal, `m_Sun` fileID 0 de Unity) y las
+/// propiedades del material (`skybox_*` de `MaterialData`). La app lo
+/// publica cada frame con `set_game_skybox`; None = sin skybox (el
+/// clear cae al background, como antes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyboxFrame {
+    pub camera_right: [f32; 3],
+    pub camera_up: [f32; 3],
+    pub camera_forward: [f32; 3],
+    /// tan(fovY/2) de la cámara de juego.
+    pub tan_half_fov: f32,
+    /// Dirección HACIA el sol (normalizada).
+    pub sun_dir: [f32; 3],
+    /// Color del sol × intensidad (0 sin direccional: sin disco).
+    pub sun_color: [f32; 3],
+    pub tint: [f32; 3],
+    pub ground: [f32; 3],
+    pub exposure: f32,
+    pub atmosphere: f32,
+    /// 0 None, 1 Simple, 2 High Quality.
+    pub sun_disk: i32,
+    pub sun_size: f32,
+    pub sun_convergence: f32,
+}
+
+/// Push constants del skybox (128 B, el mínimo garantizado de Vulkan):
+/// el mismo layout que declara `skybox_procedural.frag`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkyboxPushConstants {
+    right_tan: [f32; 4],
+    up_aspect: [f32; 4],
+    fwd_exposure: [f32; 4],
+    sun_atmosphere: [f32; 4],
+    tint_sun_size: [f32; 4],
+    ground_converg: [f32; 4],
+    sun_color_disk: [f32; 4],
+    params: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<SkyboxPushConstants>() == 128);
 
 /// Listas de dibujo de un frame para `render_views`: las mallas,
 /// pieles y portales de las vistas de escena y de juego, los
@@ -999,6 +1047,10 @@ pub struct GlassRenderer {
     /// sin escritura), HDR y legacy.
     pub canvas_quad_pipeline: GraphicsPipeline,
     pub canvas_quad_pipeline_legacy: GraphicsPipeline,
+    /// Pipelines del skybox procedural (HDR y legacy): solo vista de
+    /// juego v1 (la de Escena del editor no lo dibuja todavía).
+    pub skybox_pipeline: GraphicsPipeline,
+    pub skybox_pipeline_legacy: GraphicsPipeline,
     /// Malla unidad del quad de canvas (XY ±0.5, normal +Z, UV 0..1),
     /// propiedad del renderer: la dibujan todos los quads de canvas.
     pub canvas_quad_mesh: GpuMesh,
@@ -1080,6 +1132,10 @@ pub struct GlassRenderer {
     /// cámara activa (clear_flags/background Unity); None = fondo
     /// heredado del motor.
     game_clear: Option<[f32; 4]>,
+    /// Skybox procedural publicado por la app para este frame (solo
+    /// si la cámara de juego limpia con ClearFlags Skybox y la escena
+    /// declara material procedural); None = no se dibuja.
+    game_skybox: Option<SkyboxFrame>,
     /// ¿Sombras activas? De `GLASS_SHADOWS` (defecto: activas). Solo
     /// apaga el efecto: el pase se salta y el UBO se publica inactivo.
     pub shadows_enabled: bool,
@@ -1776,6 +1832,8 @@ impl GlassRenderer {
         // con el fragmento que lleva el ACES dentro).
         let pipeline = GraphicsPipeline::new(device.clone(), offscreen.render_pass, VERT_SPV, FRAG_SPV)?;
         let triangle_pipeline_legacy = GraphicsPipeline::new(device.clone(), final_offscreen.render_pass, VERT_SPV, FRAG_SPV)?;
+        let skybox_pipeline = GraphicsPipeline::new_skybox_pipeline(device.clone(), offscreen.render_pass, SKYBOX_VERT_SPV, SKYBOX_FRAG_SPV)?;
+        let skybox_pipeline_legacy = GraphicsPipeline::new_skybox_pipeline(device.clone(), final_offscreen.render_pass, SKYBOX_VERT_SPV, SKYBOX_FRAG_SPV)?;
         let particle_pipeline = GraphicsPipeline::new_particle_pipeline(device.clone(), offscreen.render_pass, PARTICLE_VERT_SPV, PARTICLE_FRAG_SPV)?;
         let particle_pipeline_legacy = GraphicsPipeline::new_particle_pipeline(device.clone(), final_offscreen.render_pass, PARTICLE_VERT_SPV, PARTICLE_FRAG_SPV)?;
         let editor_line_pipeline = GraphicsPipeline::new_editor_line_pipeline(device.clone(), offscreen.render_pass, EDITOR_LINE_VERT_SPV, EDITOR_LINE_FRAG_SPV)?;
@@ -2718,6 +2776,8 @@ impl GlassRenderer {
             portal_pipeline_legacy,
             canvas_quad_pipeline,
             canvas_quad_pipeline_legacy,
+            skybox_pipeline,
+            skybox_pipeline_legacy,
             canvas_quad_mesh,
             canvas_descriptor_pool,
             canvas_sets_en_uso: 0,
@@ -2756,6 +2816,7 @@ impl GlassRenderer {
             present_game: false,
             post_settings,
             game_clear: None,
+            game_skybox: None,
             shadows_enabled,
 //        shadow_params: [...]` del constructor. ------------------------------
 
@@ -3350,11 +3411,27 @@ impl GlassRenderer {
 
     /// Publica el color de clear de la vista de juego (la app lo
     /// resuelve cada frame desde la cámara de juego: SolidColor =
-    /// background; Skybox = background como fallback mientras no se
-    /// dibuje skybox; DepthOnly/Nothing = background, declarado,
-    /// porque el render pass limpia siempre). None = fondo heredado.
+    /// background; Skybox = background como fallback bajo el skybox
+    /// procedural si lo hay; DepthOnly/Nothing = background,
+    /// declarado, porque el render pass limpia siempre). None =
+    /// fondo heredado.
     pub fn set_game_clear(&mut self, clear: Option<[f32; 4]>) {
         self.game_clear = clear;
+    }
+
+    /// Publica el skybox procedural de la vista de juego de este
+    /// frame. La app solo lo publica si la cámara limpia con
+    /// ClearFlags Skybox (1) y la escena declara un material
+    /// procedural; en cualquier otro caso publica None y el fondo
+    /// es el clear de siempre. Solo vista de juego v1: la vista de
+    /// Escena del editor y las de portal no lo dibujan.
+    pub fn set_game_skybox(&mut self, skybox: Option<SkyboxFrame>) {
+        self.game_skybox = skybox;
+    }
+
+    /// ¿Hay skybox procedural publicado para el frame en curso?
+    pub fn game_skybox_active(&self) -> bool {
+        self.game_skybox.is_some()
     }
 
 /// Publica las luces puntuales con sombra del frame (Fase 2), en el
@@ -5385,6 +5462,8 @@ impl GlassRenderer {
         // ítems agrupados se saltan en el bucle por ítem y se dibujan
         // tras él, una draw por grupo. None = todo por ítem.
         instancing: Option<&ViewInstancing>,
+        // Solo la vista de juego dibuja el skybox procedural v1.
+        dibujar_skybox: bool,
         // Mallas con el flag wireframe de la vista: se dibujan al
         // final de las opacas con el pipeline de líneas (o rellenas
         // con su pipeline normal si el dispositivo no lo soporta).
@@ -5446,6 +5525,51 @@ impl GlassRenderer {
                 extent: target.extent,
             }];
             self.device.cmd_set_scissor(cmd, 0, &scissor);
+
+            // Skybox procedural tras el clear y antes de las mallas:
+            // triángulo de pantalla completa a z = 1, LESS_OR_EQUAL
+            // sin escribir profundidad. Las mallas lo tapan; queda
+            // solo donde no hay geometría, como el fondo de Unity.
+            if dibujar_skybox {
+                if let Some(sky) = self.game_skybox {
+                    let pipe = if legacy {
+                        &self.skybox_pipeline_legacy
+                    } else {
+                        &self.skybox_pipeline
+                    };
+                    let aspect = if target.extent.height > 0 {
+                        target.extent.width as f32 / target.extent.height as f32
+                    } else {
+                        16.0 / 9.0
+                    };
+                    let push = SkyboxPushConstants {
+                        right_tan: [sky.camera_right[0], sky.camera_right[1], sky.camera_right[2], sky.tan_half_fov],
+                        up_aspect: [sky.camera_up[0], sky.camera_up[1], sky.camera_up[2], aspect],
+                        fwd_exposure: [sky.camera_forward[0], sky.camera_forward[1], sky.camera_forward[2], sky.exposure],
+                        sun_atmosphere: [sky.sun_dir[0], sky.sun_dir[1], sky.sun_dir[2], sky.atmosphere],
+                        tint_sun_size: [sky.tint[0], sky.tint[1], sky.tint[2], sky.sun_size],
+                        ground_converg: [sky.ground[0], sky.ground[1], sky.ground[2], sky.sun_convergence],
+                        sun_color_disk: [sky.sun_color[0], sky.sun_color[1], sky.sun_color[2], sky.sun_disk as f32],
+                        params: [if legacy { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                    };
+                    self.device.cmd_bind_pipeline(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipe.pipeline,
+                    );
+                    self.frame_pipeline_binds
+                        .set(self.frame_pipeline_binds.get() + 1);
+                    self.device.cmd_push_constants(
+                        cmd,
+                        pipe.layout,
+                        vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&push),
+                    );
+                    self.device.cmd_draw(cmd, 3, 1, 0, 0);
+                    self.frame_draw_calls.set(self.frame_draw_calls.get() + 1);
+                }
+            }
 
             if !meshes.is_empty() || !skinned.is_empty() || !portal_draws.is_empty() || !wireframe_meshes.is_empty() {
                 // Texturas de escena de ESTA vista. En legacy (sin post) el
@@ -6240,6 +6364,7 @@ impl GlassRenderer {
                     particle_vps.map(|(vp, _)| (vp, false)),
                     true,
                     scene_instancing.as_ref(),
+                    false,
                     scene_wireframe,
                 );
             }
@@ -6277,6 +6402,7 @@ impl GlassRenderer {
                     particle_vps.map(|(_, vp)| (vp, true)),
                     false,
                     game_instancing.as_ref(),
+                    true,
                     game_wireframe.unwrap_or(&[]),
                 );
             }
@@ -6334,9 +6460,9 @@ impl GlassRenderer {
             // Se clona la referencia al objetivo para no pelear
             // con el préstamo de &self de record_view_pass.
             let target_a = &self.portal_targets[0];
-            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], &[], false, false, None, false, None, &[]);
+            self.record_view_pass(cmd, target_a, clear, view_a.0, view_a.1, &[], &[], &[], false, false, None, false, None, false, &[]);
             let target_b = &self.portal_targets[1];
-            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], &[], false, false, None, false, None, &[]);
+            self.record_view_pass(cmd, target_b, clear, view_b.0, view_b.1, &[], &[], &[], false, false, None, false, None, false, &[]);
 
             self.device.end_command_buffer(cmd)?;
             let command_buffers = [cmd];

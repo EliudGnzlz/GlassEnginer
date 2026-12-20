@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// Estadísticas del último frame recolectado (Fase 2): las rellena la app
 /// al construir las listas de dibujo y las lee la tool MCP
 /// glass_render_stats.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RenderStatsSnapshot {
     /// Entidades con malla consideradas para la vista de juego.
     pub entities_considered: u32,
@@ -48,6 +48,14 @@ pub struct RenderStatsSnapshot {
     pub game_near: f32,
     pub game_far: f32,
     pub game_clear: [f32; 4],
+    /// ClearFlags de la cámara de juego (Unity: 1 Skybox, 2 Color,
+    /// 3 Depth, 4 Nothing; 0 = sin cámara).
+    pub game_clear_flags: i32,
+    /// ¿Se dibujó el skybox procedural este frame? (ClearFlags
+    /// Skybox + material procedural resuelto en la escena).
+    pub skybox_active: bool,
+    /// Nombre del material de skybox activo ("" si ninguno).
+    pub skybox_material: String,
 }
 
 static STATE: OnceLock<Mutex<RenderStatsSnapshot>> = OnceLock::new();
@@ -68,7 +76,7 @@ pub fn record_render_stats(stats: RenderStatsSnapshot) {
 }
 
 pub fn render_stats_snapshot() -> RenderStatsSnapshot {
-    *lock_state()
+    lock_state().clone()
 }
 
 #[cfg(test)]
@@ -78,6 +86,9 @@ mod tests {
     #[test]
     fn record_then_snapshot_returns_stored_value() {
         let stats = RenderStatsSnapshot {
+            game_clear_flags: 1,
+            skybox_active: true,
+            skybox_material: "CieloDia".to_string(),
             entities_considered: 10,
             entities_culled: 3,
             game_draw_calls: 7,
@@ -93,7 +104,7 @@ mod tests {
             ..Default::default()
         };
 
-        record_render_stats(stats);
+        record_render_stats(stats.clone());
         let snapshot = render_stats_snapshot();
 
         assert_eq!(snapshot.entities_considered, 10);
@@ -106,5 +117,8 @@ mod tests {
         assert_eq!(snapshot.pipeline_binds, 11);
         assert_eq!(snapshot.descriptor_binds, 23);
         assert_eq!(snapshot.gpu_draw_calls, 9);
+        assert_eq!(snapshot.game_clear_flags, 1);
+        assert!(snapshot.skybox_active);
+        assert_eq!(snapshot.skybox_material, "CieloDia");
     }
 }

@@ -31,7 +31,7 @@ pub use renderer::{
     MeshPushConstants, PointLightsUbo, PointShadowLight, PortalDrawItem, PortalPushConstants,
     PostView, ShadowCascadeFrame, ShadowCasters, ClippedCaster, SkinnedDrawItem,
     StaticCaster, MAX_CANVAS_SETS, MAX_POINT_LIGHTS, ParticleBuffers, ParticleVertex,
-    EditorLineBuffers, EditorLineVertex,
+    EditorLineBuffers, EditorLineVertex, SkyboxFrame,
 };
 pub use skin::{AnimationClip, JointBuffer, SkinData};
 pub use swapchain::SwapchainContext;

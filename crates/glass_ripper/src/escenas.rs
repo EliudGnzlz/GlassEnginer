@@ -2487,11 +2487,65 @@ fn ejecutar_nucleo(
         } else {
             1.0
         };
+        // Skybox de la escena (Unity RenderSettings.skybox): el guid
+        // de m_SkyboxMaterial resuelve por el plan de importación a
+        // la ruta del .material.json y de ahí al nombre del activo,
+        // como los materiales de renderer (`material_de`). Sin
+        // material (fileID 0) queda None: el clear Skybox cae al
+        // background (el skybox por defecto de Unity no se sintetiza
+        // todavía, deuda declarada). m_Sun fileID 0 = la direccional
+        // principal de la escena, que es la que el motor publica
+        // como sol; un m_Sun explícito a otra luz se avisa.
+        let skybox_material = campo(v, "m_SkyboxMaterial")
+            .and_then(referencia)
+            .and_then(|r| match r.guid {
+                Some(g) => match (ctx.rutas)(&g) {
+                    Some(ruta) if ruta.ends_with(".material.json") => {
+                        Some(nombre_material(&ruta))
+                    }
+                    Some(ruta) => {
+                        est.avisos.sumar(format!(
+                            "m_SkyboxMaterial (guid {g}) resuelve a {ruta}, no a un material: sin skybox"
+                        ));
+                        None
+                    }
+                    None => {
+                        est.avisos.sumar(format!(
+                            "m_SkyboxMaterial no resuelto (guid {g}): sin skybox"
+                        ));
+                        None
+                    }
+                },
+                None => {
+                    if r.file_id != 0 {
+                        est.avisos.sumar(
+                            "m_SkyboxMaterial local del archivo no resuelto: sin skybox"
+                                .to_string(),
+                        );
+                    }
+                    None
+                }
+            });
+        if campo(v, "m_Sun")
+            .and_then(referencia)
+            .is_some_and(|r| r.file_id != 0)
+        {
+            est.avisos.sumar(
+                "m_Sun explícito de RenderSettings: el disco del skybox usa la direccional principal de la escena"
+                    .to_string(),
+            );
+        }
         let nuevo_id = entidades.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         let mut portadora = entidad_vacia(nuevo_id);
         portadora.name = "RenderSettings".to_string();
         portadora.components = vec!["Transform".to_string(), "Ambiente".to_string()];
-        portadora.ambient = Some(AmbientComponent { sky, equator, ground, intensity });
+        portadora.ambient = Some(AmbientComponent {
+            sky,
+            equator,
+            ground,
+            intensity,
+            skybox_material,
+        });
         if booleano(v, "m_Fog") {
             // FogMode Unity: 1 Linear, 2 Exponential, 3 ExpSquared.
             // El motor tiene niebla lineal: la exponencial se aproxima
@@ -3536,6 +3590,9 @@ Transform:
         match g {
             G_MALLA => Some("Assets/Models/Casa.glb".to_string()),
             G_MAT => Some("Assets/Materiales/Madera.material.json".to_string()),
+            "48b62adad89705e4792091968096dfc3" => {
+                Some("Assets/Materiales/CieloDia.material.json".to_string())
+            }
             "bbbbccccddddeeeeffff000011112222" => Some("Audio/disparo.wav".to_string()),
             _ => None,
         }
@@ -4078,6 +4135,47 @@ GameObject:
         assert!(rs.ambient.is_some());
         assert!(rs.fog.is_none());
         assert!(!avisos.iter().any(|a| a.contains("ClassID 104")));
+    }
+
+    #[test]
+    fn rendersettings_resuelve_skybox_material() {
+        let texto = r#"--- !u!104 &2
+RenderSettings:
+  m_Fog: 0
+  m_SkyboxMaterial: {fileID: 2100000, guid: 48b62adad89705e4792091968096dfc3, type: 2}
+  m_Sun: {fileID: 0}
+--- !u!1 &4
+GameObject:
+  m_Name: Vacio
+  m_IsActive: 1
+"#;
+        let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        let rs = ents.iter().find(|e| e.name == "RenderSettings").unwrap();
+        assert_eq!(
+            rs.ambient.as_ref().unwrap().skybox_material.as_deref(),
+            Some("CieloDia")
+        );
+        assert!(!avisos.iter().any(|a| a.contains("m_SkyboxMaterial")), "{avisos:?}");
+    }
+
+    #[test]
+    fn rendersettings_skybox_no_resuelto_avisa() {
+        let texto = r#"--- !u!104 &2
+RenderSettings:
+  m_Fog: 0
+  m_SkyboxMaterial: {fileID: 2100000, guid: 11112222333344445555666677778888, type: 2}
+--- !u!1 &4
+GameObject:
+  m_Name: Vacio
+  m_IsActive: 1
+"#;
+        let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        let rs = ents.iter().find(|e| e.name == "RenderSettings").unwrap();
+        assert_eq!(rs.ambient.as_ref().unwrap().skybox_material, None);
+        assert!(
+            avisos.iter().any(|a| a.contains("m_SkyboxMaterial no resuelto")),
+            "{avisos:?}"
+        );
     }
 
     #[test]

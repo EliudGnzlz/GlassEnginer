@@ -203,6 +203,37 @@ pub struct MaterialData {
     pub specular_highlights: bool,
     #[serde(default = "default_material_env_reflections")]
     pub env_reflections: bool,
+
+    /// Skybox (shader Unity `Skybox/Procedural`, fileID 106): tipo de
+    /// skybox del activo. "" = material normal (no skybox);
+    /// "procedural" = se dibuja como fondo de la vista de juego cuando
+    /// la cámara limpia con ClearFlags Skybox y la escena lo declara
+    /// en `AmbientComponent.skybox_material`; "unsupported" = otro
+    /// `Skybox/*` de Unity sin equivalente todavía (declarado en el
+    /// aviso de importación, no se dibuja).
+    #[serde(default)]
+    pub skybox_kind: String,
+    /// `_SkyTint` de Unity (rgb lineal): tiñe la dispersión Rayleigh.
+    #[serde(default = "default_skybox_tint")]
+    pub skybox_tint: [f32; 3],
+    /// `_GroundColor` de Unity (rgb lineal): color bajo el horizonte.
+    #[serde(default = "default_skybox_ground")]
+    pub skybox_ground: [f32; 3],
+    /// `_Exposure` de Unity: multiplicador HDR del cielo.
+    #[serde(default = "default_skybox_exposure")]
+    pub skybox_exposure: f32,
+    /// `_AtmosphereThickness` de Unity (0..5): densidad Rayleigh.
+    #[serde(default = "default_skybox_atmosphere")]
+    pub skybox_atmosphere: f32,
+    /// `_SunDisk` de Unity: 0 None, 1 Simple, 2 High Quality.
+    #[serde(default = "default_skybox_sun_disk")]
+    pub skybox_sun_disk: i32,
+    /// `_SunSize` de Unity (0..1).
+    #[serde(default = "default_skybox_sun_size")]
+    pub skybox_sun_size: f32,
+    /// `_SunSizeConvergence` de Unity (1..10, solo High Quality).
+    #[serde(default = "default_skybox_sun_convergence")]
+    pub skybox_sun_convergence: f32,
 }
 
 /// Albedo por defecto: blanco opaco.
@@ -275,6 +306,41 @@ fn default_material_env_reflections() -> bool {
     true
 }
 
+/// `_SkyTint` por defecto de Unity Skybox/Procedural.
+fn default_skybox_tint() -> [f32; 3] {
+    [0.5, 0.5, 0.5]
+}
+
+/// `_GroundColor` por defecto de Unity Skybox/Procedural.
+fn default_skybox_ground() -> [f32; 3] {
+    [0.369, 0.349, 0.341]
+}
+
+/// `_Exposure` por defecto de Unity Skybox/Procedural.
+fn default_skybox_exposure() -> f32 {
+    1.3
+}
+
+/// `_AtmosphereThickness` por defecto de Unity Skybox/Procedural.
+fn default_skybox_atmosphere() -> f32 {
+    1.0
+}
+
+/// `_SunDisk` por defecto de Unity Skybox/Procedural (High Quality).
+fn default_skybox_sun_disk() -> i32 {
+    2
+}
+
+/// `_SunSize` por defecto de Unity Skybox/Procedural.
+fn default_skybox_sun_size() -> f32 {
+    0.04
+}
+
+/// `_SunSizeConvergence` por defecto de Unity Skybox/Procedural.
+fn default_skybox_sun_convergence() -> f32 {
+    5.0
+}
+
 impl Default for MaterialData {
     fn default() -> Self {
         // Coherente con las funciones `default_*`: no usar
@@ -308,6 +374,14 @@ impl Default for MaterialData {
             render_queue: default_material_render_queue(),
             specular_highlights: default_material_specular_highlights(),
             env_reflections: default_material_env_reflections(),
+            skybox_kind: String::new(),
+            skybox_tint: default_skybox_tint(),
+            skybox_ground: default_skybox_ground(),
+            skybox_exposure: default_skybox_exposure(),
+            skybox_atmosphere: default_skybox_atmosphere(),
+            skybox_sun_disk: default_skybox_sun_disk(),
+            skybox_sun_size: default_skybox_sun_size(),
+            skybox_sun_convergence: default_skybox_sun_convergence(),
         }
     }
 }
@@ -499,6 +573,31 @@ mod tests {
         assert_eq!(m.render_queue, 2000);
         assert!(m.specular_highlights);
         assert!(m.env_reflections);
+        // Sin campos skybox: material normal con defaults de Unity.
+        assert_eq!(m.skybox_kind, "");
+        assert_eq!(m.skybox_tint, [0.5, 0.5, 0.5]);
+        assert_eq!(m.skybox_ground, [0.369, 0.349, 0.341]);
+        assert_eq!(m.skybox_exposure, 1.3);
+        assert_eq!(m.skybox_atmosphere, 1.0);
+        assert_eq!(m.skybox_sun_disk, 2);
+        assert_eq!(m.skybox_sun_size, 0.04);
+        assert_eq!(m.skybox_sun_convergence, 5.0);
+    }
+
+    #[test]
+    fn material_skybox_procedural_ida_y_vuelta() {
+        let json = r#"{"skybox_kind":"procedural","skybox_tint":[0.187,0.252,0.257],"skybox_ground":[0.321,0.367,0.441],"skybox_exposure":1.0,"skybox_atmosphere":1.0,"skybox_sun_disk":2,"skybox_sun_size":0.05,"skybox_sun_convergence":5.0}"#;
+        let m: MaterialData = serde_json::from_str(json).expect("skybox procedural");
+        assert_eq!(m.skybox_kind, "procedural");
+        assert_eq!(m.skybox_tint, [0.187, 0.252, 0.257]);
+        assert_eq!(m.skybox_ground, [0.321, 0.367, 0.441]);
+        assert_eq!(m.skybox_exposure, 1.0);
+        assert_eq!(m.skybox_sun_disk, 2);
+        assert_eq!(m.skybox_sun_size, 0.05);
+        let vuelta: MaterialData =
+            serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(vuelta.skybox_kind, "procedural");
+        assert_eq!(vuelta.skybox_tint, m.skybox_tint);
     }
 
     #[test]
@@ -548,6 +647,14 @@ mod tests {
             render_queue: 3000,
             specular_highlights: false,
             env_reflections: false,
+            skybox_kind: "procedural".to_string(),
+            skybox_tint: [0.187, 0.252, 0.257],
+            skybox_ground: [0.321, 0.367, 0.441],
+            skybox_exposure: 1.0,
+            skybox_atmosphere: 1.0,
+            skybox_sun_disk: 2,
+            skybox_sun_size: 0.05,
+            skybox_sun_convergence: 5.0,
         };
 
         let serializado = serde_json::to_string(&original).unwrap();
