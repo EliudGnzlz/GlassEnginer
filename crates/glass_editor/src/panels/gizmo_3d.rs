@@ -2250,8 +2250,11 @@ pub fn draw_light_gizmo(
         return None;
     }
 
-    // Dibujar icono billboard simple y elegante (diámetro icon_px)
-    if let Some(screen_pos) = p_light {
+    // Dibujar icono billboard simple y elegante (diámetro icon_px).
+    // Fuera del rect de la vista no se pinta nada: con cientos de
+    // luces (DemoFacility: 261) cada badge+texto fuera de pantalla
+    // era coste de layout de texto por frame sin píxel visible.
+    if let Some(screen_pos) = p_light.filter(|p| rect.expand(icon_px).contains(*p)) {
         let badge_rect = Rect::from_center_size(screen_pos, vec2(icon_px, icon_px));
         let icon_str = if ltype == "Directional" { "☼" } else { "💡" };
 
@@ -2279,6 +2282,11 @@ pub fn draw_light_gizmo(
             Color32::WHITE,
         );
 
+        // Unity no rotula cada luz en Scene: solo icono; el nombre
+        // va con la seleccionada. Rotular 261 luces tapaba la vista
+        // («Point Light» por todas partes) y costaba un layout de
+        // texto por luz y frame.
+        if is_selected {
         painter.text(
             screen_pos + vec2(0.0, icon_px * 0.66),
             egui::Align2::CENTER_TOP,
@@ -2286,6 +2294,7 @@ pub fn draw_light_gizmo(
             egui::FontId::proportional(10.0),
             if is_selected { Color32::from_rgb(255, 220, 60) } else { Color32::from_rgb(180, 180, 180) },
         );
+        }
 
         Some(badge_rect)
     } else {

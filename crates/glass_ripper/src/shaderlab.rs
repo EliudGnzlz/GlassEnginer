@@ -47,6 +47,12 @@ pub struct ShaderLab {
     /// Pases `Pass {}` del primer SubShader (surface shaders: 0).
     pub pases: usize,
     pub es_surface: bool,
+    /// Modo alpha del `#pragma surface`: "" | "fade" | "blend" |
+    /// "premul" (alpha/auto ya resuelto según el modelo de luz).
+    pub alpha_mode: String,
+    /// Hubo comando `ZWrite` explícito (sin él, un surface
+    /// transparente de Unity genera ZWrite Off).
+    pub depth_write_explicito: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -171,7 +177,7 @@ fn aplicar_comando(estado: &mut ShaderLab, linea: &str) {
             }
         }
         "ColorMask" if t.len() >= 2 => estado.color_mask = t[1].clone(),
-        "ZWrite" if t.len() >= 2 => estado.depth_write = t[1].clone(),
+        "ZWrite" if t.len() >= 2 => { estado.depth_write = t[1].clone(); estado.depth_write_explicito = true; }
         "ZTest" if t.len() >= 2 => estado.depth_test = t[1].clone(),
         "Cull" if t.len() >= 2 => estado.cull = t[1].clone(),
         _ => {}
@@ -354,6 +360,27 @@ pub fn parsear_shaderlab(texto: &str) -> Option<ShaderLab> {
     }
 
     estado.es_surface = sub.contains("#pragma surface");
+    // `#pragma surface <func> <modelo> [alpha[:fade|blend|premul|auto]]`:
+    // fade/blend = transparencia tradicional (el especular se apaga
+    // con el alfa); premul = premultiplicada (conserva reflejos).
+    // alpha/auto elige premul con modelos físicos (Standard) y fade
+    // con los simples (docs Unity, Surface Shader directives).
+    if let Some(i) = sub.find("#pragma surface") {
+        let linea = sub[i..].lines().next().unwrap_or("");
+        let t: Vec<&str> = linea.split_whitespace().collect();
+        let fisico = t.iter().any(|x| x.starts_with("Standard"));
+        for tok in &t {
+            match *tok {
+                "alpha:fade" => estado.alpha_mode = "fade".into(),
+                "alpha:blend" => estado.alpha_mode = "blend".into(),
+                "alpha:premul" => estado.alpha_mode = "premul".into(),
+                "alpha" | "alpha:auto" => {
+                    estado.alpha_mode = if fisico { "premul".into() } else { "fade".into() }
+                }
+                _ => {}
+            }
+        }
+    }
     estado.pases = sub.matches("\n\t\tPass").count()
         + sub.matches("\n\tPass").count()
         + sub.matches("\nPass").count()
@@ -446,6 +473,22 @@ mod tests {
         assert_eq!(st.comp, "Equal");
         assert_eq!(e.defaults_num["_StencilBuffer"], 5.0);
         assert_eq!(e.texturas, vec!["_ReticuleAlpha"]);
+    }
+
+    #[test]
+    fn surface_alpha_fade_y_premul() {
+        let cristal = parsear_shaderlab(
+            "Shader \"G\" { SubShader { Tags { \"Queue\"=\"Transparent+0\" } Cull Back Stencil { Ref 5 Comp Always Pass Replace } CGPROGRAM #pragma surface surf Standard alpha:fade keepalpha noshadow ENDCG } }",
+        )
+        .unwrap();
+        assert_eq!(cristal.alpha_mode, "fade");
+        assert!(cristal.es_surface);
+        assert!(!cristal.depth_write_explicito);
+        let premul = parsear_shaderlab(
+            "Shader \"G\" { SubShader { CGPROGRAM #pragma surface surf Standard alpha ENDCG } }",
+        )
+        .unwrap();
+        assert_eq!(premul.alpha_mode, "premul");
     }
 
     #[test]

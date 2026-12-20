@@ -977,12 +977,6 @@ impl EngineSceneBridge {
         ent: &glass_core::EntityData,
         lib: &mut PhysicsMaterialLibrary,
     ) -> Option<SpawnedBodySpec> {
-        let body = ent.physics.as_ref()?;
-        let body_type = match body.body_type.as_str() {
-            "Static" => BodyType::Static,
-            "Kinematic" => BodyType::Kinematic,
-            _ => BodyType::Dynamic,
-        };
         let world = world_matrices.get(&ent.id).copied().unwrap_or_else(|| {
             glass_core::mat4_from_trs_euler(
                 ent.transform.position,
@@ -990,6 +984,24 @@ impl EngineSceneBridge {
                 ent.transform.scale,
             )
         });
+        Self::body_spec_for_world(world, ent, lib)
+    }
+
+    /// Igual que `body_spec_for` con la matriz ya calculada: clonar o
+    /// instanciar un subárbol no debe componer las matrices de TODA
+    /// la escena (8000 entidades) por cada clon — los pools de
+    /// NeoFPS clonan 20 por frame y eso solo ya era ~1 s/frame.
+    fn body_spec_for_world(
+        world: [f32; 16],
+        ent: &glass_core::EntityData,
+        lib: &mut PhysicsMaterialLibrary,
+    ) -> Option<SpawnedBodySpec> {
+        let body = ent.physics.as_ref()?;
+        let body_type = match body.body_type.as_str() {
+            "Static" => BodyType::Static,
+            "Kinematic" => BodyType::Kinematic,
+            _ => BodyType::Dynamic,
+        };
         let model = ent.mesh.as_ref().map(|m| m.model.as_str()).unwrap_or("");
         let shape = collider_shape_for_builtin(model, glass_core::mat4_scale(world), body.box_extents);
         let colliders = colliders_resueltos(body, shape, glass_core::mat4_scale(world), lib);
@@ -3503,13 +3515,13 @@ impl SceneBridge for EngineSceneBridge {
             let fuente = glass_core::prefab::ruta_fuente_prefab(std::path::Path::new(&resolved_path));
             let root_id = state.instantiate_prefab(&prefab, None, Some(position), Some(&fuente));
 
-            let world_matrices = state.compute_world_matrices();
             let mut body_specs = Vec::new();
             let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
 
             if let Some(ent) = state.get_entity(root_id) {
                 if ent.physics.is_some() {
-                    if let Some(bs) = Self::body_spec_for(&world_matrices, ent, &mut lib) {
+                    let world = state.compute_world_matrix(root_id);
+                    if let Some(bs) = Self::body_spec_for_world(world, ent, &mut lib) {
                         body_specs.push(bs);
                     }
                 }
@@ -3525,7 +3537,8 @@ impl SceneBridge for EngineSceneBridge {
             while let Some(child_id) = stack.pop() {
                 if let Some(ent) = state.get_entity(child_id) {
                     if ent.physics.is_some() {
-                        if let Some(bs) = Self::body_spec_for(&world_matrices, ent, &mut lib) {
+                        let world = state.compute_world_matrix(child_id);
+                        if let Some(bs) = Self::body_spec_for_world(world, ent, &mut lib) {
                             body_specs.push(bs);
                         }
                     }
@@ -3613,7 +3626,6 @@ impl SceneBridge for EngineSceneBridge {
                 return None;
             };
             let root_id = state.duplicate_entity(entity_id)?;
-            let world_matrices = state.compute_world_matrices();
             let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
             let mut body_specs = Vec::new();
             let mut stack = vec![root_id];
@@ -3623,7 +3635,8 @@ impl SceneBridge for EngineSceneBridge {
                 };
                 stack.extend(ent.children.iter().copied());
                 if ent.physics.is_some() {
-                    if let Some(bs) = Self::body_spec_for(&world_matrices, ent, &mut lib) {
+                    let world = state.compute_world_matrix(id);
+                    if let Some(bs) = Self::body_spec_for_world(world, ent, &mut lib) {
                         body_specs.push(bs);
                     }
                 }
@@ -3688,11 +3701,11 @@ impl SceneBridge for EngineSceneBridge {
                 let Ok(state) = self.scene_state.lock() else {
                     return true;
                 };
-                let world_matrices = state.compute_world_matrices();
                 let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
+                let world = state.compute_world_matrix(entity_id);
                 state
                     .get_entity(entity_id)
-                    .and_then(|ent| Self::body_spec_for(&world_matrices, ent, &mut lib))
+                    .and_then(|ent| Self::body_spec_for_world(world, ent, &mut lib))
             };
             if let Some(body_spec) = body_spec {
                 self.create_body(body_spec);
@@ -8116,225 +8129,17 @@ fn lanzar_hub_al_salir() {
         // renderer (registrado como «material_transparent» al
         // construirlo, con los layouts completos del PBR).
 
-        {
-            let models_dir = self.raiz_motor.join("assets/models");
-            let mut glb_paths: Vec<std::path::PathBuf> = Vec::new();
-            // Recorrido recursivo (mismo patrón que el cargador de
-            // audio): los kits viven en subcarpetas (p. ej.
-            // assets/models/polygon/) y se registran por su stem,
-            // igual que los de la raíz.
-            let mut pending: Vec<std::path::PathBuf> = vec![models_dir.clone()];
-            while let Some(dir) = pending.pop() {
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            pending.push(path);
-                        } else if path.extension().and_then(|e| e.to_str()) == Some("glb") {
-                            glb_paths.push(path);
-                        }
-                    }
-                }
-            }
-            glb_paths.sort();
-// Los proyectos importados (p. ej. desde Unity) guardan sus modelos
-        // en subcarpetas arbitrarias de su propio Assets/, no en
-        // assets/models del motor. Sin este recorrido, esos .glb nunca
-        // entraban en la caché y la recarga bajo demanda tampoco los
-        // encontraba, dejando el proyecto sin modelos tras importarlo.
-        #[cfg(feature = "editor")]
-        if let Some(raiz_proyecto) = self.raiz_proyecto_actual.as_ref() {
-            let assets_proyecto = {
-                let con_mayus = raiz_proyecto.join("Assets");
-                if con_mayus.is_dir() {
-                    con_mayus
-                } else {
-                    let con_minus = raiz_proyecto.join("assets");
-                    if con_minus.is_dir() {
-                        con_minus
-                    } else {
-                        con_mayus
-                    }
-                }
-            };
-            if assets_proyecto.is_dir() {
-                let mut stems_existentes: std::collections::HashSet<String> = glb_paths
-                    .iter()
-                    .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                    .collect();
-                let mut agregados = 0usize;
-                let mut pending = vec![assets_proyecto];
-                while let Some(dir) = pending.pop() {
-                    let entries = match std::fs::read_dir(&dir) {
-                        Ok(e) => e,
-                        Err(_) => continue,
-                    };
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            pending.push(path);
-                        } else if path.extension().and_then(|e| e.to_str()) == Some("glb") {
-                            let stem = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            // Proyecto primero (como Unity: el asset del
-                            // proyecto manda sobre el del motor): en
-                            // colisión de stem el modelo del proyecto
-                            // sustituye al del motor y se declara.
-                            if stems_existentes.contains(&stem) {
-                                if let Some(pos) = glb_paths.iter().position(|p| {
-                                    p.file_stem()
-                                        .map(|s| s.to_string_lossy() == stem)
-                                        .unwrap_or(false)
-                                }) {
-                                    log::warn!(
-                                        "Precarga: colisión de modelo '{stem}': manda el del proyecto ({path:?}) sobre el del motor ({:?})",
-                                        glb_paths[pos]
-                                    );
-                                    glb_paths[pos] = path;
-                                    agregados += 1;
-                                }
-                            } else {
-                                stems_existentes.insert(stem);
-                                glb_paths.push(path);
-                                agregados += 1;
-                            }
-                        }
-                    }
-                }
-                if agregados > 0 {
-                    log::info!(
-                        "Precarga: {} modelo(s) del proyecto añadidos desde {:?}",
-                        agregados,
-                        raiz_proyecto
-                    );
-                }
-            }
-        }
-            for glb_path in &glb_paths {
-                let stem = glb_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unnamed")
-                    .to_string();
-                let bytes = match std::fs::read(glb_path) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        log::error!("Error leyendo modelo {:?}: {}", glb_path, e);
-                        continue;
-                    }
-                };
-                match MeshLoader::load_model_from_glb_bytes(&bytes) {
-                    Ok(model) => {
-                        log::info!(
-                            "Cargador glTF: {} vértices, {} índices, {} materiales y {} imágenes extraídos de {:?}",
-                            model.vertices.len(),
-                            model.indices.len(),
-                            model.materials.len(),
-                            model.images.len(),
-                            glb_path
-                        );
-                        let upload_res = {
-                            let mut alloc = renderer.allocator.lock().unwrap();
-                            MeshLoader::upload_to_gpu(
-                                &renderer.device,
-                                &mut alloc,
-                                &model.vertices,
-                                &model.indices,
-                                vk_ctx.graphics_queue,
-                                renderer.command_pool,
-                            )
-                        };
-
-                        match upload_res {
-                            Ok(gpu_mesh) => {
-                                let mut alloc = renderer.allocator.lock().unwrap();
-                                let mut cache = self.asset_cache.write().unwrap();
-                                let primary = model.primary_material().cloned();
-                                cache.insert_mesh(
-                                    &renderer.device,
-                                    &mut alloc,
-                                    stem.clone(),
-                                    gpu_mesh,
-                                );
-                                cache.insert_model_data(
-                                    stem.clone(),
-                                    model.materials.clone(),
-                                    primary,
-                                    model.images.clone(),
-                                    model.primitive_ranges.clone(),
-                                        model.objects.clone(),
-                                );
-                                // Geometría CPU retenida (Fase 1.5), como en la
-                                // ruta de recarga en caliente.
-                                cache.insert_geometry(stem.clone(), &model);
-                                self.upload_skin_if_any(renderer, vk_ctx, &mut alloc, &mut cache, &model, &stem);
-                                // Texturas base de TODOS los materiales: una
-                                // subida por cada imagen distinta referenciada,
-                                // para que cada primitiva muestree la suya.
-                                if let Some(layout) = renderer.pbr_pipeline.descriptor_set_layout {
-                                    let mut uploaded: Vec<usize> = Vec::new();
-                                    for mat in &model.materials {
-                                        for idx in [mat.base_color_image, mat.emissive_image]
-                                            .into_iter()
-                                            .flatten()
-                                        {
-                                            if !uploaded.contains(&idx) {
-                                                uploaded.push(idx);
-                                                if let Some(img) = model.images.get(idx) {
-                                                    cache.insert_texture(
-                                                        &renderer.device,
-                                                        &mut alloc,
-                                                        TextureUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool, set_layout: layout },
-                                                        stem.clone(),
-                                                        idx,
-                                                        img,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                // Mapas de datos del modelo (M2): la
-                                // normal, el MR y la oclusión se suben
-                                // además en UNORM para el set 7.
-                                {
-                                    let mut datos: Vec<usize> = Vec::new();
-                                    for mat in &model.materials {
-                                        for idx in [
-                                            mat.normal_image,
-                                            mat.metallic_roughness_image,
-                                            mat.occlusion_image,
-                                        ]
-                                        .into_iter()
-                                        .flatten()
-                                        {
-                                            if !datos.contains(&idx) {
-                                                datos.push(idx);
-                                                if let Some(glass_renderer::mesh::ImagenModelo::Rgba(img)) = model.images.get(idx) {
-                                                    cache.insert_data_texture(
-                                                        &renderer.device,
-                                                        &mut alloc,
-                                                        glass_renderer::asset_cache::DataUpload { queue: vk_ctx.graphics_queue, command_pool: renderer.command_pool },
-                                                        stem.clone(),
-                                                        idx,
-                                                        img,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                log::info!("main: Modelo '{}' registrado en la caché.", stem);
-                            }
-                            Err(e) => log::error!("Error subiendo malla a GPU: {}", e),
-                        }
-                    }
-                    Err(e) => log::error!("Error importando glTF {:?}: {}", glb_path, e),
-                }
-            }
-        }
+        // Modelos .glb: carga PEREZOSA bajo demanda, como Unity
+        // (Library + assets referenciados), no precarga total.
+        // Antes se parseaba y subía a GPU cada .glb del motor Y del
+        // proyecto antes de abrir: en NeoFPS eran 36 del motor +
+        // 94 del proyecto, ~10 s por textura en lavapipe y minutos
+        // en GPU real, para modelos que la escena ni usa. La vía
+        // bajo demanda ya existe y corre cada frame
+        // (cargar_modelos_referenciados_escena, con índice por stem
+        // y parseo paralelo) y también antes de armar la física;
+        // el calentado tras importar cubre las escenas importadas.
+        log::info!("Precarga: modelos .glb bajo demanda (sin precarga total)");
 
         // Primitiva Plano integrada: no es un archivo, la genera el
         // renderer (rejilla subdividida lista para que un grafo con etapa
@@ -8402,6 +8207,12 @@ fn lanzar_hub_al_salir() {
             ("sphere", glass_renderer::generate_sphere as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
             ("capsule", glass_renderer::generate_capsule as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
             ("cylinder", glass_renderer::generate_cylinder as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
+            // Meshes builtin de Unity (guid e000…, fileID 10202/10209/
+            // 10210): tamaños de Unity, distintos del cube/plane del
+            // editor; el importador los nombra así.
+            ("quad", glass_renderer::generate_quad as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
+            ("unity_cube", glass_renderer::generate_unity_cube as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
+            ("unity_plane", glass_renderer::generate_unity_plane as fn() -> (Vec<glass_renderer::Vertex>, Vec<u32>)),
         ] {
             let ya_registrada = self.asset_cache.read().unwrap().meshes.contains_key(name);
             if ya_registrada {
@@ -8753,23 +8564,30 @@ fn lanzar_hub_al_salir() {
         }
         let raices_ref: Vec<&std::path::Path> = raices.iter().map(|p| p.as_path()).collect();
         // Fase 1 (resolución): qué stems faltan y dónde está su .glb.
+        // El índice stem->ruta se construye UNA vez por pasada y solo
+        // si falta algo: resolver por stem recorría el árbol entero
+        // de assets por cada modelo (N recorridos por escena).
+        let faltantes: Vec<&String> = referenciados
+            .iter()
+            .filter(|stem| !self.recarga_bajo_demanda.contains(*stem))
+            .filter(|stem| {
+                !self
+                    .asset_cache
+                    .read()
+                    .map(|c| c.bounds(stem).is_some())
+                    .unwrap_or(false)
+            })
+            .collect();
+        let indice = if faltantes.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            glass_renderer::watcher::indice_glb_por_stem(&raices_ref)
+        };
         let mut a_cargar: Vec<std::path::PathBuf> = Vec::new();
-        for stem in &referenciados {
-            if self.recarga_bajo_demanda.contains(stem) {
-                continue;
-            }
-            let en_cache = self
-                .asset_cache
-                .read()
-                .map(|c| c.bounds(stem).is_some())
-                .unwrap_or(false);
-            if en_cache {
-                continue;
-            }
+        for stem in faltantes {
             // Esta vía no solo deshace expulsiones: también carga stems
-            // nunca cargados (p. ej. modelos de un proyecto abierto tras
-            // la precarga).
-            let ruta = glass_renderer::watcher::resolver_glb_por_stem(&raices_ref, stem);
+            // nunca cargados (p. ej. modelos de un proyecto abierto).
+            let ruta = indice.get(stem).cloned();
             // Marcado antes de cargar: un .glb corrupto no se reintenta cada frame.
             self.recarga_bajo_demanda.insert(stem.clone());
             match ruta {
@@ -15353,7 +15171,7 @@ for name in wanted {
                             .filter(|s| !s.is_empty());
                         let es_primitiva = matches!(
                             model_key,
-                            Some("cube" | "plane" | "sphere" | "capsule" | "cylinder")
+                            Some("cube" | "plane" | "sphere" | "capsule" | "cylinder" | "quad" | "unity_cube" | "unity_plane")
                         );
                         if let (Some(key), Some(ranges)) = (model_key, ranges) {
                             let materials = cache.materials.get(key);

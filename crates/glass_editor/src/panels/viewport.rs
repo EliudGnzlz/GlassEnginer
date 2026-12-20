@@ -668,7 +668,7 @@ impl Default for ViewportPanel {
             scene_height: 720.0,
             game_width: 1280.0,
             game_height: 720.0,
-            game_resolution: GameResolution::Aspect16_9,
+            game_resolution: GameResolution::FreeAspect,
             play_state: PlayState::Edit,
             step_once_requested: false,
             gizmo_mode: GizmoMode::Translate,            pivot_mode: PivotMode::Pivot,
@@ -1157,7 +1157,7 @@ impl ViewportPanel {
                 egui::vec2(28.0, 22.0),
                 IconoBarra::Game,
                 self.mini_game_visible,
-                "Mini ventana Game flotante sobre la Escena",
+                "Camera Preview: lo que ve la cámara, sobre la Escena",
             )
             .clicked()
             {
@@ -2917,48 +2917,38 @@ impl ViewportPanel {
             }
 
 
-            // PiP Preview flotante en la esquina inferior derecha si el GameObject seleccionado tiene Camera (estilo Unity Camera Preview)
-            if let Some(sel_id) = *selected_entity_id {
-                let cam_opt = scene_state.lock().ok().and_then(|s| {
-                    s.entities.iter().find(|e| e.id == sel_id && e.camera.is_some()).cloned()
+            // Camera Preview tipo Unity (corrección 2026-12-20): ventanita
+            // overlay en la vista Escena con lo que ve la cámara,
+            // arrastrable por su cabecera y redimensionable por la
+            // esquina; el contenido llena la ventanita al redimensionar.
+            // Si la selección es una cámara, la preview la sigue (como
+            // Unity al seleccionar una cámara); si no, la cámara activa.
+            // Reutiliza la textura de juego que la app ya renderiza
+            // cada frame desde selected_camera_id/activa: sin duplicar
+            // pipeline. El panel Game aparte no sustituye a esto.
+            let titulo_preview = {
+                let sel_cam = (*selected_entity_id).and_then(|id| {
+                    scene_state.lock().ok().and_then(|s| {
+                        s.entities.iter().find(|e| e.id == id && e.camera.is_some()).map(|e| (e.id, e.name.clone()))
+                    })
                 });
-                if let Some(cam_ent) = cam_opt {
-                    let pip_size = vec2(220.0, 130.0);
-                    let pip_pos = rect.right_bottom() - pip_size - vec2(14.0, 48.0);
-                    let pip_rect = egui::Rect::from_min_size(pip_pos, pip_size);
-
-                    painter.rect_filled(pip_rect.expand(2.0), 4.0, Color32::from_black_alpha(220));
-                    painter.rect_stroke(
-                        pip_rect.expand(2.0),
-                        4.0,
-                        egui::Stroke::new(1.5, Color32::from_rgb(80, 210, 255)),
-                        egui::StrokeKind::Outside,
-                    );
-
-                    if let Some(gid) = game_texture_id {
-                        let sized_tex = SizedTexture::new(gid, pip_size);
-                        Image::from_texture(sized_tex).paint_at(ui, pip_rect);
-                    }
-
-                    // Encabezado de la previsualización PiP estilo Unity
-                    let hdr_rect = egui::Rect::from_min_size(pip_rect.left_top(), vec2(pip_size.x, 22.0));
-                    painter.rect_filled(hdr_rect, 3.0, Color32::from_rgba_unmultiplied(20, 25, 35, 230));
-                    let cam_fov = cam_ent.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
-                    let hdr_text = format!("🎥 Camera Preview: {} ({:.0}°)", cam_ent.name, cam_fov);
-                    painter.text(
-                        hdr_rect.left_top() + vec2(6.0, 3.0),
-                        egui::Align2::LEFT_TOP,
-                        hdr_text,
-                        egui::FontId::proportional(11.0),
-                        Color32::from_rgb(180, 230, 255),
-                    );
+                if let Some((id, _)) = &sel_cam {
+                    self.selected_camera_id = Some(*id);
                 }
-            }
-            // Mini ventana Game flotante (orden 2026-12-16): la vista
-            // de juego en pequeño dentro del editor, arrastrable por
-            // su cabecera y redimensionable por la esquina. Reutiliza
-            // la textura de juego que la app ya renderiza cada frame
-            // (la misma del PiP de cámara): sin duplicar pipeline.
+                let nombre = sel_cam.map(|(_, n)| n).or_else(|| {
+                    scene_state.lock().ok().and_then(|s| {
+                        let id = self.selected_camera_id;
+                        s.entities.iter()
+                            .find(|e| Some(e.id) == id && e.camera.is_some())
+                            .or_else(|| s.active_camera())
+                            .map(|e| e.name.clone())
+                    })
+                });
+                match nombre {
+                    Some(n) => format!("Camera Preview: {n}"),
+                    None => "Camera Preview".to_string(),
+                }
+            };
             if self.mini_game_visible {
                 let ancho = self.ancho_mini_game.clamp(160.0, 640.0);
                 let alto = ancho * 9.0 / 16.0;
@@ -2988,7 +2978,7 @@ impl ViewportPanel {
                                 ui.painter().text(
                                     hdr.left_center(),
                                     egui::Align2::LEFT_CENTER,
-                                    "Game",
+                                    &titulo_preview,
                                     egui::FontId::proportional(12.0),
                                     egui::Color32::from_rgb(217, 217, 217),
                                 );
@@ -3000,7 +2990,7 @@ impl ViewportPanel {
                                     .on_hover_text("Arrastrar para mover la ventana");
                                 if ui
                                     .add_sized([22.0, 18.0], egui::Button::new("×"))
-                                    .on_hover_text("Cerrar la mini ventana Game (se reabre desde Window o el botón de mando de la barra)")
+                                    .on_hover_text("Cerrar Camera Preview (se reabre desde Window o el botón de cámara de la barra)")
                                     .clicked()
                                 {
                                     cerrar = true;
@@ -3023,7 +3013,7 @@ impl ViewportPanel {
                                         egui::vec2(ancho, alto),
                                         egui::Sense::hover(),
                                     );
-                                    ui.label("(sin vista de juego todavía)");
+                                    ui.label("(sin cámara todavía)");
                                 }
                             }
                             // Asa de tamaño en la esquina inferior derecha.
@@ -3082,6 +3072,14 @@ impl ViewportPanel {
     ) {
         // Solo en edición: en Play la UI la lleva el runtime (paridad con la GameView).
         if self.play_state != PlayState::Edit {
+            return;
+        }
+        // Unity no aplana un Canvas Screen-Space-Overlay sobre la
+        // vista Scene: el HUD vive en Game y el canvas se edita en
+        // su modo/ventana. Aplanarlo aquí pintaba el HUD gigante
+        // sobre la escena y derivaba+colocaba el documento entero
+        // cada frame (coste medido en escenas con HUD grande).
+        if !self.modo_canvas {
             return;
         }
 
@@ -3597,7 +3595,11 @@ impl ViewportPanel {
 
         ui.separator();
 
-        let container_size = ui.available_size();
+        // Tamaño real de la hoja (acoplada o flotante) en ESTE frame:
+        // available_rect_before_wrap, no available_size (que en una
+        // ventana flotante redimensionada devolvía el tamaño viejo y
+        // el contenido quedaba pequeño arriba-izquierda con negro).
+        let container_size = ui.available_rect_before_wrap().size();
         self.game_width = container_size.x.max(64.0);
         self.game_height = container_size.y.max(64.0);
 
@@ -3618,7 +3620,10 @@ impl ViewportPanel {
             .and_then(|s| s.active_camera().cloned())
             .is_some();
 
-        Frame::canvas(ui.style()).show(ui, |ui| {
+        // Sin Frame con márgenes: allocate_exact_size(container) dentro
+        // de un Frame desborda la hoja y la ventana flotante deja de
+        // seguir el resize. El rect asignado ES el contenedor.
+        Frame::NONE.show(ui, |ui| {
             let (rect, _response) = ui.allocate_exact_size(container_size, egui::Sense::hover());
 
             // Fondo para las barras negras de letterbox

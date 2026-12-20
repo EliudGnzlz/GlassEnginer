@@ -936,6 +936,41 @@ pub fn generate_plane(segments: u32) -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// Genera el Quad builtin de Unity: 1×1 en el plano XY. En Unity su
+/// normal es −Z (visible desde −Z); la conversión de ejes del
+/// importador espeja Z (posiciones +500 → −500), así que en el
+/// espacio del motor la cara visible mira a +Z (hacia la cámara que
+/// queda detrás del arma) y el enrollado deja esa cara como frontal
+/// con Cull Back. UV (0,0) abajo-izquierda como el Quad de Unity.
+pub fn generate_quad() -> (Vec<Vertex>, Vec<u32>) {
+    let vertices = vec![
+        Vertex { position: [-0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], ..Default::default() },
+        Vertex { position: [0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], ..Default::default() },
+        Vertex { position: [-0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], ..Default::default() },
+        Vertex { position: [0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], ..Default::default() },
+    ];
+    (vertices, vec![0, 1, 2, 2, 1, 3])
+}
+
+/// Cube builtin de Unity: 1×1×1 (el `cube` del editor mide 2).
+pub fn generate_unity_cube() -> (Vec<Vertex>, Vec<u32>) {
+    let (mut v, i) = generate_cube();
+    for vert in &mut v {
+        vert.position = [vert.position[0] * 0.5, vert.position[1] * 0.5, vert.position[2] * 0.5];
+    }
+    (v, i)
+}
+
+/// Plane builtin de Unity: 10×10 en XZ (el `plane` del editor es 1×1
+/// subdividido para grafos).
+pub fn generate_unity_plane() -> (Vec<Vertex>, Vec<u32>) {
+    let (mut v, i) = generate_plane(1);
+    for vert in &mut v {
+        vert.position = [vert.position[0] * 10.0, 0.0, vert.position[2] * 10.0];
+    }
+    (v, i)
+}
+
 /// Columnas (segmentos longitudinales) de la esfera integrada.
 pub const SPHERE_WIDTH_SEGMENTS: u32 = 32;
 /// Filas (segmentos de latitud) de la esfera integrada.

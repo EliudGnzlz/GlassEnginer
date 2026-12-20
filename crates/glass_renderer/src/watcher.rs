@@ -1480,10 +1480,44 @@ pub fn resolver_glb_por_stem(raices: &[&std::path::Path], stem: &str) -> Option<
     None
 }
 
+/// Índice stem -> ruta de TODOS los .glb bajo `raices`, en una sola
+/// pasada. La primera raíz que trae un stem manda (proyecto sobre
+/// motor, como Unity). Sustituye a llamar `resolver_glb_por_stem`
+/// por stem: cada llamada recorría el árbol entero de assets, así
+/// que una escena con N modelos pagaba N recorridos completos
+/// (NeoFPS: decenas de stems × miles de archivos).
+pub fn indice_glb_por_stem(
+    raices: &[&std::path::Path],
+) -> std::collections::HashMap<String, std::path::PathBuf> {
+    let mut indice = std::collections::HashMap::new();
+    for raiz in raices {
+        let mut pending: Vec<std::path::PathBuf> = vec![raiz.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let lectura = match std::fs::read_dir(&dir) {
+                Ok(l) => l,
+                Err(_) => continue,
+            };
+            let mut entradas: Vec<std::path::PathBuf> =
+                lectura.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            entradas.sort();
+            for ruta in entradas {
+                if ruta.is_dir() {
+                    pending.push(ruta);
+                } else if ruta.extension().and_then(|e| e.to_str()) == Some("glb") {
+                    if let Some(stem) = ruta.file_stem().and_then(|s| s.to_str()) {
+                        indice.entry(stem.to_string()).or_insert(ruta);
+                    }
+                }
+            }
+        }
+    }
+    indice
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        conversiones_en_curso, resolver_glb_por_stem, ruta_bridge_en_raiz,
+        conversiones_en_curso, indice_glb_por_stem, resolver_glb_por_stem, ruta_bridge_en_raiz,
         sin_prefijo_verbatim, EnVuelo,
     };
 
@@ -1507,6 +1541,11 @@ mod tests {
         );
         assert_eq!(resolver_glb_por_stem(&raices, "a"), Some(raiz1.join("a.glb")));
         assert_eq!(resolver_glb_por_stem(&raices, "zz"), None);
+
+        let indice = indice_glb_por_stem(&raices);
+        assert_eq!(indice.get("a"), Some(&raiz1.join("a.glb")));
+        assert_eq!(indice.get("b"), Some(&raiz2.join("sub").join("b.glb")));
+        assert_eq!(indice.len(), 2);
 
         let _ = std::fs::remove_dir_all(&base);
     }

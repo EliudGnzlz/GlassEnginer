@@ -566,6 +566,27 @@ fn aplicar_shaderlab(
         "On" | "on" => true,
         otro => valor_shaderlab(otro, sl, propiedades).is_none_or(|x| x >= 0.5),
     });
+    // Surface transparente de Unity: el código generado lleva
+    // ZWrite Off salvo comando explícito, y el modo alpha decide si
+    // el especular sobrevive al alfa (premul) o se apaga con él
+    // (fade/blend). Sin esto el cristal holográfico (alpha:fade,
+    // alfa 0,02) conservaba el especular compensado 1/alfa y se
+    // veía beige opaco.
+    if sl.es_surface && !sl.alpha_mode.is_empty() {
+        if !sl.depth_write_explicito {
+            datos.depth_write = Some(false);
+        }
+        match sl.alpha_mode.as_str() {
+            "premul" => {
+                datos.preserve_specular = true;
+                datos.blend_mode = "premultiply".into();
+            }
+            _ => {
+                datos.preserve_specular = false;
+                datos.blend_mode = "alpha".into();
+            }
+        }
+    }
     datos.depth_test = nombre_shaderlab(&sl.depth_test, sl, propiedades, ENUM_COMP);
     datos.cull = match nombre_shaderlab(&sl.cull, sl, propiedades, ENUM_CULL).as_str() {
         "Front" => "front".into(),

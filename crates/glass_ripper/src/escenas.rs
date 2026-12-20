@@ -667,6 +667,23 @@ fn quitar_extension(s: &str) -> &str {
     }
 }
 
+/// Mesh builtin de Unity (guid de recursos por defecto + fileID
+/// fijo) → primitiva del motor con el tamaño de Unity.
+fn modelo_builtin(guid: &str, fid: i64) -> Option<&'static str> {
+    if guid != "0000000000000000e000000000000000" {
+        return None;
+    }
+    match fid {
+        10202 => Some("unity_cube"),
+        10206 => Some("cylinder"),
+        10207 => Some("sphere"),
+        10208 => Some("capsule"),
+        10209 => Some("unity_plane"),
+        10210 => Some("quad"),
+        _ => None,
+    }
+}
+
 /// "Assets/Models/Casa.glb" → "Casa".
 fn nombre_modelo(ruta: &str) -> String {
     let base = sin_directorios(ruta);
@@ -1592,6 +1609,17 @@ impl<'c, 'a> Estado<'c, 'a> {
                 .sumar("malla no resuelta (sin guid): model vacío".to_string());
             return String::new();
         };
+        // Meshes builtin de Unity: guid de recursos por defecto
+        // (0000000000000000e000000000000000, type 0) + fileID fijo
+        // (10202 Cube, 10206 Cylinder, 10207 Sphere, 10208 Capsule,
+        // 10209 Plane, 10210 Quad). Sin esto la entidad quedaba sin
+        // geometría: la retícula holográfica de NeoFPS es un Quad
+        // builtin a 500 m y no se dibujaba nada. Sphere/Capsule/
+        // Cylinder del motor ya miden como Unity; Cube/Plane/Quad
+        // van a primitivas con el tamaño de Unity.
+        if let Some(nombre) = modelo_builtin(&guid, fid) {
+            return nombre.to_string();
+        }
         if !self.submallas.contains_key(&guid) {
             self.orden_submallas.push(guid.clone());
         }
@@ -2859,6 +2887,17 @@ mod tests_escena_vacia {
             objeto_de_submalla: objeto,
             post_de_guid: &sin_post,
         }
+    }
+
+    #[test]
+    fn meshes_builtin_unity_mapean_a_primitivas() {
+        let g = "0000000000000000e000000000000000";
+        assert_eq!(modelo_builtin(g, 10210), Some("quad"));
+        assert_eq!(modelo_builtin(g, 10202), Some("unity_cube"));
+        assert_eq!(modelo_builtin(g, 10209), Some("unity_plane"));
+        assert_eq!(modelo_builtin(g, 10207), Some("sphere"));
+        assert_eq!(modelo_builtin(g, 99999), None);
+        assert_eq!(modelo_builtin("0123456789abcdef0123456789abcdef", 10210), None);
     }
 
     #[test]
