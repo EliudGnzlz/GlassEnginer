@@ -865,7 +865,11 @@ fn cadena_comun(idx: u32) -> Option<&'static str> {
         814 => "SInt64",
         821 => "SInt8",
         894 => "TypelessData",
-        827 => "UInt16",
+        // 827 es "staticvector" (12 caracteres: el siguiente común,
+        // "string", empieza en 840); estaba como "UInt16" duplicado del
+        // 907 y los campos staticvector de LightProbes (oclusión) no se
+        // decodificaban como array: sobraban miles de bytes del objeto.
+        827 => "staticvector",
         840 => "string",
         884 => "Transform",
         907 => "UInt16",
@@ -1332,7 +1336,12 @@ fn decodificar_campo(
     // string, vector/map y Array gestionan su propia alineación; en el resto
     // manda metaFlags & 0x4000 tras el campo.
     let alineacion_propia =
-        tipo == "string" || tipo == "vector" || tipo == "map" || tipo == "Array" || es_nodo_array(nodo);
+        tipo == "string"
+            || tipo == "vector"
+            || tipo == "staticvector"
+            || tipo == "map"
+            || tipo == "Array"
+            || es_nodo_array(nodo);
     if !alineacion_propia && (nodo.meta_flags & 0x4000) != 0 {
         lec.alinear4();
     }
@@ -1394,7 +1403,7 @@ fn decodificar_base(
         return decodificar_pptr(nodo, lec, ctx);
     }
 
-    if tipo == "vector" || tipo == "map" {
+    if tipo == "vector" || tipo == "staticvector" || tipo == "map" {
         let arr = buscar_hijo_array(nodo)
             .ok_or_else(|| format!("nodo '{}' sin hijo Array", tipo))?;
         return decodificar_array(arr, lec, ctx, prof);

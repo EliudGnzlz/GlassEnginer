@@ -23,6 +23,7 @@ pub mod glb_ktx2;
 pub mod importador;
 pub mod informe;
 pub mod instancias;
+pub mod lighting_data;
 pub mod materiales;
 pub mod meta;
 pub mod modelos;
