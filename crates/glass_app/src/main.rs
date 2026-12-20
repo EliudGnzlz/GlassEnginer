@@ -591,6 +591,15 @@ fn material_resuelto(
     (material, referencia.to_string())
 }
 
+/// Unity: solo un Renderer dibuja. Un Collider sin MeshRenderer es
+/// invisible en Game (su gizmo es cosa del editor); dibujarlo con el
+/// cubo de respaldo tapaba la cámara en NeoFPS: los colliders de daño
+/// de cabeza/torso y los 1.655 colliders sin renderer de DemoFacility
+/// se pintaban como cubos grises de 1 m (2026-12-20).
+fn entidad_es_dibujable(componentes: &[String]) -> bool {
+    componentes.iter().any(|c| c == "MeshRenderer")
+}
+
 /// Proyecto al que pertenece una escena por su ruta: se sube desde la
 /// carpeta de la escena hasta encontrar la marca de proyecto
 /// (`project.glass` o `project.json`); sin marca, vale la heurística de
@@ -14855,7 +14864,7 @@ for name in wanted {
                     if !activos_jerarquia.contains(&ent.id) {
                         continue;
                     }
-                    if ent.components.iter().any(|c| c == "MeshRenderer" || c == "Collider" || c == "StaticCollider") {
+                    if entidad_es_dibujable(&ent.components) {
                         // Matriz de mundo del transform (escala completa).
                         let world = world_matrices.get(&ent.id).copied().unwrap_or_else(|| {
                             glass_core::mat4_from_trs_euler(
@@ -22801,5 +22810,25 @@ mod tests_animator_read {
         if let Err(e) = resultado {
             std::panic::resume_unwind(e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_entidad_dibujable {
+    use super::entidad_es_dibujable;
+
+    fn comps(nombres: &[&str]) -> Vec<String> {
+        nombres.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn solo_meshrenderer_dibuja() {
+        assert!(entidad_es_dibujable(&comps(&["MeshFilter", "MeshRenderer"])));
+        assert!(entidad_es_dibujable(&comps(&["MeshRenderer", "Collider"])));
+        // Unity: collider sin renderer es invisible en Game.
+        assert!(!entidad_es_dibujable(&comps(&["Script", "Collider"])));
+        assert!(!entidad_es_dibujable(&comps(&["StaticCollider", "Collider"])));
+        assert!(!entidad_es_dibujable(&comps(&["Script"])));
+        assert!(!entidad_es_dibujable(&comps(&[])));
     }
 }
