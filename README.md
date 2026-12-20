@@ -311,10 +311,10 @@ GlassEnginer **0.10.25.58-beta** es una beta en desarrollo activo. El repositori
 
 GlassEnginer se construye con la colaboración de estas IAs:
 
-- **Rayo** — agente principal: orquestación, integración y verificación del motor.
-- **Claude** — razonamiento, diagnóstico y revisión.
-- **DeepSeek** — generación de código en paquetes.
-- **Kimi** — generación y revisión de código.
+- **Rayo (Muse Spark)** — agente principal: orquestación, integración y verificación del motor.
+- **Claude (Opus/Sonnet)** — razonamiento, diagnóstico y revisión.
+- **DeepSeek (flash)** — generación de código en paquetes.
+- **Kimi (k3.1-pro)** — generación y revisión de código.
 
 ## Licencia
 
