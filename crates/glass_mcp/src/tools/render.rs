@@ -558,7 +558,14 @@ fn handler_glass_render_stats(_ctx: &mut ToolCtx<'_>) -> McpResponse {
         "scene_draw_calls": stats.scene_draw_calls,
         "shadow_draw_calls": stats.shadow_draw_calls,
         "scene_triangles": stats.scene_triangles,
-        "game_triangles": stats.game_triangles
+        "game_triangles": stats.game_triangles,
+        "game_camera_id": stats.game_camera_id,
+        "game_eye": stats.game_eye,
+        "game_forward": stats.game_forward,
+        "game_fov_deg": stats.game_fov_deg,
+        "game_near": stats.game_near,
+        "game_far": stats.game_far,
+        "game_clear": stats.game_clear
     });
     if stats.entities_considered == 0 {
         datos.as_object_mut().unwrap().insert(

@@ -6316,11 +6316,31 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
     /// None si no hay ninguna cámara válida. La cámara hardcodeada
     /// de fallback del standalone NO es una entidad: no cuenta.
     pub fn camara_de_la_vista(entities: &[EntityData], selected_id: Option<u64>) -> Option<u64> {
+        // La seleccionada solo vale activa EN JERARQUÍA (Unity
+        // activeInHierarchy): una cámara aparcada bajo un padre
+        // inactivo no puede ganar la vista de juego.
+        let por_id: std::collections::HashMap<u64, &EntityData> =
+            entities.iter().map(|e| (e.id, e)).collect();
+        let activa_jerarquia = |e: &EntityData| {
+            let mut cur = Some(e);
+            let mut profundidad = 0;
+            while let Some(ent) = cur {
+                if !ent.active {
+                    return false;
+                }
+                profundidad += 1;
+                if profundidad > 512 {
+                    return false;
+                }
+                cur = ent.parent.and_then(|p| por_id.get(&p).copied());
+            }
+            true
+        };
         selected_id
             .and_then(|cid| {
                 entities
                     .iter()
-                    .find(|e| e.id == cid && e.active && e.camera.is_some())
+                    .find(|e| e.id == cid && activa_jerarquia(e) && e.camera.is_some())
                     .map(|e| e.id)
             })
             .or_else(|| Self::camara_principal_activa(entities).map(|e| e.id))

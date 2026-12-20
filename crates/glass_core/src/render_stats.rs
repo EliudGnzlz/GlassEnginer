@@ -38,6 +38,16 @@ pub struct RenderStatsSnapshot {
     /// a diferencia de `game_draw_calls`/`scene_draw_calls` (que cuentan
     /// lotes/ítems), este baja a ~1 por grupo con el render instanciado.
     pub gpu_draw_calls: u32,
+    /// Cámara que produjo la VP de juego este frame (0 = ninguna).
+    /// El clear de juego sale de ESTA cámara, no de otra (Unity:
+    /// cada cámara limpia con su background/ClearFlags).
+    pub game_camera_id: u64,
+    pub game_eye: [f32; 3],
+    pub game_forward: [f32; 3],
+    pub game_fov_deg: f32,
+    pub game_near: f32,
+    pub game_far: f32,
+    pub game_clear: [f32; 4],
 }
 
 static STATE: OnceLock<Mutex<RenderStatsSnapshot>> = OnceLock::new();
@@ -80,6 +90,7 @@ mod tests {
             pipeline_binds: 11,
             descriptor_binds: 23,
             gpu_draw_calls: 9,
+            ..Default::default()
         };
 
         record_render_stats(stats);

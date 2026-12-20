@@ -13912,7 +13912,7 @@ let resueltos = if body.has_collider {
         // fragment shader las necesita para construir el vector de vista real (V),
         // que antes era la constante (0,0,1).
         #[cfg(feature = "editor")]
-        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow) = {
+        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow, cam_juego_info) = {
             let ed = &self.editor_layout.viewport;
             let eye = [
                 ed.editor_cam_center[0] + ed.editor_cam_dist * ed.editor_cam_pitch.cos() * ed.editor_cam_yaw.sin(),
@@ -13928,14 +13928,22 @@ let resueltos = if body.has_collider {
             };
             let vp_s = matmul(&proj_scene, &view_scene);
 
-            let (vp_g, l_dir, l_col, eye_g, cast_sol) = if let Ok(scene) = self.scene_state.lock() {
-                let cam_target = ed.selected_camera_id
-                    .and_then(|cid| scene.entities.iter().find(|e| e.id == cid && e.active && e.camera.is_some()))
-                    .or_else(|| scene.active_camera());
+            let (vp_g, l_dir, l_col, eye_g, cast_sol, cam_info) = if let Ok(scene) = self.scene_state.lock() {
+                // Cámara de la vista: la misma regla canónica que el
+                // canvas (seleccionada activa en jerarquía o principal).
+                // VP y clear salen de ESTA cámara (Unity: cada cámara
+                // limpia con su background); antes el clear venía de
+                // active_camera() y podía ser otra cámara.
+                let cam_target = glass_core::scene::SceneState::camara_de_la_vista(
+                    &scene.entities,
+                    ed.selected_camera_id,
+                )
+                .and_then(|cid| scene.entities.iter().find(|e| e.id == cid));
 
                 let mut eye_g: Option<[f32; 4]> = None;
+                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4])> = None;
                 let vp_g = if let Some(cam) = cam_target {
-                    let (cp, _fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
+                    let (cp, fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_g = Some([cp[0], cp[1], cp[2], 1.0]);
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
@@ -13944,6 +13952,15 @@ let resueltos = if body.has_collider {
                         .unwrap_or(ed.game_width / ed.game_height)
                         .max(0.1);
                     let proj_g = perspective_matrix(fov.to_radians(), aspect_g, near, far);
+                    cam_info = Some((
+                        cam.id,
+                        cp,
+                        fwd,
+                        fov,
+                        near,
+                        far,
+                        cam.camera.as_ref().map(|c| c.background).unwrap_or([0.06, 0.09, 0.14, 1.0]),
+                    ));
                     Some(matmul(&proj_g, &view_g))
                 } else {
                     None
@@ -13986,28 +14003,38 @@ let resueltos = if body.has_collider {
                     ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0], false)
                 };
 
-                (vp_g, ld, lc, eye_g, cast)
+                (vp_g, ld, lc, eye_g, cast, cam_info)
             } else {
-                (None, [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], None, true)
+                (None, [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], None, true, None)
             };
 
             let eye_s = [eye[0], eye[1], eye[2], 1.0];
-            (vp_s, vp_g, l_dir, l_col, eye_s, eye_g, cast_sol)
+            (vp_s, vp_g, l_dir, l_col, eye_s, eye_g, cast_sol, cam_info)
         };
 
         #[cfg(not(feature = "editor"))]
-        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow) = {
-            let (vp_g, ld, lc, eye_g, cast_sol) = if let Ok(scene) = self.scene_state.lock() {
+        let (vp_scene, vp_game_opt, light_dir, light_color, eye_scene, eye_game_opt, sol_cast_shadow, cam_juego_info) = {
+            let (vp_g, ld, lc, eye_g, cast_sol, cam_info) = if let Ok(scene) = self.scene_state.lock() {
                 // Ambas ramas asignan una sola vez antes de leer:
                 // inicialización diferida (sin mut).
                 let eye_c: Option<[f32; 4]>;
+                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4])> = None;
                 let vp_g = if let Some(cam) = scene.active_camera() {
-                    let (cp, _fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
+                    let (cp, fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_c = Some([cp[0], cp[1], cp[2], 1.0]);
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
                     let far = cam.camera.as_ref().map(|c| c.far_clip).unwrap_or(1000.0);
                     let proj_g = perspective_matrix(fov.to_radians(), 16.0 / 9.0, near, far);
+                    cam_info = Some((
+                        cam.id,
+                        cp,
+                        fwd,
+                        fov,
+                        near,
+                        far,
+                        cam.camera.as_ref().map(|c| c.background).unwrap_or([0.06, 0.09, 0.14, 1.0]),
+                    ));
                     Some(matmul(&proj_g, &view_g))
                 } else {
                     eye_c = Some([3.5, 3.2, 9.5, 1.0]);
@@ -14051,14 +14078,14 @@ let resueltos = if body.has_collider {
                 } else {
                     ([0.0, 1.0, 0.0, amb_intensity_unlit], [0.0, 0.0, 0.0, 0.0], false)
                 };
-                (vp_g, ld, lc, eye_c, cast)
+                (vp_g, ld, lc, eye_c, cast, cam_info)
             } else {
                 let v = look_at([3.5, 3.2, 9.5], [3.5, 1.4, 0.0], [0.0, 1.0, 0.0]);
                 let p = perspective_matrix(45.0_f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
-                (Some(matmul(&p, &v)), [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], Some([3.5, 3.2, 9.5, 1.0]), true)
+                (Some(matmul(&p, &v)), [0.5, 1.0, 0.7, 0.25], [1.0, 1.0, 1.0, 1.0], Some([3.5, 3.2, 9.5, 1.0]), true, None)
             };
             let eye_final = eye_g.unwrap_or([3.5, 3.2, 9.5, 1.0]);
-            (vp_g.unwrap(), vp_g, ld, lc, eye_final, eye_g, cast_sol)
+            (vp_g.unwrap(), vp_g, ld, lc, eye_final, eye_g, cast_sol, cam_info)
         };
 
         // G1: publicación de los colores del ambiente en el camino
@@ -14087,17 +14114,12 @@ let resueltos = if body.has_collider {
         // todavía); DepthOnly (3)/Nothing (4) = background, porque
         // el render pass limpia color siempre (sin pase LOAD de
         // color por cámara). Sin cámara, fondo heredado (None).
-        if let Ok(scene) = self.scene_state.lock() {
-            let clear = scene.active_camera().and_then(|e| e.camera.as_ref()).map(|cam| {
+        {
+            let clear = cam_juego_info.map(|(_, _, _, _, _, _, bg)| {
                 let sane = |v: f32| {
                     if v.is_finite() { v.clamp(0.0, 16.0) } else { 0.0 }
                 };
-                [
-                    sane(cam.background[0]),
-                    sane(cam.background[1]),
-                    sane(cam.background[2]),
-                    1.0,
-                ]
+                [sane(bg[0]), sane(bg[1]), sane(bg[2]), 1.0]
             });
             renderer.set_game_clear(clear);
         }
@@ -16187,6 +16209,13 @@ for name in wanted {
                 pipeline_binds: renderer.frame_bind_counts().0,
                 descriptor_binds: renderer.frame_bind_counts().1,
                 gpu_draw_calls: renderer.frame_draw_calls(),
+                game_camera_id: cam_juego_info.map(|c| c.0).unwrap_or(0),
+                game_eye: cam_juego_info.map(|c| c.1).unwrap_or([0.0; 3]),
+                game_forward: cam_juego_info.map(|c| c.2).unwrap_or([0.0; 3]),
+                game_fov_deg: cam_juego_info.map(|c| c.3).unwrap_or(0.0),
+                game_near: cam_juego_info.map(|c| c.4).unwrap_or(0.0),
+                game_far: cam_juego_info.map(|c| c.5).unwrap_or(0.0),
+                game_clear: cam_juego_info.map(|c| c.6).unwrap_or([0.0; 4]),
             });
 
             // ------------------------------------------------------------
