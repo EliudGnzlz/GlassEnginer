@@ -313,7 +313,7 @@ GlassEnginer se construye con la colaboración de estas IAs:
 
 - **Rayo (Muse Spark)** — agente principal: orquestación, integración y verificación del motor.
 - **Claude (Opus/Sonnet)** — razonamiento, diagnóstico y revisión.
-- **DeepSeek (flash)** — generación de código en paquetes.
+- **DeepSeek (DeepSeek-V4.1-Flash)** — generación de código en paquetes.
 - **Kimi (k3.1-pro)** — generación y revisión de código.
 
 ## Licencia
