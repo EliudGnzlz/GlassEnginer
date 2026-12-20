@@ -6037,6 +6037,46 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
         );
         mapa
     }
+    /// IDs activos en jerarquía (Unity `activeInHierarchy`): la
+    /// entidad y todos sus ancestros con `active` (activeSelf). Un
+    /// padre inactivo oculta a todo su subárbol aunque los hijos
+    /// sigan activos en sí mismos — p. ej. las armas no seleccionadas
+    /// de un inventario, cuyos brazos comparten posición con la
+    /// seleccionada y tapaban la primera persona al dibujarse.
+    pub fn active_in_hierarchy_set(&self) -> std::collections::HashSet<u64> {
+        let por_id: std::collections::HashMap<u64, &EntityData> =
+            self.entities.iter().map(|e| (e.id, e)).collect();
+        let mut memo: std::collections::HashMap<u64, bool> = std::collections::HashMap::new();
+        fn activo(
+            id: u64,
+            por_id: &std::collections::HashMap<u64, &EntityData>,
+            memo: &mut std::collections::HashMap<u64, bool>,
+            profundidad: usize,
+        ) -> bool {
+            if let Some(v) = memo.get(&id) {
+                return *v;
+            }
+            if profundidad > 512 {
+                return false;
+            }
+            let Some(ent) = por_id.get(&id) else {
+                return false;
+            };
+            let v = ent.active
+                && ent
+                    .parent
+                    .map(|p| activo(p, por_id, memo, profundidad + 1))
+                    .unwrap_or(true);
+            memo.insert(id, v);
+            v
+        }
+        self.entities
+            .iter()
+            .filter(|e| activo(e.id, &por_id, &mut memo, 0))
+            .map(|e| e.id)
+            .collect()
+    }
+
     pub fn get_entity(&self, id: u64) -> Option<&EntityData> {
         let pos = self.index_lookup(id)?;
         self.entities.get(pos)

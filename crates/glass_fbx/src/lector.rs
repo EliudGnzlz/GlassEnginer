@@ -30,11 +30,21 @@ pub fn leer_escena_con_recortes(
         motivo: "la ruta del archivo FBX no es UTF-8 válido".to_string(),
     })?;
 
+    // Ejes destino = espacio del motor (diestro, +Y arriba, frente
+    // -Z, derecha +X): en términos ufbx eso es right -X / front -Z
+    // sobre la fuente FBX. Con right +X / front +Z el GLB salía
+    // espejado en X y con el frente a +Z: la piel posada de un
+    // viewmodel Unity quedaba a la izquierda y detrás de la cámara,
+    // y las globales de nodo no casaban con el mundo de las
+    // entidades del prefab convertido (medido NeoFPS 2026-12-19:
+    // nodo WeaponAssaultRifle global [0.161,-0.157,-0.259] y piel
+    // posada x[-0.198,0.337] y[-0.399,-0.073] z[-0.666,0.271] con
+    // estos ejes, frente a x espejada y z positiva con los viejos).
     let opciones = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes {
-            right: ufbx::CoordinateAxis::PositiveX,
+            right: ufbx::CoordinateAxis::NegativeX,
             up: ufbx::CoordinateAxis::PositiveY,
-            front: ufbx::CoordinateAxis::PositiveZ,
+            front: ufbx::CoordinateAxis::NegativeZ,
         },
         generate_missing_normals: true,
         load_external_files: true,

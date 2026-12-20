@@ -14800,13 +14800,18 @@ for name in wanted {
                     scene.entities.iter().map(|e| (e.id, e.parent)).collect();
                 let animadores_frame: std::collections::HashMap<u64, glass_core::scene::AnimatorData> =
                     scene.entities.iter().filter_map(|e| e.animator.clone().map(|a| (e.id, a))).collect();
+                let indice_entidades_frame: std::collections::HashMap<u64, usize> =
+                    scene.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+                // Unity: un padre inactivo oculta todo su subárbol
+                // (activeInHierarchy), no solo a sí mismo.
+                let activos_jerarquia = scene.active_in_hierarchy_set();
                 for ent in &scene.entities {
                     // Una entidad inactiva no se dibuja: la física y el
                     // Canvas ya respetaban `active`, y el render era el
                     // único que no — sin esto, «desactivar» en un pool
                     // dejaba el objeto visible (Plat3D lo sorteaba con
                     // escala 0,001 porque no había alternativa).
-                    if !ent.active {
+                    if !activos_jerarquia.contains(&ent.id) {
                         continue;
                     }
                     if ent.components.iter().any(|c| c == "MeshRenderer" || c == "Collider" || c == "StaticCollider") {
@@ -14905,6 +14910,52 @@ for name in wanted {
                                 v
                             })
                         } else { None };
+                        // Anclaje viewmodel (Unity): en un modelo con
+                        // piel, la geometría rígida ya lleva horneada la
+                        // global de su nodo y la piel posada ya vive en
+                        // espacio del modelo; la matriz que coloca ese
+                        // espacio en el mundo es la del PADRE de la
+                        // entidad raíz del modelo (la que lleva el
+                        // Animator, se llama como el modelo y su
+                        // transform local es la conversión de ejes FBX
+                        // ±90°X sin traslación, ya dentro del GLB), no
+                        // la de la entidad hija: usar la hija aplicaba
+                        // la rotación dos veces y los brazos tapaban la
+                        // cámara (medido NeoFPS 2026-12-19: raíz del
+                        // arma a [-0.0125,-0.0603,0] de la cámara, pero
+                        // piel dibujada con Rx+90 extra). Un Animator
+                        // raíz con colocación propia (posición o yaw de
+                        // personaje) no cumple la firma y conserva el
+                        // mundo de la entidad, como siempre.
+                        let model = if using_model && enlace_objeto.is_some() {
+                            let colocacion = model_key
+                                .filter(|k| cache.skins.contains_key(*k))
+                                .and_then(|k| {
+                                    let mut cur = padres_frame.get(&ent.id).copied().flatten();
+                                    while let Some(id) = cur {
+                                        if animadores_frame.contains_key(&id) {
+                                            let raiz = &scene.entities[indice_entidades_frame[&id]];
+                                            let q = raiz.transform.rotation_quat();
+                                            let firma_fbx = raiz.name == k
+                                                && raiz.transform.position.iter().all(|v| v.abs() < 1e-4)
+                                                && (q[0].abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3
+                                                && q[1].abs() < 1e-3
+                                                && q[2].abs() < 1e-3;
+                                            if firma_fbx {
+                                                return raiz.parent.and_then(|p| {
+                                                    world_matrices.get(&p).copied()
+                                                });
+                                            }
+                                            return None;
+                                        }
+                                        cur = padres_frame.get(&id).copied().flatten();
+                                    }
+                                    None
+                                });
+                            colocacion.unwrap_or(model)
+                        } else {
+                            model
+                        };
                         // Fase 2: frustum culling por entidad y vista.
                         // Cotas locales: las de la geometría retenida del
                         // modelo; sin modelo, el cubo de respaldo (vértices
@@ -19668,9 +19719,10 @@ fn recolectar_luces_puntuales(
     eye: [f32; 3],
 ) -> (glass_renderer::PointLightsUbo, Vec<glass_renderer::PointShadowLight>) {
     let mundos = scene.compute_world_matrices();
+    let activos = scene.active_in_hierarchy_set();
     let mut candidatas: Vec<CandidataLuz> = Vec::new();
     for ent in &scene.entities {
-        if !ent.active {
+        if !activos.contains(&ent.id) {
             continue;
         }
         let Some(l) = ent.light.as_ref() else { continue };
@@ -19762,10 +19814,11 @@ fn recolectar_luces_escena(
     eye: [f32; 3],
 ) -> (Vec<luces_objeto::LuzEscena>, std::collections::HashMap<u64, i32>) {
     let mundos = scene.compute_world_matrices();
+    let activos = scene.active_in_hierarchy_set();
     let mut luces: Vec<luces_objeto::LuzEscena> = Vec::new();
     let mut por_distancia: Vec<(f32, u64, bool)> = Vec::new();
     for ent in &scene.entities {
-        if !ent.active {
+        if !activos.contains(&ent.id) {
             continue;
         }
         let Some(l) = ent.light.as_ref() else { continue };
