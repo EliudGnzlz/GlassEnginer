@@ -207,6 +207,15 @@ impl AssetCache {
     /// varios objetos devuelve None: usar el modelo entero le daba a
     /// cada prop el collider de todo el nivel (AABB de 116 m,
     /// 4.940 pares de contacto y el step de física sin volver).
+    ///
+    /// Los vértices salen en espacio LOCAL del objeto, como el
+    /// `Mesh` de un MeshCollider de Unity: la fusión del cargador
+    /// hornea la transformación global del nodo en las posiciones
+    /// retenidas, así que aquí se deshace con su inversa afín y es
+    /// el Transform de la entidad quien coloca el collider. Sin
+    /// deshacerla, el collider quedaba desplazado por el layout del
+    /// documento (medido en NeoFPS: el detail del blanco, +40 m en
+    /// x, invisible para las balas aunque el rough sí se movía).
     pub fn object_geometry(
         &self,
         model: &str,
@@ -216,7 +225,19 @@ impl AssetCache {
         let (posiciones, indices) = self.geometries.get(model)?;
         let objetos = self.objects.get(model);
         let Some(objetos) = objetos.filter(|o| o.len() > 1) else {
-            return Some((posiciones.clone(), indices.clone()));
+            // Un solo objeto (o ninguno registrado): geometría entera,
+            // también a espacio local si su nodo traía transform.
+            let inversa = objetos
+                .and_then(|o| o.first())
+                .and_then(|o| glass_core::math::mat4_inverse_affine(o.transform));
+            let verts = match inversa {
+                Some(inv) => posiciones
+                    .iter()
+                    .map(|p| glass_core::math::mat4_transform_point(inv, *p))
+                    .collect(),
+                None => posiciones.clone(),
+            };
+            return Some((verts, indices.clone()));
         };
         let base = entity_name
             .rsplit_once(" (")
@@ -228,6 +249,7 @@ impl AssetCache {
             .or_else(|| objetos.iter().find(|o| o.name == entity_name || o.mesh_name == entity_name))
             .or_else(|| objetos.iter().find(|o| o.name == base || o.mesh_name == base))?;
         let rangos = self.primitive_ranges.get(model)?;
+        let inversa = glass_core::math::mat4_inverse_affine(obj.transform);
         let mut verts: Vec<[f32; 3]> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
         let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
@@ -237,7 +259,11 @@ impl AssetCache {
             let fin = ini.saturating_add(rango.index_count as usize).min(indices.len());
             for &i in &indices[ini..fin] {
                 let nuevo = *remap.entry(i).or_insert_with(|| {
-                    verts.push(*posiciones.get(i as usize).unwrap_or(&[0.0; 3]));
+                    let p = *posiciones.get(i as usize).unwrap_or(&[0.0; 3]);
+                    verts.push(match inversa {
+                        Some(inv) => glass_core::math::mat4_transform_point(inv, p),
+                        None => p,
+                    });
                     (verts.len() - 1) as u32
                 });
                 idx.push(nuevo);
@@ -1114,5 +1140,59 @@ mod tests {
         cache.recalcular_object_bounds("m");
         assert_eq!(cache.object_bounds("m", 0), Some(([0.0,0.0,0.0],[1.0,1.0,1.0])));
         assert_eq!(cache.object_bounds("m", 1), Some(([10.0,0.0,0.0],[11.0,1.0,1.0])));
+    }
+
+    #[test]
+    fn geometria_de_objeto_sale_en_espacio_local() {
+        // La fusión hornea el transform global del nodo: el objeto
+        // «blanco» vive en (40, 0, 3) dentro del documento y sus
+        // vértices retenidos ya llevan ese desplazamiento. El
+        // collider de malla debe recibirlos locales (como el Mesh
+        // de Unity), o queda 40 m lejos de su entidad.
+        let mut cache = AssetCache::default();
+        cache.geometries.insert(
+            "m".into(),
+            (
+                vec![
+                    [40.0, 0.0, 3.0],
+                    [41.0, 1.0, 3.0],
+                    [40.0, 1.0, 3.0],
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                vec![0, 1, 2, 3, 4, 5],
+            ),
+        );
+        cache.primitive_ranges.insert(
+            "m".into(),
+            vec![
+                crate::mesh::PrimitiveRange { first_index: 0, index_count: 3, material: None },
+                crate::mesh::PrimitiveRange { first_index: 3, index_count: 3, material: None },
+            ],
+        );
+        let mut transform = glass_core::math::mat4_identity();
+        transform[12] = 40.0;
+        transform[14] = 3.0;
+        cache.objects.insert(
+            "m".into(),
+            vec![
+                crate::mesh::ModelObject {
+                    name: "blanco".into(),
+                    mesh_name: "blanco".into(),
+                    transform,
+                    ranges: vec![0],
+                },
+                crate::mesh::ModelObject {
+                    name: "otro".into(),
+                    mesh_name: "otro".into(),
+                    transform: glass_core::math::mat4_identity(),
+                    ranges: vec![1],
+                },
+            ],
+        );
+        let (verts, idx) = cache.object_geometry("m", Some("blanco"), "PhysicsDetail").unwrap();
+        assert_eq!(idx, vec![0, 1, 2]);
+        assert_eq!(verts, vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
     }
 }

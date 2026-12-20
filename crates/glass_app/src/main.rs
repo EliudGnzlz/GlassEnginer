@@ -13532,10 +13532,13 @@ let resueltos = if body.has_collider {
                 // paso; si no, la sincronia cuerpo->escena pisaba
                 // el spawn y el coche nacia en el origen del prefab.
                 {
+                    // Incluye estáticos: mover el Transform de un
+                    // collider estático (o de su padre) actualiza su
+                    // pose física como en Unity; sin ellos, los
+                    // colliders hijos quedaban en el sitio viejo.
                     let cuerpos: std::collections::HashMap<u64, [f32; 3]> = physics
-                        .sync_all_transforms()
+                        .posiciones_todos_cuerpos()
                         .into_iter()
-                        .map(|(id, tf)| (id, tf.position))
                         .collect();
                     if let Ok(scene) = self.scene_state.lock() {
                         let matrices = scene.compute_world_matrices();

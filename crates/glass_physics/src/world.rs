@@ -3369,6 +3369,27 @@ pub fn registrar_slots_colliders(
         results
     }
 
+    /// Posiciones de TODOS los cuerpos, incluidos los estáticos.
+    /// Solo para la comprobación de teletransporte escena->cuerpo:
+    /// en Unity, mover el Transform de un collider estático actualiza
+    /// su pose física en el siguiente paso (docs: "the physics system
+    /// detects the change and updates its internal spatial structures
+    /// during the next physics step"). Sin los estáticos en esta
+    /// lista, mover la raíz de un objeto con colliders estáticos
+    /// hijos dejaba los colliders en el sitio viejo y los raycasts
+    /// atravesaban el objeto movido. No usar para sincronizar de
+    /// vuelta a la escena: eso es `sync_all_transforms`.
+    pub fn posiciones_todos_cuerpos(&self) -> Vec<(u64, [f32; 3])> {
+        let mut results = Vec::with_capacity(self.body_map.len());
+        for (&_body_handle, &(rapier_handle, entity_id)) in &self.body_map {
+            if let Some(rb) = self.rigid_body_set.get(rapier_handle) {
+                let t = rb.translation();
+                results.push((entity_id, [t.x, t.y, t.z]));
+            }
+        }
+        results
+    }
+
     /// Fracción del paso fijo acumulada sin simular, en [0, 1].
     pub fn interpolation_alpha(&self) -> f32 {
         if self.fixed_timestep <= 0.0 {
@@ -5173,6 +5194,31 @@ mod tests {
         let h2 = world.create_rigid_body(78, BodyType::Dynamic, [0.0, 8.0, 0.0], [0.0, 0.0, 0.0, 0.0]);
         let t2 = world.get_transform(h2).expect("transform h2");
         assert!(t2.rotation.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn estatico_teletransportado_impacta_en_sitio_nuevo() {
+        // Como Unity: mover el Transform de un collider estático
+        // actualiza su pose física. La lista de teletransporte debe
+        // incluir estáticos y el raycast debe ver el sitio nuevo.
+        let (mut world, _suelo) = mundo_con_suelo();
+        let h = world.create_rigid_body(88, BodyType::Static, [0.0, 1.0, 5.0], [0.0, 0.0, 0.0, 1.0]);
+        world
+            .attach_box_collider(h, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
+            .expect("collider estatico");
+        assert!(
+            world.posiciones_todos_cuerpos().iter().any(|(id, p)| *id == 88 && aprox(*p, [0.0, 1.0, 5.0])),
+            "el estatico debe estar en la lista de teletransporte"
+        );
+        assert!(world.set_transform(h, [3.0, 1.0, 5.0], [0.0, 0.0, 0.0, 1.0]));
+        world.step(1.0 / 60.0);
+        let hit_nuevo = world.cast_ray([3.0, 1.0, 0.0], [0.0, 0.0, 1.0], 100.0, 0);
+        assert!(hit_nuevo.is_some(), "raycast debe impactar el estatico movido");
+        let hit_viejo = world.cast_ray([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 100.0, 0);
+        assert!(
+            hit_viejo.map(|h| h.distance).unwrap_or(999.0) > 10.0,
+            "en el sitio viejo ya no debe haber collider"
+        );
     }
 
     #[test]
