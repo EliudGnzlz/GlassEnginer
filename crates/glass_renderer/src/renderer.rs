@@ -1576,6 +1576,11 @@ fn mat4_inverse(m: &[f32; 16]) -> Option<[f32; 16]> {
 /// primer ítem con modelo invertible: VP = mvp · model⁻¹. Sin un
 /// ítem así no hay plan y la vista entera va por ítem.
 pub fn plan_instancing(meshes: &[MeshDrawItem], canon: &[u32]) -> Option<ViewInstancing> {
+    // Diagnóstico general: GLASS_NO_INSTANCING=1 dibuja todo por ítem
+    // (aislar el camino instanciado del resto, como GLASS_NO_CULL).
+    if std::env::var_os("GLASS_NO_INSTANCING").is_some() {
+        return None;
+    }
     let mut vp: Option<[f32; 16]> = None;
     for item in meshes {
         if item.3.is_none() {
