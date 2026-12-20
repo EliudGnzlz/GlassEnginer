@@ -15011,7 +15011,38 @@ for name in wanted {
                             // de malla en object_geometry.
                             colocacion.unwrap_or_else(|| {
                                 match enlace_objeto.as_ref().and_then(|(_, _, inv)| *inv) {
-                                    Some(inv) => glass_core::mat4_mul(model, inv),
+                                    Some(inv) => {
+                                        // La geometría local del GLB
+                                        // convertido de FBX vive en
+                                        // espacio FBX; respecto al local
+                                        // Unity convertido por espejo Z
+                                        // (ejes.rs) es Ry180: sin componerlo,
+                                        // el cañón apuntaba a +Z y los
+                                        // adjuntos (entidad a -Z) flotaban
+                                        // tras la culata, y el entorno
+                                        // asimétrico quedaba girado 180°
+                                        // respecto a su entidad (NeoFPS
+                                        // 2026-12-20). La piel ya compensa
+                                        // su espacio en el anclaje
+                                        // viewmodel: no tocarla.
+                                        let con_piel = model_key
+                                            .map(|k| cache.skins.contains_key(k))
+                                            .unwrap_or(false);
+                                        if con_piel {
+                                            glass_core::mat4_mul(model, inv)
+                                        } else {
+                                            const RY180: [f32; 16] = [
+                                                -1.0, 0.0, 0.0, 0.0,
+                                                0.0, 1.0, 0.0, 0.0,
+                                                0.0, 0.0, -1.0, 0.0,
+                                                0.0, 0.0, 0.0, 1.0,
+                                            ];
+                                            glass_core::mat4_mul(
+                                                glass_core::mat4_mul(model, RY180),
+                                                inv,
+                                            )
+                                        }
+                                    }
                                     None => model,
                                 }
                             })

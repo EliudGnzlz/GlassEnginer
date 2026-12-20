@@ -230,10 +230,21 @@ impl AssetCache {
             let inversa = objetos
                 .and_then(|o| o.first())
                 .and_then(|o| glass_core::math::mat4_inverse_affine(o.transform));
+            let explicito = object.is_some_and(|o| !o.is_empty());
             let verts = match inversa {
                 Some(inv) => posiciones
                     .iter()
-                    .map(|p| glass_core::math::mat4_transform_point(inv, *p))
+                    .map(|p| {
+                        let local = glass_core::math::mat4_transform_point(inv, *p);
+                        // Objeto explícito de importación Unity: el
+                        // local GLB (FBX) es Ry180 respecto al local
+                        // Unity convertido; mismo giro que el dibujo.
+                        if explicito {
+                            [-local[0], local[1], -local[2]]
+                        } else {
+                            local
+                        }
+                    })
                     .collect(),
                 None => posiciones.clone(),
             };
@@ -261,7 +272,14 @@ impl AssetCache {
                 let nuevo = *remap.entry(i).or_insert_with(|| {
                     let p = *posiciones.get(i as usize).unwrap_or(&[0.0; 3]);
                     verts.push(match inversa {
-                        Some(inv) => glass_core::math::mat4_transform_point(inv, p),
+                        Some(inv) => {
+                            let local = glass_core::math::mat4_transform_point(inv, p);
+                            if object.is_some_and(|o| !o.is_empty()) {
+                                [-local[0], local[1], -local[2]]
+                            } else {
+                                local
+                            }
+                        }
                         None => p,
                     });
                     (verts.len() - 1) as u32
@@ -1193,6 +1211,7 @@ mod tests {
         );
         let (verts, idx) = cache.object_geometry("m", Some("blanco"), "PhysicsDetail").unwrap();
         assert_eq!(idx, vec![0, 1, 2]);
-        assert_eq!(verts, vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+        // Local Unity convertido = Ry180 del local GLB/FBX.
+        assert_eq!(verts, vec![[0.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
     }
 }
