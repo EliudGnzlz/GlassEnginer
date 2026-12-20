@@ -274,9 +274,15 @@ pub fn perfil_post_ppsv2(docs: &[DocumentoUnity]) -> Option<PostComponent> {
         entero_de(p, "value")
     }
     fn efecto_activo(v: &Value) -> bool {
-        ["active", "enabled"].iter().all(|k| {
-            campo(v, k).is_none() || booleano(v, k)
-        })
+        // `active` es booleano plano; `enabled` es parámetro PPSv2
+        // {overrideState, value} en el asset real.
+        let active_ok = campo(v, "active").is_none() || booleano(v, "active");
+        let enabled_ok = match campo(v, "enabled") {
+            None => true,
+            Some(p) if campo(p, "value").is_some() => booleano(p, "value"),
+            Some(_) => booleano(v, "enabled"),
+        };
+        active_ok && enabled_ok
     }
 
     let mut post = PostComponent {
@@ -4527,6 +4533,9 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, type: 3}
   m_Name: ColorGrading
   active: 1
+  enabled:
+    overrideState: 1
+    value: 1
   tonemapper:
     overrideState: 1
     value: 1
