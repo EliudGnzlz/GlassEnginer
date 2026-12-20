@@ -307,6 +307,15 @@ Los `.spv` de `assets/shaders/` se incrustan en el binario al compilar, así que
 
 GlassEnginer **0.10.25.58-beta** es una beta en desarrollo activo. El repositorio está publicado, la CI está en verde y los **2.236 tests automatizados** pasan correctamente.
 
+## Créditos
+
+GlassEnginer se construye con la colaboración de estas IAs:
+
+- **Rayo** — agente principal: orquestación, integración y verificación del motor.
+- **Claude** — razonamiento, diagnóstico y revisión.
+- **DeepSeek** — generación de código en paquetes.
+- **Kimi** — generación y revisión de código.
+
 ## Licencia
 
 Licencia dual **MIT OR Apache-2.0**. Consulta el fichero `LICENSE` en la raíz del repositorio.
