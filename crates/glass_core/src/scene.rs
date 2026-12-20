@@ -6187,15 +6187,37 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
     /// tampoco, la primera activa con cámara, para no dejar la
     /// vista sin cámara. `None` si no hay ninguna activa con cámara.
     fn camara_principal_activa(entities: &[EntityData]) -> Option<&EntityData> {
+        // Unity: Camera.main solo ve cámaras activas EN JERARQUÍA
+        // (activeInHierarchy). Con activeSelf, la PlayerCameraSpring
+        // de un personaje aparcado bajo un padre inactivo ganaba a la
+        // del personaje spawneado y la vista de juego quedaba fija en
+        // ese personaje fantasma (medido NeoFPS 2026-12-19).
+        let por_id: std::collections::HashMap<u64, &EntityData> =
+            entities.iter().map(|e| (e.id, e)).collect();
+        let activa_jerarquia = |e: &EntityData| {
+            let mut cur = Some(e);
+            let mut profundidad = 0;
+            while let Some(ent) = cur {
+                if !ent.active {
+                    return false;
+                }
+                profundidad += 1;
+                if profundidad > 512 {
+                    return false;
+                }
+                cur = ent.parent.and_then(|p| por_id.get(&p).copied());
+            }
+            true
+        };
         entities
             .iter()
-            .find(|e| e.active && e.camera.is_some() && e.tag == TAG_CAMARA_PRINCIPAL)
+            .find(|e| activa_jerarquia(e) && e.camera.is_some() && e.tag == TAG_CAMARA_PRINCIPAL)
             .or_else(|| {
                 entities
                     .iter()
-                    .find(|e| e.active && e.camera.as_ref().is_some_and(|c| c.is_main))
+                    .find(|e| activa_jerarquia(e) && e.camera.as_ref().is_some_and(|c| c.is_main))
             })
-            .or_else(|| entities.iter().find(|e| e.active && e.camera.is_some()))
+            .or_else(|| entities.iter().find(|e| activa_jerarquia(e) && e.camera.is_some()))
     }
 
     /// Retorna la cámara activa que elige la regla canónica
