@@ -4262,24 +4262,36 @@ fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
     ]
 }
 
-fn camera_view_matrix(pos: [f32; 3], rot_deg: [f32; 3]) -> [f32; 16] {
-    // La orientación sale de la matriz de mundo de la cámara (convención
-    // única del motor, glass_core::math: R = Rz*Ry*Rx): forward = -columna 2
-    // y up = columna 1. Antes se reconstruía a mano con los signos de
-    // pitch/yaw opuestos a esa convención, así que la cámara de juego miraba
-    // según (-pitch, -yaw) respecto a su transform y su gizmo no podía
-    // coincidir con ella. Las escenas de ejemplo y el preset de luz se
-    // migraron de signo al hacer este cambio para conservar su encuadre.
-    let m = glass_core::mat4_from_trs_euler(pos, rot_deg, [1.0, 1.0, 1.0]);
-    let back = [m[8], m[9], m[10]];
-    let bl = (back[0] * back[0] + back[1] * back[1] + back[2] * back[2]).sqrt().max(0.0001);
-    let fwd = [-back[0] / bl, -back[1] / bl, -back[2] / bl];
-    let up_raw = [m[4], m[5], m[6]];
-    let ul = (up_raw[0] * up_raw[0] + up_raw[1] * up_raw[1] + up_raw[2] * up_raw[2]).sqrt().max(0.0001);
-    let up = [up_raw[0] / ul, up_raw[1] / ul, up_raw[2] / ul];
 
+
+/// Pose de mundo de la cámara de juego (Unity: Camera usa el Transform
+/// de mundo, con todos sus padres). Leer `cam.transform` a secas daba
+/// la pose LOCAL: una cámara hija de un personaje (NeoFPS:
+/// PlayerCameraSpring bajo Aimer/BodySpring, local identidad) renderizaba
+/// desde el origen mirando -Z, vista estática de suelo/pared sin
+/// viewmodel, aunque el personaje caminara y disparara (medido
+/// 2026-12-19). Devuelve (posición, forward, up, vista).
+fn camara_pose_mundo(
+    scene: &glass_core::scene::SceneState,
+    cam: &glass_core::scene::EntityData,
+) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 16]) {
+    let mundo = scene.compute_world_matrices();
+    let m = mundo.get(&cam.id).copied().unwrap_or_else(|| {
+        glass_core::mat4_from_trs_euler(
+            cam.transform.position,
+            cam.transform.rotation(),
+            [1.0, 1.0, 1.0],
+        )
+    });
+    let pos = [m[12], m[13], m[14]];
+    let f = [-m[8], -m[9], -m[10]];
+    let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(0.0001);
+    let fwd = [f[0] / fl, f[1] / fl, f[2] / fl];
+    let u = [m[4], m[5], m[6]];
+    let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt().max(0.0001);
+    let up = [u[0] / ul, u[1] / ul, u[2] / ul];
     let target = [pos[0] + fwd[0], pos[1] + fwd[1], pos[2] + fwd[2]];
-    look_at(pos, target, up)
+    (pos, fwd, up, look_at(pos, target, up))
 }
 
 /// Copia un directorio completo, con subcarpetas, al destino.
@@ -13923,9 +13935,8 @@ let resueltos = if body.has_collider {
 
                 let mut eye_g: Option<[f32; 4]> = None;
                 let vp_g = if let Some(cam) = cam_target {
-                    let cp = cam.transform.position;
+                    let (cp, _fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_g = Some([cp[0], cp[1], cp[2], 1.0]);
-                    let view_g = camera_view_matrix(cam.transform.position, cam.transform.rotation());
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
                     let far = cam.camera.as_ref().map(|c| c.far_clip).unwrap_or(1000.0);
@@ -13991,9 +14002,8 @@ let resueltos = if body.has_collider {
                 // inicialización diferida (sin mut).
                 let eye_c: Option<[f32; 4]>;
                 let vp_g = if let Some(cam) = scene.active_camera() {
-                    let cp = cam.transform.position;
+                    let (cp, _fwd, _up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_c = Some([cp[0], cp[1], cp[2], 1.0]);
-                    let view_g = camera_view_matrix(cam.transform.position, cam.transform.rotation());
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
                     let far = cam.camera.as_ref().map(|c| c.far_clip).unwrap_or(1000.0);
@@ -14628,20 +14638,11 @@ for name in wanted {
                 // columna 1), la misma convención que la luz.
                 let cam_juego = self.scene_state.lock().ok().and_then(|s| {
                     s.active_camera().map(|cam| {
-                        let cp = cam.transform.position;
-                        let m = glass_core::mat4_from_trs_euler(
-                            [0.0, 0.0, 0.0],
-                            cam.transform.rotation(),
-                            [1.0, 1.0, 1.0],
-                        );
-                        let f = [-m[8], -m[9], -m[10]];
-                        let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(0.001);
-                        let u = [m[4], m[5], m[6]];
-                        let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt().max(0.001);
+                        let (cp, fwd, up, _vista) = camara_pose_mundo(&s, cam);
                         (
-                            [cp[0], cp[1], cp[2]],
-                            [f[0] / fl, f[1] / fl, f[2] / fl],
-                            [u[0] / ul, u[1] / ul, u[2] / ul],
+                            cp,
+                            fwd,
+                            up,
                             cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0),
                             cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1),
                         )
@@ -14973,10 +14974,21 @@ for name in wanted {
                             ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
                         };
                         let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model);
-                        let vis_scene = escena_activa && excluir_mesh != Some(ent.id) && frustum_scene.intersects_aabb(wmin, wmax);
-                        let vis_game = juego_activo && frustum_game
+                        // Piel: las cotas retenidas son de bind pose, pero
+                        // los vertices dibujados viven posados por los
+                        // huesos (Unity: SkinnedMeshRenderer recorta por
+                        // localBounds transformado por rootBone, no por la
+                        // malla en reposo; updateWhenOffscreen lo salta).
+                        // Recortar por bind dejaba los brazos del viewmodel
+                        // fuera de frustum (bind z 1,41..1,58 tras la
+                        // camara, pose delante) y desaparecian en Juego.
+                        let con_piel = using_model
+                            && model_key.map(|k| cache.skins.contains_key(k)).unwrap_or(false);
+                        let vis_scene = escena_activa && excluir_mesh != Some(ent.id)
+                            && (con_piel || frustum_scene.intersects_aabb(wmin, wmax));
+                        let vis_game = juego_activo && (con_piel || frustum_game
                             .map(|f| f.intersects_aabb(wmin, wmax))
-                            .unwrap_or(true);
+                            .unwrap_or(true));
                         stats_considered += 1;
                         if frustum_game.is_some() && !vis_game {
                             stats_culled += 1;
@@ -16166,9 +16178,10 @@ for name in wanted {
                         return None;
                     }
                     let cam = scene.active_camera()?.clone();
-                    Some((pareja, cam))
+                    let cam_mundo = scene.compute_world_matrix(cam.id);
+                    Some((pareja, cam, cam_mundo))
                 });
-                if let Some((pareja, cam)) = datos {
+                if let Some((pareja, cam, cam_mundo)) = datos {
                     let (id_a, data_a, world_a, modelo_a) = pareja[0].clone();
                     let (id_b, data_b, world_b, modelo_b) = pareja[1].clone();
                     let _ = (id_a, id_b, &data_a, &data_b);
@@ -16183,8 +16196,9 @@ for name in wanted {
                             [1.0, 1.0]
                         }
                     };
-                    let view_g = camera_view_matrix(cam.transform.position, cam.transform.rotation());
-                    let cam_world = glass_core::mat4_inverse_affine(view_g).unwrap_or(view_g);
+                    // Cámara en mundo (padres incluidos), como la vista
+                    // de juego: la pose local dejaba el portal en el origen.
+                    let cam_world = cam_mundo;
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
                     let far = cam.camera.as_ref().map(|c| c.far_clip).unwrap_or(1000.0);
                     // La virtual que se muestra EN A es la cámara
