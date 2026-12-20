@@ -1717,9 +1717,18 @@ impl<'c, 'a> Estado<'c, 'a> {
             .and_then(|s| entero_de(s, "m_Type"))
             .unwrap_or(0)
             != 0;
+        // Unity: luz Baked con contribución horneada
+        // (m_BakingOutput.isBaked) no se evalúa en runtime.
+        // lightmapBakeType: 1 Mixed, 2 Baked, 4 Realtime (flags).
+        let baked = entero_de(v, "m_Lightmapping").is_some_and(|t| t & 2 != 0 && t & 1 == 0)
+            || campo(v, "m_BakingOutput").is_some_and(|b| {
+                booleano(b, "isBaked")
+                    && entero_de(b, "lightmapBakeType").is_some_and(|t| t & 2 != 0 && t & 1 == 0)
+            });
         LightData {
             light_type,
             color: color_rgb,
+            baked,
             intensity: flotante(v, "m_Intensity").unwrap_or(base.intensity),
             range: flotante(v, "m_Range").unwrap_or(base.range),
             cast_shadow,

@@ -1040,6 +1040,34 @@ mod tests {
         assert_eq!(min, [-2.0, -2.0, -2.0]);
         assert_eq!(max, [2.0, 2.0, 2.0]);
     }
+
+    #[test]
+    fn cotas_horneadas_se_transforman_con_la_matriz_de_dibujo() {
+        // Regresión entorno blanco NeoFPS: las cotas retenidas ya
+        // llevan horneada la global del nodo (pared a [15,0,50] en
+        // el documento); la matriz de dibujo es mundo × inversa de
+        // esa global. Transformar las cotas horneadas con la matriz
+        // de dibujo debe dar lo mismo que transformar las cotas
+        // locales con el mundo de la entidad — ni un desplazamiento
+        // de layout de más (eso tiraba las paredes del frustum).
+        let local_min = [-4.05, -0.1, 0.5];
+        let local_max = [4.05, 8.1, 0.75];
+        let mut global_nodo = identity();
+        global_nodo[12] = 15.0;
+        global_nodo[14] = 50.0;
+        let (horneado_min, horneado_max) =
+            aabb_transform(local_min, local_max, &global_nodo);
+        let mut mundo = identity();
+        mundo[12] = -9.0;
+        mundo[14] = -5.0;
+        let dibujo = mat4_mul(mundo, mat4_inverse_affine(global_nodo).unwrap());
+        let (min, max) = aabb_transform(horneado_min, horneado_max, &dibujo);
+        let (esperado_min, esperado_max) = aabb_transform(local_min, local_max, &mundo);
+        for i in 0..3 {
+            assert!((min[i] - esperado_min[i]).abs() < 1e-4, "min[{i}]");
+            assert!((max[i] - esperado_max[i]).abs() < 1e-4, "max[{i}]");
+        }
+    }
     use super::*;
 
     const EPS: f32 = 1.0e-4;

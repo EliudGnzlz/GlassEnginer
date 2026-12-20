@@ -14953,7 +14953,6 @@ for name in wanted {
                         // raíz con colocación propia (posición o yaw de
                         // personaje) no cumple la firma y conserva el
                         // mundo de la entidad, como siempre.
-                        let model_sin_inversa = model;
                         let model = if using_model && enlace_objeto.is_some() {
                             let colocacion = model_key
                                 .filter(|k| cache.skins.contains_key(*k))
@@ -15013,13 +15012,24 @@ for name in wanted {
                         } else {
                             ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
                         };
-                        // Las cotas retenidas viven en el espacio
-                        // horneado del documento: su mundo es
-                        // model_sin_inversa. Usar `model` (con la
-                        // inversa local) las transformaba dos veces y
-                        // el frustum culling tiraba paredes enteras
-                        // (entorno blanco NeoFPS 2026-12-20).
-                        let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model_sin_inversa);
+                        // Las cotas retenidas se calculan de las
+                        // posiciones retenidas, que viven en el MISMO
+                        // espacio horneado que los vértices GPU: su
+                        // mundo es la matriz de dibujo `model`, sin
+                        // excepción. Con objeto explícito de Unity,
+                        // `model` = mundo × inversa(global del nodo)
+                        // y las cotas ya llevan esa global horneada,
+                        // así que el producto deja las cotas locales
+                        // colocadas por el Transform, como el
+                        // Renderer.localBounds de Unity. Transformar
+                        // las cotas solo con el mundo aplicaba la
+                        // global dos veces: en DemoFacility el nodo
+                        // WallPanelMetal_Plain vive a [15,0,50] en el
+                        // documento y sus cotas caían 50 m desplazadas,
+                        // fuera de frustum, mientras el túnel/suelo
+                        // (global identidad) sí se veía — entorno
+                        // blanco NeoFPS 2026-12-20.
+                        let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model);
                         // Piel: las cotas retenidas son de bind pose, pero
                         // los vertices dibujados viven posados por los
                         // huesos (Unity: SkinnedMeshRenderer recorta por
@@ -15030,9 +15040,12 @@ for name in wanted {
                         // camara, pose delante) y desaparecian en Juego.
                         let con_piel = using_model
                             && model_key.map(|k| cache.skins.contains_key(k)).unwrap_or(false);
+                        // Diagnóstico general: GLASS_NO_CULL=1 desactiva
+                        // el frustum culling (aislar culling vs resto).
+                        let sin_culling = std::env::var_os("GLASS_NO_CULL").is_some();
                         let vis_scene = escena_activa && excluir_mesh != Some(ent.id)
-                            && (con_piel || frustum_scene.intersects_aabb(wmin, wmax));
-                        let vis_game = juego_activo && (con_piel || frustum_game
+                            && (sin_culling || con_piel || frustum_scene.intersects_aabb(wmin, wmax));
+                        let vis_game = juego_activo && (sin_culling || con_piel || frustum_game
                             .map(|f| f.intersects_aabb(wmin, wmax))
                             .unwrap_or(true));
                         stats_considered += 1;
@@ -19807,7 +19820,7 @@ fn recolectar_luces_puntuales(
             continue;
         }
         let Some(l) = ent.light.as_ref() else { continue };
-        if l.light_type != "Point" && l.light_type != "Spot" && l.light_type != "Area" {
+        if l.baked || (l.light_type != "Point" && l.light_type != "Spot" && l.light_type != "Area") {
             continue;
         }
         let p = mundos
@@ -19903,7 +19916,7 @@ fn recolectar_luces_escena(
             continue;
         }
         let Some(l) = ent.light.as_ref() else { continue };
-        if l.light_type != "Point" && l.light_type != "Spot" && l.light_type != "Area" {
+        if l.baked || (l.light_type != "Point" && l.light_type != "Spot" && l.light_type != "Area") {
             continue;
         }
         let m_opt = mundos.get(&ent.id);

@@ -1037,6 +1037,12 @@ pub struct LightData {
     /// Alto del rectángulo emisor de una luz Area, en metros.
     #[serde(default = "default_area_height")]
     pub area_height: f32,
+    /// Luz horneada (Unity LightmapBakeType.Baked con contribución
+    /// ya en lightmaps/probes): Unity no la evalúa en runtime; su
+    /// luz vive en el lightmap. Evaluarla además como realtime
+    /// lava la escena a blanco (DemoFacility: 262 luces).
+    #[serde(default)]
+    pub baked: bool,
 }
 
 impl Default for LightData {
@@ -1051,6 +1057,7 @@ impl Default for LightData {
             spot_inner_deg: 35.0,
             area_width: 5.0,
             area_height: 3.0,
+            baked: false,
         }
     }
 }
