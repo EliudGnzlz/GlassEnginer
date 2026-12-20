@@ -1094,30 +1094,53 @@ pub const LEGACY_AMBIENT_GROUND: [f32; 3] = [0.279, 0.261, 0.2475];
 pub const LEGACY_AMBIENT_INTENSITY_LIT: f32 = 0.25;
 pub const LEGACY_AMBIENT_INTENSITY_UNLIT: f32 = 0.06;
 
-/// Post de escena (G2): exposición previa al ACES, intensidad del
-/// bloom y viñeta. Valores por defecto = URP (Post Exposure 0 EV).
-/// El umbral y la rodilla del bloom NO son datos de escena: siguen
-/// siendo constantes del motor (ver `crate::post` / glass_renderer).
+/// Post de escena (G2, extendido a PPSv2/BIRP): exposición previa al
+/// tonemapper, bloom (intensidad y umbral), viñeta (intensidad y
+/// color) y color grading básico (saturación/contraste, -100..=100
+/// como Unity). `tonemapper`: 0 None, 1 Neutral, 2 ACES (los valores
+/// de `Tonemapper` de PPSv2). Los campos nuevos llevan el defecto
+/// heredado del motor (ACES, umbral 1, viñeta negra, grading neutro)
+/// para que una escena guardada antes de existir sigan viéndose
+/// igual: `#[serde(default)]` los rellena desde `Default`.
+/// La rodilla del bloom sigue siendo constante del motor.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostComponent {
     pub exposure: f32,
     pub intensity: f32,
     pub vignette: f32,
+    pub tonemapper: i32,
+    pub bloom_threshold: f32,
+    pub vignette_color: [f32; 3],
+    pub saturation: f32,
+    pub contrast: f32,
 }
 
 impl Default for PostComponent {
     fn default() -> Self {
-        Self { exposure: 1.0, intensity: 0.3, vignette: 0.22 }
+        Self {
+            exposure: 1.0,
+            intensity: 0.3,
+            vignette: 0.22,
+            tonemapper: LEGACY_POST_TONEMAPPER,
+            bloom_threshold: LEGACY_POST_BLOOM_THRESHOLD,
+            vignette_color: LEGACY_POST_VIGNETTE_COLOR,
+            saturation: 0.0,
+            contrast: 0.0,
+        }
     }
 }
 
 /// Valores heredados del motor (lo que hoy es constante/entorno):
 /// la exposición 1,5 que vivía en el post; bloom y viñeta iguales
-/// a los defectos actuales.
+/// a los defectos actuales; tonemapper ACES (el único que había),
+/// umbral de bloom 1 y viñeta hacia negro.
 pub const LEGACY_POST_EXPOSURE: f32 = 1.5;
 pub const LEGACY_POST_INTENSITY: f32 = 0.3;
 pub const LEGACY_POST_VIGNETTE: f32 = 0.22;
+pub const LEGACY_POST_TONEMAPPER: i32 = 2;
+pub const LEGACY_POST_BLOOM_THRESHOLD: f32 = 1.0;
+pub const LEGACY_POST_VIGNETTE_COLOR: [f32; 3] = [0.0, 0.0, 0.0];
 
 /// Origen de los valores de post resueltos para una escena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1134,6 +1157,11 @@ pub struct ResolvedPost {
     pub exposure: f32,
     pub intensity: f32,
     pub vignette: f32,
+    pub tonemapper: i32,
+    pub bloom_threshold: f32,
+    pub vignette_color: [f32; 3],
+    pub saturation: f32,
+    pub contrast: f32,
     pub source: PostSource,
     /// Portadores activos adicionales ignorados (gana el primero).
     pub extra_carriers: usize,
@@ -1146,6 +1174,11 @@ impl ResolvedPost {
             exposure: LEGACY_POST_EXPOSURE,
             intensity: LEGACY_POST_INTENSITY,
             vignette: LEGACY_POST_VIGNETTE,
+            tonemapper: LEGACY_POST_TONEMAPPER,
+            bloom_threshold: LEGACY_POST_BLOOM_THRESHOLD,
+            vignette_color: LEGACY_POST_VIGNETTE_COLOR,
+            saturation: 0.0,
+            contrast: 0.0,
             source: PostSource::Legacy,
             extra_carriers: 0,
         }
@@ -1155,7 +1188,9 @@ impl ResolvedPost {
 /// Resuelve el post efectivo de la escena: la primera entidad ACTIVA
 /// con `post` gana; sus canales se sanean (no finito o negativo →
 /// defecto del componente) y se acotan: exposición 0..=8, intensidad
-/// 0..=4, viñeta 0..=1. Sin portador, modo Legacy.
+/// 0..=4, viñeta 0..=1, tonemapper 0..=2, umbral de bloom 0..=16,
+/// color de viñeta 0..=4 por canal y saturación/contraste
+/// -100..=100 (no finito → 0). Sin portador, modo Legacy.
 pub fn resolve_post(entities: &[EntityData]) -> ResolvedPost {
     let carriers: Vec<&PostComponent> = entities
         .iter()
@@ -1176,10 +1211,27 @@ pub fn resolve_post(entities: &[EntityData]) -> ResolvedPost {
         }
     };
 
+    let sanitize_signed = |v: f32| -> f32 {
+        if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 }
+    };
+    let sanitize_color = |c: [f32; 3]| -> [f32; 3] {
+        c.map(|v| if v.is_finite() && v >= 0.0 { v.min(4.0) } else { 0.0 })
+    };
+
     ResolvedPost {
         exposure: sanitize(first.exposure, default.exposure, 0.0, 8.0),
         intensity: sanitize(first.intensity, default.intensity, 0.0, 4.0),
         vignette: sanitize(first.vignette, default.vignette, 0.0, 1.0),
+        tonemapper: first.tonemapper.clamp(0, 2),
+        bloom_threshold: sanitize(
+            first.bloom_threshold,
+            default.bloom_threshold,
+            0.0,
+            16.0,
+        ),
+        vignette_color: sanitize_color(first.vignette_color),
+        saturation: sanitize_signed(first.saturation),
+        contrast: sanitize_signed(first.contrast),
         source: PostSource::Explicit,
         extra_carriers: carriers.len() - 1,
     }
@@ -1441,6 +1493,7 @@ pub fn migrate_scene_post(entities: &mut Vec<EntityData>, new_id: u64) -> Option
         exposure: LEGACY_POST_EXPOSURE,
         intensity: LEGACY_POST_INTENSITY,
         vignette: LEGACY_POST_VIGNETTE,
+        ..PostComponent::default()
     });
 
     entities.push(nueva);
@@ -12622,7 +12675,7 @@ mod g2_post_tests {
     #[test]
     fn post_resolve_explicit() {
         let mut e = EntityData::new(1, "E".into(), vec!["Transform".into()]);
-        e.post = Some(PostComponent { exposure: 1.0, intensity: 0.5, vignette: 0.1 });
+        e.post = Some(PostComponent { exposure: 1.0, intensity: 0.5, vignette: 0.1, ..Default::default() });
         let resolved = resolve_post(&[e]);
         assert_eq!(resolved.exposure, 1.0);
         assert_eq!(resolved.intensity, 0.5);
@@ -12633,9 +12686,9 @@ mod g2_post_tests {
     #[test]
     fn post_resolve_first_active_wins() {
         let mut e1 = EntityData::new(1, "A".into(), vec!["Transform".into()]);
-        e1.post = Some(PostComponent { exposure: 1.0, intensity: 0.4, vignette: 0.2 });
+        e1.post = Some(PostComponent { exposure: 1.0, intensity: 0.4, vignette: 0.2, ..Default::default() });
         let mut e2 = EntityData::new(2, "B".into(), vec!["Transform".into()]);
-        e2.post = Some(PostComponent { exposure: 2.0, intensity: 0.9, vignette: 0.9 });
+        e2.post = Some(PostComponent { exposure: 2.0, intensity: 0.9, vignette: 0.9, ..Default::default() });
         e2.active = false;
         let resolved = resolve_post(&[e1, e2]);
         assert_eq!(resolved.exposure, 1.0);
@@ -12662,13 +12715,14 @@ mod g2_post_tests {
             exposure: f32::NAN,
             intensity: -2.0,
             vignette: f32::INFINITY,
+            ..Default::default()
         });
         let resolved = resolve_post(&[e.clone()]);
         assert_eq!(resolved.exposure, 1.0);
         assert_eq!(resolved.intensity, 0.3);
         assert_eq!(resolved.vignette, 0.22);
 
-        e.post = Some(PostComponent { exposure: 99.0, intensity: 0.3, vignette: 0.22 });
+        e.post = Some(PostComponent { exposure: 99.0, intensity: 0.3, vignette: 0.22, ..Default::default() });
         let resolved = resolve_post(&[e]);
         assert_eq!(resolved.exposure, 8.0);
     }
@@ -12680,6 +12734,57 @@ mod g2_post_tests {
         assert_eq!(parsed.exposure, 2.0);
         assert_eq!(parsed.intensity, 0.3);
         assert_eq!(parsed.vignette, 0.22);
+        // Escena anterior a los campos PPSv2: defectos heredados.
+        assert_eq!(parsed.tonemapper, 2);
+        assert_eq!(parsed.bloom_threshold, 1.0);
+        assert_eq!(parsed.vignette_color, [0.0, 0.0, 0.0]);
+        assert_eq!(parsed.saturation, 0.0);
+        assert_eq!(parsed.contrast, 0.0);
+    }
+
+    #[test]
+    fn post_resolve_ppsv2_fields_and_sanitize() {
+        let mut e = EntityData::new(1, "E".into(), vec!["Transform".into()]);
+        e.post = Some(PostComponent {
+            exposure: 0.5,
+            intensity: 1.2,
+            vignette: 0.4,
+            tonemapper: 1,
+            bloom_threshold: 0.8,
+            vignette_color: [0.1, 0.0, 0.2],
+            saturation: -20.0,
+            contrast: 15.0,
+        });
+        let r = resolve_post(&[e.clone()]);
+        assert_eq!(r.tonemapper, 1);
+        assert_eq!(r.bloom_threshold, 0.8);
+        assert_eq!(r.vignette_color, [0.1, 0.0, 0.2]);
+        assert_eq!(r.saturation, -20.0);
+        assert_eq!(r.contrast, 15.0);
+
+        // Fuera de rango / no finitos: acotado o defecto, nunca NaN.
+        e.post = Some(PostComponent {
+            tonemapper: 7,
+            bloom_threshold: f32::NAN,
+            vignette_color: [-1.0, f32::INFINITY, 99.0],
+            saturation: 500.0,
+            contrast: f32::NAN,
+            ..Default::default()
+        });
+        let r = resolve_post(&[e]);
+        assert_eq!(r.tonemapper, 2);
+        assert_eq!(r.bloom_threshold, 1.0);
+        assert_eq!(r.vignette_color, [0.0, 0.0, 4.0]);
+        assert_eq!(r.saturation, 100.0);
+        assert_eq!(r.contrast, 0.0);
+
+        // Sin portador: legacy completo, ACES y grading neutro.
+        let r = resolve_post(&[]);
+        assert_eq!(r.tonemapper, 2);
+        assert_eq!(r.bloom_threshold, 1.0);
+        assert_eq!(r.vignette_color, [0.0, 0.0, 0.0]);
+        assert_eq!(r.saturation, 0.0);
+        assert_eq!(r.contrast, 0.0);
     }
 }
 

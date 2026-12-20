@@ -216,7 +216,8 @@ const float PI = 3.14159265359;
 // Normal Distribution Function (GGX / Trowbridge-Reitz)
 // Set 6 (IBL de skybox): cubemap de entorno precocinado en CPU
 // (gradiente hemisférico + disco solar) con mips por rugosidad.
-// u_ibl.params: x = intensidad, y = mip máximo, z = 1 si hay entorno.
+// u_ibl.params: x = intensidad, y = mip máximo, z = 1 si hay entorno,
+// w = 1 si el difuso IBL sustituye al ambiente (0 con ambiente de escena).
 layout(set = 6, binding = 0) uniform samplerCube ibl_cube;
 layout(set = 6, binding = 1, std140) uniform IblParams {
     vec4 params;
@@ -446,8 +447,10 @@ void main() {
 
     // IBL (set 6): con entorno válido, el difuso ambiental sale del
     // cubemap del cielo (su mip más borroso) en vez del hemisférico.
-    // La bandera de entorno (bit 4) decide si el IBL difuso se aplica.
-    if (tiene_entorno && u_ibl.params.z > 0.5) {
+    // La bandera de entorno (bit 4) decide si el IBL difuso se aplica;
+    // params.w=0 (ambiente explícito de escena) lo apaga y manda el
+    // gradient de la escena (el especular IBL se mantiene).
+    if (tiene_entorno && u_ibl.params.z > 0.5 && u_ibl.params.w > 0.5) {
         vec3 env_diff = textureLod(ibl_cube, N, u_ibl.params.y).rgb;
         vec3 F_env_d = fresnelSchlick(max(dot(N, V), 0.0), F0);
         ambient = (vec3(1.0) - F_env_d) * (1.0 - metallic) * albedo

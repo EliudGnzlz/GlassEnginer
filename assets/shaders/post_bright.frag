@@ -10,6 +10,8 @@ layout(set = 0, binding = 0) uniform sampler2D uScene; // HDR 1/1, lineal, clamp
 layout(push_constant) uniform PostPush {
     vec4 params0; // threshold, knee, intensity, vignette
     vec4 params1; // grain_seed, 0, exposure, grain
+    vec4 params2; // tonemapper, saturation, contrast, 0 (solo final)
+    vec4 params3; // vignette_color.rgb, 0 (solo final)
 } u_post;
 
 layout(location = 0) out vec4 outColor;

@@ -14072,16 +14072,34 @@ let resueltos = if body.has_collider {
         }
 
 
-        // G2: post resuelto de la escena (exposición/bloom/viñeta).
-        // Sin portador, la resolución devuelve los valores heredados
-        // y nada cambia. Los overrides GLASS_* siguen mandando.
+        // G2/PPSv2: post resuelto de la escena (exposición, bloom,
+        // viñeta, tonemapper y grading). Sin portador, la resolución
+        // devuelve los valores heredados y nada cambia. Los
+        // overrides GLASS_* siguen mandando.
         if let Ok(scene) = self.scene_state.lock() {
             let p = scene.post_settings();
-            renderer.set_post(glass_renderer::post::PostSettings::from_scene_values(
-                p.exposure,
-                p.intensity,
-                p.vignette,
-            ));
+            renderer.set_post(glass_renderer::post::PostSettings::from_resolved(&p));
+        }
+
+        // Clear de la vista de juego desde la cámara activa (Unity
+        // CameraClearFlags): SolidColor (2) = background; Skybox (1)
+        // = background como fallback declarado (no se dibuja skybox
+        // todavía); DepthOnly (3)/Nothing (4) = background, porque
+        // el render pass limpia color siempre (sin pase LOAD de
+        // color por cámara). Sin cámara, fondo heredado (None).
+        if let Ok(scene) = self.scene_state.lock() {
+            let clear = scene.active_camera().and_then(|e| e.camera.as_ref()).map(|cam| {
+                let sane = |v: f32| {
+                    if v.is_finite() { v.clamp(0.0, 16.0) } else { 0.0 }
+                };
+                [
+                    sane(cam.background[0]),
+                    sane(cam.background[1]),
+                    sane(cam.background[2]),
+                    1.0,
+                ]
+            });
+            renderer.set_game_clear(clear);
         }
 
         // El tiempo del motor (R6-A): ya no viaja en `light_color.w`
@@ -16325,6 +16343,13 @@ for name in wanted {
             // constante propia del módulo ibl, desacoplada de la intensidad
             // de ambiente de la escena (G5-C), para que autorar ambiente
             // 1.0 no multiplique el entorno.
+            // Ambiente explícito (RenderSettings importado o portador
+            // de escena): el difuso IBL NO pisa el ambiente de la
+            // escena; solo queda el especular IBL (params.w=0), como
+            // Unity separa ambiente trilight/flat de reflexiones. Los
+            // parámetros se publican cada frame para que un cambio
+            // de escena/ambiente aplique sin esperar a que el sol se
+            // mueva.
             {
                 let hay_sol = light_color[0] + light_color[1] + light_color[2] > 0.0;
                 if hay_sol {
@@ -16339,18 +16364,32 @@ for name in wanted {
                                 ibl::IBL_MIPS,
                                 &datos,
                             )
-                            .is_ok()
+                            .is_err()
                         {
-                            renderer.set_ibl_params(
-                                ibl::INTENSIDAD_ENTORNO,
-                                (ibl::IBL_MIPS - 1) as f32,
-                                true,
-                            );
+                            // Sin cubemap válido no se anuncia entorno:
+                            // el shader conserva el ambiente.
+                            self.estado_ibl.hay_entorno = false;
                         }
+                    }
+                    if self.estado_ibl.hay_entorno {
+                        let ambiente_explicito = self
+                            .scene_state
+                            .lock()
+                            .map(|scene| {
+                                scene.ambient_settings().source
+                                    == glass_core::scene::AmbientSource::Explicit
+                            })
+                            .unwrap_or(false);
+                        renderer.set_ibl_params(
+                            ibl::INTENSIDAD_ENTORNO,
+                            (ibl::IBL_MIPS - 1) as f32,
+                            true,
+                            !ambiente_explicito,
+                        );
                     }
                 } else if self.estado_ibl.hay_entorno {
                     self.estado_ibl.hay_entorno = false;
-                    renderer.set_ibl_params(0.0, 0.0, false);
+                    renderer.set_ibl_params(0.0, 0.0, false, false);
                 }
             }
 

@@ -52,6 +52,15 @@ pub struct PostSettings {
     /// Intensidad del grano (0 = sin grano, 1 = máximo). No viene de la
     /// escena: solo del valor por defecto y de `GLASS_GRAIN`.
     pub grain: f32,
+    /// Tonemapper PPSv2: 0 None, 1 Neutral, 2 ACES (heredado).
+    pub tonemapper: i32,
+    /// Color hacia el que mezcla la viñeta (negro = oscurecer, lo de
+    /// siempre).
+    pub vignette_color: [f32; 3],
+    /// Saturación de color grading (-100..=100, 0 = neutro).
+    pub saturation: f32,
+    /// Contraste de color grading (-100..=100, 0 = neutro).
+    pub contrast: f32,
 }
 
 impl Default for PostSettings {
@@ -63,24 +72,46 @@ impl Default for PostSettings {
             vignette: 0.22,
             exposure: 1.5,
             grain: 0.0,
+            tonemapper: 2,
+            vignette_color: [0.0, 0.0, 0.0],
+            saturation: 0.0,
+            contrast: 0.0,
         }
     }
 }
 
 impl PostSettings {
     /// Construye el post a partir de los valores resueltos de escena
-    /// (G2: exposición/intensidad/viñeta). El umbral y la rodilla del
-    /// bloom son constantes del motor, no datos de escena. Tras
+    /// (G2: exposición/intensidad/viñeta; el resto, heredado). Tras
     /// aplicar los valores de escena, los overrides de entorno
     /// GLASS_* siguen mandando (misma semántica que antes).
     pub fn from_scene_values(exposure: f32, intensity: f32, vignette: f32) -> Self {
         let mut s = Self {
-            threshold: 1.0,
-            knee: 0.5,
             intensity,
             vignette,
             exposure,
-            grain: 0.0,
+            ..Self::default()
+        };
+        Self::apply_env_overrides(&mut s);
+        s
+    }
+
+    /// Construye el post desde el `ResolvedPost` completo de la escena
+    /// (PPSv2: tonemapper, umbral de bloom, color de viñeta y
+    /// saturación/contraste además de exposición/intensidad/viñeta).
+    /// La rodilla del bloom sigue siendo constante del motor y los
+    /// overrides GLASS_* siguen mandando tras la escena.
+    pub fn from_resolved(p: &glass_core::scene::ResolvedPost) -> Self {
+        let mut s = Self {
+            threshold: p.bloom_threshold,
+            intensity: p.intensity,
+            vignette: p.vignette,
+            exposure: p.exposure,
+            tonemapper: p.tonemapper,
+            vignette_color: p.vignette_color,
+            saturation: p.saturation,
+            contrast: p.contrast,
+            ..Self::default()
         };
         Self::apply_env_overrides(&mut s);
         s
@@ -111,11 +142,13 @@ impl PostSettings {
         }
     }
 
-    /// Mapa de los 8 floats (32 B):
+    /// Mapa de los 16 floats (64 B):
     /// `params0 = [threshold, knee, intensity, vignette]`,
-    /// `params1 = [grain_seed, 0 (reservado), exposure, grain]`.
-    fn push_bytes(&self, grain_seed: f32) -> [u8; 32] {
-        let params: [f32; 8] = [
+    /// `params1 = [grain_seed, 0 (reservado), exposure, grain]`,
+    /// `params2 = [tonemapper, saturation, contrast, 0]`,
+    /// `params3 = [vignette_color.rgb, 0]`.
+    fn push_bytes(&self, grain_seed: f32) -> [u8; 64] {
+        let params: [f32; 16] = [
             self.threshold,
             self.knee,
             self.intensity,
@@ -124,6 +157,14 @@ impl PostSettings {
             0.0,
             self.exposure,
             self.grain,
+            self.tonemapper as f32,
+            self.saturation,
+            self.contrast,
+            0.0,
+            self.vignette_color[0],
+            self.vignette_color[1],
+            self.vignette_color[2],
+            0.0,
         ];
         bytemuck::bytes_of(&params).try_into().unwrap()
     }
@@ -516,7 +557,7 @@ impl PostChain {
         extent: vk::Extent2D,
         pipeline: &GraphicsPipeline,
         set: vk::DescriptorSet,
-        push: &[u8; 32],
+        push: &[u8; 64],
     ) {
         // Dos valores: el destino final es el offscreen (color 0 +
         // profundidad 1, ambos CLEAR); con uno solo la validación
@@ -683,8 +724,12 @@ mod r7_tests {
             vignette: 0.3,
             exposure: 1.7,
             grain: 0.35,
+            tonemapper: 1,
+            vignette_color: [0.1, 0.2, 0.3],
+            saturation: -20.0,
+            contrast: 15.0,
         };
-        let f: [f32; 8] = bytemuck::cast(s.push_bytes(7.0));
+        let f: [f32; 16] = bytemuck::cast(s.push_bytes(7.0));
         assert_eq!(f[0], 1.25); // params0.x = threshold
         assert_eq!(f[1], 0.4); // params0.y = knee
         assert_eq!(f[2], 0.6); // params0.z = intensity
@@ -693,6 +738,42 @@ mod r7_tests {
         assert_eq!(f[5], 0.0); // params1.y = reservado
         assert_eq!(f[6], 1.7); // params1.z = exposure
         assert_eq!(f[7], 0.35); // params1.w = grain
+        assert_eq!(f[8], 1.0); // params2.x = tonemapper
+        assert_eq!(f[9], -20.0); // params2.y = saturation
+        assert_eq!(f[10], 15.0); // params2.z = contrast
+        assert_eq!(f[12], 0.1); // params3.rgb = vignette_color
+        assert_eq!(f[13], 0.2);
+        assert_eq!(f[14], 0.3);
+    }
+
+    #[test]
+    fn post_from_resolved_carries_ppsv2_fields() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        let mut e = glass_core::EntityData::new(1, "E".into(), vec!["Transform".into()]);
+        e.post = Some(glass_core::scene::PostComponent {
+            exposure: 0.5,
+            intensity: 1.2,
+            vignette: 0.4,
+            tonemapper: 0,
+            bloom_threshold: 0.8,
+            vignette_color: [0.1, 0.0, 0.2],
+            saturation: -20.0,
+            contrast: 15.0,
+        });
+        let s = PostSettings::from_resolved(&glass_core::scene::resolve_post(&[e]));
+        assert_eq!(s.exposure, 0.5);
+        assert_eq!(s.intensity, 1.2);
+        assert_eq!(s.threshold, 0.8);
+        assert_eq!(s.tonemapper, 0);
+        assert_eq!(s.vignette_color, [0.1, 0.0, 0.2]);
+        assert_eq!(s.saturation, -20.0);
+        assert_eq!(s.contrast, 15.0);
+        // Legacy sin portador: ACES y umbral histórico.
+        let s = PostSettings::from_resolved(&glass_core::scene::resolve_post(&[]));
+        assert_eq!(s.tonemapper, 2);
+        assert_eq!(s.threshold, 1.0);
+        assert_eq!(s.exposure, 1.5);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::controladores::convertir_controlador_docs;
 use crate::documentos::{documentos_de_bytes, DocumentoUnity};
 use crate::escenas::{
     convertir_escena_docs, convertir_prefab_docs, convertir_scriptableobject_docs,
-    ContextoEscena, PrefabConvertido,
+    perfil_post_ppsv2, ContextoEscena, PrefabConvertido,
 };
 use crate::escritor::{escribir_asset, ResultadoEscritura};
 use crate::fisico::convertir_material_fisico_docs;
@@ -200,6 +200,10 @@ struct Importador<'v> {
     plan_fisicos: HashMap<String, String>,
     /// guid de script convertido → nombre de clase (stem del archivo).
     clases: HashMap<String, String>,
+    /// guid de `.asset` perfil PPSv2 → post parseado (para el volumen
+    /// global en escenas/prefabs; se llena en `fase_scriptableobjects`,
+    /// antes de prefabs y escenas).
+    perfiles_post: HashMap<String, glass_core::scene::PostComponent>,
     prefabs: HashMap<String, PrefabConvertido>,
     verificador: Option<&'v VerificadorCompilacionLote>,
     salida: Salida,
@@ -223,6 +227,7 @@ impl<'v> Importador<'v> {
             plan_texturas: HashMap::new(),
             plan_fisicos: HashMap::new(),
             clases: HashMap::new(),
+            perfiles_post: HashMap::new(),
             prefabs: HashMap::new(),
             verificador,
             salida: Salida {
@@ -631,6 +636,12 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
+            // Perfil PPSv2: se registra por guid aunque su conversión
+            // a ScriptableObject falle (los efectos no son clases C#
+            // del paquete); el volumen global lo consume después.
+            if let Some(post) = perfil_post_ppsv2(&docs) {
+                self.perfiles_post.insert(e.guid.clone(), post);
+            }
             match convertir_scriptableobject_docs(&e.guid, &docs, &clase) {
                 Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
                     Ok(json) => {
@@ -763,11 +774,14 @@ impl<'v> Importador<'v> {
                     .map(|s| s.nombre.clone())
             })
         };
+        let perfiles = &self.perfiles_post;
+        let post_de_guid = |g: &str| perfiles.get(g).copied();
         let ctx = ContextoEscena {
             rutas: &rutas,
             clase_de_script: &clase,
             physmat_de_guid: &physmat,
             objeto_de_submalla: &objeto,
+            post_de_guid: &post_de_guid,
         };
 
         for guid in orden {
@@ -832,11 +846,14 @@ impl<'v> Importador<'v> {
                     .map(|s| s.nombre.clone())
             })
         };
+        let perfiles = &self.perfiles_post;
+        let post_de_guid = |g: &str| perfiles.get(g).copied();
         let ctx = ContextoEscena {
             rutas: &rutas,
             clase_de_script: &clase,
             physmat_de_guid: &physmat,
             objeto_de_submalla: &objeto,
+            post_de_guid: &post_de_guid,
         };
 
         for i in self.indices(Tipo::Escena) {

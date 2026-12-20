@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
     AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, FogData, JointData,
-    LightData, MeshData,
+    LightData, MeshData, PostComponent,
     ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
 use glass_core::{EntityData, Prefab};
@@ -45,6 +45,17 @@ pub struct ContextoEscena<'a> {
     /// entidad). El nombre de la entidad en Unity no siempre coincide
     /// con el nodo (p. ej. «Prop_InfoLaptop» ↔ «DemoFacility_Prop_Laptop»).
     pub objeto_de_submalla: &'a dyn Fn(&str, i64) -> Option<String>,
+    /// GUID de un perfil PPSv2 (`.asset`) → post ya parseado por el
+    /// importador (`perfil_post_ppsv2`); None = no es perfil PPSv2 o
+    /// no venía en el paquete. Lo consume el volumen global
+    /// (MonoBehaviour con `sharedProfile`/`m_Profile`).
+    pub post_de_guid: &'a dyn Fn(&str) -> Option<PostComponent>,
+}
+
+/// Resolutor vacío de perfiles PPSv2 (contextos de test sin perfiles).
+#[cfg(test)]
+pub(crate) fn sin_post(_: &str) -> Option<PostComponent> {
+    None
 }
 
 /// Prefab convertido, listo para expandirse en escenas u otros prefabs.
@@ -226,6 +237,114 @@ pub struct ObjetoScriptable {
 pub struct AssetScriptable {
     pub guid: String,
     pub objects: Vec<ObjetoScriptable>,
+}
+
+/// Parsea un perfil de Post Processing Stack v2 (`.asset` BIRP) por
+/// estructura: documentos MonoBehaviour cuyo `m_Name` es el efecto
+/// (`ColorGrading`, `Bloom`, `Vignette`) y parámetros serializados
+/// como `{overrideState, value}`. Solo aplican los parámetros con
+/// `overrideState` activo de efectos activos (`active`/`enabled` si
+/// vienen); el resto queda en el defecto del propio PPSv2 (sin
+/// grading: exposición 1 y tonemapper None; sin bloom/viñeta:
+/// intensidad 0; umbral 1; color de viñeta negro), NO en el legado
+/// del motor: un volumen global explícito sustituye al look heredado
+/// igual que en Unity. `None` si ningún documento es un efecto PPSv2
+/// conocido (no es un perfil).
+pub fn perfil_post_ppsv2(docs: &[DocumentoUnity]) -> Option<PostComponent> {
+    // Valor de un parámetro PPSv2 solo si su override está activo.
+    fn parametro<'v>(v: &'v Value, clave: &str) -> Option<&'v Value> {
+        let p = campo(v, clave)?;
+        if campo(p, "overrideState").is_some() && !booleano(p, "overrideState") {
+            return None;
+        }
+        campo(p, "value")
+    }
+    fn flotante_param(v: &Value, clave: &str) -> Option<f32> {
+        let p = campo(v, clave)?;
+        if campo(p, "overrideState").is_some() && !booleano(p, "overrideState") {
+            return None;
+        }
+        flotante(p, "value")
+    }
+    fn entero_param(v: &Value, clave: &str) -> Option<i64> {
+        let p = campo(v, clave)?;
+        if campo(p, "overrideState").is_some() && !booleano(p, "overrideState") {
+            return None;
+        }
+        entero_de(p, "value")
+    }
+    fn efecto_activo(v: &Value) -> bool {
+        ["active", "enabled"].iter().all(|k| {
+            campo(v, k).is_none() || booleano(v, k)
+        })
+    }
+
+    let mut post = PostComponent {
+        exposure: 1.0,
+        intensity: 0.0,
+        vignette: 0.0,
+        tonemapper: 0,
+        bloom_threshold: 1.0,
+        vignette_color: [0.0, 0.0, 0.0],
+        saturation: 0.0,
+        contrast: 0.0,
+    };
+    let mut es_perfil = false;
+    for doc in docs {
+        if doc.clase != 114 {
+            continue;
+        }
+        let v = &doc.valor;
+        let nombre = texto_de(v, "m_Name").unwrap_or_default();
+        match nombre.trim() {
+            "ColorGrading" => {
+                es_perfil = true;
+                if !efecto_activo(v) {
+                    continue;
+                }
+                if let Some(ev) = flotante_param(v, "postExposure") {
+                    if ev.is_finite() {
+                        post.exposure = 2.0f32.powf(ev);
+                    }
+                }
+                if let Some(t) = entero_param(v, "tonemapper") {
+                    post.tonemapper = (t as i32).clamp(0, 2);
+                }
+                if let Some(x) = flotante_param(v, "saturation") {
+                    post.saturation = x;
+                }
+                if let Some(x) = flotante_param(v, "contrast") {
+                    post.contrast = x;
+                }
+            }
+            "Bloom" => {
+                es_perfil = true;
+                if !efecto_activo(v) {
+                    continue;
+                }
+                if let Some(x) = flotante_param(v, "intensity") {
+                    post.intensity = x;
+                }
+                if let Some(x) = flotante_param(v, "threshold") {
+                    post.bloom_threshold = x;
+                }
+            }
+            "Vignette" => {
+                es_perfil = true;
+                if !efecto_activo(v) {
+                    continue;
+                }
+                if let Some(x) = flotante_param(v, "intensity") {
+                    post.vignette = x;
+                }
+                if let Some(c) = parametro(v, "color").and_then(color) {
+                    post.vignette_color = [c[0], c[1], c[2]];
+                }
+            }
+            _ => {}
+        }
+    }
+    es_perfil.then_some(post)
 }
 
 /// Convierte un `.asset` de Unity (YAML con documentos MonoBehaviour,
@@ -1627,6 +1746,41 @@ impl<'c, 'a> Estado<'c, 'a> {
     }
 
     fn monobehaviour(&mut self, v: &Value, e: &mut EntityData) {
+        // Volumen de post PPSv2 (PostProcessVolume): se reconoce por
+        // su referencia de perfil (`sharedProfile`, o `m_Profile` en
+        // variantes), no por el guid del script (DLL de PPS). Solo el
+        // volumen GLOBAL activo publica post de escena, como Unity:
+        // el local depende de la posición de la cámara y no se
+        // aplica (aviso declarado). El perfil ya viene parseado del
+        // importador por `post_de_guid`.
+        let perfil_guid = guid_ref(v, "sharedProfile").or_else(|| guid_ref(v, "m_Profile"));
+        if let Some(guid) = perfil_guid {
+            let global = campo(v, "m_IsGlobal").is_none() || booleano(v, "m_IsGlobal");
+            let habilitado = campo(v, "m_Enabled").is_none() || booleano(v, "m_Enabled");
+            match (self.ctx.post_de_guid)(&guid) {
+                Some(post) if global && habilitado => {
+                    e.post = Some(post);
+                    anadir_componente(e, "Post");
+                }
+                Some(_) if !global => {
+                    self.avisos.sumar(
+                        "volumen PPSv2 local (m_IsGlobal=0): no se aplica, solo el global"
+                            .to_string(),
+                    );
+                }
+                Some(_) => {
+                    self.avisos.sumar(
+                        "volumen PPSv2 global deshabilitado: no se aplica".to_string(),
+                    );
+                }
+                None => {
+                    self.avisos.sumar(format!(
+                        "perfil PPSv2 no resuelto (guid {guid}): el volumen se omite"
+                    ));
+                }
+            }
+            return;
+        }
         if campo(v, "m_Enabled").is_some() && !booleano(v, "m_Enabled") {
             self.avisos
                 .sumar("MonoBehaviour deshabilitado: se importa activo".to_string());
@@ -2634,6 +2788,7 @@ mod tests_escena_vacia {
             clase_de_script: clase,
             physmat_de_guid: physmat,
             objeto_de_submalla: objeto,
+            post_de_guid: &sin_post,
         }
     }
 
@@ -2820,6 +2975,7 @@ MeshRenderer:
             clase_de_script: &sin_script,
             physmat_de_guid: &sin_physmat,
             objeto_de_submalla: &submalla,
+            post_de_guid: &sin_post,
         };
         convertir_prefab_interno("guid-prefab-legado", texto, &ctx, &HashMap::new())
     }
@@ -2915,6 +3071,7 @@ MeshCollider:
             clase_de_script: &sin_script,
             physmat_de_guid: &sin_physmat,
             objeto_de_submalla: &submalla,
+            post_de_guid: &sin_post,
         };
         let (conv, avisos) =
             convertir_prefab_interno("guid-prefab-legado", PREFAB_LEGADO, &ctx, &HashMap::new())
@@ -3387,6 +3544,7 @@ Transform:
             clase_de_script: &clases,
             physmat_de_guid: &sin_physmat,
             objeto_de_submalla: &sin_objeto,
+            post_de_guid: &sin_post,
         }
     }
 
@@ -3927,6 +4085,7 @@ GameObject:
             clase_de_script: &clases,
             physmat_de_guid: &sin_physmat,
             objeto_de_submalla: &sin_objeto,
+            post_de_guid: &sin_post,
         }
     }
 
@@ -4050,6 +4209,7 @@ RectTransform:
             clase_de_script: &clases,
             physmat_de_guid: &sin_physmat,
             objeto_de_submalla: &sin_objeto,
+            post_de_guid: &sin_post,
         };
         let prefabs = prefabs_casa();
         let (ents, _) = convertir_escena_interno(ESCENA, &ctx_corto, &prefabs);
@@ -4343,5 +4503,177 @@ ConfigurableJoint:
             ),
             "{texto}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_ppsv2 {
+    use super::*;
+
+    const PERFIL: &str = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_Script: {fileID: 11500000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}
+  m_Name: PerfilJuego
+  settings:
+  - {fileID: -111}
+  - {fileID: -222}
+  - {fileID: -333}
+--- !u!114 &-111
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_Script: {fileID: 11500000, guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, type: 3}
+  m_Name: ColorGrading
+  active: 1
+  tonemapper:
+    overrideState: 1
+    value: 1
+  postExposure:
+    overrideState: 1
+    value: 0.5
+  saturation:
+    overrideState: 1
+    value: -20
+  contrast:
+    overrideState: 0
+    value: 50
+--- !u!114 &-222
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_Script: {fileID: 11500000, guid: cccccccccccccccccccccccccccccccc, type: 3}
+  m_Name: Bloom
+  active: 1
+  intensity:
+    overrideState: 1
+    value: 0.65
+  threshold:
+    overrideState: 1
+    value: 0.8
+--- !u!114 &-333
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_Script: {fileID: 11500000, guid: dddddddddddddddddddddddddddddddd, type: 3}
+  m_Name: Vignette
+  active: 1
+  color:
+    overrideState: 1
+    value: {r: 0.1, g: 0, b: 0.2, a: 1}
+  intensity:
+    overrideState: 1
+    value: 0.4
+"#;
+
+    #[test]
+    fn perfil_ppsv2_parsea_override_y_valores() {
+        let docs = partir_documentos(PERFIL);
+        let post = perfil_post_ppsv2(&docs).expect("es un perfil PPSv2");
+        assert_eq!(post.tonemapper, 1);
+        assert!((post.exposure - 2.0f32.powf(0.5)).abs() < 1e-6);
+        assert_eq!(post.saturation, -20.0);
+        // contrast sin override: defecto PPSv2, no el 50 serializado.
+        assert_eq!(post.contrast, 0.0);
+        assert_eq!(post.intensity, 0.65);
+        assert_eq!(post.bloom_threshold, 0.8);
+        assert_eq!(post.vignette, 0.4);
+        assert_eq!(post.vignette_color, [0.1, 0.0, 0.2]);
+    }
+
+    #[test]
+    fn perfil_ppsv2_efecto_inactivo_y_no_perfil() {
+        // Bloom desactivado: intensidad/umbral quedan en defecto PPSv2.
+        let texto = PERFIL.replace(
+            "  m_Name: Bloom\n  active: 1",
+            "  m_Name: Bloom\n  active: 0",
+        );
+        let post = perfil_post_ppsv2(&partir_documentos(&texto)).unwrap();
+        assert_eq!(post.intensity, 0.0);
+        assert_eq!(post.bloom_threshold, 1.0);
+        // Sin documentos de efecto no es un perfil.
+        let docs = partir_documentos(
+            "--- !u!114 &1\nMonoBehaviour:\n  m_Name: OtraCosa\n  active: 1\n",
+        );
+        assert!(perfil_post_ppsv2(&docs).is_none());
+    }
+
+    const GUID_PERFIL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+    fn escena_volumen(extra_volumen: &str) -> String {
+        format!(
+            r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000010
+GameObject:
+  m_ObjectHideFlags: 0
+  serializedVersion: 6
+  m_Component:
+  - component: {{fileID: 4000010}}
+  - component: {{fileID: 11400010}}
+  m_Layer: 0
+  m_Name: PostVolume
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &4000010
+Transform:
+  m_ObjectHideFlags: 0
+  m_GameObject: {{fileID: 1000010}}
+  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}
+  m_LocalPosition: {{x: 0, y: 0, z: 0}}
+  m_LocalScale: {{x: 1, y: 1, z: 1}}
+  m_Children: []
+  m_Father: {{fileID: 0}}
+--- !u!114 &11400010
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_GameObject: {{fileID: 1000010}}
+{extra_volumen}  m_Script: {{fileID: 11500000, guid: ffffffffffffffffffffffffffffffff, type: 3}}
+  m_Name:
+  sharedProfile: {{fileID: 11400000, guid: {GUID_PERFIL}, type: 2}}
+"#
+        )
+    }
+
+    fn ctx_con_perfil<'a>(
+        post_de_guid: &'a dyn Fn(&str) -> Option<PostComponent>,
+    ) -> ContextoEscena<'a> {
+        ContextoEscena {
+            rutas: &|_| None,
+            clase_de_script: &|_| None,
+            physmat_de_guid: &|_| None,
+            objeto_de_submalla: &|_, _| None,
+            post_de_guid,
+        }
+    }
+
+    #[test]
+    fn volumen_global_publica_post_en_escena() {
+        let post = perfil_post_ppsv2(&partir_documentos(PERFIL)).unwrap();
+        let resolver = |g: &str| (g == GUID_PERFIL).then_some(post);
+        // Sin m_IsGlobal también cuenta como global (variantes viejas).
+        for extra in ["  m_Enabled: 1\n  m_IsGlobal: 1\n", "  m_Enabled: 1\n"] {
+            let (ents, avisos) = convertir_escena_interno(
+                &escena_volumen(extra),
+                &ctx_con_perfil(&resolver),
+                &HashMap::new(),
+            );
+            let e = ents.iter().find(|e| e.name == "PostVolume").unwrap();
+            assert_eq!(e.post, Some(post), "extra={extra:?} avisos={avisos:?}");
+            assert!(e.components.iter().any(|c| c == "Post"));
+            assert!(!e.components.iter().any(|c| c == "Script"));
+        }
+        // Local o deshabilitado: no publica.
+        for extra in [
+            "  m_Enabled: 1\n  m_IsGlobal: 0\n",
+            "  m_Enabled: 0\n  m_IsGlobal: 1\n",
+        ] {
+            let (ents, _) = convertir_escena_interno(
+                &escena_volumen(extra),
+                &ctx_con_perfil(&resolver),
+                &HashMap::new(),
+            );
+            let e = ents.iter().find(|e| e.name == "PostVolume").unwrap();
+            assert!(e.post.is_none(), "extra={extra:?}");
+        }
     }
 }

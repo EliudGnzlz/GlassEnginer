@@ -80,6 +80,7 @@ fn segundo_paquete_invariantes_y_conversores() {
         clase_de_script: &|_| None,
         physmat_de_guid: &|_| None,
         objeto_de_submalla: &|_, _| None,
+        post_de_guid: &|_| None,
     };
     let resolver_mat = |guid: &str| plan.get(guid).cloned();
 

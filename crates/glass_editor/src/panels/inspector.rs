@@ -1745,6 +1745,7 @@ pub fn json_defecto_componente(ent: &EntityData, tipo: TipoComponente) -> Option
             exposure: glass_core::scene::LEGACY_POST_EXPOSURE,
             intensity: glass_core::scene::LEGACY_POST_INTENSITY,
             vignette: glass_core::scene::LEGACY_POST_VIGNETTE,
+            ..Default::default()
         }),
         TipoComponente::AudioSource => a_json(&AudioSourceData::default()),
         TipoComponente::Canvas => a_json(&CanvasData::default()),
@@ -14752,6 +14753,7 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 exposure: glass_core::scene::LEGACY_POST_EXPOSURE,
                                 intensity: glass_core::scene::LEGACY_POST_INTENSITY,
                                 vignette: glass_core::scene::LEGACY_POST_VIGNETTE,
+                                ..Default::default()
                             });
                             entity.components.push("Post".into());
                             self.show_add_component_menu = false;

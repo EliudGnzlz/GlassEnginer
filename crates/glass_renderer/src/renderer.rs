@@ -630,7 +630,11 @@ fn create_lm_data_set_layout(
 
 /// UBO del set 6 (IBL): parámetros del entorno en un vec4 —
 /// x: intensidad, y: mip máximo del cubemap, z: 1.0 si hay entorno
-/// válido (si es 0, el shader conserva el ambiente hemisférico).
+/// válido (si es 0, el shader conserva el ambiente hemisférico),
+/// w: 1.0 si el difuso IBL puede sustituir al ambiente (0 cuando la
+/// escena trae ambiente explícito de RenderSettings: el difuso es
+/// el de la escena y el IBL solo aporta el especular, como Unity
+/// con AmbientMode trilight/flat frente a reflexiones).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct IblParamsUbo {
@@ -1072,6 +1076,10 @@ pub struct GlassRenderer {
     /// Parámetros del post (umbral/intensidad del bloom, viñeta,
     /// exposición), con overrides de entorno al crear el renderer.
     pub post_settings: crate::post::PostSettings,
+    /// Clear de la vista de juego publicado por la app desde la
+    /// cámara activa (clear_flags/background Unity); None = fondo
+    /// heredado del motor.
+    game_clear: Option<[f32; 4]>,
     /// ¿Sombras activas? De `GLASS_SHADOWS` (defecto: activas). Solo
     /// apaga el efecto: el pase se salta y el UBO se publica inactivo.
     pub shadows_enabled: bool,
@@ -2742,6 +2750,7 @@ impl GlassRenderer {
             post_enabled,
             present_game: false,
             post_settings,
+            game_clear: None,
             shadows_enabled,
 //        shadow_params: [...]` del constructor. ------------------------------
 
@@ -3334,6 +3343,15 @@ impl GlassRenderer {
         self.post_settings = settings;
     }
 
+    /// Publica el color de clear de la vista de juego (la app lo
+    /// resuelve cada frame desde la cámara de juego: SolidColor =
+    /// background; Skybox = background como fallback mientras no se
+    /// dibuje skybox; DepthOnly/Nothing = background, declarado,
+    /// porque el render pass limpia siempre). None = fondo heredado.
+    pub fn set_game_clear(&mut self, clear: Option<[f32; 4]>) {
+        self.game_clear = clear;
+    }
+
 /// Publica las luces puntuales con sombra del frame (Fase 2), en el
     /// mismo orden de ranuras que el PointLightsUbo.
     pub fn set_point_shadow_lights(&mut self, lights: Vec<PointShadowLight>) {
@@ -3492,11 +3510,24 @@ impl GlassRenderer {
     }
 
     /// Fija los parámetros del entorno (set 6, binding 1): intensidad,
-    /// mip máximo del cubemap y si hay entorno válido. Sin entorno, el
-    /// shader conserva el ambiente hemisférico de siempre.
-    pub fn set_ibl_params(&mut self, intensity: f32, max_mip: f32, available: bool) {
+    /// mip máximo del cubemap, si hay entorno válido y si el difuso
+    /// IBL sustituye al ambiente (`diffuse`; false con ambiente
+    /// explícito de escena, el especular se mantiene). Sin entorno,
+    /// el shader conserva el ambiente hemisférico de siempre.
+    pub fn set_ibl_params(
+        &mut self,
+        intensity: f32,
+        max_mip: f32,
+        available: bool,
+        diffuse: bool,
+    ) {
         let ubo = IblParamsUbo {
-            params: [intensity, max_mip, if available { 1.0 } else { 0.0 }, 0.0],
+            params: [
+                intensity,
+                max_mip,
+                if available { 1.0 } else { 0.0 },
+                if diffuse { 1.0 } else { 0.0 },
+            ],
         };
         let bytes = bytemuck::bytes_of(&ubo);
         unsafe {
@@ -5327,11 +5358,12 @@ impl GlassRenderer {
         &self,
         cmd: vk::CommandBuffer,
         target: &OffscreenTarget,
-        // `_clear` y `_fallback_triangle` quedan de la extracción del bloque
-        // Portales: el pase usa hoy el clear fijo y dibuja el triángulo de
-        // respaldo siempre que no haya mallas; se conservan en la firma para
-        // no tocar a los llamadores en esta fase.
-        _clear: [f32; 4],
+        // Color de clear de ESTA vista (escena/portales: el heredado;
+        // juego: el de su cámara si la app lo publicó).
+        // `_fallback_triangle` queda de la extracción del bloque
+        // Portales: el pase dibuja el triángulo de respaldo siempre
+        // que no haya mallas.
+        clear: [f32; 4],
         meshes: &[MeshDrawItem],
         skinned: &[SkinnedDrawItem],
         // Contorno de selección con piel (solo lo usa la vista de Escena).
@@ -5369,9 +5401,7 @@ impl GlassRenderer {
             }
             let clear_values = [
                 vk::ClearValue {
-                    color: vk::ClearColorValue {
-                        float32: [0.06, 0.09, 0.14, 1.0],
-                    },
+                    color: vk::ClearColorValue { float32: clear },
                 },
                 vk::ClearValue {
                     depth_stencil: vk::ClearDepthStencilValue {
@@ -6229,7 +6259,9 @@ impl GlassRenderer {
                 self.record_view_pass(
                     cmd,
                     game_target,
-                    [0.02, 0.02, 0.03, 1.0],
+                    // Sin cámara con background publicado, el fondo
+                    // heredado exacto de siempre.
+                    self.game_clear.unwrap_or([0.06, 0.09, 0.14, 1.0]),
                     game_slice,
                     game_skinned.unwrap_or(&[]),
                     &[],
