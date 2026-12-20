@@ -15304,6 +15304,26 @@ for name in wanted {
                                             .set_for_image(Some(mat.texture.as_str()), Some(0))
                                             .unwrap_or(vk::DescriptorSet::null())
                                     };
+                                    // Diagnóstico general (GLASS_TEX_LOG=1):
+                                    // una línea por textura de material activo
+                                    // con su tex_set (¿el suyo o el blanco por
+                                    // defecto?) y su uv_transform de lote.
+                                    if std::env::var_os("GLASS_TEX_LOG").is_some() && !mat.texture.is_empty() {
+                                        static VISTAS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+                                            std::sync::OnceLock::new();
+                                        let vistas = VISTAS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                                        if vistas.lock().map(|mut v| v.insert(mat.texture.clone())).unwrap_or(false) {
+                                            let defecto = cache.set_for_image(None, None).unwrap_or(vk::DescriptorSet::null());
+                                            log::info!(
+                                                "TEX_LOG textura='{}' tex_set={} es_defecto={} uv=[{}, {}, {}, {}] albedo={:?} entidad={} rango={}",
+                                                mat.texture,
+                                                ash::vk::Handle::as_raw(tex_set),
+                                                tex_set == defecto,
+                                                mat.tiling[0], mat.tiling[1], mat.offset[0], mat.offset[1],
+                                                mat.albedo, ent.id, range_idx
+                                            );
+                                        }
+                                    }
                                     let extra_mat = extra_de_activo(&cache, renderer, &mat);
                                     if let Some(n) = &extra_mat.4 {
                                         renderer.ensure_material_pipeline(n);
