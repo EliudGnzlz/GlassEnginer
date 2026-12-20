@@ -1540,11 +1540,26 @@ impl<'c, 'a> Estado<'c, 'a> {
         } else {
             fov
         };
+        // ClearFlags/CullingMask/Background/Depth como Unity
+        // (Camera BIRP): sin ellos la vista caía a cielo heredado y
+        // dibujaba capas que la cámara overlay excluye.
+        let clear_flags = entero_de(v, "m_ClearFlags").unwrap_or(1) as i32;
+        let background = campo(v, "m_BackGroundColor")
+            .and_then(color)
+            .unwrap_or([0.19215687, 0.3019608, 0.4745098, 0.0]);
+        let culling_mask = campo(v, "m_CullingMask")
+            .and_then(|m| entero_de(m, "m_Bits"))
+            .map(|b| b as i32)
+            .unwrap_or(-1);
         CameraData {
             fov,
             near_clip,
             far_clip,
             is_main: tag == TAG_CAMARA_PRINCIPAL,
+            clear_flags,
+            background,
+            culling_mask,
+            depth: flotante(v, "m_Depth").unwrap_or(0.0),
         }
     }
 

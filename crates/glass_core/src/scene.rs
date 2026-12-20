@@ -958,7 +958,22 @@ pub struct CameraData {
     pub near_clip: f32,
     pub far_clip: f32,
     pub is_main: bool,
+    /// CameraClearFlags de Unity: 1 Skybox, 2 Color, 3 Depth, 4 Nothing.
+    #[serde(default = "default_clear_flags")]
+    pub clear_flags: i32,
+    /// Color de fondo (SolidColor / fallback sin skybox), RGBA lineal.
+    #[serde(default = "default_background")]
+    pub background: [f32; 4],
+    /// CullingMask de Unity por capas (bit n = capa n; -1 = todo).
+    #[serde(default = "default_culling_mask")]
+    pub culling_mask: i32,
+    /// Depth de Unity: orden entre cámaras (mayor dibuja después).
+    #[serde(default)]
+    pub depth: f32,
 }
+fn default_clear_flags() -> i32 { 1 }
+fn default_background() -> [f32; 4] { [0.19215687, 0.3019608, 0.4745098, 0.0] }
+fn default_culling_mask() -> i32 { -1 }
 
 impl Default for CameraData {
     fn default() -> Self {
@@ -970,6 +985,10 @@ impl Default for CameraData {
             // en el editor/MCP no debe competir con la MainCamera
             // de la escena (antes toda cámara nacía is_main=true).
             is_main: false,
+            clear_flags: default_clear_flags(),
+            background: default_background(),
+            culling_mask: default_culling_mask(),
+            depth: 0.0,
         }
     }
 }

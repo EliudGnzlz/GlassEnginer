@@ -1644,7 +1644,7 @@ mod tests {
 
     fn camara_entidad(id: u64, fov: f32, is_main: bool) -> EntityData {
         let mut e = EntityData::new(id, format!("camara{id}"), Vec::new());
-        e.camera = Some(CameraData { fov, near_clip: 0.1, far_clip: 1000.0, is_main });
+        e.camera = Some(CameraData { fov, near_clip: 0.1, far_clip: 1000.0, is_main, ..Default::default() });
         e
     }
 
@@ -1734,7 +1734,7 @@ mod tests {
     fn camara_resuelta(pos: [f32; 3], rot: [f32; 3]) -> CamaraResuelta {
         CamaraResuelta {
             id: 1,
-            datos: CameraData { fov: 60.0, near_clip: 0.1, far_clip: 1000.0, is_main: true },
+            datos: CameraData { fov: 60.0, near_clip: 0.1, far_clip: 1000.0, is_main: true, ..Default::default() },
             posicion: pos,
             rotacion: rot,
         }

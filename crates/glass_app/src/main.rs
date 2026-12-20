@@ -14935,6 +14935,7 @@ for name in wanted {
                         // raíz con colocación propia (posición o yaw de
                         // personaje) no cumple la firma y conserva el
                         // mundo de la entidad, como siempre.
+                        let model_sin_inversa = model;
                         let model = if using_model && enlace_objeto.is_some() {
                             let colocacion = model_key
                                 .filter(|k| cache.skins.contains_key(*k))
@@ -14994,7 +14995,13 @@ for name in wanted {
                         } else {
                             ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
                         };
-                        let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model);
+                        // Las cotas retenidas viven en el espacio
+                        // horneado del documento: su mundo es
+                        // model_sin_inversa. Usar `model` (con la
+                        // inversa local) las transformaba dos veces y
+                        // el frustum culling tiraba paredes enteras
+                        // (entorno blanco NeoFPS 2026-12-20).
+                        let (wmin, wmax) = glass_core::math::aabb_transform(lmin, lmax, &model_sin_inversa);
                         // Piel: las cotas retenidas son de bind pose, pero
                         // los vertices dibujados viven posados por los
                         // huesos (Unity: SkinnedMeshRenderer recorta por
