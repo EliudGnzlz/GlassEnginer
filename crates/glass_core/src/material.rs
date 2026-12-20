@@ -234,6 +234,78 @@ pub struct MaterialData {
     /// `_SunSizeConvergence` de Unity (1..10, solo High Quality).
     #[serde(default = "default_skybox_sun_convergence")]
     pub skybox_sun_convergence: f32,
+
+    /// Estado de superficie ShaderLab (BIRP/URP): sombreado
+    /// ("pbr" | "unlit"), máscara de color, profundidad, mezcla y
+    /// stencil. Son los comandos de estado del pase de Unity
+    /// (Queue/ColorMask/ZWrite/ZTest/Blend/Cull/Stencil), no
+    /// propiedades del fragmento: cualquier `.shader` importado los
+    /// rellena y el renderer crea el pipeline por esta clave.
+    #[serde(default = "default_material_shading")]
+    pub shading: String,
+    /// El fragmento multiplica por el color de vértice (COLOR_0).
+    /// En Unity solo lo hacen los shaders que lo leen (retículas
+    /// unlit); el Standard no, por eso es opt-in del shader.
+    #[serde(default)]
+    pub vertex_color: bool,
+    /// `ColorMask` de ShaderLab: "0", "R", "RGB", "RGBA"…
+    #[serde(default = "default_material_color_mask")]
+    pub color_mask: String,
+    /// `ZWrite` explícito; None = auto (escribe si no hay mezcla,
+    /// como el pipeline transparente histórico).
+    #[serde(default)]
+    pub depth_write: Option<bool>,
+    /// `ZTest` de ShaderLab (LEqual por defecto en Unity).
+    #[serde(default = "default_material_depth_test")]
+    pub depth_test: String,
+    /// Factores `Blend src dst[, srcA dstA]` de ShaderLab; vacío =
+    /// los de `transparent`/`blend_mode`.
+    #[serde(default)]
+    pub blend_src: String,
+    #[serde(default)]
+    pub blend_dst: String,
+    #[serde(default)]
+    pub blend_src_alpha: String,
+    #[serde(default)]
+    pub blend_dst_alpha: String,
+    #[serde(default = "default_material_blend_op")]
+    pub blend_op: String,
+    #[serde(default = "default_material_blend_op")]
+    pub blend_op_alpha: String,
+    /// Bloque `Stencil { … }` de ShaderLab. Sin bloque, desactivado.
+    #[serde(default)]
+    pub stencil_enabled: bool,
+    #[serde(default)]
+    pub stencil_ref: u32,
+    #[serde(default = "default_stencil_mask")]
+    pub stencil_read_mask: u32,
+    #[serde(default = "default_stencil_mask")]
+    pub stencil_write_mask: u32,
+    #[serde(default = "default_stencil_comp")]
+    pub stencil_comp: String,
+    #[serde(default = "default_stencil_op")]
+    pub stencil_pass: String,
+    #[serde(default = "default_stencil_op")]
+    pub stencil_fail: String,
+    #[serde(default = "default_stencil_op")]
+    pub stencil_zfail: String,
+    /// Variantes Front/Back explícitas; vacío = la base.
+    #[serde(default)]
+    pub stencil_comp_front: String,
+    #[serde(default)]
+    pub stencil_pass_front: String,
+    #[serde(default)]
+    pub stencil_fail_front: String,
+    #[serde(default)]
+    pub stencil_zfail_front: String,
+    #[serde(default)]
+    pub stencil_comp_back: String,
+    #[serde(default)]
+    pub stencil_pass_back: String,
+    #[serde(default)]
+    pub stencil_fail_back: String,
+    #[serde(default)]
+    pub stencil_zfail_back: String,
 }
 
 /// Albedo por defecto: blanco opaco.
@@ -305,6 +377,14 @@ fn default_material_specular_highlights() -> bool {
 fn default_material_env_reflections() -> bool {
     true
 }
+
+fn default_material_shading() -> String { "pbr".to_string() }
+fn default_material_color_mask() -> String { "RGBA".to_string() }
+fn default_material_depth_test() -> String { "LEqual".to_string() }
+fn default_material_blend_op() -> String { "Add".to_string() }
+fn default_stencil_mask() -> u32 { 255 }
+fn default_stencil_comp() -> String { "Always".to_string() }
+fn default_stencil_op() -> String { "Keep".to_string() }
 
 /// `_SkyTint` por defecto de Unity Skybox/Procedural.
 fn default_skybox_tint() -> [f32; 3] {
@@ -382,7 +462,223 @@ impl Default for MaterialData {
             skybox_sun_disk: default_skybox_sun_disk(),
             skybox_sun_size: default_skybox_sun_size(),
             skybox_sun_convergence: default_skybox_sun_convergence(),
+            shading: default_material_shading(),
+            vertex_color: false,
+            color_mask: default_material_color_mask(),
+            depth_write: None,
+            depth_test: default_material_depth_test(),
+            blend_src: String::new(),
+            blend_dst: String::new(),
+            blend_src_alpha: String::new(),
+            blend_dst_alpha: String::new(),
+            blend_op: default_material_blend_op(),
+            blend_op_alpha: default_material_blend_op(),
+            stencil_enabled: false,
+            stencil_ref: 0,
+            stencil_read_mask: default_stencil_mask(),
+            stencil_write_mask: default_stencil_mask(),
+            stencil_comp: default_stencil_comp(),
+            stencil_pass: default_stencil_op(),
+            stencil_fail: default_stencil_op(),
+            stencil_zfail: default_stencil_op(),
+            stencil_comp_front: String::new(),
+            stencil_pass_front: String::new(),
+            stencil_fail_front: String::new(),
+            stencil_zfail_front: String::new(),
+            stencil_comp_back: String::new(),
+            stencil_pass_back: String::new(),
+            stencil_fail_back: String::new(),
+            stencil_zfail_back: String::new(),
         }
+    }
+}
+
+
+/// Estado de superficie resuelto de un material: lo único que
+/// distingue a los pipelines de material entre sí (mezcla, máscara,
+/// profundidad, cull, stencil y sombreado). Es el equivalente a los
+/// comandos de estado de un pase ShaderLab de Unity ya resueltos
+/// contra los defaults históricos del motor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceState {
+    pub shading: String,
+    pub blend_src: String,
+    pub blend_dst: String,
+    pub blend_src_alpha: String,
+    pub blend_dst_alpha: String,
+    pub blend_op: String,
+    pub blend_op_alpha: String,
+    pub color_mask: String,
+    pub depth_write: bool,
+    pub depth_test: String,
+    pub cull: String,
+    pub stencil_enabled: bool,
+    pub stencil_ref: u32,
+    pub stencil_read_mask: u32,
+    pub stencil_write_mask: u32,
+    pub stencil_comp: String,
+    pub stencil_pass: String,
+    pub stencil_fail: String,
+    pub stencil_zfail: String,
+    pub stencil_comp_front: String,
+    pub stencil_pass_front: String,
+    pub stencil_fail_front: String,
+    pub stencil_zfail_front: String,
+    pub stencil_comp_back: String,
+    pub stencil_pass_back: String,
+    pub stencil_fail_back: String,
+    pub stencil_zfail_back: String,
+}
+
+impl Default for SurfaceState {
+    fn default() -> Self {
+        Self {
+            shading: "pbr".into(),
+            blend_src: String::new(),
+            blend_dst: String::new(),
+            blend_src_alpha: String::new(),
+            blend_dst_alpha: String::new(),
+            blend_op: "Add".into(),
+            blend_op_alpha: "Add".into(),
+            color_mask: "RGBA".into(),
+            depth_write: true,
+            depth_test: "LEqual".into(),
+            cull: "both".into(),
+            stencil_enabled: false,
+            stencil_ref: 0,
+            stencil_read_mask: 255,
+            stencil_write_mask: 255,
+            stencil_comp: "Always".into(),
+            stencil_pass: "Keep".into(),
+            stencil_fail: "Keep".into(),
+            stencil_zfail: "Keep".into(),
+            stencil_comp_front: String::new(),
+            stencil_pass_front: String::new(),
+            stencil_fail_front: String::new(),
+            stencil_zfail_front: String::new(),
+            stencil_comp_back: String::new(),
+            stencil_pass_back: String::new(),
+            stencil_fail_back: String::new(),
+            stencil_zfail_back: String::new(),
+        }
+    }
+}
+
+impl MaterialData {
+    /// Resuelve el estado de superficie efectivo. La mezcla explícita
+    /// de ShaderLab manda; sin ella, `transparent`/`blend_mode` dan
+    /// los factores históricos. `depth_write` auto = sin mezcla.
+    pub fn surface_state(&self) -> SurfaceState {
+        let (mut src, mut dst, mut src_a, mut dst_a) = (
+            self.blend_src.clone(),
+            self.blend_dst.clone(),
+            self.blend_src_alpha.clone(),
+            self.blend_dst_alpha.clone(),
+        );
+        if src.is_empty() && self.transparent {
+            let (s, d) = match self.blend_mode.as_str() {
+                "premultiply" => ("One", "OneMinusSrcAlpha"),
+                "additive" => ("SrcAlpha", "One"),
+                "multiply" => ("DstColor", "Zero"),
+                _ => ("SrcAlpha", "OneMinusSrcAlpha"),
+            };
+            src = s.into();
+            dst = d.into();
+        }
+        if !src.is_empty() {
+            if src_a.is_empty() { src_a = "One".into(); }
+            if dst_a.is_empty() { dst_a = "OneMinusSrcAlpha".into(); }
+        }
+        SurfaceState {
+            shading: if self.shading.is_empty() { "pbr".into() } else { self.shading.clone() },
+            blend_src: src.clone(),
+            blend_dst: dst,
+            blend_src_alpha: src_a,
+            blend_dst_alpha: dst_a,
+            blend_op: self.blend_op.clone(),
+            blend_op_alpha: self.blend_op_alpha.clone(),
+            color_mask: self.color_mask.clone(),
+            depth_write: self.depth_write.unwrap_or(src.is_empty()),
+            depth_test: self.depth_test.clone(),
+            cull: self.cull.clone(),
+            stencil_enabled: self.stencil_enabled,
+            stencil_ref: self.stencil_ref & 255,
+            stencil_read_mask: self.stencil_read_mask & 255,
+            stencil_write_mask: self.stencil_write_mask & 255,
+            stencil_comp: self.stencil_comp.clone(),
+            stencil_pass: self.stencil_pass.clone(),
+            stencil_fail: self.stencil_fail.clone(),
+            stencil_zfail: self.stencil_zfail.clone(),
+            stencil_comp_front: self.stencil_comp_front.clone(),
+            stencil_pass_front: self.stencil_pass_front.clone(),
+            stencil_fail_front: self.stencil_fail_front.clone(),
+            stencil_zfail_front: self.stencil_zfail_front.clone(),
+            stencil_comp_back: self.stencil_comp_back.clone(),
+            stencil_pass_back: self.stencil_pass_back.clone(),
+            stencil_fail_back: self.stencil_fail_back.clone(),
+            stencil_zfail_back: self.stencil_zfail_back.clone(),
+        }
+    }
+}
+
+impl SurfaceState {
+    pub fn es_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Clave determinista de pipeline (`surface:<clave>` en los lotes).
+    pub fn clave(&self) -> String {
+        format!(
+            "sh={};bs={};bd={};bsa={};bda={};bo={};boa={};cm={};dw={};dt={};cull={};st={};ref={};rm={};wm={};comp={};pass={};fail={};zfail={};cf={};pf={};ff={};zf={};cb={};pb={};fb={};zb={}",
+            self.shading, self.blend_src, self.blend_dst, self.blend_src_alpha,
+            self.blend_dst_alpha, self.blend_op, self.blend_op_alpha, self.color_mask,
+            self.depth_write as u8, self.depth_test, self.cull,
+            self.stencil_enabled as u8, self.stencil_ref, self.stencil_read_mask,
+            self.stencil_write_mask, self.stencil_comp, self.stencil_pass,
+            self.stencil_fail, self.stencil_zfail, self.stencil_comp_front,
+            self.stencil_pass_front, self.stencil_fail_front, self.stencil_zfail_front,
+            self.stencil_comp_back, self.stencil_pass_back, self.stencil_fail_back,
+            self.stencil_zfail_back,
+        )
+    }
+
+    /// Inversa de `clave` (la usa el renderer al crear el pipeline).
+    pub fn desde_clave(clave: &str) -> Option<Self> {
+        let mut e = Self::default();
+        for par in clave.split(';') {
+            let (k, v) = par.split_once('=')?;
+            match k {
+                "sh" => e.shading = v.into(),
+                "bs" => e.blend_src = v.into(),
+                "bd" => e.blend_dst = v.into(),
+                "bsa" => e.blend_src_alpha = v.into(),
+                "bda" => e.blend_dst_alpha = v.into(),
+                "bo" => e.blend_op = v.into(),
+                "boa" => e.blend_op_alpha = v.into(),
+                "cm" => e.color_mask = v.into(),
+                "dw" => e.depth_write = v == "1",
+                "dt" => e.depth_test = v.into(),
+                "cull" => e.cull = v.into(),
+                "st" => e.stencil_enabled = v == "1",
+                "ref" => e.stencil_ref = v.parse().ok()?,
+                "rm" => e.stencil_read_mask = v.parse().ok()?,
+                "wm" => e.stencil_write_mask = v.parse().ok()?,
+                "comp" => e.stencil_comp = v.into(),
+                "pass" => e.stencil_pass = v.into(),
+                "fail" => e.stencil_fail = v.into(),
+                "zfail" => e.stencil_zfail = v.into(),
+                "cf" => e.stencil_comp_front = v.into(),
+                "pf" => e.stencil_pass_front = v.into(),
+                "ff" => e.stencil_fail_front = v.into(),
+                "zf" => e.stencil_zfail_front = v.into(),
+                "cb" => e.stencil_comp_back = v.into(),
+                "pb" => e.stencil_pass_back = v.into(),
+                "fb" => e.stencil_fail_back = v.into(),
+                "zb" => e.stencil_zfail_back = v.into(),
+                _ => return None,
+            }
+        }
+        Some(e)
     }
 }
 
@@ -655,6 +951,7 @@ mod tests {
             skybox_sun_disk: 2,
             skybox_sun_size: 0.05,
             skybox_sun_convergence: 5.0,
+            ..Default::default()
         };
 
         let serializado = serde_json::to_string(&original).unwrap();

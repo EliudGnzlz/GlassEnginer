@@ -4173,7 +4173,7 @@ pub struct UIDragData {
 /// Activo de material estilo Unity: el formato vive en
 /// `crate::material` (Materiales v2); se re-exporta aquí por
 /// compatibilidad con los caminos existentes.
-pub use crate::material::MaterialData;
+pub use crate::material::{MaterialData, SurfaceState};
 
 /// Componente de animación de una entidad con modelo con piel (skinning).
 /// Es deliberadamente mínimo: qué clip suena, a qué velocidad y si está

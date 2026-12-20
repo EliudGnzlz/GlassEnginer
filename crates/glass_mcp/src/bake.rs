@@ -345,6 +345,7 @@ fn cube_mesh() -> (Vec<Vertex>, Vec<u32>) {
                 position: corners[i],
                 normal,
                 uv: uvs[i],
+                    ..Default::default()
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

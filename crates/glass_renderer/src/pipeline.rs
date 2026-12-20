@@ -236,6 +236,165 @@ pub struct GraphSpecConstants {
 
 }
 
+
+/// Factor de mezcla ShaderLab → Vulkan.
+pub fn blend_factor(nombre: &str) -> vk::BlendFactor {
+    match nombre {
+        "Zero" => vk::BlendFactor::ZERO,
+        "One" => vk::BlendFactor::ONE,
+        "DstColor" => vk::BlendFactor::DST_COLOR,
+        "SrcColor" => vk::BlendFactor::SRC_COLOR,
+        "OneMinusDstColor" => vk::BlendFactor::ONE_MINUS_DST_COLOR,
+        "SrcAlpha" => vk::BlendFactor::SRC_ALPHA,
+        "OneMinusSrcColor" => vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+        "DstAlpha" => vk::BlendFactor::DST_ALPHA,
+        "OneMinusDstAlpha" => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
+        "SrcAlphaSaturate" => vk::BlendFactor::SRC_ALPHA_SATURATE,
+        _ => vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+    }
+}
+
+pub fn blend_op(nombre: &str) -> vk::BlendOp {
+    match nombre {
+        "Sub" => vk::BlendOp::SUBTRACT,
+        "RevSub" => vk::BlendOp::REVERSE_SUBTRACT,
+        "Min" => vk::BlendOp::MIN,
+        "Max" => vk::BlendOp::MAX,
+        _ => vk::BlendOp::ADD,
+    }
+}
+
+/// Comparación ShaderLab (ZTest/Comp) → Vulkan. Ojo al orden de
+/// operandos del stencil: Unity compara (ref & readMask) Comp
+/// (buffer & readMask) y Vulkan compara ref contra buffer con la
+/// misma semántica de CompareOp, así que el nombre viaja tal cual.
+pub fn compare_op(nombre: &str) -> vk::CompareOp {
+    match nombre {
+        "Never" => vk::CompareOp::NEVER,
+        "Less" => vk::CompareOp::LESS,
+        "Equal" => vk::CompareOp::EQUAL,
+        "Greater" => vk::CompareOp::GREATER,
+        "NotEqual" => vk::CompareOp::NOT_EQUAL,
+        "GEqual" => vk::CompareOp::GREATER_OR_EQUAL,
+        "Always" => vk::CompareOp::ALWAYS,
+        _ => vk::CompareOp::LESS_OR_EQUAL,
+    }
+}
+
+pub fn stencil_op(nombre: &str) -> vk::StencilOp {
+    match nombre {
+        "Zero" => vk::StencilOp::ZERO,
+        "Replace" => vk::StencilOp::REPLACE,
+        "IncrSat" => vk::StencilOp::INCREMENT_AND_CLAMP,
+        "DecrSat" => vk::StencilOp::DECREMENT_AND_CLAMP,
+        "Invert" => vk::StencilOp::INVERT,
+        "IncrWrap" => vk::StencilOp::INCREMENT_AND_WRAP,
+        "DecrWrap" => vk::StencilOp::DECREMENT_AND_WRAP,
+        _ => vk::StencilOp::KEEP,
+    }
+}
+
+pub fn color_mask(nombre: &str) -> vk::ColorComponentFlags {
+    if nombre == "0" {
+        return vk::ColorComponentFlags::empty();
+    }
+    let mut m = vk::ColorComponentFlags::empty();
+    if nombre.contains('R') { m |= vk::ColorComponentFlags::R; }
+    if nombre.contains('G') { m |= vk::ColorComponentFlags::G; }
+    if nombre.contains('B') { m |= vk::ColorComponentFlags::B; }
+    if nombre.contains('A') { m |= vk::ColorComponentFlags::A; }
+    if m.is_empty() { vk::ColorComponentFlags::RGBA } else { m }
+}
+
+pub fn cull_mode(nombre: &str) -> vk::CullModeFlags {
+    match nombre {
+        "back" => vk::CullModeFlags::BACK,
+        "front" => vk::CullModeFlags::FRONT,
+        _ => vk::CullModeFlags::NONE,
+    }
+}
+
+/// Estado depth/stencil de un SurfaceState ShaderLab. La base
+/// Comp/Pass/Fail/ZFail se aplica a la cara que se dibuja: front
+/// con Cull Back/Off, back con Cull Front/Off (docs Unity); las
+/// variantes Front/Back explícitas pisan su cara.
+pub fn depth_stencil_de_superficie(
+    e: &glass_core::SurfaceState,
+) -> vk::PipelineDepthStencilStateCreateInfo<'static> {
+    let cara = |comp: &str, pass: &str, fail: &str, zfail: &str| {
+        vk::StencilOpState::default()
+            .fail_op(stencil_op(fail))
+            .pass_op(stencil_op(pass))
+            .depth_fail_op(stencil_op(zfail))
+            .compare_op(compare_op(comp))
+            .compare_mask(e.stencil_read_mask)
+            .write_mask(e.stencil_write_mask)
+            .reference(e.stencil_ref)
+    };
+    let inerte = cara("Always", "Keep", "Keep", "Keep");
+    let base = cara(&e.stencil_comp, &e.stencil_pass, &e.stencil_fail, &e.stencil_zfail);
+    let front = if !e.stencil_comp_front.is_empty()
+        || !e.stencil_pass_front.is_empty()
+        || !e.stencil_fail_front.is_empty()
+        || !e.stencil_zfail_front.is_empty()
+    {
+        cara(
+            if e.stencil_comp_front.is_empty() { &e.stencil_comp } else { &e.stencil_comp_front },
+            if e.stencil_pass_front.is_empty() { &e.stencil_pass } else { &e.stencil_pass_front },
+            if e.stencil_fail_front.is_empty() { &e.stencil_fail } else { &e.stencil_fail_front },
+            if e.stencil_zfail_front.is_empty() { &e.stencil_zfail } else { &e.stencil_zfail_front },
+        )
+    } else if e.cull == "front" {
+        inerte
+    } else {
+        base
+    };
+    let back = if !e.stencil_comp_back.is_empty()
+        || !e.stencil_pass_back.is_empty()
+        || !e.stencil_fail_back.is_empty()
+        || !e.stencil_zfail_back.is_empty()
+    {
+        cara(
+            if e.stencil_comp_back.is_empty() { &e.stencil_comp } else { &e.stencil_comp_back },
+            if e.stencil_pass_back.is_empty() { &e.stencil_pass } else { &e.stencil_pass_back },
+            if e.stencil_fail_back.is_empty() { &e.stencil_fail } else { &e.stencil_fail_back },
+            if e.stencil_zfail_back.is_empty() { &e.stencil_zfail } else { &e.stencil_zfail_back },
+        )
+    } else if e.cull == "front" || e.cull == "both" {
+        base
+    } else {
+        inerte
+    };
+    vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(true)
+        .depth_write_enable(e.depth_write)
+        .depth_compare_op(compare_op(&e.depth_test))
+        .depth_bounds_test_enable(false)
+        .stencil_test_enable(e.stencil_enabled)
+        .front(front)
+        .back(back)
+}
+
+/// Attachment de color de un SurfaceState ShaderLab.
+pub fn blend_de_superficie(
+    e: &glass_core::SurfaceState,
+) -> vk::PipelineColorBlendAttachmentState {
+    let attachment = vk::PipelineColorBlendAttachmentState::default()
+        .color_write_mask(color_mask(&e.color_mask));
+    if e.blend_src.is_empty() {
+        attachment.blend_enable(false)
+    } else {
+        attachment
+            .blend_enable(true)
+            .src_color_blend_factor(blend_factor(&e.blend_src))
+            .dst_color_blend_factor(blend_factor(&e.blend_dst))
+            .color_blend_op(blend_op(&e.blend_op))
+            .src_alpha_blend_factor(blend_factor(&e.blend_src_alpha))
+            .dst_alpha_blend_factor(blend_factor(&e.blend_dst_alpha))
+            .alpha_blend_op(blend_op(&e.blend_op_alpha))
+    }
+}
+
 impl GraphicsPipeline {
     pub fn new(
         device: Arc<ash::Device>,
@@ -367,7 +526,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL, None)
     }
 
     /// Gemelo WIREFRAME de `new_mesh_pipeline`: mismo vértice, mismo
@@ -383,7 +542,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::LINE)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::LINE, None)
     }
 
 
@@ -399,7 +558,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, true, layouts, None, false, None, None, None, vk::PolygonMode::FILL, None)
 
     }
 
@@ -413,7 +572,7 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL, None)
     }
 
     /// Variante opaca con cull elegible: la familia de materiales PBR
@@ -427,7 +586,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL, None)
     }
 
     /// Variante transparente (mezcla por alfa) con cull elegible.
@@ -439,7 +598,7 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, true, false, layouts, None, false, Some(cull_mode), None, None, vk::PolygonMode::FILL, None)
     }
 
     /// Variante de mezcla personalizada (aditiva, multiplicativa…):
@@ -472,6 +631,7 @@ impl GraphicsPipeline {
             None,
             Some((src_color, dst_color)),
             vk::PolygonMode::FILL,
+            None,
         )
 
     }
@@ -495,8 +655,21 @@ impl GraphicsPipeline {
         layouts: MeshPipelineLayouts,
         cull_mode: vk::CullModeFlags,
     ) -> Result<Self, PipelineError> {
-        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode), None, None, vk::PolygonMode::FILL)
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, true, Some(cull_mode), None, None, vk::PolygonMode::FILL, None)
 
+    }
+
+    /// Pipeline de material con estado de superficie ShaderLab
+    /// (mezcla/máscara/profundidad/cull/stencil de Unity).
+    pub fn new_mesh_pipeline_surface(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        estado: &glass_core::SurfaceState,
+    ) -> Result<Self, PipelineError> {
+        Self::new_mesh_pipeline_impl(device, render_pass, vert_spv, frag_spv, None, false, false, layouts, None, false, None, None, None, vk::PolygonMode::FILL, Some(estado.clone()))
     }
 
     /// Pipeline de un material de GRAFO: idéntico al de mallas (mismo
@@ -539,6 +712,7 @@ impl GraphicsPipeline {
             spec,
             None,
             vk::PolygonMode::FILL,
+            None,
         )
     }
 
@@ -558,7 +732,7 @@ impl GraphicsPipeline {
         spec: Option<GraphSpecConstants>,
         mezcla_factores: Option<(vk::BlendFactor, vk::BlendFactor)>,
         polygon_mode: vk::PolygonMode,
-
+        superficie: Option<glass_core::SurfaceState>,
     ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
@@ -644,6 +818,11 @@ impl GraphicsPipeline {
                 .binding(0)
                 .format(vk::Format::R32G32_SFLOAT)
                 .offset(24),
+            vk::VertexInputAttributeDescription::default()
+                .location(9)
+                .binding(0)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(32),
         ];
 
         // Camino instanciado: binding 1 por instancia con `InstanceData`
@@ -707,9 +886,10 @@ impl GraphicsPipeline {
         // canvas en el mundo usan BACK).
         let cull_mode = match cull_override {
             Some(c) => c,
-            None => match graph_state {
-                Some(gs) => gs.cull,
-                None => vk::CullModeFlags::NONE,
+            None => match (&superficie, graph_state) {
+                (Some(e), _) => cull_mode(&e.cull),
+                (None, Some(gs)) => gs.cull,
+                (None, None) => vk::CullModeFlags::NONE,
             },
         };
         let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
@@ -742,12 +922,15 @@ impl GraphicsPipeline {
             None => !mezcla,
         };
 
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(true)
-            .depth_write_enable(depth_write_enable)
-            .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
-            .depth_bounds_test_enable(false)
-            .stencil_test_enable(false);
+        let depth_stencil = match &superficie {
+            Some(e) => depth_stencil_de_superficie(e),
+            None => vk::PipelineDepthStencilStateCreateInfo::default()
+                .depth_test_enable(true)
+                .depth_write_enable(depth_write_enable)
+                .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
+                .depth_bounds_test_enable(false)
+                .stencil_test_enable(false),
+        };
 
         // Los factores de mezcla solo se fijan si hay mezcla: con
         // blend_enable(false) el estado opaco queda bit a bit el de
@@ -758,9 +941,10 @@ impl GraphicsPipeline {
         // premultiplicada mezcla con factor de origen ONE porque el
         // color ya viene multiplicado por alfa (SRC_ALPHA lo
         // oscurecería dos veces, como en el pase UI).
-        let blend_attachment = match graph_state {
-            Some(gs) => gs.blend_attachment(),
-            None => {
+        let blend_attachment = match (&superficie, graph_state) {
+            (Some(e), _) => blend_de_superficie(e),
+            (None, Some(gs)) => gs.blend_attachment(),
+            (None, None) => {
                 let mut legacy_attachment = vk::PipelineColorBlendAttachmentState::default()
                     .color_write_mask(vk::ColorComponentFlags::RGBA)
                     .blend_enable(mezcla);
@@ -960,6 +1144,32 @@ impl GraphicsPipeline {
         frag_spv: &[u8],
         layouts: MeshPipelineLayouts,
     ) -> Result<Self, PipelineError> {
+        Self::new_skinned_pipeline_impl(device, render_pass, vert_spv, frag_spv, layouts, None)
+    }
+
+    /// Piel con estado de superficie ShaderLab (arma con stencil
+    /// NotEqual de la mira, transparentes con piel…).
+    pub fn new_skinned_pipeline_surface(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        estado: &glass_core::SurfaceState,
+    ) -> Result<Self, PipelineError> {
+        Self::new_skinned_pipeline_impl(
+            device, render_pass, vert_spv, frag_spv, layouts, Some(estado.clone()),
+        )
+    }
+
+    fn new_skinned_pipeline_impl(
+        device: Arc<ash::Device>,
+        render_pass: vk::RenderPass,
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        layouts: MeshPipelineLayouts,
+        superficie: Option<glass_core::SurfaceState>,
+    ) -> Result<Self, PipelineError> {
         let MeshPipelineLayouts {
             shadow: shadow_set_layout,
             point_lights: point_lights_set_layout,
@@ -1019,6 +1229,11 @@ impl GraphicsPipeline {
                 .binding(0)
                 .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(40),
+            vk::VertexInputAttributeDescription::default()
+                .location(9)
+                .binding(0)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(56),
         ];
 
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
@@ -1042,7 +1257,7 @@ impl GraphicsPipeline {
             .rasterizer_discard_enable(false)
             .polygon_mode(vk::PolygonMode::FILL)
             .line_width(1.0)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(superficie.as_ref().map_or(vk::CullModeFlags::NONE, |e| cull_mode(&e.cull)))
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(false);
 
@@ -1050,16 +1265,22 @@ impl GraphicsPipeline {
             .sample_shading_enable(false)
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(true)
-            .depth_write_enable(true)
-            .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
-            .depth_bounds_test_enable(false)
-            .stencil_test_enable(false);
+        let depth_stencil = match &superficie {
+            Some(e) => depth_stencil_de_superficie(e),
+            None => vk::PipelineDepthStencilStateCreateInfo::default()
+                .depth_test_enable(true)
+                .depth_write_enable(true)
+                .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL)
+                .depth_bounds_test_enable(false)
+                .stencil_test_enable(false),
+        };
 
-        let color_blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(false)];
+        let color_blend_attachment = [match &superficie {
+            Some(e) => blend_de_superficie(e),
+            None => vk::PipelineColorBlendAttachmentState::default()
+                .color_write_mask(vk::ColorComponentFlags::RGBA)
+                .blend_enable(false),
+        }];
 
         let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
             .logic_op_enable(false)
@@ -1219,6 +1440,9 @@ impl GraphicsPipeline {
             vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
             vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
         ];
+        attribute_descriptions.push(
+            vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(if skinned { 56 } else { 32 }),
+        );
         if skinned {
             attribute_descriptions.push(
                 vk::VertexInputAttributeDescription::default().location(3).binding(0).format(vk::Format::R16G16B16A16_UINT).offset(32),

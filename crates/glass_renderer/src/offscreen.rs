@@ -51,7 +51,7 @@ impl OffscreenTarget {
     /// objetivos de escena en `R16G16B16A16_SFLOAT` (lineal HDR, para
     /// que el bloom trabaje sobre brillos reales y el ACES viva en la
     /// pasada final) y los objetivos de presentación en el UNORM de
-    /// siempre. El pase de profundidad no cambia (D32).
+    /// siempre. El pase de profundidad es D32_SFLOAT_S8_UINT (stencil de miras).
     pub fn with_format(
         device: Arc<ash::Device>,
         allocator: &mut Allocator,
@@ -60,7 +60,7 @@ impl OffscreenTarget {
         color_format: vk::Format,
     ) -> Result<Self, OffscreenError> {
         let extent = vk::Extent2D { width, height };
-        let depth_format = vk::Format::D32_SFLOAT;
+        let depth_format = vk::Format::D32_SFLOAT_S8_UINT;
 
         // 1. Textura de Color Offscreen (Muestreable por UI / egui)
         let color_image_info = vk::ImageCreateInfo::default()
@@ -157,7 +157,7 @@ impl OffscreenTarget {
             .format(depth_format)
             .subresource_range(
                 vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                    .aspect_mask(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
                     .base_mip_level(0)
                     .level_count(1)
                     .base_array_layer(0)
@@ -197,8 +197,10 @@ impl OffscreenTarget {
                 // contenido queda indefinido al cerrar el pass, de modo que
                 // la copia devolvería basura.
                 .store_op(vk::AttachmentStoreOp::STORE)
-                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                // Stencil real (miras BIRP): se limpia a 0 con la
+                // profundidad y se conserva para el pass de carga.
+                .stencil_load_op(vk::AttachmentLoadOp::CLEAR)
+                .stencil_store_op(vk::AttachmentStoreOp::STORE)
                 .initial_layout(vk::ImageLayout::UNDEFINED)
                 .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
         ];
@@ -254,7 +256,8 @@ impl OffscreenTarget {
         // casan con el layout en el que queda cada imagen tras el corte:
         // color en SHADER_READ_ONLY_OPTIMAL (finalLayout del pass
         // principal) y profundidad en DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
-        // El stencil no aplica (D32 sin stencil), igual que en el principal.
+        // El stencil se carga igual que la profundidad: el corte
+        // transparente no debe borrar la máscara de las miras.
         let attachments_load = [
             vk::AttachmentDescription::default()
                 .format(color_format)
@@ -270,8 +273,8 @@ impl OffscreenTarget {
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .load_op(vk::AttachmentLoadOp::LOAD)
                 .store_op(vk::AttachmentStoreOp::STORE)
-                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .stencil_load_op(vk::AttachmentLoadOp::LOAD)
+                .stencil_store_op(vk::AttachmentStoreOp::STORE)
                 .initial_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                 .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
         ];
@@ -412,7 +415,7 @@ impl SceneTextures {
         color_format: vk::Format,
     ) -> Result<Self, OffscreenError> {
         let extent = vk::Extent2D { width, height };
-        let depth_format = vk::Format::D32_SFLOAT;
+        let depth_format = vk::Format::D32_SFLOAT_S8_UINT;
 
         // 1. Color de escena (destino de la copia y fuente del set 4).
         let color_image_info = vk::ImageCreateInfo::default()

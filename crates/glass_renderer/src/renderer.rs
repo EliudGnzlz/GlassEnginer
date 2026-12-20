@@ -53,6 +53,7 @@ const PBR_SKINNED_VERT_SPV: &[u8] =
 /// la pasada final del post.
 const PBR_LEGACY_FRAG_SPV: &[u8] =
     include_bytes!("../../../assets/shaders/pbr_legacy.frag.spv");
+const UNLIT_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/unlit.frag.spv");
 const PBR_INSTANCED_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.vert.spv");
 const PBR_INSTANCED_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.frag.spv");
 const PBR_INSTANCED_LEGACY_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced_legacy.frag.spv");
@@ -214,6 +215,12 @@ pub type SkinnedDrawItem<'a> = (
     u32,
     // Set 7 (mapas de superficie); el neutro si el material no trae.
     vk::DescriptorSet,
+    // Nombre de pipeline de superficie (`surface:<clave>`) o None =
+    // piel PBR de siempre.
+    Option<String>,
+    // Cola de render del material: intercala la piel con las mallas
+    // rígidas en el orden de Unity (lente 1995 antes que el arma).
+    i32,
 );
 
 #[derive(Error, Debug)]
@@ -1195,6 +1202,11 @@ pub struct GlassRenderer {
     /// (mismos SPV; los grafos no mapean tono en ninguna de las dos
     /// rutas). Solo se usan con el post desactivado.
     pub custom_pipelines_legacy: std::collections::HashMap<String, GraphicsPipeline>,
+    /// Pipelines CON PIEL por estado de superficie ShaderLab
+    /// (`surface:<clave>`), creados por `ensure_material_pipeline`
+    /// junto a su gemelo rígido.
+    pub custom_skinned_pipelines: std::collections::HashMap<String, GraphicsPipeline>,
+    pub custom_skinned_pipelines_legacy: std::collections::HashMap<String, GraphicsPipeline>,
     /// Canal global de los grafos (bloques «punto de interacción» y
     /// «huella con forma», más el tiempo del motor y las ranuras de
     /// usuario de R6-A): layout del set 1 (`GraphGlobals`, 67 vec4
@@ -2348,10 +2360,10 @@ impl GlassRenderer {
             use crate::mesh::Vertex;
             let (posiciones, uvs, indices) = geometria_quad_canvas();
             let vertices = [
-                Vertex { position: posiciones[0], normal: [0.0, 0.0, 1.0], uv: uvs[0] },
-                Vertex { position: posiciones[1], normal: [0.0, 0.0, 1.0], uv: uvs[1] },
-                Vertex { position: posiciones[2], normal: [0.0, 0.0, 1.0], uv: uvs[2] },
-                Vertex { position: posiciones[3], normal: [0.0, 0.0, 1.0], uv: uvs[3] },
+                Vertex { position: posiciones[0], normal: [0.0, 0.0, 1.0], uv: uvs[0] , ..Default::default() },
+                Vertex { position: posiciones[1], normal: [0.0, 0.0, 1.0], uv: uvs[1] , ..Default::default() },
+                Vertex { position: posiciones[2], normal: [0.0, 0.0, 1.0], uv: uvs[2] , ..Default::default() },
+                Vertex { position: posiciones[3], normal: [0.0, 0.0, 1.0], uv: uvs[3] , ..Default::default() },
             ];
             crate::mesh::MeshLoader::upload_to_gpu(
                 &device,
@@ -2871,6 +2883,8 @@ impl GlassRenderer {
                 "material_transparent".to_string(),
                 pbr_transparent_legacy,
             )]),
+            custom_skinned_pipelines: std::collections::HashMap::new(),
+            custom_skinned_pipelines_legacy: std::collections::HashMap::new(),
             graph_globals_layout,
             graph_globals_pool,
             graph_globals_set,
@@ -2999,53 +3013,32 @@ impl GlassRenderer {
     /// dejar el set 0 de un dibujo anterior enlazado sería justo el fallo
     /// que el diseño quiere imposibilitar al ser explícito.
     unsafe fn draw_skinned(&self, cmd: vk::CommandBuffer, items: &[SkinnedDrawItem<'_>], legacy: bool, es_escena: bool) {
-        let pipe = if legacy { &self.skinned_pipeline_legacy } else { &self.skinned_pipeline };
-        self.device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::GRAPHICS,
-            pipe.pipeline,
-        );
-        for (mesh, push_consts, tex_set, joints_set, range, light_slot, maps_set) in items {
+        let mut bound: *const GraphicsPipeline = std::ptr::null();
+        for (mesh, push_consts, tex_set, joints_set, range, light_slot, maps_set, nombre, _cola) in items {
+            let pipe = match nombre {
+                Some(n) => {
+                    let mapa = if legacy { &self.custom_skinned_pipelines_legacy } else { &self.custom_skinned_pipelines };
+                    mapa.get(n).unwrap_or(if legacy { &self.skinned_pipeline_legacy } else { &self.skinned_pipeline })
+                }
+                None => if legacy { &self.skinned_pipeline_legacy } else { &self.skinned_pipeline },
+            };
+            if !std::ptr::eq(bound, pipe) {
+                self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
+                bound = pipe;
+                self.frame_pipeline_binds.set(self.frame_pipeline_binds.get() + 1);
+            }
             let sets = [*tex_set, *joints_set];
-            self.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipe.layout,
-                0,
-                &sets,
-                &[],
-            );
-            // Set 2: el UBO de sombras (el fragmento es el mismo PBR),
-            // el del ajuste de ESTA vista.
-            self.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipe.layout,
-                2,
-                &[self.set_sombra(es_escena)],
-                &[],
-            );
-            // Set 3: el UBO de luces puntuales (mismo fragmento PBR),
-            // con el desplazamiento dinámico de la ranura del objeto.
+            self.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.layout, 0, &sets, &[]);
+            self.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.layout, 2, &[self.set_sombra(es_escena)], &[]);
             self.bind_point_lights_set(cmd, pipe, *light_slot);
-            // Sets 4 y 5: el lightmap (mismo fragmento PBR).
             self.bind_lightmap_sets(cmd, pipe);
             self.bind_ibl_set(cmd, pipe);
             self.bind_material_maps_set(cmd, pipe, *maps_set);
-            let push_bytes = bytemuck::bytes_of(push_consts);
-            self.device.cmd_push_constants(
-                cmd,
-                pipe.layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                push_bytes,
-            );
-            self.device
-                .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
-            self.device
-                .cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
-            self.device
-                .cmd_draw_indexed(cmd, range.1, 1, range.0, 0, 0);
+            self.device.cmd_push_constants(cmd, pipe.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(push_consts));
+            self.device.cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer], &[0]);
+            self.device.cmd_bind_index_buffer(cmd, mesh.index_buffer, 0, vk::IndexType::UINT32);
+            self.device.cmd_draw_indexed(cmd, range.1, 1, range.0, 0, 0);
+            self.frame_draw_calls.set(self.frame_draw_calls.get() + 1);
         }
     }
 
@@ -3064,7 +3057,7 @@ impl GlassRenderer {
             vk::PipelineBindPoint::GRAPHICS,
             pipe.pipeline,
         );
-        for (mesh, push_consts, tex_set, joints_set, range, _light_slot, _maps_set) in items {
+        for (mesh, push_consts, tex_set, joints_set, range, _light_slot, _maps_set, _nombre, _cola) in items {
             let sets = [*tex_set, *joints_set];
             self.device.cmd_bind_descriptor_sets(
                 cmd,
@@ -4221,6 +4214,54 @@ impl GlassRenderer {
     pub fn ensure_material_pipeline(&mut self, name: &str) -> bool {
         if self.custom_pipelines.contains_key(name) {
             return true;
+        }
+        // Estado de superficie ShaderLab (`surface:<clave>`): crea el
+        // pipeline rígido y el con piel, HDR y legacy, con fragmento
+        // PBR o unlit según el sombreado declarado.
+        if let Some(clave) = name.strip_prefix("surface:") {
+            let Some(estado) = glass_core::SurfaceState::desde_clave(clave) else {
+                log::warn!("clave de superficie inválida: {}", name);
+                return false;
+            };
+            let layouts = MeshPipelineLayouts {
+                shadow: self.pbr_pipeline.shadow_set_layout,
+                point_lights: self.pbr_pipeline.point_lights_set_layout,
+                lm: self.pbr_pipeline.lm_set_layouts,
+                ibl: self.pbr_pipeline.ibl_set_layout,
+                scene: None,
+                material_maps: Some(self.material_maps_layout),
+            };
+            let unlit = estado.shading == "unlit";
+            let device = self.pbr_pipeline.device.clone();
+            let rigido = GraphicsPipeline::new_mesh_pipeline_surface(
+                device.clone(), self.offscreen.render_pass, PBR_VERT_SPV,
+                if unlit { UNLIT_FRAG_SPV } else { PBR_FRAG_SPV }, layouts, &estado,
+            );
+            let rigido_legacy = GraphicsPipeline::new_mesh_pipeline_surface(
+                device.clone(), self.final_offscreen.render_pass, PBR_VERT_SPV,
+                if unlit { UNLIT_FRAG_SPV } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
+            );
+            let piel = GraphicsPipeline::new_skinned_pipeline_surface(
+                device.clone(), self.offscreen.render_pass, PBR_SKINNED_VERT_SPV,
+                if unlit { UNLIT_FRAG_SPV } else { PBR_FRAG_SPV }, layouts, &estado,
+            );
+            let piel_legacy = GraphicsPipeline::new_skinned_pipeline_surface(
+                device, self.final_offscreen.render_pass, PBR_SKINNED_VERT_SPV,
+                if unlit { UNLIT_FRAG_SPV } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
+            );
+            match (rigido, rigido_legacy, piel, piel_legacy) {
+                (Ok(a), Ok(b), Ok(c), Ok(d)) => {
+                    self.custom_pipelines.insert(name.to_string(), a);
+                    self.custom_pipelines_legacy.insert(name.to_string(), b);
+                    self.custom_skinned_pipelines.insert(name.to_string(), c);
+                    self.custom_skinned_pipelines_legacy.insert(name.to_string(), d);
+                    return true;
+                }
+                (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                    log::warn!("no se pudo crear el pipeline de superficie «{}»: {}", name, e);
+                    return false;
+                }
+            }
         }
         // La base debe encajar en la gramática; si no, no es una
         // variante de material (puede ser un grafo) y no se crea nada.
@@ -5587,9 +5628,18 @@ impl GlassRenderer {
                 // El pipeline se enlaza por lote: PBR por defecto o el
                 // material de grafo que pida la entidad.
                 let mut bound: *const GraphicsPipeline = std::ptr::null();
-                for (idx, (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, _cola)) in
+                // Piel intercalada por cola de render (orden Unity):
+                // la lente de la mira (1995) escribe el stencil antes
+                // de que el arma con piel (2000, NotEqual) se dibuje.
+                let mut piel_pendiente = 0usize;
+                for (idx, (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, cola)) in
                     meshes.iter().enumerate()
                 {
+                    while piel_pendiente < skinned.len() && skinned[piel_pendiente].8 < *cola {
+                        self.draw_skinned(cmd, &skinned[piel_pendiente..piel_pendiente + 1], legacy, es_escena);
+                        piel_pendiente += 1;
+                        bound = std::ptr::null();
+                    }
                     // Ítem agrupado: lo dibuja el bloque instanciado
                     // tras este bucle, con su grupo.
                     if let Some(plan) = instancing {
@@ -5704,6 +5754,10 @@ impl GlassRenderer {
                         .cmd_draw_indexed(cmd, range.1, 1, range.0, 0, 0);
                     self.frame_draw_calls
                         .set(self.frame_draw_calls.get() + 1);
+                }
+                while piel_pendiente < skinned.len() && skinned[piel_pendiente].8 <= 2000 {
+                    self.draw_skinned(cmd, &skinned[piel_pendiente..piel_pendiente + 1], legacy, es_escena);
+                    piel_pendiente += 1;
                 }
                 // Render instanciado: un draw por grupo con el
                 // pipeline gemelo. Los sets se enlazan como en el
@@ -5914,8 +5968,8 @@ impl GlassRenderer {
                             .set(self.frame_draw_calls.get() + 1);
                     }
                 }
-                if !skinned.is_empty() {
-                    self.draw_skinned(cmd, skinned, legacy, es_escena);
+                if piel_pendiente < skinned.len() {
+                    self.draw_skinned(cmd, &skinned[piel_pendiente..], legacy, es_escena);
                 }
                 // Contorno de selección con piel: tras las pieles, solo
                 // en la vista de Escena.

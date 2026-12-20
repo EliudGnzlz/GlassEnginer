@@ -4,6 +4,7 @@
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec2 in_uv;
+layout(location = 9) in vec4 in_color;
 
 // Por instancia (binding 1, input rate INSTANCE, stride 96 B): InstanceData.
 // El mat4 ocupa las locations 3..6 (una columna por location).

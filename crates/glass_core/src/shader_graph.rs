@@ -5495,9 +5495,11 @@ impl ShaderGraph {
                  layout(location = 0) in vec3 in_position;\n\
                  layout(location = 1) in vec3 in_normal;\n\
                  layout(location = 2) in vec2 in_uv;\n\
+                 layout(location = 9) in vec4 in_color;\n\
                  layout(location = 0) out vec3 v_world_pos;\n\
                  layout(location = 1) out vec3 v_normal;\n\
                  layout(location = 2) out vec2 v_uv;\n\
+                 layout(location = 4) out vec4 v_color;\n\
                  // Tangente en mundo: entrada del bloque Fragment Normal en espacio\n\
                  // tangente (R1a2b); aquí sólo se calcula y se interpola.\n\
                  layout(location = 3) out vec3 v_tangent;\n\
@@ -5522,6 +5524,7 @@ impl ShaderGraph {
                  \x20   v_normal = normal_ws;\n\
                  \x20   v_tangent = tangent_ws;\n\
                  \x20   v_uv = in_uv;\n\
+                 \x20   v_color = in_color;\n\
                  \x20   gl_Position = u_push.mvp * vec4({pos}, 1.0);\n\
                  }}\n",
                 name = self.name,

@@ -7,7 +7,7 @@ use std::path::Path;
 
 const MAX_JOINTS: usize = 256;
 
-type ClaveEsquina = (u32, [u32; 3], [u32; 2]);
+type ClaveEsquina = (u32, [u32; 3], [u32; 2], [u32; 4]);
 
 pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, crate::FbxError> {
     leer_escena_con_recortes(ruta, &[])
@@ -265,6 +265,7 @@ pub fn leer_escena_con_recortes(
                 posiciones: Vec::new(),
                 normales: Vec::new(),
                 uvs: Vec::new(),
+                colores: Vec::new(),
                 indices: Vec::new(),
                 material,
                 joints: Vec::new(),
@@ -327,6 +328,12 @@ pub fn leer_escena_con_recortes(
                             if malla.vertex_uv.exists {
                                 let uv = malla.vertex_uv[indice_esquina];
                                 primitiva.uvs.push([uv.x as f32, 1.0 - uv.y as f32]);
+                            }
+                            if malla.vertex_color.exists {
+                                let c = malla.vertex_color[indice_esquina];
+                                primitiva.colores.push([
+                                    c.x as f32, c.y as f32, c.z as f32, c.w as f32,
+                                ]);
                             }
 
                             if let Some(deformador) = deformador {
@@ -1209,7 +1216,18 @@ fn clave_esquina(
     } else {
         [u32::MAX, u32::MAX]
     };
-    (vertice, normal, uv)
+    let color = if malla.vertex_color.exists {
+        let c = malla.vertex_color[indice_esquina];
+        [
+            (c.x as f32).to_bits(),
+            (c.y as f32).to_bits(),
+            (c.z as f32).to_bits(),
+            (c.w as f32).to_bits(),
+        ]
+    } else {
+        [u32::MAX; 4]
+    };
+    (vertice, normal, uv, color)
 }
 
 #[cfg(test)]

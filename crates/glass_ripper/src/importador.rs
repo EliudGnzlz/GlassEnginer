@@ -24,7 +24,8 @@ use crate::escritor::{escribir_asset, ResultadoEscritura};
 use crate::fisico::convertir_material_fisico_docs;
 use crate::informe::InformeImportacion;
 use crate::instancias::{dependencias_prefab_docs, ordenar_prefabs};
-use crate::materiales::convertir_material_docs;
+use crate::materiales::convertir_material_docs_con_shaderlab;
+use crate::shaderlab::{parsear_shaderlab, ShaderLab};
 use crate::meta::parsear_meta;
 use crate::MetaAsset;
 use crate::modelos::convertir_modelo;
@@ -411,6 +412,20 @@ impl<'v> Importador<'v> {
     fn fase_materiales(&mut self) {
         let plan_tex = &self.plan_texturas;
         let resolver = |g: &str| plan_tex.get(g).cloned();
+        // ShaderLab por GUID de los `.shader` del paquete: el estado
+        // de superficie (queue/mezcla/stencil) vive en el shader, no
+        // en el .mat, y sin esto las miras importaban como PBR blanco.
+        let shaders: HashMap<String, ShaderLab> = self
+            .lectura
+            .entradas
+            .iter()
+            .filter(|e| e.ruta.as_deref().is_some_and(|r| extension(r) == "shader"))
+            .filter_map(|e| {
+                let texto = texto_de(e).ok()?;
+                parsear_shaderlab(&texto).map(|sl| (e.guid.clone(), sl))
+            })
+            .collect();
+        let resolver_shader = |g: &str| shaders.get(g).cloned();
         let mut usados: HashSet<String> = HashSet::new();
         for i in self.indices(Tipo::Material) {
             let e = &self.lectura.entradas[i];
@@ -428,7 +443,7 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            match convertir_material_docs(ruta, &docs, &resolver) {
+            match convertir_material_docs_con_shaderlab(ruta, &docs, &resolver, &resolver_shader) {
                 Ok((md, avisos)) => match serde_json::to_string_pretty(&md) {
                     Ok(json) => {
                         self.salida

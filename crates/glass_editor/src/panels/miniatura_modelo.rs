@@ -264,6 +264,7 @@ pub fn modelo_esfera_preview(albedo: [f32; 4]) -> LoadedModel {
                 position: [x, y, z],
                 normal,
                 uv: [u, v],
+                    ..Default::default()
             });
         }
     }
@@ -362,7 +363,7 @@ mod tests {
     use super::*;
 
     fn v(x: f32, y: f32, z: f32) -> Vertex {
-        Vertex { position: [x, y, z], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] }
+        Vertex { position: [x, y, z], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] , ..Default::default() }
     }
 
     fn alfa(buf: &[u8], lado: usize, x: usize, y: usize) -> u8 {

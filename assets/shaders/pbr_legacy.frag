@@ -3,6 +3,7 @@
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
+layout(location = 4) in vec4 v_color;
 
 layout(location = 0) out vec4 out_color;
 
@@ -298,14 +299,16 @@ void main() {
     bool tiene_entorno = (banderas & 4) != 0;
     bool preservar_especular = (banderas & 8) != 0;
     bool recorte_alfa = (banderas & 16) != 0;
+    bool color_vertice = (banderas & 32) != 0;
 
     vec2 uv_base = v_uv * u_push.uv_transform.xy + u_push.uv_transform.zw;
 
     // Muestreo único de la base: texel completo en vec4, del que salen
     // el albedo y el alfa final.
     vec4 base_tex = texture(base_color_tex, uv_base);
-    vec3 albedo = u_push.object_color.rgb * base_tex.rgb;
-    float alfa_final = u_push.object_color.a * base_tex.a;
+    vec4 tinte_vertice = color_vertice ? v_color : vec4(1.0);
+    vec3 albedo = u_push.object_color.rgb * base_tex.rgb * tinte_vertice.rgb;
+    float alfa_final = u_push.object_color.a * base_tex.a * tinte_vertice.a;
 
     // Mapas de superficie del set 7: siempre se muestrean (el motor enlaza
     // neutros cuando el material no trae el mapa). El legacy no tiene

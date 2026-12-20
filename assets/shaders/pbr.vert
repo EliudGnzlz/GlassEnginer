@@ -3,6 +3,7 @@
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec2 in_uv;
+layout(location = 9) in vec4 in_color;
 
 layout(location = 0) out vec3 v_world_pos;
 layout(location = 1) out vec3 v_normal;
@@ -37,6 +38,6 @@ void main() {
     v_normal = normal_matrix * in_normal;
 
     v_uv = in_uv;
-    v_color = u_push.object_color;
+    v_color = in_color;
     gl_Position = u_push.mvp * vec4(in_position, 1.0);
 }

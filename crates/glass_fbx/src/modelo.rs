@@ -67,6 +67,8 @@ pub struct PrimitivaIr {
     /// Puede venir vacío (el escritor omite TEXCOORD_0 y el cargador
     /// pone [0, 0]); si viene, está alineado con `posiciones`.
     pub uvs: Vec<[f32; 2]>,
+    /// Colores de vértice COLOR_0; vacío si la malla no trae.
+    pub colores: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     /// Índice en `EscenaIr::materiales`.
     pub material: Option<usize>,

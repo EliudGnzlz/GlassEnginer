@@ -29,6 +29,7 @@ pub mod modelos;
 pub mod paquete;
 pub mod registro;
 pub mod scripts;
+pub mod shaderlab;
 pub mod texturas;
 pub mod texturas_ktx2;
 

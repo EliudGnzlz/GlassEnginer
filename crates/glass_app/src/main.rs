@@ -5241,12 +5241,23 @@ fn extra_de_activo(
     if mat.alpha_clip {
         banderas += 16.0;
     }
+    if mat.vertex_color {
+        banderas += 32.0;
+    }
+    // Estado ShaderLab no-default (stencil/mezcla/máscara/unlit…):
+    // pipeline de superficie; si no, la familia histórica.
+    let estado = mat.surface_state();
+    let nombre = if estado.es_default() {
+        nombre_pipeline_material(mat.transparent, &mat.blend_mode, &mat.cull)
+    } else {
+        Some(format!("surface:{}", estado.clave()))
+    };
     (
         set,
         banderas,
         [mat.normal_scale, mat.occlusion_strength],
         mat.alpha_cutoff,
-        nombre_pipeline_material(mat.transparent, &mat.blend_mode, &mat.cull),
+        nombre,
         mat.render_queue,
     )
 }
@@ -16045,7 +16056,7 @@ for name in wanted {
                                     lm_params: lm_params_piel,
                                     emissive: em_item,
                                     uv_transform: uv_item,
-                                }, tex, joints_set, range, ranura_luz, extra.0)); }
+                                }, tex, joints_set, range, ranura_luz, extra.0, extra.4.clone(), extra.5)); }
                                 // Contorno de selección con piel: el mismo
                                 // item con el grosor y el blanco del
                                 // contorno (solo editor).
@@ -16063,7 +16074,7 @@ for name in wanted {
                                             lm_params,
                                             emissive: em_item,
                                             uv_transform: uv_item,
-                                        }, tex, joints_set, range, ranura_luz, extra.0));
+                                        }, tex, joints_set, range, ranura_luz, extra.0, None, 2000));
                                     }
                                 }
                                 if let Some(vp_game) = vp_game_opt.filter(|_| vis_game) {
@@ -16079,7 +16090,7 @@ for name in wanted {
                                         lm_params: lm_params_piel,
                                         emissive: em_item,
                                         uv_transform: uv_item,
-                                    }, tex, joints_set, range, ranura_luz, extra.0));
+                                    }, tex, joints_set, range, ranura_luz, extra.0, extra.4.clone(), extra.5));
                                 }
                                 continue;
                             }
@@ -16302,7 +16313,11 @@ for name in wanted {
                             | "material_premultiplied"
                             | "material_additive"
                             | "material_multiply"
-                    ) || self.transparent_graphs.contains(nombre);
+                    ) || self.transparent_graphs.contains(nombre)
+                        || nombre.strip_prefix("surface:").is_some_and(|clave| {
+                            glass_core::SurfaceState::desde_clave(clave)
+                                .is_some_and(|e| !e.blend_src.is_empty())
+                        });
                     // R1b-B1: la prioridad del Master Stack desempata
                     // dentro del mismo grupo de transparencia. Con todas
                     // las prioridades a 0 el orden es idéntico al de
@@ -16314,6 +16329,11 @@ for name in wanted {
                     (item.8, transp, prioridad, nombre.to_string(), orden_tex[&item.2])
                 });
             }
+
+            // Piel ordenada por cola de render (estable): el renderer
+            // la intercala con las mallas rígidas en ese orden.
+            scene_skinned.sort_by_key(|item| item.8);
+            game_skinned.sort_by_key(|item| item.8);
 
             // Oclusión de audio (Fase 3): cada 150 ms, rayo de la
             // cámara de juego a cada fuente 3D viva; si algo tapa la
@@ -19953,11 +19973,11 @@ fn clonar_piel_portal<'x>(
 ) -> Vec<glass_renderer::SkinnedDrawItem<'x>> {
     lotes
         .iter()
-        .map(|(m, pc, tex, joints, r, ranura, mapas)| {
+        .map(|(m, pc, tex, joints, r, ranura, mapas, nombre, cola)| {
             let mut pc2 = *pc;
             pc2.mvp = matmul(&vp, &pc.model);
             pc2.camera_pos = [ojo[0], ojo[1], ojo[2], pc.camera_pos[3]];
-            (*m, pc2, *tex, *joints, *r, *ranura, *mapas)
+            (*m, pc2, *tex, *joints, *r, *ranura, *mapas, nombre.clone(), *cola)
         })
         .collect()
 }

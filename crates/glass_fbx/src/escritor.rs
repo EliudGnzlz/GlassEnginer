@@ -160,6 +160,18 @@ fn escribir_primitiva(bin: &mut BinBuilder, prim: &PrimitivaIr, n_materiales: us
         atributos.insert("TEXCOORD_0".into(), json!(acc));
     }
 
+    if n > 0 && prim.colores.len() == n {
+        let (_, acc) = bin.push(
+            &bytes_f32(prim.colores.iter().flatten().copied()),
+            n,
+            FLOAT,
+            "VEC4",
+            Some(ARRAY_BUFFER),
+            None,
+        );
+        atributos.insert("COLOR_0".into(), json!(acc));
+    }
+
     // JOINTS_0 y WEIGHTS_0 van siempre juntos.
     if n > 0 && prim.joints.len() == n && prim.weights.len() == n {
         let (_, acc) = bin.push(

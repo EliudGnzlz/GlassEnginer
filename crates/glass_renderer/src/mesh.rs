@@ -7,11 +7,24 @@ use std::sync::Arc;
 use crate::ktx2_loader::{parse_ktx2, Ktx2Texture};
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// Color de vértice COLOR_0 (blanco si la malla no trae).
+    pub color: [f32; 4],
+}
+
+impl Default for Vertex {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            normal: [0.0; 3],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        }
+    }
 }
 
 /// Vértice de una malla CON piel: el `Vertex` de siempre más las 4
@@ -21,10 +34,10 @@ pub struct Vertex {
 /// mallas sin piel siguen pesando 32 B/vértice y su camino es idéntico.
 ///
 /// Offsets (los declara el pipeline y el test de contrato los vigila):
-/// position 0, normal 12, uv 24, joints 32 (u16×4), weights 40 (f32×4).
-/// Total: 56 bytes, sin relleno.
+/// position 0, normal 12, uv 24, joints 32 (u16×4), weights 40 (f32×4),
+/// color 56 (f32×4). Total: 72 bytes, sin relleno.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SkinnedVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -33,6 +46,20 @@ pub struct SkinnedVertex {
     /// de nodo), como manda glTF.
     pub joints: [u16; 4],
     pub weights: [f32; 4],
+    pub color: [f32; 4],
+}
+
+impl Default for SkinnedVertex {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            normal: [0.0; 3],
+            uv: [0.0; 2],
+            joints: [0; 4],
+            weights: [0.0; 4],
+            color: [1.0; 4],
+        }
+    }
 }
 
 pub struct GpuMesh {
@@ -892,6 +919,7 @@ pub fn generate_plane(segments: u32) -> (Vec<Vertex>, Vec<u32>) {
                 position: [u - 0.5, 0.0, v - 0.5],
                 normal: [0.0, 1.0, 0.0],
                 uv: [u, v],
+                ..Default::default()
             });
         }
     }
@@ -954,6 +982,7 @@ pub fn generate_sphere() -> (Vec<Vertex>, Vec<u32>) {
                 position: [dir[0] * r, dir[1] * r, dir[2] * r],
                 normal: dir,
                 uv: [i as f32 / w as f32, 1.0 - j as f32 / h as f32],
+                ..Default::default()
             });
         }
     }
@@ -1018,6 +1047,7 @@ pub fn generate_capsule() -> (Vec<Vertex>, Vec<u32>) {
                 // (sin_a = 0) sale radial pura. Una sola fórmula.
                 normal: [cos_t * cos_a, sin_a, sin_t * cos_a],
                 uv: [i as f32 / radial as f32, ring_idx as f32 / (rings - 1) as f32],
+                ..Default::default()
             });
         }
     }
@@ -1062,6 +1092,7 @@ pub fn generate_cylinder() -> (Vec<Vertex>, Vec<u32>) {
                 position: [cos_t * r, y, sin_t * r],
                 normal: [cos_t, 0.0, sin_t],
                 uv: [i as f32 / radial as f32, v],
+                ..Default::default()
             });
         }
     }
@@ -1082,6 +1113,7 @@ pub fn generate_cylinder() -> (Vec<Vertex>, Vec<u32>) {
             position: [0.0, y, 0.0],
             normal: [0.0, ny, 0.0],
             uv: [0.5, 0.5],
+                ..Default::default()
         });
         let ring_start = vertices.len() as u32;
         for i in 0..=radial {
@@ -1091,6 +1123,7 @@ pub fn generate_cylinder() -> (Vec<Vertex>, Vec<u32>) {
                 position: [cos_t * r, y, sin_t * r],
                 normal: [0.0, ny, 0.0],
                 uv: [0.5 + cos_t * 0.5, 0.5 + sin_t * 0.5],
+                ..Default::default()
             });
         }
         for i in 0..radial {
@@ -1135,6 +1168,7 @@ pub fn generate_cube() -> (Vec<Vertex>, Vec<u32>) {
                 ],
                 normal,
                 uv: [u, v],
+                ..Default::default()
             });
         }
 
@@ -1437,6 +1471,11 @@ fn merge_primitive(
         .map(|iter| iter.into_f32().collect())
         .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
 
+    let colors: Vec<[f32; 4]> = reader
+        .read_colors(0)
+        .map(|iter| iter.into_rgba_f32().collect())
+        .unwrap_or_default();
+
     let prim_joints: Vec<[u16; 4]> = if has_skin {
         reader
             .read_joints(0)
@@ -1465,6 +1504,7 @@ fn merge_primitive(
             position,
             normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
             uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+            color: colors.get(i).copied().unwrap_or([1.0; 4]),
         });
         if has_skin {
             vertex_joints.push(prim_joints.get(i).copied().unwrap_or([0, 0, 0, 0]));
@@ -1889,6 +1929,7 @@ impl MeshLoader {
                 uv: v.uv,
                 joints: model.vertex_joints.get(i).copied().unwrap_or([0, 0, 0, 0]),
                 weights: model.vertex_weights.get(i).copied().unwrap_or([0.0; 4]),
+                color: v.color,
             })
             .collect();
         let vertex_bytes = unsafe {
@@ -3400,13 +3441,15 @@ mod tests {
     /// test falla aquí en vez de deformar la malla en silencio.
     #[test]
     fn skinned_vertex_respeta_el_contrato_de_offsets() {
-        assert_eq!(std::mem::size_of::<Vertex>(), 32);
-        assert_eq!(std::mem::size_of::<SkinnedVertex>(), 56);
+        assert_eq!(std::mem::size_of::<Vertex>(), 48);
+        assert_eq!(std::mem::offset_of!(Vertex, color), 32);
+        assert_eq!(std::mem::size_of::<SkinnedVertex>(), 72);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, position), 0);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, normal), 12);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, uv), 24);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, joints), 32);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, weights), 40);
+        assert_eq!(std::mem::offset_of!(SkinnedVertex, color), 56);
     }
 
     /// Construye un .glb mínimo CON piel en memoria: un triángulo, dos

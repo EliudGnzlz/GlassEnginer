@@ -10,6 +10,7 @@ use glass_core::scene::MaterialData;
 use serde_yaml::Value;
 
 use crate::documentos::DocumentoUnity;
+use crate::shaderlab::ShaderLab;
 use crate::RipperError;
 
 /// GUID de los recursos extra integrados de Unity (shader Standard).
@@ -41,7 +42,19 @@ pub fn convertir_material(
     resolver: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
     let (material, avisos) = documento_raiz(ruta, texto, "Material")?;
-    convertir_material_valor(ruta, &material, avisos, resolver)
+    convertir_material_valor(ruta, &material, avisos, resolver, None)
+}
+
+/// Como `convertir_material`, con el ShaderLab del shader del
+/// material ya parseado (estado de superficie y stencil).
+pub fn convertir_material_con_shaderlab(
+    ruta: &str,
+    texto: &str,
+    resolver: &dyn Fn(&str) -> Option<String>,
+    shaderlab: Option<&ShaderLab>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let (material, avisos) = documento_raiz(ruta, texto, "Material")?;
+    convertir_material_valor(ruta, &material, avisos, resolver, shaderlab)
 }
 
 /// Convierte un `.mat` ya parseado a documentos (YAML o binario).
@@ -51,7 +64,25 @@ pub fn convertir_material_docs(
     resolver: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
     let (material, avisos) = documento_raiz_docs(ruta, docs, "Material")?;
-    convertir_material_valor(ruta, &material, avisos, resolver)
+    convertir_material_valor(ruta, &material, avisos, resolver, None)
+}
+
+/// Como `convertir_material_docs`, resolviendo el ShaderLab por el
+/// GUID de `m_Shader` contra los `.shader` del paquete.
+pub fn convertir_material_docs_con_shaderlab(
+    ruta: &str,
+    docs: &[DocumentoUnity],
+    resolver: &dyn Fn(&str) -> Option<String>,
+    resolver_shader: &dyn Fn(&str) -> Option<ShaderLab>,
+) -> Result<(MaterialData, Vec<String>), RipperError> {
+    let (material, avisos) = documento_raiz_docs(ruta, docs, "Material")?;
+    let guid = material
+        .get("m_Shader")
+        .and_then(|s| s.get("guid"))
+        .and_then(texto_escalar)
+        .unwrap_or_default();
+    let shaderlab = resolver_shader(&guid);
+    convertir_material_valor(ruta, &material, avisos, resolver, shaderlab.as_ref())
 }
 
 fn convertir_material_valor(
@@ -59,6 +90,7 @@ fn convertir_material_valor(
     material: &Value,
     mut avisos: Vec<String>,
     resolver: &dyn Fn(&str) -> Option<String>,
+    shaderlab: Option<&ShaderLab>,
 ) -> Result<(MaterialData, Vec<String>), RipperError> {
     let _ = ruta;
     let mut shader = Shader::detectar(material);
@@ -71,9 +103,15 @@ fn convertir_material_valor(
         shader = Shader::SkyboxNoSoportado;
     }
     match &shader {
-        Shader::Generico(guid, file_id) => avisos.push(format!(
-            "shader sin mapa de propiedades (guid {guid} fileID {file_id}): se convierte por propiedades convencionales"
-        )),
+        Shader::Generico(guid, file_id) => avisos.push(match shaderlab {
+            Some(sl) => format!(
+                "shader «{}» (guid {guid}): estado ShaderLab aplicado (queue/mezcla/profundidad/stencil); el fragmento HLSL no se traduce, sombreado {} por propiedades convencionales",
+                sl.nombre, sl.shading
+            ),
+            None => format!(
+                "shader sin mapa de propiedades (guid {guid} fileID {file_id}): se convierte por propiedades convencionales"
+            ),
+        }),
         Shader::SkyboxNoSoportado => avisos.push(
             "shader Skybox/* no procedural (Cubemap/Panoramic/6 Sided o copia): sin equivalente en el motor todavía; se importa como skybox no soportado y no se dibuja"
                 .to_string(),
@@ -84,7 +122,16 @@ fn convertir_material_valor(
         normalizar_generico(&mut propiedades);
     }
     let mut datos = MaterialData::default();
-    aplicar(&mut datos, shader, &propiedades, resolver, &mut avisos);
+    aplicar(&mut datos, shader, &propiedades, resolver, &mut avisos, shaderlab);
+    if let Some(sl) = shaderlab {
+        aplicar_shaderlab(&mut datos, sl, &propiedades, resolver, &mut avisos);
+    }
+    // m_CustomRenderQueue: -1 = la del shader; >= 0 manda el material.
+    if let Some(q) = material.get("m_CustomRenderQueue").and_then(entero) {
+        if q >= 0 {
+            datos.render_queue = q as i32;
+        }
+    }
     Ok((datos, avisos))
 }
 
@@ -435,6 +482,164 @@ fn aplicar_skybox_procedural(
     }
 }
 
+
+/// Valor numérico de un comando ShaderLab: literal, `[_Prop]`
+/// (guardada en el material o default de Properties) o nombre.
+fn valor_shaderlab(
+    valor: &str,
+    sl: &ShaderLab,
+    propiedades: &Propiedades,
+) -> Option<f32> {
+    let v = valor.trim();
+    if let Some(prop) = v.strip_prefix("[_").and_then(|r| r.strip_suffix(']')) {
+        let nombre = format!("_{prop}");
+        if let Some((_, guardado)) = propiedades.flotantes.iter().find(|(n, _)| *n == nombre) {
+            if let Some(x) = numero(guardado) {
+                return Some(x);
+            }
+        }
+        return sl.defaults_num.get(&nombre).copied();
+    }
+    v.parse().ok()
+}
+
+/// Nombre de un comando que puede venir como `[_Prop]` numérica
+/// (enums de Unity: BlendFactor, CompareFunction, CullMode…).
+fn nombre_shaderlab(
+    valor: &str,
+    sl: &ShaderLab,
+    propiedades: &Propiedades,
+    enum_numerico: &[&str],
+) -> String {
+    let v = valor.trim();
+    if v.starts_with('[') {
+        if let Some(x) = valor_shaderlab(v, sl, propiedades) {
+            let i = x.round() as i64;
+            if i >= 0 && (i as usize) < enum_numerico.len() {
+                return enum_numerico[i as usize].to_string();
+            }
+        }
+        return String::new();
+    }
+    v.to_string()
+}
+
+const ENUM_BLEND: &[&str] = &[
+    "Zero", "One", "DstColor", "SrcColor", "OneMinusDstColor", "SrcAlpha",
+    "OneMinusSrcColor", "DstAlpha", "OneMinusDstAlpha", "SrcAlphaSaturate",
+    "OneMinusSrcAlpha",
+];
+const ENUM_COMP: &[&str] = &[
+    "Never", "Never", "Less", "Equal", "LEqual", "Greater", "NotEqual",
+    "GEqual", "Always",
+];
+const ENUM_CULL: &[&str] = &["Off", "Front", "Back"];
+
+/// Aplica el estado ShaderLab del shader sobre el material ya
+/// convertido por propiedades: queue, mezcla, máscara, profundidad,
+/// cull, stencil y sombreado. La textura/color base caen a la
+/// primera propiedad declarada del shader si no hubo _MainTex/_Color
+/// (p. ej. `_ReticuleAlpha` de la retícula holográfica).
+fn aplicar_shaderlab(
+    datos: &mut MaterialData,
+    sl: &ShaderLab,
+    propiedades: &Propiedades,
+    resolver: &dyn Fn(&str) -> Option<String>,
+    avisos: &mut Vec<String>,
+) {
+    if let Some(q) = sl.queue {
+        datos.render_queue = q;
+    }
+    datos.shading = sl.shading.clone();
+    datos.vertex_color = sl.vertex_color;
+    datos.blend_src = nombre_shaderlab(&sl.blend_src, sl, propiedades, ENUM_BLEND);
+    datos.blend_dst = nombre_shaderlab(&sl.blend_dst, sl, propiedades, ENUM_BLEND);
+    datos.blend_src_alpha =
+        nombre_shaderlab(&sl.blend_src_alpha, sl, propiedades, ENUM_BLEND);
+    datos.blend_dst_alpha =
+        nombre_shaderlab(&sl.blend_dst_alpha, sl, propiedades, ENUM_BLEND);
+    datos.blend_op = sl.blend_op.clone();
+    datos.blend_op_alpha = sl.blend_op_alpha.clone();
+    datos.color_mask = sl.color_mask.clone();
+    datos.depth_write = Some(match sl.depth_write.as_str() {
+        "Off" | "off" => false,
+        "On" | "on" => true,
+        otro => valor_shaderlab(otro, sl, propiedades).is_none_or(|x| x >= 0.5),
+    });
+    datos.depth_test = nombre_shaderlab(&sl.depth_test, sl, propiedades, ENUM_COMP);
+    datos.cull = match nombre_shaderlab(&sl.cull, sl, propiedades, ENUM_CULL).as_str() {
+        "Front" => "front".into(),
+        "Off" => "both".into(),
+        _ => "back".into(),
+    };
+    // Transparente en el sentido de ordenación de Unity: cola en el
+    // rango transparente (>= 2501) o mezcla sin queue declarada.
+    datos.transparent = datos.render_queue > 2500
+        || (sl.queue.is_none() && !datos.blend_src.is_empty());
+    if let Some(st) = &sl.stencil {
+        datos.stencil_enabled = true;
+        let entero_de = |v: &str, defecto: u32| -> u32 {
+            valor_shaderlab(v, sl, propiedades)
+                .map(|x| (x.round() as i64).clamp(0, 255) as u32)
+                .unwrap_or(defecto)
+        };
+        datos.stencil_ref = entero_de(&st.ref_, 0);
+        datos.stencil_read_mask = entero_de(&st.read_mask, 255);
+        datos.stencil_write_mask = entero_de(&st.write_mask, 255);
+        let comp = |v: &str| nombre_shaderlab(v, sl, propiedades, ENUM_COMP);
+        datos.stencil_comp = if st.comp.is_empty() { "Always".into() } else { comp(&st.comp) };
+        datos.stencil_pass = if st.pass.is_empty() { "Keep".into() } else { st.pass.clone() };
+        datos.stencil_fail = if st.fail.is_empty() { "Keep".into() } else { st.fail.clone() };
+        datos.stencil_zfail = if st.zfail.is_empty() { "Keep".into() } else { st.zfail.clone() };
+        datos.stencil_comp_front = comp(&st.comp_front);
+        datos.stencil_pass_front = st.pass_front.clone();
+        datos.stencil_fail_front = st.fail_front.clone();
+        datos.stencil_zfail_front = st.zfail_front.clone();
+        datos.stencil_comp_back = comp(&st.comp_back);
+        datos.stencil_pass_back = st.pass_back.clone();
+        datos.stencil_fail_back = st.fail_back.clone();
+        datos.stencil_zfail_back = st.zfail_back.clone();
+    }
+    if datos.texture.is_empty() {
+        for nombre in &sl.texturas {
+            if let Some((_, entorno)) = propiedades
+                .texturas
+                .iter()
+                .find(|(n, v)| n == nombre && tiene_textura(v))
+            {
+                aplicar_textura(datos, nombre, entorno, resolver, avisos);
+                break;
+            }
+        }
+    }
+    // Color base: si el material no guardó _Color/_BaseColor, el
+    // primer color declarado del shader (guardado o su default).
+    let guardo_base = propiedades
+        .colores
+        .iter()
+        .any(|(n, _)| n == "_Color" || n == "_BaseColor");
+    if !guardo_base {
+        for nombre in &sl.colores {
+            if let Some((_, valor)) = propiedades.colores.iter().find(|(n, _)| n == nombre) {
+                if let Some(rgba) = color(valor) {
+                    datos.albedo = rgba;
+                    break;
+                }
+            }
+            if let Some(rgba) = sl.defaults_color.get(nombre) {
+                datos.albedo = *rgba;
+                break;
+            }
+        }
+    }
+    if sl.pases > 1 {
+        avisos.push(format!(
+            "shader «{}» con {} pases: solo se aplica el estado del primero",
+            sl.nombre, sl.pases
+        ));
+    }
+}
+
 /// Aplica el mapa de propiedades del shader sobre `datos`.
 fn aplicar(
     datos: &mut MaterialData,
@@ -442,6 +647,7 @@ fn aplicar(
     propiedades: &Propiedades,
     resolver: &dyn Fn(&str) -> Option<String>,
     avisos: &mut Vec<String>,
+    shaderlab: Option<&ShaderLab>,
 ) {
     match shader {
         Shader::SkyboxProcedural => {
@@ -488,7 +694,11 @@ fn aplicar(
             "_MetallicGlossMap" | "_SpecGlossMap" => avisos.push(format!(
                 "la propiedad {nombre} no se convierte: su empaquetado de canales difiere del mapa metálico-rugosidad del motor"
             )),
-            _ => avisos.push(sin_equivalente(nombre)),
+            _ => {
+                if !shaderlab.is_some_and(|sl| sl.texturas.iter().any(|t| t == nombre)) {
+                    avisos.push(sin_equivalente(nombre));
+                }
+            }
         }
     }
 
@@ -513,7 +723,9 @@ fn aplicar(
             .find(|(n, _)| *n == nombre)
             .map(|&(_, d)| d);
         if !mapeado && defecto_inerte.is_none() {
-            avisos.push(sin_equivalente(nombre));
+            if !shaderlab.is_some_and(|sl| sl.defaults_num.contains_key(nombre)) {
+                avisos.push(sin_equivalente(nombre));
+            }
             continue;
         }
         let Some(x) = numero(valor) else {
@@ -521,7 +733,9 @@ fn aplicar(
             continue;
         };
         if let Some(defecto) = defecto_inerte {
-            if (x - defecto).abs() > TOLERANCIA_INERTE {
+            // Con ShaderLab, _ZWrite/_SrcBlend/… alimentan los
+            // comandos [_Prop] del pase: no son inertes.
+            if shaderlab.is_none() && (x - defecto).abs() > TOLERANCIA_INERTE {
                 avisos.push(sin_equivalente(nombre));
             }
             continue;
@@ -572,7 +786,9 @@ fn aplicar(
         }
         let es_base = nombre == shader.color_base();
         if !es_base && nombre != "_EmissionColor" {
-            avisos.push(sin_equivalente(nombre));
+            if !shaderlab.is_some_and(|sl| sl.colores.iter().any(|c| c == nombre)) {
+                avisos.push(sin_equivalente(nombre));
+            }
             continue;
         }
         let Some(rgba) = color(valor) else {
