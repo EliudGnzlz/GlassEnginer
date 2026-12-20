@@ -2919,8 +2919,7 @@ impl ViewportPanel {
 
             // Camera Preview tipo Unity (corrección 2026-12-20): ventanita
             // overlay en la vista Escena con lo que ve la cámara,
-            // arrastrable por su cabecera y redimensionable por la
-            // esquina; el contenido llena la ventanita al redimensionar.
+            // arrastrable por su cabecera; el contenido llena la ventanita.
             // Si la selección es una cámara, la preview la sigue (como
             // Unity al seleccionar una cámara); si no, la cámara activa.
             // Reutiliza la textura de juego que la app ya renderiza
@@ -2951,8 +2950,16 @@ impl ViewportPanel {
             };
             if self.mini_game_visible {
                 let ancho = self.ancho_mini_game.clamp(160.0, 640.0);
-                let alto = ancho * 9.0 / 16.0;
-                let tam = egui::vec2(ancho + 10.0, alto + 34.0);
+                // Alto según el aspecto real de la textura de cámara:
+                // forzar 16:9 dejaba bandas negras dentro de la
+                // ventanita cuando Game tenía otro aspecto.
+                let aspecto = if self.game_width > 1.0 && self.game_height > 1.0 {
+                    (self.game_height / self.game_width).clamp(0.25, 2.0)
+                } else {
+                    9.0 / 16.0
+                };
+                let alto = ancho * aspecto;
+                let tam = egui::vec2(ancho + 10.0, alto + 28.0);
                 let pos = limitar_posicion(
                     self.pos_mini_game.unwrap_or_else(|| {
                         rect.right_bottom() - tam - egui::vec2(14.0, 14.0)
@@ -2961,7 +2968,6 @@ impl ViewportPanel {
                     rect,
                 );
                 let mut delta = egui::Vec2::ZERO;
-                let mut delta_ancho = 0.0_f32;
                 let mut cerrar = false;
                 egui::Area::new(egui::Id::new("mini_game"))
                     .current_pos(pos)
@@ -2969,6 +2975,12 @@ impl ViewportPanel {
                     .order(egui::Order::Foreground)
                     .show(ui.ctx(), |ui| {
                         marco_mini_ventana().show(ui, |ui| {
+                            // Ancho exacto de la ventanita: sin esto la
+                            // fila del asa (right_to_left) expandía el
+                            // marco a todo el ancho disponible y quedaba
+                            // una franja vacía a la derecha de la imagen.
+                            ui.set_width(ancho);
+                            ui.set_height(alto + 24.0);
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.horizontal(|ui| {
                                 let (hdr, hdr_resp) = ui.allocate_exact_size(
@@ -3016,33 +3028,6 @@ impl ViewportPanel {
                                     ui.label("(sin cámara todavía)");
                                 }
                             }
-                            // Asa de tamaño en la esquina inferior derecha.
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (grip, grip_resp) = ui.allocate_exact_size(
-                                        egui::vec2(14.0, 10.0),
-                                        egui::Sense::drag(),
-                                    );
-                                    let color = egui::Color32::from_rgb(140, 140, 140);
-                                    for i in 0..3 {
-                                        let d = i as f32 * 4.0;
-                                        ui.painter().line_segment(
-                                            [
-                                                grip.right_bottom() - egui::vec2(d + 2.0, 2.0),
-                                                grip.right_bottom() - egui::vec2(2.0, d + 2.0),
-                                            ],
-                                            egui::Stroke::new(1.0, color),
-                                        );
-                                    }
-                                    if grip_resp.dragged() {
-                                        delta_ancho = grip_resp.drag_delta().x;
-                                    }
-                                    let _ = grip_resp
-                                        .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
-                                        .on_hover_text("Arrastrar para cambiar el tamaño");
-                                },
-                            );
                         });
                     });
                 if cerrar {
@@ -3052,9 +3037,6 @@ impl ViewportPanel {
                     self.pos_mini_game = Some(limitar_posicion(pos + delta, tam, rect));
                 } else if self.pos_mini_game.is_some() {
                     self.pos_mini_game = Some(pos);
-                }
-                if delta_ancho != 0.0 {
-                    self.ancho_mini_game = (ancho + delta_ancho).clamp(160.0, 640.0);
                 }
             }
 

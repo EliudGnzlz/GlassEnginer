@@ -127,6 +127,25 @@ pub struct VarianteEnEdicion {
     pub fuente_base: String,
 }
 
+/// Game solo acoplado (orden D3m3tr10 2026-12-20): si la pestaña
+/// Game vive en una superficie flotante (layout guardado de antes),
+/// se devuelve a la superficie principal. Devuelve si reacopló.
+/// Camera Preview es otra cosa: ventanita overlay sobre Escena.
+fn reacoplar_game_si_flotante(dock_state: &mut DockState<EditorTab>) -> bool {
+    let Some(path) = dock_state.find_tab(&EditorTab::GameView) else {
+        return false;
+    };
+    if path.surface.is_main() {
+        return false;
+    }
+    let _ = dock_state.remove_tab(path);
+    dock_state.push_to_first_leaf(EditorTab::GameView);
+    if let Some(nueva) = dock_state.find_tab(&EditorTab::GameView) {
+        let _ = dock_state.set_active_tab(nueva);
+    }
+    true
+}
+
 pub struct EditorDockingLayout {
     pub hierarchy: HierarchyPanel,
     pub viewport: ViewportPanel,
@@ -389,11 +408,12 @@ impl EditorDockingLayout {
     /// Unity: dar a Play lleva a la pantalla de juego). Si el layout
     /// actual no tiene pestaña de Juego, no hace nada.
     pub fn focus_game_tab(&mut self) {
+        // Orden D3m3tr10 2026-12-20: Game solo acoplado, sin ventana
+        // flotante. La ventanita que se queda es Camera Preview
+        // sobre Escena. Si un layout guardado trae Game flotante, se
+        // reacopla antes de traerlo al frente.
+        reacoplar_game_si_flotante(&mut self.dock_state);
         if let Some(path) = self.dock_state.find_tab(&EditorTab::GameView) {
-            // Como Unity: Game es panel acoplable Y flotante; Play lo
-            // trae al frente sin reacoplarlo. El hit-test UI mapea
-            // contra el rect visible del panel (game_rect), sea
-            // acoplado o flotante, así que flotante no lo rompe.
             let _ = self.dock_state.set_active_tab(path);
         }
     }
@@ -2100,6 +2120,9 @@ impl EditorDockingLayout {
                 self.set_tab_visible(EditorTab::MeshForge, true);
             }
         } else {
+            // Game solo acoplado: ningún frame lo dibuja flotante,
+            // ni con un layout guardado anterior a la orden.
+            reacoplar_game_si_flotante(&mut self.dock_state);
             let estilo = estilo_dock(ui.style().as_ref());
             DockArea::new(&mut self.dock_state)
                 .style(estilo)
@@ -2687,6 +2710,13 @@ impl<'a> TabViewer for EditorTabViewer<'a> {
         egui::Id::new(*tab)
     }
 
+    fn allowed_in_windows(&self, tab: &mut Self::Tab) -> bool {
+        // Game solo acoplado (orden D3m3tr10 2026-12-20): arrastrar
+        // su pestaña no crea ventana flotante. Camera Preview es la
+        // ventanita overlay sobre Escena, no este panel.
+        !matches!(tab, EditorTab::GameView)
+    }
+
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         match tab {
             EditorTab::Hierarchy => "🌿 Jerarquía".into(),
@@ -3228,6 +3258,20 @@ mod tests_maximizar {
             ]
         );
         assert_eq!(hoja.active, TabIndex(2));
+    }
+
+    #[test]
+    fn game_flotante_se_reacopla_y_acoplado_no_se_toca() {
+        let mut estado = DockState::new(vec![EditorTab::SceneView, EditorTab::GameView]);
+        assert!(!reacoplar_game_si_flotante(&mut estado));
+        let path = estado.find_tab(&EditorTab::GameView).unwrap();
+        estado.detach_tab(
+            path,
+            egui::Rect::from_min_size(egui::Pos2::new(10.0, 10.0), egui::Vec2::new(320.0, 240.0)),
+        );
+        assert!(!estado.find_tab(&EditorTab::GameView).unwrap().surface.is_main());
+        assert!(reacoplar_game_si_flotante(&mut estado));
+        assert!(estado.find_tab(&EditorTab::GameView).unwrap().surface.is_main());
     }
 
     #[test]
