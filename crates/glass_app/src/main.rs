@@ -14793,7 +14793,7 @@ for name in wanted {
                 let mut poda_overrides: Vec<(u64, u32)> = Vec::new();
                 let has_sun_frame = if scene.main_light().is_some() { 1.0 } else { 0.0 };
                 // Cachés por frame: enlace entidad→objeto y LOD por modelo.
-                let mut enlace_objeto_cache: std::collections::HashMap<(String, String), Option<(usize, std::rc::Rc<Vec<usize>>)>> = std::collections::HashMap::new();
+                let mut enlace_objeto_cache: std::collections::HashMap<(String, String), Option<(usize, std::rc::Rc<Vec<usize>>, Option<[f32; 16]>)>> = std::collections::HashMap::new();
                 let mut lod_cache: std::collections::HashMap<String, std::rc::Rc<(std::collections::HashMap<usize, (String, u32)>, std::collections::HashMap<String, Vec<u32>>)>> = std::collections::HashMap::new();
 
 
@@ -14889,7 +14889,7 @@ for name in wanted {
                         // Enlace entidad→objeto (cacheado por frame): la
                         // entidad dibuja SOLO los rangos de su objeto y se
                         // recorta por las cotas de ESE objeto.
-                        let enlace_objeto: Option<(usize, std::rc::Rc<Vec<usize>>)> = if using_model {
+                        let enlace_objeto: Option<(usize, std::rc::Rc<Vec<usize>>, Option<[f32; 16]>)> = if using_model {
                             model_key.and_then(|k| {
                                 let explicito = ent.mesh.as_ref().map(|m| m.object.as_str()).unwrap_or("");
                                 let clave = (k.to_string(), if explicito.is_empty() { ent.name.clone() } else { explicito.to_string() });
@@ -14905,7 +14905,14 @@ for name in wanted {
                                     } else {
                                         objs.iter().enumerate().find(|(_, o)| o.name == explicito)?
                                     };
-                                    if obj.ranges.is_empty() { None } else { Some((idx, std::rc::Rc::new(obj.ranges.clone()))) }
+                                    if obj.ranges.is_empty() { None } else { Some((idx, std::rc::Rc::new(obj.ranges.clone()),
+                                        // Solo con objeto explícito (importación
+                                        // Unity: el Transform del prefab manda y
+                                        // el nodo GLB es layout del documento).
+                                        // Por nombre (escena glTF autorada: la
+                                        // jerarquía de entidades ES la de nodos)
+                                        // se conserva el comportamiento histórico.
+                                        if explicito.is_empty() { None } else { glass_core::math::mat4_inverse_affine(obj.transform) })) }
                                 });
                                 enlace_objeto_cache.insert(clave, v.clone());
                                 v
@@ -14953,7 +14960,21 @@ for name in wanted {
                                     }
                                     None
                                 });
-                            colocacion.unwrap_or(model)
+                            // Sin piel: la fusión hornea la global del
+                            // nodo en los vértices (layout del documento:
+                            // p. ej. la mira a +0,6 m en el atlas de
+                            // adjuntos). Unity dibuja el Mesh en espacio
+                            // LOCAL y el Transform de la entidad lo
+                            // coloca; sin deshacer la global, el adjunto
+                            // flotaba desacoplado del arma (NeoFPS
+                            // 2026-12-20). Misma inversa que el collider
+                            // de malla en object_geometry.
+                            colocacion.unwrap_or_else(|| {
+                                match enlace_objeto.as_ref().and_then(|(_, _, inv)| *inv) {
+                                    Some(inv) => glass_core::mat4_mul(model, inv),
+                                    None => model,
+                                }
+                            })
                         } else {
                             model
                         };
@@ -14968,7 +14989,7 @@ for name in wanted {
                         // fuera de vista puede proyectar dentro.
                         let (lmin, lmax) = if using_model {
                             model_key
-                                .and_then(|k| enlace_objeto.as_ref().and_then(|(idx, _)| cache.object_bounds(k, *idx)).or_else(|| cache.bounds(k)))
+                                .and_then(|k| enlace_objeto.as_ref().and_then(|(idx, _, _)| cache.object_bounds(k, *idx)).or_else(|| cache.bounds(k)))
                                 .unwrap_or(([-1.0e6, -1.0e6, -1.0e6], [1.0e6, 1.0e6, 1.0e6]))
                         } else {
                             ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
@@ -15047,7 +15068,7 @@ for name in wanted {
                         // entidad por archivo). Sin este enlace, cada
                         // entidad de una escena importada dibujaba el modelo
                         // completo con SU material y las copias se pisaban.
-                        let rangos_objeto: Option<Vec<usize>> = enlace_objeto.as_ref().map(|(_, r)| (**r).clone());
+                        let rangos_objeto: Option<Vec<usize>> = enlace_objeto.as_ref().map(|(_, r, _)| (**r).clone());
                         let ranges = if using_model {
                             model_key
                                 .and_then(|k| cache.primitive_ranges.get(k))

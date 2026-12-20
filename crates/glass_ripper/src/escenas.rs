@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    AnimatorData, AudioSourceData, CameraData, CanvasData, JointData, LightData, MeshData,
+    AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, FogData, JointData,
+    LightData, MeshData,
     ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
 use glass_core::{EntityData, Prefab};
@@ -1766,7 +1767,7 @@ fn ejecutar_nucleo(
                 .entry(id_ref(&d.valor, "m_GameObject"))
                 .or_default()
                 .push(d);
-        } else if d.clase != 1 && d.clase != 1001 {
+        } else if d.clase != 1 && d.clase != 1001 && d.clase != 104 {
             match omitidas.iter_mut().find(|o| o.0 == d.clase) {
                 Some(o) => o.2 += 1,
                 None => omitidas.push((d.clase, d.nombre.clone(), 1)),
@@ -2268,6 +2269,70 @@ fn ejecutar_nucleo(
         }
     }
 
+    // RenderSettings (ClassID 104, ajustes de escena de Unity: ambiente
+    // y niebla por escena, docs RenderSettings/AmbientMode): se
+    // materializa como entidad portadora «RenderSettings» con el
+    // AmbientComponent/FogData del motor. Sin esto la escena caía al
+    // ambiente heredado brillante y el entorno se veía lavado/blanco
+    // (NeoFPS DemoFacility 2026-12-20: ambiente Unity oscuro 0,1 con
+    // intensidad 1,5 frente a cielo heredado 0,82).
+    // AmbientMode Unity: 0 Skybox, 1 Trilight, 3 Flat, 4 Custom.
+    // Skybox/Custom se aproximan con los colores trilight guardados
+    // (el probe del skybox no se convierte todavía); la intensidad
+    // m_AmbientIntensity solo multiplica en modo Skybox, como Unity.
+    if let Some(d) = docs.iter().find(|d| d.clase == 104) {
+        let v = &d.valor;
+        let rgb = |clave: &str| -> Option<[f32; 3]> {
+            campo(v, clave).and_then(color).map(|c| [c[0], c[1], c[2]])
+        };
+        let modo = entero_de(v, "m_AmbientMode").unwrap_or(0);
+        let (sky, equator, ground) = if modo == 3 {
+            let plano = rgb("m_AmbientLight")
+                .or_else(|| rgb("m_AmbientSkyColor"))
+                .unwrap_or([0.0; 3]);
+            (plano, plano, plano)
+        } else {
+            (
+                rgb("m_AmbientSkyColor").unwrap_or([0.0; 3]),
+                rgb("m_AmbientEquatorColor").unwrap_or([0.0; 3]),
+                rgb("m_AmbientGroundColor").unwrap_or([0.0; 3]),
+            )
+        };
+        let intensity = if modo == 0 || modo == 4 {
+            flotante(v, "m_AmbientIntensity").unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let nuevo_id = entidades.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let mut portadora = entidad_vacia(nuevo_id);
+        portadora.name = "RenderSettings".to_string();
+        portadora.components = vec!["Transform".to_string(), "Ambiente".to_string()];
+        portadora.ambient = Some(AmbientComponent { sky, equator, ground, intensity });
+        if booleano(v, "m_Fog") {
+            // FogMode Unity: 1 Linear, 2 Exponential, 3 ExpSquared.
+            // El motor tiene niebla lineal: la exponencial se aproxima
+            // con far = 1/densidad (declarado; a densidades típicas de
+            // interior el efecto es despreciable en ambos modelos).
+            let fog_mode = entero_de(v, "m_FogMode").unwrap_or(1);
+            let (near, far) = if fog_mode == 1 {
+                (
+                    flotante(v, "m_LinearFogStart").unwrap_or(0.0),
+                    flotante(v, "m_LinearFogEnd").unwrap_or(500.0),
+                )
+            } else {
+                let densidad = flotante(v, "m_FogDensity").unwrap_or(0.01).max(1e-6);
+                (0.0, (1.0 / densidad).min(10000.0))
+            };
+            portadora.components.push("Niebla".to_string());
+            portadora.fog = Some(FogData {
+                color: rgb("m_FogColor").unwrap_or([0.5, 0.5, 0.5]),
+                near,
+                far,
+            });
+        }
+        entidades.push(portadora);
+    }
+
     Nucleo {
         entidades,
         planas,
@@ -2510,7 +2575,9 @@ pub fn convertir_escena_docs(
     informe: &mut InformeImportacion,
 ) -> Result<Vec<EntityData>, RipperError> {
     let (entidades, mut avisos, resumen) = convertir_escena_con_resumen_docs(docs, ctx, prefabs);
-    if entidades.is_empty() {
+    // La portadora RenderSettings no cuenta como entidad de escena
+    // para el aviso de escena vacía.
+    if entidades.iter().all(|e| e.name == "RenderSettings") {
         let hay_go = docs.iter().any(|d| {
             (d.clase == 1 && !d.stripped) || (d.clase == 1001 && d.nombre == "PrefabInstance")
         });
@@ -2572,7 +2639,8 @@ mod tests_escena_vacia {
             &mut informe,
         )
         .expect("escena solo-settings convierte con aviso");
-        assert!(entidades.is_empty());
+        assert_eq!(entidades.len(), 1);
+        assert_eq!(entidades[0].name, "RenderSettings");
         assert!(informe.lineas.iter().any(|l| {
             l.guid == "guid-escena"
                 && matches!(l.estado, EstadoInforme::ConvertidoConAvisos)
@@ -3815,10 +3883,13 @@ GameObject:
   m_IsActive: 1
 "#;
         let (ents, avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
-        assert_eq!(ents.len(), 1);
-        assert!(avisos
-            .iter()
-            .any(|a| a == "ClassID 104 (RenderSettings): 2 documentos omitidos"));
+        // RenderSettings ya no se omite: entra como entidad portadora
+        // de ambiente/niebla (el primero de los dos documentos manda).
+        assert_eq!(ents.len(), 2);
+        let rs = ents.iter().find(|e| e.name == "RenderSettings").unwrap();
+        assert!(rs.ambient.is_some());
+        assert!(rs.fog.is_none());
+        assert!(!avisos.iter().any(|a| a.contains("ClassID 104")));
     }
 
     #[test]
