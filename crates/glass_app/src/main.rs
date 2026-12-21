@@ -18592,6 +18592,11 @@ impl ApplicationHandler for GlassEngineApp {
         if let Some(raiz) = raiz_info {
             registrar_info_aplicacion(&raiz);
         }
+        // La fachada cargada tiene que ser la de las fuentes vigentes:
+        // si el DLL es viejo, los scripts del proyecto compilan contra
+        // la fachada nueva y sus tipos no resuelven al instanciar
+        // (retest Lu af959bd). Se asegura antes de inicializar el host.
+        project_scripts::asegurar_fachada_actualizada(&self.raiz_motor);
         let managed_dir = self
             .raiz_motor
             .join("managed/GlassEngine.Core/bin/Debug/net8.0");

@@ -206,6 +206,110 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     None
 }
 
+/// Asegura que el DLL de la fachada que el ScriptHost va a cargar
+/// corresponde a sus fuentes. Si el DLL falta o es más antiguo que
+/// algún .cs/.csproj de la fachada, se recompila ANTES de inicializar
+/// el host: cargar una fachada vieja y compilar después los scripts
+/// del proyecto contra la fachada nueva dejaba los tipos del proyecto
+/// irresolubles (GetTypes los descarta en silencio cuando su base o
+/// sus atributos no existen en la fachada cargada; retest Lu af959bd:
+/// 1003 scripts compilados y ensamblado cargado, pero las 5 clases de
+/// la escena no resolvían). En Unity los ensamblados del motor ya
+/// están cargados y vigentes cuando se compilan los scripts.
+/// Sin fuentes de la fachada (instalación) no hay nada que asegurar.
+pub fn asegurar_fachada_actualizada(raiz_motor: &Path) {
+    let dir_fachada = raiz_motor.join("managed").join("GlassEngine.Core");
+    let csproj = dir_fachada.join("GlassEngine.Core.csproj");
+    if !csproj.is_file() {
+        return;
+    }
+    let dll = dir_fachada
+        .join("bin")
+        .join("Debug")
+        .join("net8.0")
+        .join("GlassEngine.Core.dll");
+    if !fachada_desactualizada(&dir_fachada, &dll) {
+        return;
+    }
+    log::info!(
+        "Fachada C# desactualizada respecto a sus fuentes: recompilando antes de cargar el ScriptHost."
+    );
+    let dotnet = std::env::var_os("GLASS_DOTNET")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "dotnet".into());
+    let salida = Command::new(&dotnet)
+        .arg("build")
+        .arg("--nologo")
+        .arg("-v")
+        .arg("q")
+        .arg(&csproj)
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .current_dir(&dir_fachada)
+        .output();
+    let runtimeconfig = dll.with_file_name("GlassEngine.Core.runtimeconfig.json");
+    match salida {
+        Ok(s) if s.status.success() && dll.is_file() && runtimeconfig.is_file() => {
+            log::info!("Fachada C# recompilada: {}", dll.display());
+        }
+        Ok(s) => {
+            log::error!(
+                "La recompilación de la fachada C# falló (código {:?}); el ScriptHost cargará el DLL existente y los scripts del proyecto pueden no resolver.",
+                s.status.code()
+            );
+        }
+        Err(e) => {
+            log::error!(
+                "No se pudo ejecutar {:?} para recompilar la fachada C#: {e}",
+                dotnet
+            );
+        }
+    }
+}
+
+/// true si el DLL de la fachada falta o algún fuente (.cs/.csproj,
+/// fuera de bin/obj) es más nuevo que él.
+fn fachada_desactualizada(dir_fachada: &Path, dll: &Path) -> bool {
+    // Sin runtimeconfig el ScriptHost no inicializa aunque el DLL exista.
+    if !dll
+        .with_file_name("GlassEngine.Core.runtimeconfig.json")
+        .is_file()
+    {
+        return true;
+    }
+    let Some(mtime_dll) = mtime(dll) else {
+        return true;
+    };
+    fn hay_fuente_mas_nueva(dir: &Path, mtime_dll: SystemTime) -> bool {
+        let Ok(entradas) = fs::read_dir(dir) else {
+            return false;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            let Ok(tipo) = entrada.file_type() else {
+                continue;
+            };
+            if tipo.is_dir() {
+                let excluido = entrada
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n == "bin" || n == "obj");
+                if !excluido && hay_fuente_mas_nueva(&ruta, mtime_dll) {
+                    return true;
+                }
+            } else if ruta
+                .extension()
+                .is_some_and(|e| e == "cs" || e == "csproj")
+                && mtime(&ruta).is_some_and(|m| m > mtime_dll)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    hay_fuente_mas_nueva(dir_fachada, mtime_dll)
+}
+
 /// Contenido del .csproj que compila los scripts del proyecto contra la fachada.
 fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path, nombre: &str) -> String {
     let mut compile = String::new();
@@ -477,6 +581,33 @@ mod tests {
 
         // DLL inexistente: nunca fresco.
         assert!(!esta_fresco(&dir.join("falta.dll"), &[cs_viejo], &fachada));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fachada_desactualizada_si_fuente_mas_nueva_o_dll_ausente() {
+        let dir = dir_temporal("fachada");
+        let base = SystemTime::now() - Duration::from_secs(1000);
+        let dll = dir.join("bin/Debug/net8.0/GlassEngine.Core.dll");
+        crear_con_mtime(&dir.join("RuntimeBridge.cs"), base);
+        crear_con_mtime(&dll, base + Duration::from_secs(10));
+        crear_con_mtime(
+            &dll.with_file_name("GlassEngine.Core.runtimeconfig.json"),
+            base + Duration::from_secs(10),
+        );
+        // Generado en obj/ más nuevo: no cuenta como fuente.
+        crear_con_mtime(
+            &dir.join("obj/Debug/Generado.cs"),
+            base + Duration::from_secs(20),
+        );
+        assert!(!fachada_desactualizada(&dir, &dll));
+
+        crear_con_mtime(
+            &dir.join("Hosting/Nuevo.cs"),
+            base + Duration::from_secs(30),
+        );
+        assert!(fachada_desactualizada(&dir, &dll));
+        assert!(fachada_desactualizada(&dir, &dir.join("falta.dll")));
         let _ = fs::remove_dir_all(&dir);
     }
 

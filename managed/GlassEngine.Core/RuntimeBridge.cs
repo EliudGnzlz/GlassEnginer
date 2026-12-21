@@ -5795,6 +5795,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(
                         new System.IO.MemoryStream(bytes));
                     _projectAssembly = assembly;
+                    Log(2, $"Ensamblado de scripts '{assembly.GetName().Name}': {TiposCargables(assembly).Length} tipos cargables.");
                     // Ganchos [RuntimeInitializeOnLoadMethod] del proyecto
                     // y de la fachada: se recogen al cargar y el motor los
                     // dispara con RunRuntimeInitHooks en cada momento.
@@ -5897,7 +5898,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             }
             if (shouldLog)
             {
-                Log(4, $"CreateScriptInstance falló: No se pudo resolver la clase GlassBehaviour ni MonoBehaviour '{typeName}'.");
+                // Distinguir «no existe» de «existe pero no alojable»:
+                // lo segundo apunta a fachada duplicada/vieja (la base
+                // MonoBehaviour sería de otra copia) o a clase abstracta.
+                string detalle = type is null
+                    ? "no se encontró el tipo en ningún ensamblado cargado"
+                    : $"tipo encontrado ({type.FullName}, ensamblado {type.Assembly.GetName().Name}, base {type.BaseType?.FullName ?? "?"}, abstracta={type.IsAbstract}, huésped={(s_monoBehaviourHostEnabled ? "activo" : "apagado")}) pero no es GlassBehaviour ni MonoBehaviour alojable";
+                Log(4, $"CreateScriptInstance falló: No se pudo resolver la clase GlassBehaviour ni MonoBehaviour '{typeName}': {detalle}.");
             }
             return -1;
         }
@@ -7003,15 +7010,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 if (asm is null)
                     return;
-                Type[] candidatos;
-                try
-                {
-                    candidatos = asm.GetTypes();
-                }
-                catch (ReflectionTypeLoadException ex)
-                {
-                    candidatos = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
-                }
+                Type[] candidatos = TiposCargables(asm);
                 foreach (Type t in candidatos)
                 {
                     if (IsHostableMonoBehaviour(t) && vistos.Add(t.FullName ?? t.Name))
@@ -7665,6 +7664,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // Ensamblados cuyos fallos de carga de tipos ya se registraron:
+    // un ReflectionTypeLoadException descartaba tipos en silencio y
+    // la clase parecía simplemente «no resuelta» (retest Lu af959bd).
+    private static readonly HashSet<string> _loaderExceptionsReported = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Tipos cargables de un ensamblado. Si algunos no cargan (base,
+    /// interfaz o atributo ausente en la fachada cargada), se registra
+    /// el motivo una vez por ensamblado en vez de descartarlos en
+    /// silencio.
+    /// </summary>
+    private static Type[] TiposCargables(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            Type[] cargados = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
+            string nombre = assembly.GetName().Name ?? assembly.FullName ?? "?";
+            bool registrar;
+            lock (_sync)
+            {
+                registrar = _loaderExceptionsReported.Add(nombre);
+            }
+            if (registrar)
+            {
+                string motivos = string.Join(" | ", ex.LoaderExceptions
+                    .Where(e => e is not null)
+                    .Select(e => e!.Message)
+                    .Distinct()
+                    .Take(5));
+                Log(4, $"Tipos no cargables en el ensamblado '{nombre}': {cargados.Length}/{ex.Types.Length} tipos cargaron. Motivos: {motivos}");
+            }
+            return cargados;
+        }
+    }
+
     private static Type? ResolveType(string typeName)
     {
         lock (_sync)
@@ -7721,15 +7759,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 return type;
             }
 
-            Type[] projectTypes;
-            try
-            {
-                projectTypes = projectAssembly.GetTypes();
-            }
-            catch (ReflectionTypeLoadException ex)
-            {
-                projectTypes = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
-            }
+            Type[] projectTypes = TiposCargables(projectAssembly);
 
             foreach (var candidate in projectTypes)
             {
@@ -7751,15 +7781,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            Type[] types;
-            try
-            {
-                types = assembly.GetTypes();
-            }
-            catch (ReflectionTypeLoadException ex)
-            {
-                types = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
-            }
+            Type[] types = TiposCargables(assembly);
 
             foreach (var candidate in types)
             {
