@@ -183,6 +183,9 @@ impl MeshBridge for EngineMeshBridge {
         } else {
             format!("e:{entity_id}")
         };
+        if std::env::var_os("GLASS_DRAW_LOG").is_some() {
+            log::info!("VCOLOR_LOG entidad={} compartida={} modelo={} n={} primero={:?}", entity_id, shared, modelo, colors.len(), colors.first());
+        }
         let mut mapa = bloquear(&self.colores);
         if colors.is_empty() {
             mapa.remove(&clave);
@@ -13862,7 +13865,7 @@ let resueltos = if body.has_collider {
                     let (cp, fwd, up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_g = Some([cp[0], cp[1], cp[2], 1.0]);
                     let fov = cam.camera.as_ref().map(|c| c.fov).unwrap_or(60.0);
-                    let near = cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1);
+                    let near = std::env::var("GLASS_NEAR").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or_else(|| cam.camera.as_ref().map(|c| c.near_clip).unwrap_or(0.1));
                     let far = cam.camera.as_ref().map(|c| c.far_clip).unwrap_or(1000.0);
                     let aspect_g = ed.game_resolution.aspect_ratio()
                         .unwrap_or(ed.game_width / ed.game_height)
@@ -16216,6 +16219,39 @@ for name in wanted {
                             // lote: las de líneas viajan aparte y el
                             // renderer las pasa por el pipeline
                             // POLYGON_MODE_LINE.
+                            // Diagnóstico general (GLASS_DRAW_LOG=<subcadena>):
+                            // lote de las entidades cuyo nombre la contiene.
+                            if let Ok(busca) = std::env::var("GLASS_DRAW_LOG") {
+                                if !busca.is_empty() && busca.split(',').any(|b| !b.is_empty() && ent.name.contains(b)) {
+                                    static CUENTA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                                    let n = CUENTA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if n < 8 || n % 600 == 0 {
+                                        let mvp = vp_game_opt.filter(|_| vis_game).map(|vp| matmul(&vp, &model)).unwrap_or(mvp_scene);
+                                        let esquina = |x: f32, y: f32| {
+                                            let v = [x, y, 0.0f32, 1.0];
+                                            let mut o = [0.0f32; 4];
+                                            for fila in 0..4 { for col in 0..4 { o[fila] += mvp[col * 4 + fila] * v[col]; } }
+                                            o
+                                        };
+                                        let det = model[0] * (model[5] * model[10] - model[6] * model[9])
+                                            - model[4] * (model[1] * model[10] - model[2] * model[9])
+                                            + model[8] * (model[1] * model[6] - model[2] * model[5]);
+                                        log::info!("DRAW_LOG n={} ent={} '{}' vis_scene={} vis_game={} modelo={:?} cola={} shader={:?} extra={:?} rango={:?} color={:?} mp={:?} det={:.4} clip00={:?} clip11={:?} model_col3={:?} mesh_v={} mesh_i={} vb={} ib={}",
+                                            n, ent.id, ent.name, vis_scene, vis_game, model_key, extra.5,
+                                            shader_name, extra.4, range, c, mp, det,
+                                            esquina(-0.5, -0.5), esquina(0.5, 0.5),
+                                            [model[12], model[13], model[14]], ent_mesh.vertex_count, ent_mesh.index_count, ash::vk::Handle::as_raw(ent_mesh.vertex_buffer), ash::vk::Handle::as_raw(ent_mesh.index_buffer));
+                                    }
+                                }
+                            }
+                            if std::env::var_os("GLASS_QUEUE_LOG").is_some() && vis_game && extra.5 >= 3000 {
+                                static VISTOS_Q: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(u64, i32, u32)>>> =
+                                    std::sync::OnceLock::new();
+                                let vistos = VISTOS_Q.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                                if vistos.lock().map(|mut v| v.insert((ent.id, extra.5, range.0))).unwrap_or(false) {
+                                    log::info!("COLA_LOG ent={} '{}' cola={} modelo={:?} rango={:?} color={:?} extra={:?}", ent.id, ent.name, extra.5, model_key, range, c, extra.4);
+                                }
+                            }
                             let es_wireframe = ent.mesh.as_ref().map(|m| m.wireframe).unwrap_or(false);
                             if vis_scene { (if es_wireframe { &mut scene_wireframe } else { &mut scene_batches }).push((ent_mesh, glass_renderer::MeshPushConstants {
                                 mvp: mvp_scene,
@@ -16346,17 +16382,44 @@ for name in wanted {
                     // las prioridades a 0 el orden es idéntico al de
                     // antes (ese componente empata siempre).
                     let prioridad = self.graph_sort_priority.get(nombre).copied().unwrap_or(0);
-                    // Clave combinada: (cola de render del contrato de
-                    // materiales, transparente al final, prioridad del
-                    // Master, shader, textura).
-                    (item.8, transp, prioridad, nombre.to_string(), orden_tex[&item.2])
+                    // Unity BIRP: colas 2501-5000 (transparentes) se
+                    // ordenan por distancia back-to-front dentro de
+                    // la cola; las opacas front-to-back es solo
+                    // optimización y aquí se agrupa por shader.
+                    let dist_clave = if item.8 > 2500 {
+                        let m = &item.1.model;
+                        let c = &item.1.camera_pos;
+                        let dx = m[12] - c[0];
+                        let dy = m[13] - c[1];
+                        let dz = m[14] - c[2];
+                        -((dx * dx + dy * dy + dz * dz) * 1000.0) as i64
+                    } else {
+                        0
+                    };
+                    // Clave combinada: (cola, distancia transparente
+                    // descendente, transparente al final, prioridad
+                    // del Master, shader, textura).
+                    (item.8, dist_clave, transp, prioridad, nombre.to_string(), orden_tex[&item.2])
                 });
             }
 
             // Piel ordenada por cola de render (estable): el renderer
             // la intercala con las mallas rígidas en ese orden.
-            scene_skinned.sort_by_key(|item| item.8);
-            game_skinned.sort_by_key(|item| item.8);
+            for piel in [&mut scene_skinned, &mut game_skinned] {
+                piel.sort_by_cached_key(|item| {
+                    let dist_clave = if item.8 > 2500 {
+                        let m = &item.1.model;
+                        let c = &item.1.camera_pos;
+                        let dx = m[12] - c[0];
+                        let dy = m[13] - c[1];
+                        let dz = m[14] - c[2];
+                        -((dx * dx + dy * dy + dz * dz) * 1000.0) as i64
+                    } else {
+                        0
+                    };
+                    (item.8, dist_clave)
+                });
+            }
 
             // Oclusión de audio (Fase 3): cada 150 ms, rayo de la
             // cámara de juego a cada fuente 3D viva; si algo tapa la

@@ -633,13 +633,38 @@ fn aplicar_shaderlab(
             }
         }
     }
+    // Color del surf: `o.Albedo = _GlassColor.rgb` manda sobre el
+    // `_Color` convencional (que puede ser otro color sin uso).
+    let color_de = |nombre: &str| -> Option<[f32; 4]> {
+        propiedades.colores.iter().find(|(n, _)| n == nombre)
+            .and_then(|(_, v)| color(v))
+            .or_else(|| sl.defaults_color.get(nombre).copied())
+    };
+    if !sl.surf_albedo.is_empty() {
+        if let Some(rgba) = color_de(&sl.surf_albedo) {
+            datos.albedo = rgba;
+        }
+    }
+    if !sl.surf_alpha.is_empty() {
+        if let Some(rgba) = color_de(&sl.surf_alpha) {
+            datos.albedo[3] = rgba[3];
+        }
+    }
+    if sl.shading == "unlit_reticule" {
+        let max_i = propiedades.flotantes.iter()
+            .find(|(n, _)| n == "_MaxIntensity")
+            .and_then(|(_, v)| numero(v))
+            .or_else(|| sl.defaults_num.get("_MaxIntensity").copied())
+            .unwrap_or(1.0);
+        datos.emissive_intensity = max_i;
+    }
     // Color base: si el material no guardó _Color/_BaseColor, el
     // primer color declarado del shader (guardado o su default).
     let guardo_base = propiedades
         .colores
         .iter()
         .any(|(n, _)| n == "_Color" || n == "_BaseColor");
-    if !guardo_base {
+    if !guardo_base && sl.surf_albedo.is_empty() {
         for nombre in &sl.colores {
             if let Some((_, valor)) = propiedades.colores.iter().find(|(n, _)| n == nombre) {
                 if let Some(rgba) = color(valor) {

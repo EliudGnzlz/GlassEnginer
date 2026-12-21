@@ -53,6 +53,11 @@ pub struct ShaderLab {
     /// Hubo comando `ZWrite` explícito (sin él, un surface
     /// transparente de Unity genera ZWrite Off).
     pub depth_write_explicito: bool,
+    /// Propiedad de color que el `surf` asigna a `o.Albedo`
+    /// (p. ej. `_GlassColor`): manda sobre el `_Color` convencional.
+    pub surf_albedo: String,
+    /// Propiedad cuyo `.a` el `surf` asigna a `o.Alpha`.
+    pub surf_alpha: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -411,6 +416,23 @@ pub fn parsear_shaderlab(texto: &str) -> Option<ShaderLab> {
     }
 
     estado.vertex_color = limpio.contains(": COLOR") || limpio.contains("vertexColor");
+    // Asignaciones del surf: `o.Albedo = _GlassColor.rgb;`
+    // `o.Alpha = _GlassColor.a;` (también `output.`/`result.`).
+    for (campo, destino) in [(".Albedo", 0), (".Alpha", 1)] {
+        let mut resto = limpio.as_str();
+        while let Some(i) = resto.find(campo) {
+            let despues = &resto[i + campo.len()..];
+            let despues = despues.trim_start();
+            if let Some(rhs) = despues.strip_prefix('=') {
+                let rhs = rhs.trim_start();
+                if rhs.starts_with('_') {
+                    let nombre: String = rhs.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    if destino == 0 { estado.surf_albedo = nombre; } else { estado.surf_alpha = nombre; }
+                }
+            }
+            resto = &resto[i + campo.len()..];
+        }
+    }
     // Unlit: fragmento propio sin surface shader ni iluminación.
     // Los surface shaders y los que declaran LightMode con
     // lambert/Standard quedan PBR.
@@ -420,6 +442,14 @@ pub fn parsear_shaderlab(texto: &str) -> Option<ShaderLab> {
             || limpio.contains("SV_Target"))
     {
         estado.shading = "unlit".into();
+        // Fórmula de retícula holográfica (capacidad general):
+        // fragmento unlit que lee el alfa de la textura, el color
+        // de vértice y aplica pow/clamp de brillo. Se reproduce en
+        // `unlit_reticule.frag`; _MaxIntensity viaja en
+        // emissive_intensity.
+        if estado.vertex_color && limpio.contains("pow(") && limpio.contains(".a") {
+            estado.shading = "unlit_reticule".into();
+        }
     }
     Some(estado)
 }
@@ -489,6 +519,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(premul.alpha_mode, "premul");
+    }
+
+    #[test]
+    fn surf_color_y_formula_reticula() {
+        let cristal = parsear_shaderlab(
+            "Shader \"G\" { Properties { _GlassColor(\"G\", Color) = (0,0,0,0) } SubShader { Tags { \"Queue\"=\"Transparent\" } CGPROGRAM #pragma surface surf Standard alpha:fade void surf(Input IN, inout SurfaceOutputStandard o) { o.Albedo = _GlassColor.rgb; o.Alpha = _GlassColor.a; } ENDCG } }",
+        ).unwrap();
+        assert_eq!(cristal.surf_albedo, "_GlassColor");
+        assert_eq!(cristal.surf_alpha, "_GlassColor");
+        let ret = parsear_shaderlab(
+            "Shader \"R\" { SubShader { Tags { \"Queue\"=\"Transparent+2\" } Pass { CGPROGRAM float4 color : COLOR; fixed4 frag() : SV_Target { float a = tex2D(_T, uv).a; float b = pow(a, lerp(4,1,color.a)); return float4(color.rgb * b, 0); } ENDCG } } }",
+        ).unwrap();
+        assert_eq!(ret.shading, "unlit_reticule");
     }
 
     #[test]

@@ -54,6 +54,7 @@ const PBR_SKINNED_VERT_SPV: &[u8] =
 const PBR_LEGACY_FRAG_SPV: &[u8] =
     include_bytes!("../../../assets/shaders/pbr_legacy.frag.spv");
 const UNLIT_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/unlit.frag.spv");
+const UNLIT_RETICULE_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/unlit_reticule.frag.spv");
 const PBR_INSTANCED_VERT_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.vert.spv");
 const PBR_INSTANCED_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced.frag.spv");
 const PBR_INSTANCED_LEGACY_FRAG_SPV: &[u8] = include_bytes!("../../../assets/shaders/pbr_instanced_legacy.frag.spv");
@@ -3015,6 +3016,13 @@ impl GlassRenderer {
     unsafe fn draw_skinned(&self, cmd: vk::CommandBuffer, items: &[SkinnedDrawItem<'_>], legacy: bool, es_escena: bool) {
         let mut bound: *const GraphicsPipeline = std::ptr::null();
         for (mesh, push_consts, tex_set, joints_set, range, light_slot, maps_set, nombre, _cola) in items {
+            if std::env::var_os("GLASS_QUEUE_LOG").is_some() && !es_escena {
+                static CUENTA_P: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let np = CUENTA_P.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if np < 120 {
+                    log::info!("SKIN_LOG n={} cola={} shader={:?} rango={:?} color={:?} mesh_v={}", np, _cola, nombre, range, push_consts.object_color, mesh.vertex_count);
+                }
+            }
             let pipe = match nombre {
                 Some(n) => {
                     let mapa = if legacy { &self.custom_skinned_pipelines_legacy } else { &self.custom_skinned_pipelines };
@@ -4231,23 +4239,24 @@ impl GlassRenderer {
                 scene: None,
                 material_maps: Some(self.material_maps_layout),
             };
-            let unlit = estado.shading == "unlit";
+            let unlit = estado.shading.starts_with("unlit");
+            let frag_unlit: &[u8] = if estado.shading == "unlit_reticule" { UNLIT_RETICULE_FRAG_SPV } else { UNLIT_FRAG_SPV };
             let device = self.pbr_pipeline.device.clone();
             let rigido = GraphicsPipeline::new_mesh_pipeline_surface(
                 device.clone(), self.offscreen.render_pass, PBR_VERT_SPV,
-                if unlit { UNLIT_FRAG_SPV } else { PBR_FRAG_SPV }, layouts, &estado,
+                if unlit { frag_unlit } else { PBR_FRAG_SPV }, layouts, &estado,
             );
             let rigido_legacy = GraphicsPipeline::new_mesh_pipeline_surface(
                 device.clone(), self.final_offscreen.render_pass, PBR_VERT_SPV,
-                if unlit { UNLIT_FRAG_SPV } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
+                if unlit { frag_unlit } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
             );
             let piel = GraphicsPipeline::new_skinned_pipeline_surface(
                 device.clone(), self.offscreen.render_pass, PBR_SKINNED_VERT_SPV,
-                if unlit { UNLIT_FRAG_SPV } else { PBR_FRAG_SPV }, layouts, &estado,
+                if unlit { frag_unlit } else { PBR_FRAG_SPV }, layouts, &estado,
             );
             let piel_legacy = GraphicsPipeline::new_skinned_pipeline_surface(
                 device, self.final_offscreen.render_pass, PBR_SKINNED_VERT_SPV,
-                if unlit { UNLIT_FRAG_SPV } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
+                if unlit { frag_unlit } else { PBR_LEGACY_FRAG_SPV }, layouts, &estado,
             );
             match (rigido, rigido_legacy, piel, piel_legacy) {
                 (Ok(a), Ok(b), Ok(c), Ok(d)) => {
@@ -4580,10 +4589,21 @@ impl GlassRenderer {
                         return p;
                     }
                 }
-                if legacy {
-                    self.custom_pipelines_legacy.get(name).unwrap_or(&self.pbr_pipeline_legacy)
-                } else {
-                    self.custom_pipelines.get(name).unwrap_or(&self.pbr_pipeline)
+                let mapa = if legacy { &self.custom_pipelines_legacy } else { &self.custom_pipelines };
+                match mapa.get(name) {
+                    Some(p) => p,
+                    None => {
+                        // Diagnóstico general: un nombre de pipeline sin
+                        // registrar cae al PBR opaco (profundidad LEqual,
+                        // sin stencil): se avisa una vez por nombre.
+                        static AVISADOS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+                            std::sync::OnceLock::new();
+                        let avisados = AVISADOS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                        if avisados.lock().map(|mut v| v.insert(name.clone())).unwrap_or(false) {
+                            log::warn!("pipeline '{}' no registrado: se dibuja con el PBR por defecto", name);
+                        }
+                        if legacy { &self.pbr_pipeline_legacy } else { &self.pbr_pipeline }
+                    }
                 }
             }
             None => {
@@ -5641,6 +5661,15 @@ impl GlassRenderer {
                         self.draw_skinned(cmd, &skinned[piel_pendiente..piel_pendiente + 1], legacy, es_escena);
                         piel_pendiente += 1;
                         bound = std::ptr::null();
+                    }
+                    if std::env::var_os("GLASS_QUEUE_LOG").is_some() && *cola >= 2900 && !es_escena {
+                        static CUENTA_Q: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let nq = CUENTA_Q.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if nq < 400 {
+                            log::info!("QUEUE_LOG n={} idx={} cola={} shader={:?} rango={:?} color={:?} mesh_v={} mesh_i={} piel_pendiente={}/{} legacy={}",
+                                nq, idx, cola, shader_name, range, push_consts.object_color,
+                                mesh.vertex_count, mesh.index_count, piel_pendiente, skinned.len(), legacy);
+                        }
                     }
                     // Ítem agrupado: lo dibuja el bloque instanciado
                     // tras este bucle, con su grupo.
