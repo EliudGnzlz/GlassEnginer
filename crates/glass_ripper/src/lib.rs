@@ -103,6 +103,14 @@ pub struct TexturaInfo {
     /// "Repeat", "Clamp", "Mirror" o "MirrorOnce".
     pub wrap_u: String,
     pub wrap_v: String,
+    /// Fuente del alfa de Unity (`alphaUsage`/`alphaSource`):
+    /// "None", "FromInput" o "FromGrayScale". Vacío = sin declarar.
+    #[serde(default)]
+    pub alpha_source: String,
+    /// Canal de una textura SingleChannel (`singleChannelComponent`):
+    /// "Alpha" o "Red". Vacío si no aplica.
+    #[serde(default)]
+    pub single_channel_component: String,
 }
 
 /// Clip de animación declarado en `ModelImporter.animations.clipAnimations`:

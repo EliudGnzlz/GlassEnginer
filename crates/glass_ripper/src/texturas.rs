@@ -63,7 +63,68 @@ pub fn convertir_textura(
         }
     };
 
+    let png = aplicar_ajustes_canales(ruta, png, meta)?;
     Ok((png, avisos_de_ajustes(meta)))
+}
+
+/// Aplica la semántica de canales del TextureImporter de Unity que el
+/// PNG crudo no trae: fuente del alfa (`alphaUsage`: None / FromInput /
+/// FromGrayScale, esta última = media de RGB según la doc de Unity) y
+/// textura SingleChannel (canal Alpha o Red). Sin esos ajustes el PNG
+/// se devuelve tal cual.
+///
+/// El motor solo muestrea RGBA, así que el canal único se replica:
+/// Alpha → (a,a,a,a) y Red → (r,r,r,255). Así un shader que lee `.a`
+/// (retícula holo) o `.r` ve el valor de Unity, y la aproximación
+/// unlit (textura × albedo × vertex color) ve el patrón en RGB en vez
+/// de un quad lleno. Sin esto, una máscara RGB sin alfa con
+/// alphaUsage=2 llegaba con alfa 1 en todo el quad.
+fn aplicar_ajustes_canales(
+    ruta: &str,
+    png: Vec<u8>,
+    meta: Option<&MetaAsset>,
+) -> Result<Vec<u8>, RipperError> {
+    let Some(textura) = meta.and_then(|m| m.textura.as_ref()) else {
+        return Ok(png);
+    };
+    let single_channel = textura.tipo == "SingleChannel";
+    let toca_alfa = matches!(textura.alpha_source.as_str(), "None" | "FromGrayScale");
+    if !single_channel && !toca_alfa {
+        return Ok(png);
+    }
+
+    let mut rgba = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .map_err(|error| RipperError::Conversion {
+            ruta: ruta.to_owned(),
+            motivo: format!("no se pudo decodificar la textura para ajustar canales: {error}"),
+        })?
+        .to_rgba8();
+
+    for pixel in rgba.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let alfa = match textura.alpha_source.as_str() {
+            "None" => 255,
+            "FromGrayScale" => ((r as u32 + g as u32 + b as u32) / 3) as u8,
+            _ => a,
+        };
+        pixel.0 = if single_channel && textura.single_channel_component == "Red" {
+            [r, r, r, 255]
+        } else if single_channel {
+            // Componente Alpha (defecto de Unity si no se declara otro).
+            [alfa, alfa, alfa, alfa]
+        } else {
+            [r, g, b, alfa]
+        };
+    }
+
+    let mut salida = Vec::new();
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut salida), ImageFormat::Png)
+        .map_err(|error| RipperError::Conversion {
+            ruta: ruta.to_owned(),
+            motivo: format!("no se pudo codificar la textura ajustada como PNG: {error}"),
+        })?;
+    Ok(salida)
 }
 
 /// Recoge los ajustes de importación que el motor no puede representar.
@@ -169,6 +230,7 @@ mod tests {
             filtro: "Bilinear".to_owned(),
             wrap_u: "Repeat".to_owned(),
             wrap_v: "Repeat".to_owned(),
+            ..Default::default()
         });
 
         let (_, avisos) =
@@ -184,6 +246,73 @@ mod tests {
         );
     }
 
+    fn png_de_pixeles(pixeles: &[[u8; 4]]) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(pixeles.len() as u32, 1);
+        for (x, p) in pixeles.iter().enumerate() {
+            img.put_pixel(x as u32, 0, image::Rgba(*p));
+        }
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    fn pixeles_de(png: &[u8]) -> Vec<[u8; 4]> {
+        image::load_from_memory_with_format(png, ImageFormat::Png)
+            .unwrap()
+            .to_rgba8()
+            .pixels()
+            .map(|p| p.0)
+            .collect()
+    }
+
+    #[test]
+    fn single_channel_alpha_con_alfa_desde_gris_replica_el_patron() {
+        // Máscara RGB sin alfa como la retícula holo: blanco = patrón,
+        // negro = fondo. Unity genera el alfa desde la media RGB.
+        let png = png_de_pixeles(&[[255, 255, 255, 255], [0, 0, 0, 255], [90, 60, 30, 255]]);
+        let meta = meta_con_textura(TexturaInfo {
+            tipo: "SingleChannel".to_owned(),
+            alpha_source: "FromGrayScale".to_owned(),
+            single_channel_component: "Alpha".to_owned(),
+            ..Default::default()
+        });
+        let (convertido, _) =
+            convertir_textura("mascara.png", "png", &png, Some(&meta)).unwrap();
+        assert_eq!(
+            pixeles_de(&convertido),
+            vec![[255, 255, 255, 255], [0, 0, 0, 0], [60, 60, 60, 60]]
+        );
+    }
+
+    #[test]
+    fn single_channel_red_replica_el_rojo_y_alfa_uno() {
+        let png = png_de_pixeles(&[[200, 10, 20, 30]]);
+        let meta = meta_con_textura(TexturaInfo {
+            tipo: "SingleChannel".to_owned(),
+            alpha_source: "FromGrayScale".to_owned(),
+            single_channel_component: "Red".to_owned(),
+            ..Default::default()
+        });
+        let (convertido, _) =
+            convertir_textura("mascara.png", "png", &png, Some(&meta)).unwrap();
+        assert_eq!(pixeles_de(&convertido), vec![[200, 200, 200, 255]]);
+    }
+
+    #[test]
+    fn alfa_desde_gris_sin_single_channel_conserva_rgb() {
+        let png = png_de_pixeles(&[[90, 60, 30, 255]]);
+        let meta = meta_con_textura(TexturaInfo {
+            tipo: "Default".to_owned(),
+            alpha_source: "FromGrayScale".to_owned(),
+            ..Default::default()
+        });
+        let (convertido, _) =
+            convertir_textura("albedo.png", "png", &png, Some(&meta)).unwrap();
+        assert_eq!(pixeles_de(&convertido), vec![[90, 60, 30, 60]]);
+    }
+
     #[test]
     fn no_avisa_de_los_ajustes_habituales() {
         let meta = meta_con_textura(TexturaInfo {
@@ -192,6 +321,7 @@ mod tests {
             filtro: "Bilinear".to_owned(),
             wrap_u: "Repeat".to_owned(),
             wrap_v: "Repeat".to_owned(),
+            ..Default::default()
         });
 
         let (_, avisos) =

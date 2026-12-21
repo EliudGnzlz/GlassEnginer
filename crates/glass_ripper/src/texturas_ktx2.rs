@@ -89,6 +89,7 @@ mod tests {
             filtro: "Bilinear".to_string(),
             wrap_u: "Repeat".to_string(),
             wrap_v: "Repeat".to_string(),
+            ..Default::default()
         }
     }
 

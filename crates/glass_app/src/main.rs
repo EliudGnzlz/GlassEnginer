@@ -15410,12 +15410,23 @@ for name in wanted {
                                     }
                                 }
                                 let clave_ri = (ent.id, range_idx as u32);
-                                let nombre_rango: Option<&str> = ent
-                                    .mesh
-                                    .as_ref()
-                                    .and_then(|m| m.materials.as_ref())
-                                    .and_then(|v| v.get(range_idx))
-                                    .map(|s| s.as_str());
+                                // m_Materials[i] de Unity indexa el
+                                // submesh i DEL OBJETO enlazado, no el
+                                // rango global del modelo: sin esto, una
+                                // entidad-objeto con rangos [5,6,7] leía
+                                // materials[5..] y el cristal/stencil de
+                                // una mira nunca recibía su material.
+                                let indice_submesh = match &rangos_objeto {
+                                    Some(idxs) => idxs.iter().position(|&r| r == range_idx),
+                                    None => Some(range_idx),
+                                };
+                                let nombre_rango: Option<&str> = indice_submesh.and_then(|i| {
+                                    ent.mesh
+                                        .as_ref()
+                                        .and_then(|m| m.materials.as_ref())
+                                        .and_then(|v| v.get(i))
+                                        .map(|s| s.as_str())
+                                });
                                 let activo = resolver_material_rango(
                                     instancias_ent.get(&clave_ri),
                                     overrides_ent.get(&clave_ri).map(|s| s.as_str()),

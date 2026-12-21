@@ -279,23 +279,33 @@ pub fn expandir_instancia(
                     aplicadas += 1;
                 }
             } else if let Some(indice) = indice_material(&path) {
-                if indice == 0 {
-                    if let Some(guid) = campo(item, "objectReference")
-                        .and_then(referencia)
-                        .and_then(|r| r.guid)
-                    {
-                        if let Some(ent) = clones.get_mut(ent_idx) {
-                            if let Some(malla) = ent.mesh.as_mut() {
-                                match (resolutores.material)(&guid) {
-                                    Some(nombre) => {
-                                        malla.material = nombre;
-                                        aplicadas += 1;
+                // Override de variante por submesh: cualquier índice,
+                // no solo el 0 (cristal/stencil de una mira puede ser
+                // el submesh 3).
+                if let Some(guid) = campo(item, "objectReference")
+                    .and_then(referencia)
+                    .and_then(|r| r.guid)
+                {
+                    if let Some(ent) = clones.get_mut(ent_idx) {
+                        if let Some(malla) = ent.mesh.as_mut() {
+                            match (resolutores.material)(&guid) {
+                                Some(nombre) => {
+                                    if indice == 0 {
+                                        malla.material = nombre.clone();
                                     }
-                                    None => material_sin_resolver += 1,
+                                    let lista = malla
+                                        .materials
+                                        .get_or_insert_with(|| vec![malla.material.clone()]);
+                                    if lista.len() <= indice {
+                                        lista.resize(indice + 1, String::new());
+                                    }
+                                    lista[indice] = nombre;
+                                    aplicadas += 1;
                                 }
-                            } else {
-                                material_sin_resolver += 1;
+                                None => material_sin_resolver += 1,
                             }
+                        } else {
+                            material_sin_resolver += 1;
                         }
                     }
                 }

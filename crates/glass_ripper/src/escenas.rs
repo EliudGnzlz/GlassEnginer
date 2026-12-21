@@ -1572,7 +1572,17 @@ impl<'c, 'a> Estado<'c, 'a> {
         };
         let model = self.modelo_de(ref_malla);
         let object = self.objeto_de(ref_malla);
-        let material = self.material_de(campo(rv, "m_Materials"));
+        let materiales = self.materiales_de(campo(rv, "m_Materials"));
+        let material = materiales.first().cloned().unwrap_or_default();
+        // Multimaterial Unity: m_Materials[i] pinta el submesh i. Sin
+        // guardar la lista, el material único tapaba todos los rangos
+        // (el cristal/stencil de la mira holo quedaba marrón opaco y la
+        // retícula no pasaba el stencil Equal).
+        let materials = if materiales.len() > 1 {
+            Some(materiales)
+        } else {
+            None
+        };
         if campo(rv, "m_Enabled").is_some() && !booleano(rv, "m_Enabled") {
             self.avisos
                 .sumar("MeshRenderer deshabilitado: la entidad conserva la malla".to_string());
@@ -1581,6 +1591,7 @@ impl<'c, 'a> Estado<'c, 'a> {
             model,
             object,
             material,
+            materials,
             ..Default::default()
         }
     }
@@ -1634,16 +1645,16 @@ impl<'c, 'a> Estado<'c, 'a> {
         }
     }
 
-    fn material_de(&mut self, lista: Option<&Value>) -> String {
+    /// Todos los materiales del renderer, en orden de submesh.
+    fn materiales_de(&mut self, lista: Option<&Value>) -> Vec<String> {
         let Some(seq) = lista.and_then(Value::as_sequence) else {
-            return String::new();
+            return Vec::new();
         };
-        if seq.len() > 1 {
-            self.avisos.sumar(
-                "materiales extra del renderer no aplicados (solo el primero)".to_string(),
-            );
-        }
-        let Some(r) = seq.first().and_then(referencia) else {
+        seq.iter().map(|item| self.material_de_ref(item)).collect()
+    }
+
+    fn material_de_ref(&mut self, item: &Value) -> String {
+        let Some(r) = referencia(item) else {
             return String::new();
         };
         match r.guid {

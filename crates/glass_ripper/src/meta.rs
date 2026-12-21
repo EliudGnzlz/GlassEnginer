@@ -224,17 +224,47 @@ fn entrada_tabla_interna(entrada: &Value) -> Option<SubObjeto> {
 
 /// Construye la información de textura de un `TextureImporter`.
 fn textura_info(bloque: &Mapping) -> TexturaInfo {
+    // Valores serializados de TextureImporterType en el .meta (no el
+    // orden de la lista del Inspector): medidos en paquetes reales —
+    // 7 cursor, 8 sprite, 10 single channel (máscaras/retículas),
+    // 12 lightmap direccional.
     let tipo = match campo(bloque, "textureType").and_then(a_i64) {
         None | Some(0) => "Default".to_string(),
         Some(1) => "NormalMap".to_string(),
         Some(2) => "GUI".to_string(),
-        Some(3) => "Sprite".to_string(),
-        Some(4) => "Cursor".to_string(),
-        Some(5) => "Cookie".to_string(),
         Some(6) => "Lightmap".to_string(),
-        Some(7) => "SingleChannel".to_string(),
+        Some(7) => "Cursor".to_string(),
+        Some(8) => "Sprite".to_string(),
+        Some(10) => "SingleChannel".to_string(),
+        Some(11) => "Shadowmask".to_string(),
+        Some(12) => "DirectionalLightmap".to_string(),
         Some(n) => format!("Otro({n})"),
     };
+
+    // Fuente del alfa: `alphaUsage` en metas viejos, `alphaSource` en
+    // nuevos (0 None, 1 FromInput, 2 FromGrayScale). El flag legado
+    // `grayScaleToAlpha` solo manda si no hay alphaUsage/alphaSource.
+    let alpha_source = match campo(bloque, "alphaUsage")
+        .and_then(a_i64)
+        .or_else(|| campo(bloque, "alphaSource").and_then(a_i64))
+    {
+        Some(0) => "None".to_string(),
+        Some(1) => "FromInput".to_string(),
+        Some(2) => "FromGrayScale".to_string(),
+        Some(n) => format!("Otro({n})"),
+        None if campo(bloque, "grayScaleToAlpha").and_then(a_bool) == Some(true) => {
+            "FromGrayScale".to_string()
+        }
+        None => String::new(),
+    };
+
+    let single_channel_component =
+        match campo(bloque, "singleChannelComponent").and_then(a_i64) {
+            Some(0) => "Alpha".to_string(),
+            Some(1) => "Red".to_string(),
+            Some(n) => format!("Otro({n})"),
+            None => String::new(),
+        };
 
     // Unity guarda `sRGBTexture` dentro de `mipmaps`; se acepta en ambos sitios.
     let srgb = buscar(bloque, "sRGBTexture", "mipmaps", a_bool).unwrap_or(false);
@@ -255,6 +285,8 @@ fn textura_info(bloque: &Mapping) -> TexturaInfo {
         filtro,
         wrap_u: nombre_wrap(entero("wrapU")),
         wrap_v: nombre_wrap(entero("wrapV")),
+        alpha_source,
+        single_channel_component,
     }
 }
 
@@ -574,6 +606,20 @@ ModelImporter:
         assert_eq!(textura.filtro, "Bilinear");
         assert_eq!(textura.wrap_u, "Repeat");
         assert_eq!(textura.wrap_v, "Repeat");
+        assert_eq!(textura.alpha_source, "FromInput");
+    }
+
+    #[test]
+    fn texture_importer_single_channel_alfa_desde_gris() {
+        // Valores serializados reales de una máscara/retícula Unity.
+        let meta_texto = META_TEXTURA
+            .replace("alphaUsage: 1", "alphaUsage: 2\n  singleChannelComponent: 0")
+            .replace("textureType: 0", "textureType: 10");
+        let meta = parsear("respaldo", &meta_texto);
+        let textura = meta.textura.expect("se esperaba TexturaInfo");
+        assert_eq!(textura.tipo, "SingleChannel");
+        assert_eq!(textura.alpha_source, "FromGrayScale");
+        assert_eq!(textura.single_channel_component, "Alpha");
     }
 
     #[test]
