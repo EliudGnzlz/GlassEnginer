@@ -1142,6 +1142,62 @@ pub fn es_escena(nombre: &str) -> bool {
     nombre.ends_with(".scene.json")
 }
 
+/// Ventana del doble clic propio del panel. La de egui es corta y en
+/// una VM lenta (o con el frame cargado importando NeoFPS) el segundo
+/// clic cae fuera: la escena no abría y el gesto acababa en renombrado
+/// (fallo confirmado por Lu en la .122 desde Favoritos → Escenas).
+/// 900 ms cubre el clic humano pausado sin convertir dos selecciones
+/// separadas en apertura accidental.
+pub const VENTANA_DOBLE_CLIC_MS: u64 = 900;
+
+/// Detecta el segundo clic sobre el mismo elemento dentro de la
+/// ventana, sin depender de `Response::double_clicked`. Al detectar,
+/// limpia el registro: un tercer clic empieza gesto nuevo y no
+/// reabre la escena.
+pub fn detectar_doble_clic(
+    previo: &mut Option<(PathBuf, std::time::Instant)>,
+    ruta: &Path,
+    ahora: std::time::Instant,
+) -> bool {
+    let es_doble = match previo {
+        Some((ruta_previa, instante)) => {
+            rutas_iguales(ruta_previa, ruta)
+                && ahora.duration_since(*instante)
+                    <= std::time::Duration::from_millis(VENTANA_DOBLE_CLIC_MS)
+        }
+        None => false,
+    };
+    if es_doble {
+        *previo = None;
+    } else {
+        *previo = Some((ruta.to_path_buf(), ahora));
+    }
+    es_doble
+}
+
+/// Pulsaciones primarias dentro de un rect en el frame actual. Con
+/// frames de segundos (lavapipe, proyecto NeoFPS) los dos clics del
+/// gesto caen en el mismo frame y `clicked()` los funde en uno: el
+/// conteo de eventos los distingue.
+pub fn pulsaciones_en_rect(ui: &Ui, rect: egui::Rect) -> usize {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if rect.contains(*pos)
+                )
+            })
+            .count()
+    })
+}
+
 /// Nombre a enseñar en el panel para un archivo: las escenas se
 /// muestran por su nombre limpio, sin el sufijo `.scene.json` (como
 /// Unity enseña `Demo` y no `Demo.unity`). Es solo presentación: el
@@ -1430,6 +1486,8 @@ pub struct ProjectPanel {
     pub rename_target: Option<PathBuf>,
     pub rename_buffer: String,
     rename_focus: bool,
+    /// Último clic en una fila/celda, para el doble clic propio.
+    ultimo_clic: Option<(PathBuf, std::time::Instant)>,
     /// Última línea de estado: (mensaje, es_error).
     pub status: Option<(String, bool)>,
     /// Rutas FUENTE (.blend/.fbx) con conversión en vuelo. Las rellena el
@@ -1513,6 +1571,7 @@ impl ProjectPanel {
             rename_target: None,
             rename_buffer: String::new(),
             rename_focus: false,
+            ultimo_clic: None,
             status: None,
             conversiones_en_curso: Vec::new(),
             importacion_completada_en: None,
@@ -1997,6 +2056,26 @@ impl ProjectPanel {
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.rect_ultimo = ui.max_rect();
+        // Enter abre la escena seleccionada (vía explícita, además del
+        // doble clic y del menú contextual): solo sin renombrado en
+        // curso y sin ningún campo de texto con el foco, para no
+        // robar el Enter del buscador ni de otros paneles.
+        if self.rename_target.is_none()
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            if let Some(ruta) = self.seleccion.clone() {
+                let nombre = ruta
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if es_escena(&nombre) {
+                    self.set_info(format!("Carga de escena encolada: {}", ruta.display()));
+                    self.pending_scene_load = Some(ruta);
+                    self.ultimo_clic = None;
+                }
+            }
+        }
         // --- Barra superior ---------------------------------------------------
         let en_raiz = self.en_raiz();
         let mut pedir_refresco = false;
@@ -2358,10 +2437,17 @@ impl ProjectPanel {
                         nuevo_arrastre = Some(ruta.clone());
                     }
 
+                    let doble_propio = (resp.clicked()
+                        && detectar_doble_clic(
+                            &mut self.ultimo_clic,
+                            &ruta,
+                            std::time::Instant::now(),
+                        ))
+                        || pulsaciones_en_rect(ui, resp.rect) >= 2;
                     if resp.clicked() {
                         seleccionar = Some(ruta.clone());
                     }
-                    if resp.double_clicked() {
+                    if resp.double_clicked() || doble_propio {
                         if *es_dir {
                             entrar = Some(ruta.clone());
                         } else if es_escena(nombre) {
@@ -2378,6 +2464,10 @@ impl ProjectPanel {
                         ui.label(egui::RichText::new(nombre.as_str()).strong());
                         ui.separator();
 
+                        if !*es_dir && es_escena(nombre) && ui.button("🎬 Abrir escena").clicked() {
+                            abrir_escena = Some(ruta.clone());
+                            ui.close();
+                        }
                         if let Some(tipo) = submenu_crear(ui) {
                             // Carpeta → se crea dentro de ella; archivo → en
                             // la carpeta visible.
@@ -2465,6 +2555,8 @@ impl ProjectPanel {
                     self.seleccion = Some(r.clone());
                     self.set_info(format!("Carga de escena encolada: {}", r.display()));
                     self.pending_scene_load = Some(r);
+                    self.rename_target = None;
+                    self.rename_focus = false;
                 }
                 if let Some(r) = instanciar_prefab {
                     self.seleccion = Some(r.clone());
@@ -2965,17 +3057,35 @@ impl ProjectPanel {
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                ui.label(
-                                    egui::RichText::new(ruta_legible(&self.assets_root, padre))
+                                // Sense::empty: la ruta padre se dibuja
+                                // después y su rect cubre gran parte de
+                                // la fila; con sentido hover se quedaba
+                                // los clics sobre el nombre (a x=500 la
+                                // fila ni seleccionaba; fallo Lu .122).
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(ruta_legible(
+                                            &self.assets_root,
+                                            padre,
+                                        ))
                                         .weak(),
+                                    )
+                                    .sense(egui::Sense::empty()),
                                 );
                             },
                         );
 
+                        let doble_propio = (resp.clicked()
+                            && detectar_doble_clic(
+                                &mut self.ultimo_clic,
+                                ruta,
+                                std::time::Instant::now(),
+                            ))
+                            || pulsaciones_en_rect(ui, resp.rect) >= 2;
                         if resp.clicked() {
                             a_seleccionar = Some(ruta.clone());
                         }
-                        if resp.double_clicked() {
+                        if resp.double_clicked() || doble_propio {
                             if es_escena(&nombre) {
                                 abrir_escena = Some(ruta.clone());
                             } else if es_prefab(&nombre) {
@@ -3000,6 +3110,10 @@ impl ProjectPanel {
                         resp.context_menu(|ui| {
                             ui.label(egui::RichText::new(&nombre).strong());
                             ui.separator();
+                            if es_escena(&nombre) && ui.button("🎬 Abrir escena").clicked() {
+                                abrir_escena = Some(ruta.clone());
+                                ui.close();
+                            }
                             if ui.button("✏ Renombrar").clicked() {
                                 empezar_renombrado = Some(ruta.clone());
                                 ui.close();
@@ -3044,6 +3158,8 @@ impl ProjectPanel {
             self.seleccion = Some(ruta.clone());
             self.set_info(format!("Carga de escena encolada: {}", ruta.display()));
             self.pending_scene_load = Some(ruta);
+            self.rename_target = None;
+            self.rename_focus = false;
         }
         if let Some(ruta) = instanciar_prefab {
             self.seleccion = Some(ruta.clone());
@@ -3296,10 +3412,17 @@ impl ProjectPanel {
                         };
                         let resp = resp.on_hover_text(pista);
 
+                        let doble_propio = (resp.clicked()
+                            && detectar_doble_clic(
+                                &mut self.ultimo_clic,
+                                &ruta,
+                                std::time::Instant::now(),
+                            ))
+                            || pulsaciones_en_rect(ui, resp.rect) >= 2;
                         if resp.clicked() {
                             a_seleccionar = Some(ruta.clone());
                         }
-                        if resp.double_clicked() {
+                        if resp.double_clicked() || doble_propio {
                             if es_dir {
                                 navegar = Some(ruta.clone());
                             } else if es_escena(&nombre) {
@@ -3325,6 +3448,10 @@ impl ProjectPanel {
                             ui.label(egui::RichText::new(&nombre).strong());
                             ui.separator();
 
+                            if !es_dir && es_escena(&nombre) && ui.button("🎬 Abrir escena").clicked() {
+                                abrir_escena = Some(ruta.clone());
+                                ui.close();
+                            }
                             if let Some(tipo) = submenu_crear(ui) {
                                 let destino = if es_dir {
                                     ruta.clone()
@@ -3424,6 +3551,8 @@ impl ProjectPanel {
             self.seleccion = Some(ruta.clone());
             self.set_info(format!("Carga de escena encolada: {}", ruta.display()));
             self.pending_scene_load = Some(ruta);
+            self.rename_target = None;
+            self.rename_focus = false;
         }
         if let Some(ruta) = instanciar_prefab {
             self.seleccion = Some(ruta.clone());
@@ -4956,5 +5085,50 @@ mod tests_accion_renombrado {
             accion_renombrado(true, true, true, true, true),
             AccionRenombrado::Cancelar
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_doble_clic_escena {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn segundo_clic_pausado_abre_y_tercero_no_reabre() {
+        // El gesto de Lu: dos clics separados 0,4 s (fuera de la
+        // ventana de egui en VM lenta) deben contar como doble clic.
+        let ruta = PathBuf::from("assets/FeatureDemo_MinimalCharacter.scene.json");
+        let t0 = Instant::now();
+        let mut previo = None;
+        assert!(!detectar_doble_clic(&mut previo, &ruta, t0));
+        assert!(detectar_doble_clic(
+            &mut previo,
+            &ruta,
+            t0 + Duration::from_millis(400)
+        ));
+        assert!(!detectar_doble_clic(
+            &mut previo,
+            &ruta,
+            t0 + Duration::from_millis(500)
+        ));
+    }
+
+    #[test]
+    fn clics_lejos_o_en_otra_escena_no_abren() {
+        let a = PathBuf::from("assets/A.scene.json");
+        let b = PathBuf::from("assets/B.scene.json");
+        let t0 = Instant::now();
+        let mut previo = None;
+        assert!(!detectar_doble_clic(&mut previo, &a, t0));
+        assert!(!detectar_doble_clic(
+            &mut previo,
+            &a,
+            t0 + Duration::from_millis(VENTANA_DOBLE_CLIC_MS + 1)
+        ));
+        assert!(!detectar_doble_clic(
+            &mut previo,
+            &b,
+            t0 + Duration::from_millis(VENTANA_DOBLE_CLIC_MS + 100)
+        ));
     }
 }
