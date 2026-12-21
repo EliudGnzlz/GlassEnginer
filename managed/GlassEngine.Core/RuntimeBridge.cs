@@ -7677,9 +7677,18 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
         Type? resolved = ResolveTypeUncached(typeName);
 
-        lock (_sync)
+        // Un fallo NO se cachea: la clase puede resolverse después de
+        // cargar el ensamblado del proyecto (p. ej. el Inspector pide
+        // el descriptor antes de que la compilación termine, o la
+        // escena se abre antes de importar). Cachear el null dejaba
+        // la clase irresoluble toda la sesión aunque el ensamblado
+        // cargara luego (retest Lu .123: MinimalDemoCharacter).
+        if (resolved is not null)
         {
-            _typeCache[typeName] = resolved;
+            lock (_sync)
+            {
+                _typeCache[typeName] = resolved;
+            }
         }
         return resolved;
     }

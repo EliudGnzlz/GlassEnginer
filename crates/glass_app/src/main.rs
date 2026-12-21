@@ -10686,6 +10686,30 @@ fn lanzar_hub_al_salir() {
                 self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
 
+                // Unity recompila y recarga los scripts antes de entrar
+                // en Play: si el ensamblado del proyecto no estaba
+                // cargado al abrir la escena (importación fresca,
+                // compilación tardía), las clases del proyecto no
+                // resolvían y Play nacía sin personaje (retest Lu
+                // .123: MinimalDemoCharacter sin resolver, W/ratón sin
+                // efecto). Aquí se asegura el ensamblado y se
+                // instancian los scripts de la escena que falten; los
+                // vivos se saltan dentro de instantiate_scene_scripts.
+                if let Some(raiz) = self.raiz_proyecto_actual.clone() {
+                    self.cargar_scripts_del_proyecto(&raiz);
+                }
+                let scripted: Vec<(u64, String)> = match self.scene_state.lock() {
+                    Ok(scene) => scene
+                        .entities
+                        .iter()
+                        .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                if !scripted.is_empty() {
+                    self.instantiate_scene_scripts(&scripted);
+                }
+
                 // [RuntimeInitializeOnLoadMethod]: la secuencia de
                 // arranque (SubsystemRegistration, AfterAssembliesLoaded,
                 // BeforeSplashScreen, BeforeSceneLoad) ya corrió antes
