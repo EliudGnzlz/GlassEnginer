@@ -1,4 +1,4 @@
-use crate::mesh::{GltfImageData, GltfMaterial, GpuMesh, GpuTexture, ImagenModelo, MeshLoader, PrimitiveRange};
+use crate::mesh::{GltfImageData, GltfMaterial, GpuMesh, GpuTexture, ImagenModelo, MeshLoader, PrimitiveRange, Vertex};
 use ash::vk;
 use gpu_allocator::vulkan::Allocator;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,11 @@ pub struct AssetCache {
     /// colliders de malla de la Fase 1.5; sin esta copia, el LoadedModel
     /// se descarta tras la subida a GPU y la malla sería irrecuperable.
     pub geometries: HashMap<String, (Vec<[f32; 3]>, Vec<u32>)>,
+
+    /// Vértices CPU completos por clave de modelo: el puente de mallas
+    /// dinámicas (Mesh.colors32 de Unity) clona la malla de una entidad
+    /// reescribiendo el color por vértice sin tocar la compartida.
+    pub cpu_meshes: HashMap<String, (Vec<Vertex>, Vec<u32>)>,
 
     /// Cotas locales (min, max) de la geometría retenida, para el
     /// frustum culling de la Fase 2.
@@ -114,6 +119,7 @@ impl Default for AssetCache {
     fn default() -> Self {
         Self {
             geometries: HashMap::new(),
+            cpu_meshes: HashMap::new(),
             bounds: HashMap::new(),
             meshes: HashMap::new(),
             skinned_meshes: HashMap::new(),
@@ -166,10 +172,23 @@ impl AssetCache {
             self.bounds.insert(name.clone(), (min, max));
         }
         self.geometries.insert(name.clone(), (positions, model.indices.clone()));
+        self.cpu_meshes
+            .insert(name.clone(), (model.vertices.clone(), model.indices.clone()));
         self.recalcular_object_bounds(&name);
         // (no tocar touch(): la geometría sigue el ciclo de vida del modelo;
         // si la entrada GPU se expulsa por inactividad, la geometría debe
         // expulsarse en el mismo sitio: ver evict_idle.)
+    }
+
+    /// Retiene los vértices CPU de una primitiva generada (quad, cubo…):
+    /// misma clave que su malla GPU, para el clon dinámico de colors32.
+    pub fn insert_cpu_mesh(
+        &mut self,
+        name: impl Into<String>,
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+    ) {
+        self.cpu_meshes.insert(name.into(), (vertices, indices));
     }
 
     /// Recalcula las cotas por objeto si geometría, rangos y objetos
@@ -947,6 +966,7 @@ impl AssetCache {
         let keys = self.select_evictions(max_idle_ms, protected);
         for key in &keys {
             self.geometries.remove(key);
+            self.cpu_meshes.remove(key);
             self.bounds.remove(key);
             if let Some(mut mesh) = self.meshes.remove(key) {
                 mesh.destroy(device, allocator);

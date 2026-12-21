@@ -53,8 +53,8 @@ use glass_renderer::{
     VulkanContext,
 };
 use glass_scripting::{
-    desempaquetar_handle, empaquetar_handle, register_material_bridge, register_scene_bridge,
-    MaterialBridge, SceneBridge, SceneLoadRejection, ScriptHost, SpawnSpec, TransformFfi,
+    desempaquetar_handle, empaquetar_handle, register_material_bridge, register_mesh_bridge,
+    register_scene_bridge, MaterialBridge, MeshBridge, SceneBridge, SceneLoadRejection, ScriptHost, SpawnSpec, TransformFfi,
     SPAWN_PHYSICS_KINEMATIC, SPAWN_PHYSICS_STATIC,
 
 };
@@ -132,6 +132,75 @@ struct EngineSceneBridge {
 enum EntradaHandle {
     Instancia { entidad: u64, rango: u32, generacion: u32 },
     Compartido { nombre: String, generacion: u32 },
+}
+
+/// Colores por vértice de runtime (`Mesh.colors32`): clave `e:<id>`
+/// instancia de entidad, `m:<modelo>` malla compartida. Versión para
+/// reconstruir el clon GPU solo cuando cambia.
+type MapaColoresVertice =
+    Arc<Mutex<std::collections::HashMap<String, (Vec<[f32; 4]>, u64)>>>;
+
+struct EngineMeshBridge {
+    scene_state: Arc<Mutex<SceneState>>,
+    asset_cache: Arc<RwLock<AssetCache>>,
+    colores: MapaColoresVertice,
+}
+
+impl EngineMeshBridge {
+    fn modelo_de(&self, entidad: u64) -> Option<String> {
+        let scene = bloquear(&self.scene_state);
+        let e = scene.entities.iter().find(|e| e.id == entidad)?;
+        let m = e.mesh.as_ref()?;
+        Some(if m.model.is_empty() { "cube".to_string() } else { m.model.clone() })
+    }
+}
+
+impl MeshBridge for EngineMeshBridge {
+    fn mesh_set_vertex_colors(
+        &self,
+        entity_id: u64,
+        shared: bool,
+        colors: &[[f32; 4]],
+    ) -> Result<(), String> {
+        let modelo = self
+            .modelo_de(entity_id)
+            .ok_or_else(|| format!("la entidad {entity_id} no tiene malla"))?;
+        // Validación como Unity: un color por vértice o ninguno.
+        // Si el modelo aún no cargó, se guarda y el render valida.
+        if let Ok(cache) = self.asset_cache.read() {
+            if let Some((vertices, _)) = cache.cpu_meshes.get(&modelo) {
+                if !colors.is_empty() && colors.len() != vertices.len() {
+                    return Err(format!(
+                        "colors32 con {} colores para {} vértices del modelo '{modelo}'",
+                        colors.len(),
+                        vertices.len()
+                    ));
+                }
+            }
+        }
+        let clave = if shared {
+            format!("m:{modelo}")
+        } else {
+            format!("e:{entity_id}")
+        };
+        let mut mapa = bloquear(&self.colores);
+        if colors.is_empty() {
+            mapa.remove(&clave);
+        } else {
+            let version = mapa.get(&clave).map(|(_, v)| v + 1).unwrap_or(1);
+            mapa.insert(clave, (colors.to_vec(), version));
+        }
+        Ok(())
+    }
+
+    fn mesh_vertex_count(&self, entity_id: u64) -> u32 {
+        let Some(modelo) = self.modelo_de(entity_id) else { return 0 };
+        self.asset_cache
+            .read()
+            .ok()
+            .and_then(|c| c.cpu_meshes.get(&modelo).map(|(v, _)| v.len() as u32))
+            .unwrap_or(0)
+    }
 }
 
 /// Puente de materiales de runtime (M5). NUNCA escribe el SceneState:
@@ -4730,6 +4799,11 @@ struct GlassEngineApp {
     /// nombre del activo en la caché. No tocan el SceneState.
     /// Compartido con `EngineMaterialBridge`.
     pub render_shared_overrides: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u32), String>>>,
+    /// Colores por vértice de runtime (Mesh.colors32), compartido con
+    /// `EngineMeshBridge`; `colores_vertice_construidos` recuerda la
+    /// versión ya subida a GPU por clave.
+    pub mesh_vertex_colors: MapaColoresVertice,
+    pub colores_vertice_construidos: std::collections::HashMap<String, u64>,
 
 
     /// Materiales que fallaron al cargar (avisar una sola vez).
@@ -6650,6 +6724,8 @@ impl GlassEngineApp {
             materiales: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             material_instances: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             render_shared_overrides: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            mesh_vertex_colors: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            colores_vertice_construidos: std::collections::HashMap::new(),
 
 
             materiales_failed: std::collections::HashSet::new(),
@@ -8167,6 +8243,7 @@ fn lanzar_hub_al_salir() {
                         let mut alloc = renderer.allocator.lock().unwrap();
                         let mut cache = self.asset_cache.write().unwrap();
                         cache.insert_mesh(&renderer.device, &mut alloc, "plane", gpu_mesh);
+                        cache.insert_cpu_mesh("plane", vertices.clone(), indices.clone());
                         // Cotas reales desde los vértices (culling):
                         // sin registrarlas, la primitiva cae en el
                         // respaldo ±1e6 y nunca se descarta.
@@ -8245,6 +8322,7 @@ fn lanzar_hub_al_salir() {
                     let mut alloc = renderer.allocator.lock().unwrap();
                     let mut cache = self.asset_cache.write().unwrap();
                     cache.insert_mesh(&renderer.device, &mut alloc, name, gpu_mesh);
+                    cache.insert_cpu_mesh(name, vertices.clone(), indices.clone());
                     cache.insert_bounds(name, pmin, pmax);
                     log::info!(
                         "main: Primitiva '{}' registrada ({} vértices, {} índices).",
@@ -14240,6 +14318,100 @@ let resueltos = if body.has_collider {
             }
         }
 
+        // Clones dinámicos de color por vértice (Mesh.colors32): se
+        // suben aquí, con la caché en escritura, antes del bucle que
+        // solo la lee. Un clon por clave (`__vcolor:e:<id>` instancia,
+        // `__vcolor:m:<modelo>` compartida) con los vértices CPU del
+        // modelo y el color reescrito; la compartida no se toca.
+        {
+            let pendientes: Vec<(String, Vec<[f32; 4]>, u64)> = {
+                let mapa = bloquear(&self.mesh_vertex_colors);
+                mapa.iter()
+                    .filter(|(k, (_, v))| self.colores_vertice_construidos.get(*k) != Some(v))
+                    .map(|(k, (c, v))| (k.clone(), c.clone(), *v))
+                    .collect()
+            };
+            if !pendientes.is_empty() {
+                // Modelo de cada clave de instancia desde la escena.
+                let modelos_entidad: std::collections::HashMap<u64, String> = {
+                    let mut m = std::collections::HashMap::new();
+                    if let Ok(scene) = self.scene_state.lock() {
+                        for e in &scene.entities {
+                            if let Some(mesh) = &e.mesh {
+                                m.insert(
+                                    e.id,
+                                    if mesh.model.is_empty() {
+                                        "cube".to_string()
+                                    } else {
+                                        mesh.model.clone()
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    m
+                };
+                for (clave, colores, version) in pendientes {
+                    let modelo = if let Some(m) = clave.strip_prefix("m:") {
+                        Some(m.to_string())
+                    } else if let Some(id) = clave
+                        .strip_prefix("e:")
+                        .and_then(|t| t.parse::<u64>().ok())
+                    {
+                        modelos_entidad.get(&id).cloned()
+                    } else {
+                        None
+                    };
+                    let Some(modelo) = modelo else { continue };
+                    let cpu = {
+                        let cache = self.asset_cache.read().unwrap_or_else(|e| e.into_inner());
+                        cache.cpu_meshes.get(&modelo).cloned()
+                    };
+                    let Some((mut vertices, indices)) = cpu else {
+                        // Modelo aún sin cargar: reintentar el próximo frame.
+                        continue;
+                    };
+                    if colores.len() != vertices.len() {
+                        log::warn!(
+                            "colors32 rechazado en render: {} colores para {} vértices de '{modelo}'",
+                            colores.len(),
+                            vertices.len()
+                        );
+                        self.colores_vertice_construidos.insert(clave, version);
+                        continue;
+                    }
+                    for (v, c) in vertices.iter_mut().zip(colores.iter()) {
+                        v.color = *c;
+                    }
+                    let upload_res = {
+                        let mut alloc = renderer.allocator.lock().unwrap();
+                        glass_renderer::MeshLoader::upload_to_gpu(
+                            &renderer.device,
+                            &mut alloc,
+                            &vertices,
+                            &indices,
+                            vk_ctx.graphics_queue,
+                            renderer.command_pool,
+                        )
+                    };
+                    match upload_res {
+                        Ok(gpu_mesh) => {
+                            let mut alloc = renderer.allocator.lock().unwrap();
+                            let mut cache = self.asset_cache.write().unwrap();
+                            cache.insert_mesh(
+                                &renderer.device,
+                                &mut alloc,
+                                format!("__vcolor:{clave}"),
+                                gpu_mesh,
+                            );
+                            self.colores_vertice_construidos.insert(clave, version);
+                        }
+                        Err(e) => log::error!("fallo subiendo clon colors32 '{clave}': {e}"),
+                    }
+                }
+            }
+        }
+
         // dt de animación (bloque de skinning): tiempo real entre frames
         // con tope de 0,1 s, para que una pausa larga (depurador, pérdida
         // de foco) no teletransporte las poses al volver.
@@ -14363,6 +14535,11 @@ for name in wanted {
                 }
 
         let cache = self.asset_cache.read().unwrap();
+        // Claves con clon de color por vértice ya subido (Mesh.colors32).
+        let claves_vcolor: std::collections::HashSet<String> = {
+            let mapa = bloquear(&self.mesh_vertex_colors);
+            mapa.keys().cloned().collect()
+        };
         // `selected_id` (cámara elegida en la GameView del editor, None
         // en standalone) ya se resolvió arriba, antes del bloque de
         // interacción (P5): la necesitan el pase Camera (antes de
@@ -14872,9 +15049,26 @@ for name in wanted {
                                 );
                             }
                         }
-                        let ent_mesh: &glass_renderer::GpuMesh = model_key
-                            .and_then(|k| cache.meshes.get(k))
+                        // Clon colors32 de la entidad (instancia) o del
+                        // modelo (compartida), si ya se subió.
+                        let clave_vcolor = {
+                            let inst = format!("e:{}", ent.id);
+                            if claves_vcolor.contains(&inst) {
+                                Some(inst)
+                            } else {
+                                model_key
+                                    .map(|k| format!("m:{k}"))
+                                    .filter(|k| claves_vcolor.contains(k))
+                            }
+                        };
+                        let ent_mesh: &glass_renderer::GpuMesh = clave_vcolor
+                            .as_ref()
+                            .and_then(|k| cache.meshes.get(&format!("__vcolor:{k}")))
+                            .or_else(|| model_key.and_then(|k| cache.meshes.get(k)))
                             .unwrap_or(cube_mesh);
+                        if let Some(k) = &clave_vcolor {
+                            cache.touch(&format!("__vcolor:{k}"));
+                        }
                         let model = if using_model {
                             world
                         } else {
@@ -18224,6 +18418,11 @@ impl ApplicationHandler for GlassEngineApp {
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
             so_registry: Arc::new(Mutex::new(None)),
             so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }));
+        register_mesh_bridge(Box::new(EngineMeshBridge {
+            scene_state: self.scene_state.clone(),
+            asset_cache: self.asset_cache.clone(),
+            colores: self.mesh_vertex_colors.clone(),
         }));
         register_material_bridge(Box::new(EngineMaterialBridge {
             scene_state: self.scene_state.clone(),

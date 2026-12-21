@@ -1323,6 +1323,60 @@ pub(crate) fn material_last_error() -> String {
     }
 }
 
+
+/// Puente de mallas dinámicas (Mesh de Unity): hoy colores por vértice
+/// (`Mesh.colors32`/`colors`). La instancia (`MeshFilter.mesh`, clon en
+/// Unity) tiñe solo su entidad; el compartido (`sharedMesh`) tiñe el
+/// modelo para todas las entidades que lo dibujan.
+pub trait MeshBridge: Send + Sync + 'static {
+    fn mesh_set_vertex_colors(
+        &self,
+        _entity_id: u64,
+        _shared: bool,
+        _colors: &[[f32; 4]],
+    ) -> Result<(), String> {
+        Err("puente de mallas no conectado".to_string())
+    }
+    fn mesh_vertex_count(&self, _entity_id: u64) -> u32 {
+        0
+    }
+}
+
+pub struct NullMeshBridge;
+impl MeshBridge for NullMeshBridge {}
+
+static MESH_BRIDGE: OnceLock<RwLock<Box<dyn MeshBridge>>> = OnceLock::new();
+
+fn get_mesh_bridge_cell() -> &'static RwLock<Box<dyn MeshBridge>> {
+    MESH_BRIDGE.get_or_init(|| RwLock::new(Box::new(NullMeshBridge)))
+}
+
+pub fn register_mesh_bridge(bridge: Box<dyn MeshBridge>) {
+    if let Ok(mut cell) = get_mesh_bridge_cell().write() {
+        *cell = bridge;
+    }
+}
+
+pub(crate) fn mesh_set_vertex_colors(
+    entity_id: u64,
+    shared: bool,
+    colors: &[[f32; 4]],
+) -> Result<(), String> {
+    if let Ok(cell) = get_mesh_bridge_cell().read() {
+        cell.mesh_set_vertex_colors(entity_id, shared, colors)
+    } else {
+        Err("candado del puente de mallas envenenado".to_string())
+    }
+}
+
+pub(crate) fn mesh_vertex_count(entity_id: u64) -> u32 {
+    if let Ok(cell) = get_mesh_bridge_cell().read() {
+        cell.mesh_vertex_count(entity_id)
+    } else {
+        0
+    }
+}
+
 fn get_bridge_cell() -> &'static RwLock<Box<dyn SceneBridge>> {
     SCENE_BRIDGE.get_or_init(|| RwLock::new(Box::new(NullBridge)))
 }

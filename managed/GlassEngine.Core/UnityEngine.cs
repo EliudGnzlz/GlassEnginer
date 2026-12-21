@@ -1891,9 +1891,21 @@ namespace UnityEngine
         public static Object Instantiate(Object original, Vector3 position, Quaternion rotation, Transform parent)
         {
             var clon = InstanciarNucleo(original, out var clonRaiz);
+            // Unity: esta sobrecarga fija posición/rotación de MUNDO y
+            // parenta, pero NO conserva la escala de mundo: el clon
+            // conserva el localScale del prefab y hereda la escala del
+            // padre (un attachment bajo un socket a escala 0,5 nace a
+            // 0,5). SetParent(worldPositionStays) sí conservaría la
+            // escala de mundo escribiendo localScale=2, y el Awake del
+            // clon mediría sus hijos al doble (medido en NeoFPS: la
+            // pose ADS salía desplazada exactamente el offset del Aim).
+            Vector3 escalaLocal = clonRaiz?.transform.localScale ?? Vector3.one;
             AplicarPosicionRotacionMundo(clonRaiz, position, rotation);
             if (clonRaiz is not null)
+            {
                 clonRaiz.transform.SetParent(parent, true);
+                clonRaiz.transform.localScale = escalaLocal;
+            }
             DespertarClon(clonRaiz);
             return clon!;
         }

@@ -4,11 +4,11 @@ using System.Collections.Generic;
 namespace UnityEngine;
 
 /// <summary>
-/// Malla como contenedor de datos, como en Unity. Divergencia v1:
-/// los arrays viven en respaldo local; crear una Mesh por código y
-/// asignarla a un MeshFilter/MeshCollider todavía no cambia lo
-/// dibujado ni lo colisionado (eso exige puente de mallas
-/// dinámicas, frente aparte). Los datos y los bounds sí son fieles.
+/// Malla como contenedor de datos, como en Unity. Los colores por
+/// vértice (`colors32`/`colors`) de una malla enlazada a una entidad
+/// (vía MeshFilter) llegan al render por el puente de mallas
+/// dinámicas: la instancia tiñe solo su entidad y la compartida el
+/// modelo. Geometría creada por código aún no cambia lo dibujado.
 /// </summary>
 public class Mesh : Object
 {
@@ -21,18 +21,61 @@ public class Mesh : Object
     private Vector4[] _tangents = Array.Empty<Vector4>();
     private Bounds _bounds;
 
+    // Enlace con la entidad que dibuja esta malla (0 = sin enlazar).
+    // Compartida: el tinte va al modelo; instancia: solo a la entidad,
+    // como el clon que crea MeshFilter.mesh en Unity.
+    internal ulong EntidadEnlazada;
+    internal bool EsCompartida;
+
+    internal void Enlazar(ulong entidad, bool compartida)
+    {
+        EntidadEnlazada = entidad;
+        EsCompartida = compartida;
+    }
+
+    private void EmpujarColores(float[] rgba)
+    {
+        if (EntidadEnlazada != 0)
+            GlassEngine.Core.RuntimeBridge.MeshSetVertexColors(
+                EntidadEnlazada, EsCompartida, rgba);
+    }
+
     /// <summary>Colores por vértice (32 bits), como en Unity.</summary>
     public Color32[] colors32
     {
         get => _colors32;
-        set => _colors32 = value ?? Array.Empty<Color32>();
+        set
+        {
+            _colors32 = value ?? Array.Empty<Color32>();
+            var rgba = new float[_colors32.Length * 4];
+            for (int i = 0; i < _colors32.Length; i++)
+            {
+                rgba[i * 4] = _colors32[i].r / 255f;
+                rgba[i * 4 + 1] = _colors32[i].g / 255f;
+                rgba[i * 4 + 2] = _colors32[i].b / 255f;
+                rgba[i * 4 + 3] = _colors32[i].a / 255f;
+            }
+            EmpujarColores(rgba);
+        }
     }
 
     /// <summary>Colores por vértice, como en Unity.</summary>
     public Color[] colors
     {
         get => _colors;
-        set => _colors = value ?? Array.Empty<Color>();
+        set
+        {
+            _colors = value ?? Array.Empty<Color>();
+            var rgba = new float[_colors.Length * 4];
+            for (int i = 0; i < _colors.Length; i++)
+            {
+                rgba[i * 4] = _colors[i].r;
+                rgba[i * 4 + 1] = _colors[i].g;
+                rgba[i * 4 + 2] = _colors[i].b;
+                rgba[i * 4 + 3] = _colors[i].a;
+            }
+            EmpujarColores(rgba);
+        }
     }
 
     /// <summary>Tangentes por vértice, como en Unity.</summary>
@@ -74,8 +117,12 @@ public class Mesh : Object
         set => _triangles = value ?? Array.Empty<int>();
     }
 
-    /// <summary>Número de vértices.</summary>
-    public int vertexCount => _vertices.Length;
+    /// <summary>Número de vértices (del modelo enlazado si no hay locales).</summary>
+    public int vertexCount => _vertices.Length > 0
+        ? _vertices.Length
+        : EntidadEnlazada != 0
+            ? GlassEngine.Core.RuntimeBridge.MeshVertexCount(EntidadEnlazada)
+            : 0;
 
     /// <summary>Número de submallas (v1: una si hay triángulos).</summary>
     public int subMeshCount => _triangles.Length > 0 ? 1 : 0;
@@ -165,27 +212,53 @@ public class Mesh : Object
 }
 
 /// <summary>
-/// Filtro de malla: qué Mesh lleva el objeto. Divergencia v1: el
-/// dato vive en respaldo local y aún no alimenta el dibujo.
+/// Filtro de malla: qué Mesh lleva el objeto. `mesh` crea la
+/// instancia (clon) como en Unity; `sharedMesh` es la compartida.
 /// </summary>
 public class MeshFilter : Component
 {
     private Mesh? _sharedMesh;
+    private Mesh? _instancia;
 
     /// <summary>Malla compartida.</summary>
     public Mesh? sharedMesh
     {
-        get => _sharedMesh;
-        set => _sharedMesh = value;
+        get
+        {
+            if (_sharedMesh is null && gameObject is not null && gameObject.EntityId != 0)
+            {
+                _sharedMesh = new Mesh { name = name };
+                _sharedMesh.Enlazar(gameObject.EntityId, compartida: true);
+            }
+            return _sharedMesh;
+        }
+        set
+        {
+            _sharedMesh = value;
+            _sharedMesh?.Enlazar(gameObject?.EntityId ?? 0, compartida: true);
+        }
     }
 
     /// <summary>
-    /// Malla de instancia. Como en Unity, leerla devuelve la
-    /// compartida en v1 (sin copia al escribir todavía).
+    /// Malla de instancia: como en Unity, la primera lectura clona la
+    /// compartida y las siguientes devuelven el mismo clon; escribir
+    /// en ella (colors32) solo afecta a este objeto.
     /// </summary>
     public Mesh? mesh
     {
-        get => _sharedMesh;
-        set => _sharedMesh = value;
+        get
+        {
+            if (_instancia is null)
+            {
+                _instancia = new Mesh { name = name + " Instance" };
+                _instancia.Enlazar(gameObject?.EntityId ?? 0, compartida: false);
+            }
+            return _instancia;
+        }
+        set
+        {
+            _instancia = value;
+            _instancia?.Enlazar(gameObject?.EntityId ?? 0, compartida: false);
+        }
     }
 }

@@ -194,6 +194,53 @@ pub unsafe extern "C" fn material_get_by_name(ptr: *const c_char, len: usize) ->
     .unwrap_or(BRIDGE_ERR_BRIDGE)
 }
 
+
+/// Colores por vértice de la malla de una entidad (`Mesh.colors32`):
+/// `count` colores RGBA f32 seguidos en `ptr`; `shared` != 0 = malla
+/// compartida (tiñe el modelo), 0 = instancia (solo esta entidad).
+#[no_mangle]
+/// # Safety
+/// `ptr` debe apuntar a `count * 4` f32 legibles durante la llamada.
+pub unsafe extern "C" fn mesh_set_vertex_colors(
+    entity_id: u64,
+    shared: i32,
+    ptr: *const f32,
+    count: usize,
+) -> i32 {
+    let addr = ptr as usize;
+    std::panic::catch_unwind(move || {
+        if addr == 0 && count > 0 {
+            return BRIDGE_ERR_NULL_PTR;
+        }
+        if count > 16_000_000 {
+            return BRIDGE_ERR_NOT_FOUND;
+        }
+        let floats: &[f32] = if count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(addr as *const f32, count * 4) }
+        };
+        let colors: Vec<[f32; 4]> = floats
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        match crate::bridge::mesh_set_vertex_colors(entity_id, shared != 0, &colors) {
+            Ok(()) => BRIDGE_OK,
+            Err(_) => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
+/// Vértices de la malla que dibuja la entidad (0 si no hay o no cargó).
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros.
+pub unsafe extern "C" fn mesh_vertex_count(entity_id: u64) -> i32 {
+    std::panic::catch_unwind(|| crate::bridge::mesh_vertex_count(entity_id) as i32)
+        .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
 #[cfg(test)]
 mod material_tests {
     use super::*;
@@ -248,6 +295,43 @@ mod material_tests {
             handle: handle_fijo(),
         }));
         guard
+    }
+
+    #[test]
+    fn mesh_colors32_llega_al_puente_con_instancia_y_compartida() {
+        let _g = MATERIAL_FFI_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        // El fake comparte el Arc para leer lo recibido tras registrar.
+        let ultimo = std::sync::Arc::new(Mutex::new(None));
+        struct FakeArc(std::sync::Arc<Mutex<Option<(u64, bool, Vec<[f32; 4]>)>>>);
+        impl crate::bridge::MeshBridge for FakeArc {
+            fn mesh_set_vertex_colors(
+                &self,
+                entity_id: u64,
+                shared: bool,
+                colors: &[[f32; 4]],
+            ) -> Result<(), String> {
+                *self.0.lock().map_err(|e| e.to_string())? =
+                    Some((entity_id, shared, colors.to_vec()));
+                Ok(())
+            }
+            fn mesh_vertex_count(&self, _entity_id: u64) -> u32 {
+                4
+            }
+        }
+        crate::bridge::register_mesh_bridge(Box::new(FakeArc(ultimo.clone())));
+        let rojo = [1.0f32, 0.0, 0.0, 0.925];
+        let rgba: Vec<f32> = rojo.repeat(4);
+        let r = unsafe { mesh_set_vertex_colors(77, 0, rgba.as_ptr(), 4) };
+        assert_eq!(r, BRIDGE_OK);
+        assert_eq!(unsafe { mesh_vertex_count(77) }, 4);
+        let recibido = ultimo.lock().unwrap().clone().unwrap();
+        assert_eq!(recibido.0, 77);
+        assert!(!recibido.1);
+        assert_eq!(recibido.2, vec![rojo; 4]);
+        // Puntero nulo con colores: error, no crash.
+        let r = unsafe { mesh_set_vertex_colors(77, 1, std::ptr::null(), 4) };
+        assert_eq!(r, BRIDGE_ERR_NULL_PTR);
+        crate::bridge::register_mesh_bridge(Box::new(crate::bridge::NullMeshBridge));
     }
 
     fn restore_material() {

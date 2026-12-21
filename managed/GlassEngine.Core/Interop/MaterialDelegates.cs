@@ -80,3 +80,11 @@ public delegate int MaterialLastErrorDelegate(IntPtr buffer, UIntPtr capacity);
 /// <summary>Handle del material compartido por nombre de activo, o 0.</summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int MaterialGetByNameDelegate(IntPtr nameUtf8, UIntPtr nameLen);
+
+/// <summary>Colores por vértice (Mesh.colors32): count colores RGBA f32.</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int MeshSetVertexColorsDelegate(ulong entityId, int shared, IntPtr rgba, UIntPtr count);
+
+/// <summary>Vértices de la malla de la entidad (0 si no hay).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int MeshVertexCountDelegate(ulong entityId);

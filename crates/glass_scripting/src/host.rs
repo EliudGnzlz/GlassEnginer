@@ -568,6 +568,16 @@ struct MaterialBridgeCallbacks {
 /// Inicializador managed del puente de materiales (`InitMaterialBridge`).
 type InitMaterialBridgeFn = unsafe extern "system" fn(*const MaterialBridgeCallbacks);
 
+/// Puente de mallas dinámicas (`Mesh.colors32`): dos callbacks en
+/// struct, mismo patrón que materiales. Export nuevo y separado.
+#[repr(C)]
+struct MeshBridgeCallbacks {
+    mesh_set_vertex_colors: *const c_void,
+    mesh_vertex_count: *const c_void,
+}
+
+type InitMeshBridgeFn = unsafe extern "system" fn(*const MeshBridgeCallbacks);
+
 
 /// Puente de consulta de ejes de entrada (Input v2): entrega al
 /// managed los callbacks para contar los ejes configurados y
@@ -1572,6 +1582,27 @@ impl ScriptHost {
             log::warn!(
                 "Materiales no estarán disponibles: el ensamblado managed \
                  no exporta InitMaterialBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de mallas dinámicas (Mesh.colors32): opcional.
+        if let Ok(init_mesh_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitMeshBridgeFn>(
+                bridge_type,
+                pdcstr!("InitMeshBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Mesh FFI...");
+            unsafe {
+                init_mesh_fn(&validar_tabla_callbacks("Mesh", MeshBridgeCallbacks {
+                    mesh_set_vertex_colors: crate::bindings::mesh_set_vertex_colors as *const c_void,
+                    mesh_vertex_count: crate::bindings::mesh_vertex_count as *const c_void,
+                }));
+            }
+        } else {
+            log::warn!(
+                "Mallas dinámicas no estarán disponibles: el ensamblado managed \
+                 no exporta InitMeshBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 

@@ -2115,6 +2115,41 @@ private static InputAxisCountDelegate? _inputAxisCount;
 
     }
 
+    // Puente de mallas dinámicas (Mesh.colors32).
+    private static MeshSetVertexColorsDelegate? _meshSetVertexColors;
+    private static MeshVertexCountDelegate? _meshVertexCount;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitMeshBridge")]
+    public static void InitMeshBridge(IntPtr callbacksPtr)
+    {
+        if (callbacksPtr == IntPtr.Zero) return;
+        HandshakeTabla<MeshBridgeCallbacks>("Mesh", callbacksPtr);
+        var cb = Marshal.PtrToStructure<MeshBridgeCallbacks>(callbacksPtr);
+        if (cb.MeshSetVertexColors != IntPtr.Zero)
+            _meshSetVertexColors = Marshal.GetDelegateForFunctionPointer<MeshSetVertexColorsDelegate>(cb.MeshSetVertexColors);
+        if (cb.MeshVertexCount != IntPtr.Zero)
+            _meshVertexCount = Marshal.GetDelegateForFunctionPointer<MeshVertexCountDelegate>(cb.MeshVertexCount);
+        Log(2, "GlassEngine.Core MeshBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>Empuja colores por vértice RGBA a la malla de la entidad.</summary>
+    public static int MeshSetVertexColors(ulong entityId, bool shared, float[] rgba)
+    {
+        if (_meshSetVertexColors is null) return -4;
+        if (rgba.Length == 0) return _meshSetVertexColors(entityId, shared ? 1 : 0, IntPtr.Zero, UIntPtr.Zero);
+        var handle = GCHandle.Alloc(rgba, GCHandleType.Pinned);
+        try
+        {
+            return _meshSetVertexColors(
+                entityId, shared ? 1 : 0, handle.AddrOfPinnedObject(),
+                (UIntPtr)(rgba.Length / 4));
+        }
+        finally { handle.Free(); }
+    }
+
+    public static int MeshVertexCount(ulong entityId)
+        => _meshVertexCount is null ? 0 : Math.Max(0, _meshVertexCount(entityId));
+
     /// <summary>Handle del material compartido por nombre de activo, o 0.</summary>
     public static uint MaterialGetByName(string nombre)
     {
@@ -2155,6 +2190,14 @@ public struct MaterialBridgeCallbacks
     public IntPtr MaterialRangeCount;
     public IntPtr MaterialLastError;
     public IntPtr MaterialGetByName;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MeshBridgeCallbacks
+{
+    // Orden identico a la struct MeshBridgeCallbacks de Rust (host.rs).
+    public IntPtr MeshSetVertexColors;
+    public IntPtr MeshVertexCount;
 }
 
 [StructLayout(LayoutKind.Sequential)]
