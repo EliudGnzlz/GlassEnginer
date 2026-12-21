@@ -5513,9 +5513,11 @@ impl GlassRenderer {
         unsafe {
             // Con post: el 3D va al objetivo HDR y los pipelines son
             // los de siempre; sin post: directo al LDR con los
-            // gemelos legacy (ACES dentro del PBR).
+            // gemelos legacy (ACES dentro del PBR). El objetivo lo
+            // elige el llamante (Escena/Game/portal): pisarlo aquí
+            // con `final_offscreen` dejaba Game legacy vacío porque
+            // su pase se dibujaba en el objetivo de Escena.
             let legacy = !self.post_enabled;
-            let target = if legacy { &self.final_offscreen } else { target };
             // R2-D (pez): la validez de las texturas de escena es por
             // frame; el corte de ESTA pasada la volverá a poner a true.
             {
@@ -6583,14 +6585,14 @@ impl GlassRenderer {
     /// (`final_game_offscreen`) sin dibujar nada: un pase vacío con
     /// LOAD CLEAR. H-M5-2: la UI de la GameView hace LOAD sobre este
     /// objetivo y nada lo escribe cuando la vista de juego no quedó
-    /// fresca (legacy siempre; HDR con la puerta D3 cerrada), así
-    /// que sin esta limpieza queda la UI de la escena anterior. La
-    /// app lo llama solo en ese caso: con HDR y vista fresca el post
-    /// ya lo escribió y limpiarlo borraría el 3D.
+    /// fresca (sin pase 3D este frame), así que sin esta limpieza
+    /// queda la UI de la escena anterior. La app lo llama solo en
+    /// ese caso: con vista fresca el 3D (post en HDR, directo en
+    /// legacy) ya lo escribió y limpiarlo borraría el 3D.
     /// Dibuja un único ítem del grafo en `graph_preview_offscreen` (R5-C).
     ///
-    /// No reutiliza `record_view_pass`: con `GLASS_POST=0` esa ruta ignora
-    /// el target y su corte R2-D copiaría el color del preview a las
+    /// No reutiliza `record_view_pass`: su corte R2-D copiaría el
+    /// color del preview a las
     /// texturas de escena reales. Aquí no hay corte (el blending del grafo
     /// basta) y no se toca `valid_this_frame`.
     pub fn render_graph_preview(

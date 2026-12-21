@@ -17279,14 +17279,14 @@ let (ubo_luces, luces_sombra) = match self.scene_state.lock() {
         } else {
             renderer.render_offscreen(vk_ctx.graphics_queue)?;
         }
-        // H-M5-2: la vista de juego solo queda fresca en
-        // final_game_offscreen cuando el post la escribió (HDR y
-        // puerta D3 abierta); en legacy el 3D de juego va a
-        // final_offscreen y en el resto de casos nada escribe
-        // final_game_offscreen: la UI haría LOAD sobre un frame
-        // viejo y quedaría la UI de la escena anterior.
+        // H-M5-2: la vista de juego queda fresca en
+        // final_game_offscreen cuando el pase 3D corrió: con post
+        // la escribe el post (HDR, puerta D3 abierta) y en legacy
+        // el 3D de juego va directo a final_game_offscreen. Solo
+        // sin pase 3D nada lo escribe y la UI haría LOAD sobre un
+        // frame viejo, quedando la UI de la escena anterior.
         #[cfg(feature = "editor")]
-        let vista_juego_fresca = renderer.post_enabled && cube_mesh_opt.is_some();
+        let vista_juego_fresca = cube_mesh_opt.is_some();
         drop(cache);
 
         let profile_render_us: u64 = profile_t_render.elapsed().as_micros() as u64;
