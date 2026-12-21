@@ -1535,6 +1535,7 @@ struct InstancedKey {
     props_set: u64,
     light_slot: u32,
     range: (u32, u32),
+    cola: i32,
     uniformes: [u32; 24],
 }
 
@@ -1567,6 +1568,7 @@ impl InstancedKey {
             // de contenido idéntico).
             light_slot: canon.get(item.6 as usize).copied().unwrap_or(item.6),
             range: item.4,
+            cola: item.8,
             uniformes,
         }
     }
@@ -1700,6 +1702,9 @@ pub fn plan_instancing(meshes: &[MeshDrawItem], canon: &[u32]) -> Option<ViewIns
     if out.is_empty() {
         return None;
     }
+    // Grupos en orden de cola: el bucle de dibujo los vence cuando
+    // llega un ítem rígido de cola mayor (orden Unity).
+    out.sort_by_key(|g| meshes[g.representative].8);
     Some(ViewInstancing {
         vp,
         groups: out,
@@ -5492,6 +5497,133 @@ impl GlassRenderer {
         }
     }
 
+    /// Dibuja grupos instanciados ya vencidos por cola de render.
+    /// Unity dibuja opacos (cola <=2500) antes que transparentes y
+    /// cada cola en orden: un grupo opaco NO puede esperar al final
+    /// del bucle rígido, porque pintaría sobre transparentes ya
+    /// dibujados (la retícula holográfica quedaba tapada por el
+    /// entorno instanciado, que pasaba el depth test contra el
+    /// cristal sin escritura de profundidad).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_instanced_groups(
+        &self,
+        cmd: vk::CommandBuffer,
+        plan: &ViewInstancing,
+        groups: &[InstancedGroup],
+        meshes: &[MeshDrawItem],
+        legacy: bool,
+        es_escena: bool,
+    ) {
+        unsafe {
+        // Render instanciado: un draw por grupo con el
+        // pipeline gemelo. Los sets se enlazan como en el
+        // camino por ítem, con los layouts del pipeline
+        // instanciado (idénticos a los del PBR).
+        {
+            let buffers = if es_escena {
+                &self.instance_scene
+            } else {
+                &self.instance_game
+            };
+            if buffers.buffer != vk::Buffer::null() {
+                let pipe = if legacy {
+                    &self.pbr_pipeline_instanced_legacy
+                } else {
+                    &self.pbr_pipeline_instanced
+                };
+                self.device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipe.pipeline,
+                );
+                self.frame_pipeline_binds
+                    .set(self.frame_pipeline_binds.get() + 1);
+                for group in groups {
+                    let (mesh, push_consts, tex_set, _shader, _range, props_set, light_slot, maps_set, _cola) =
+                        &meshes[group.representative];
+                    if *tex_set != vk::DescriptorSet::null()
+                        && pipe.descriptor_set_layout.is_some()
+                    {
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            pipe.layout,
+                            0,
+                            &[*tex_set],
+                            &[],
+                        );
+                    }
+                    self.bind_graph_globals(cmd, pipe, *props_set);
+                    self.bind_shadow_set(cmd, pipe, es_escena);
+                    self.bind_point_lights_set(cmd, pipe, *light_slot);
+                    self.bind_lightmap_sets(cmd, pipe);
+                    self.bind_ibl_set(cmd, pipe);
+                    self.bind_scene_set(cmd, pipe, es_escena);
+                    self.bind_material_maps_set(cmd, pipe, *maps_set);
+                    {
+                        let mut desc = 0u32;
+                        if *tex_set != vk::DescriptorSet::null()
+                            && pipe.descriptor_set_layout.is_some()
+                        {
+                            desc += 1;
+                        }
+                        if pipe.globals_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.shadow_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.point_lights_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.scene_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.material_maps_set_layout.is_some() {
+                            desc += 1;
+                        }
+                        if pipe.lm_set_layouts.is_some() {
+                            desc += 2;
+                        }
+                        self.frame_descriptor_binds
+                            .set(self.frame_descriptor_binds.get() + desc);
+                    }
+                    let push = InstancedPushConstants::from_item(plan.vp, push_consts);
+                    self.device.cmd_push_constants(
+                        cmd,
+                        pipe.layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&push),
+                    );
+                    self.device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        &[mesh.vertex_buffer, buffers.buffer],
+                        &[0, 0],
+                    );
+                    self.device.cmd_bind_index_buffer(
+                        cmd,
+                        mesh.index_buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+                    self.device.cmd_draw_indexed(
+                        cmd,
+                        group.range.1,
+                        group.count,
+                        group.range.0,
+                        0,
+                        group.first_instance,
+                    );
+                    self.frame_draw_calls
+                        .set(self.frame_draw_calls.get() + 1);
+                }
+            }
+        }
+        }
+    }
+
     // Los parámetros son las listas de dibujo del frame de UNA vista y se
     // conservan sueltos a propósito: la firma incluye parámetros muertos
     // mantenidos para no tocar a los llamadores en esta fase, y agruparlos
@@ -5654,6 +5786,7 @@ impl GlassRenderer {
                 // la lente de la mira (1995) escribe el stencil antes
                 // de que el arma con piel (2000, NotEqual) se dibuje.
                 let mut piel_pendiente = 0usize;
+                let mut inst_pendiente = 0usize;
                 for (idx, (mesh, push_consts, tex_set, shader_name, range, props_set, light_slot, maps_set, cola)) in
                     meshes.iter().enumerate()
                 {
@@ -5671,8 +5804,24 @@ impl GlassRenderer {
                                 mesh.vertex_count, mesh.index_count, piel_pendiente, skinned.len(), legacy);
                         }
                     }
-                    // Ítem agrupado: lo dibuja el bloque instanciado
-                    // tras este bucle, con su grupo.
+                    // Grupos instanciados vencidos por cola: se
+                    // dibujan ANTES que este ítem (un opaco agrupado
+                    // tras los transparentes taparía, p. ej., la
+                    // retícula de una mira holográfica).
+                    if let Some(plan) = instancing {
+                        let desde = inst_pendiente;
+                        while inst_pendiente < plan.groups.len()
+                            && meshes[plan.groups[inst_pendiente].representative].8 < *cola
+                        {
+                            inst_pendiente += 1;
+                        }
+                        if inst_pendiente > desde {
+                            self.draw_instanced_groups(cmd, plan, &plan.groups[desde..inst_pendiente], meshes, legacy, es_escena);
+                            bound = std::ptr::null();
+                        }
+                    }
+                    // Ítem agrupado: lo dibuja su grupo instanciado
+                    // cuando venza su cola.
                     if let Some(plan) = instancing {
                         if plan.grouped[idx] {
                             continue;
@@ -5790,111 +5939,8 @@ impl GlassRenderer {
                     self.draw_skinned(cmd, &skinned[piel_pendiente..piel_pendiente + 1], legacy, es_escena);
                     piel_pendiente += 1;
                 }
-                // Render instanciado: un draw por grupo con el
-                // pipeline gemelo. Los sets se enlazan como en el
-                // camino por ítem, con los layouts del pipeline
-                // instanciado (idénticos a los del PBR).
                 if let Some(plan) = instancing {
-                    let buffers = if es_escena {
-                        &self.instance_scene
-                    } else {
-                        &self.instance_game
-                    };
-                    if buffers.buffer != vk::Buffer::null() {
-                        let pipe = if legacy {
-                            &self.pbr_pipeline_instanced_legacy
-                        } else {
-                            &self.pbr_pipeline_instanced
-                        };
-                        self.device.cmd_bind_pipeline(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            pipe.pipeline,
-                        );
-                        self.frame_pipeline_binds
-                            .set(self.frame_pipeline_binds.get() + 1);
-                        for group in &plan.groups {
-                            let (mesh, push_consts, tex_set, _shader, _range, props_set, light_slot, maps_set, _cola) =
-                                &meshes[group.representative];
-                            if *tex_set != vk::DescriptorSet::null()
-                                && pipe.descriptor_set_layout.is_some()
-                            {
-                                self.device.cmd_bind_descriptor_sets(
-                                    cmd,
-                                    vk::PipelineBindPoint::GRAPHICS,
-                                    pipe.layout,
-                                    0,
-                                    &[*tex_set],
-                                    &[],
-                                );
-                            }
-                            self.bind_graph_globals(cmd, pipe, *props_set);
-                            self.bind_shadow_set(cmd, pipe, es_escena);
-                            self.bind_point_lights_set(cmd, pipe, *light_slot);
-                            self.bind_lightmap_sets(cmd, pipe);
-                            self.bind_ibl_set(cmd, pipe);
-                            self.bind_scene_set(cmd, pipe, es_escena);
-                            self.bind_material_maps_set(cmd, pipe, *maps_set);
-                            {
-                                let mut desc = 0u32;
-                                if *tex_set != vk::DescriptorSet::null()
-                                    && pipe.descriptor_set_layout.is_some()
-                                {
-                                    desc += 1;
-                                }
-                                if pipe.globals_set_layout.is_some() {
-                                    desc += 1;
-                                }
-                                if pipe.shadow_set_layout.is_some() {
-                                    desc += 1;
-                                }
-                                if pipe.point_lights_set_layout.is_some() {
-                                    desc += 1;
-                                }
-                                if pipe.scene_set_layout.is_some() {
-                                    desc += 1;
-                                }
-                                if pipe.material_maps_set_layout.is_some() {
-                                    desc += 1;
-                                }
-                                if pipe.lm_set_layouts.is_some() {
-                                    desc += 2;
-                                }
-                                self.frame_descriptor_binds
-                                    .set(self.frame_descriptor_binds.get() + desc);
-                            }
-                            let push = InstancedPushConstants::from_item(plan.vp, push_consts);
-                            self.device.cmd_push_constants(
-                                cmd,
-                                pipe.layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                0,
-                                bytemuck::bytes_of(&push),
-                            );
-                            self.device.cmd_bind_vertex_buffers(
-                                cmd,
-                                0,
-                                &[mesh.vertex_buffer, buffers.buffer],
-                                &[0, 0],
-                            );
-                            self.device.cmd_bind_index_buffer(
-                                cmd,
-                                mesh.index_buffer,
-                                0,
-                                vk::IndexType::UINT32,
-                            );
-                            self.device.cmd_draw_indexed(
-                                cmd,
-                                group.range.1,
-                                group.count,
-                                group.range.0,
-                                0,
-                                group.first_instance,
-                            );
-                            self.frame_draw_calls
-                                .set(self.frame_draw_calls.get() + 1);
-                        }
-                    }
+                    self.draw_instanced_groups(cmd, plan, &plan.groups[inst_pendiente..], meshes, legacy, es_escena);
                 }
                 if !portal_draws.is_empty() {
                     let pipe = if legacy {
@@ -8090,6 +8136,30 @@ mod instancing_tests {
         let plan = plan_instancing(&items, &canon).expect("la canónica agrupa");
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].count, 2);
+    }
+
+    #[test]
+    fn plan_no_mezcla_colas_y_ordena_grupos_por_cola() {
+        // La cola es orden de dibujo Unity: ítems idénticos en
+        // colas distintas no comparten grupo (un opaco agrupado
+        // tras los transparentes tapaba la retícula holográfica),
+        // y los grupos salen ordenados para vencerlos en el bucle.
+        let mesh = malla_fake(0x5000);
+        let vp = traslacion(0.0, 0.0, -10.0);
+        let mut items = vec![
+            item(&mesh, traslacion(0.0, 0.0, 0.0), &vp),
+            item(&mesh, traslacion(1.0, 0.0, 0.0), &vp),
+            item(&mesh, traslacion(2.0, 0.0, 0.0), &vp),
+            item(&mesh, traslacion(3.0, 0.0, 0.0), &vp),
+        ];
+        items[0].8 = 3000;
+        items[1].8 = 3000;
+        items[2].8 = 2000;
+        items[3].8 = 2000;
+        let plan = plan_instancing(&items, &identidad()).expect("dos grupos");
+        assert_eq!(plan.groups.len(), 2);
+        assert_eq!(items[plan.groups[0].representative].8, 2000);
+        assert_eq!(items[plan.groups[1].representative].8, 3000);
     }
 
     #[test]
