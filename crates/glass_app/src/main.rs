@@ -3768,22 +3768,48 @@ impl SceneBridge for EngineSceneBridge {
             }
             ent.active = active;
         }
+        // Unity: SetActive afecta a todo el subárbol en física —
+        // los colliders de los descendientes dejan de participar
+        // aunque su activeSelf siga true.
+        let subarbol: Vec<u64> = {
+            let Ok(state) = self.scene_state.lock() else {
+                return true;
+            };
+            let mut ids = vec![entity_id];
+            let mut i = 0;
+            while i < ids.len() {
+                if let Some(ent) = state.get_entity(ids[i]) {
+                    ids.extend(ent.children.iter().copied());
+                }
+                i += 1;
+            }
+            ids
+        };
         if active {
-            let body_spec = {
+            let body_specs = {
                 let Ok(state) = self.scene_state.lock() else {
                     return true;
                 };
+                let activos = state.active_in_hierarchy_set();
                 let mut lib = self.physmat_lib.lock().unwrap_or_else(|e| e.into_inner());
-                let world = state.compute_world_matrix(entity_id);
-                state
-                    .get_entity(entity_id)
-                    .and_then(|ent| Self::body_spec_for_world(world, ent, &mut lib))
+                subarbol
+                    .iter()
+                    .filter(|id| activos.contains(id))
+                    .filter_map(|id| {
+                        let world = state.compute_world_matrix(*id);
+                        state
+                            .get_entity(*id)
+                            .and_then(|ent| Self::body_spec_for_world(world, ent, &mut lib))
+                    })
+                    .collect::<Vec<_>>()
             };
-            if let Some(body_spec) = body_spec {
+            for body_spec in body_specs {
                 self.create_body(body_spec);
             }
         } else {
-            self.remove_body(entity_id);
+            for id in subarbol {
+                self.remove_body(id);
+            }
         }
         true
     }
@@ -10830,9 +10856,15 @@ let mut descriptors: Vec<DescriptorCuerpo> = Vec::new();
             let Ok(scene) = self.scene_state.lock() else {
                 return;
             };
+            // Unity: un collider bajo un ancestro inactivo no
+            // participa en física (activeInHierarchy). Sin esto, el
+            // prototipo de prefab materializado y desactivado
+            // (referencia serializada) seguía bloqueando el
+            // CheckBox del SpawnPoint de NeoFPS y no había spawn.
+            let activos_jerarquia = scene.active_in_hierarchy_set();
             for ent in &scene.entities {
                 let Some(body) = &ent.physics else { continue };
-                if !ent.active {
+                if !activos_jerarquia.contains(&ent.id) {
                     continue;
                 }
                 // Las superficies de portal no colisionan: son
@@ -10997,8 +11029,9 @@ let resueltos = if body.has_collider {
                 }
                 None
             };
+            let activos_jerarquia = scene.active_in_hierarchy_set();
             for ent in &scene.entities {
-                if !ent.active {
+                if !activos_jerarquia.contains(&ent.id) {
                     continue;
                 }
                 if let Some(w) = &ent.wheel {

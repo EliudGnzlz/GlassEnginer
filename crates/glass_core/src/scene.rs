@@ -6308,15 +6308,31 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
             }
             true
         };
-        entities
-            .iter()
-            .find(|e| activa_jerarquia(e) && e.camera.is_some() && e.tag == TAG_CAMARA_PRINCIPAL)
-            .or_else(|| {
-                entities
-                    .iter()
-                    .find(|e| activa_jerarquia(e) && e.camera.as_ref().is_some_and(|c| c.is_main))
-            })
-            .or_else(|| entities.iter().find(|e| activa_jerarquia(e) && e.camera.is_some()))
+        // Unity renderiza TODAS las cámaras activas por `depth`
+        // ascendente; la imagen final es la de mayor depth que
+        // limpia color. Con una sola vista, dentro de cada grupo
+        // (tag MainCamera, is_main, resto) gana la de mayor depth:
+        // la SceneCamera de fondo de NeoFPS (tag MainCamera,
+        // depth -10) no debe tapar la PlayerCamera spawneada
+        // (también MainCamera, depth 0), como pasaba en
+        // FiringRange (retest Lu .122: cámara de escena sin FPS).
+        let mejor = |pred: &dyn Fn(&EntityData) -> bool| {
+            entities
+                .iter()
+                .filter(|e| activa_jerarquia(e) && e.camera.is_some() && pred(e))
+                .fold(None, |mejor: Option<&EntityData>, e| match mejor {
+                    Some(m)
+                        if m.camera.as_ref().unwrap().depth
+                            >= e.camera.as_ref().unwrap().depth =>
+                    {
+                        Some(m)
+                    }
+                    _ => Some(e),
+                })
+        };
+        mejor(&|e: &EntityData| e.tag == TAG_CAMARA_PRINCIPAL)
+            .or_else(|| mejor(&|e: &EntityData| e.camera.as_ref().is_some_and(|c| c.is_main)))
+            .or_else(|| mejor(&|_: &EntityData| true))
     }
 
     /// Retorna la cámara activa que elige la regla canónica
@@ -8498,6 +8514,21 @@ mod tests {
         // Sin la etiquetada, manda is_main antes que el orden.
         assert_eq!(SceneState::camara_de_la_vista(&ents[..2], None), Some(2));
         assert_eq!(SceneState::camara_de_la_vista(&ents[..1], None), Some(1));
+    }
+
+    #[test]
+    fn camara_principal_mayor_depth_gana_entre_maincamera() {
+        // NeoFPS: SceneCamera (MainCamera, depth -10) + PlayerCamera
+        // spawneada (MainCamera, depth 0): en Unity la de mayor
+        // depth dibuja encima; la vista debe ser la del jugador.
+        let mut fondo = EntityData::new(1, "SceneCamera".into(), vec!["Camera".into()]);
+        fondo.tag = TAG_CAMARA_PRINCIPAL.into();
+        fondo.camera.as_mut().unwrap().depth = -10.0;
+        let mut jugador = EntityData::new(2, "PlayerCamera".into(), vec!["Camera".into()]);
+        jugador.tag = TAG_CAMARA_PRINCIPAL.into();
+        jugador.camera.as_mut().unwrap().depth = 0.0;
+        let ents = vec![fondo, jugador];
+        assert_eq!(SceneState::camara_de_la_vista(&ents, None), Some(2));
     }
 
     #[test]

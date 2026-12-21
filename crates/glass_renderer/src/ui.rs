@@ -702,7 +702,9 @@ impl UiRenderer {
             // --- 3. Render pass con LOAD sobre el framebuffer offscreen.
             // Debe ser compatible con el framebuffer de OffscreenTarget
             // (mismos formatos): color R8G8B8A8_UNORM + profundidad
-            // D32_SFLOAT (presente pero sin uso: la UI no testea depth).
+            // D32_SFLOAT_S8_UINT (presente pero sin uso: la UI no testea
+            // depth; el formato debe casar con el framebuffer offscreen,
+            // que lleva stencil para las miras: VUID-00904 si no).
             let attachments = [
                 vk::AttachmentDescription::default()
                     .format(vk::Format::R8G8B8A8_UNORM)
@@ -714,7 +716,7 @@ impl UiRenderer {
                     .initial_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                     .final_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
                 vk::AttachmentDescription::default()
-                    .format(vk::Format::D32_SFLOAT)
+                    .format(vk::Format::D32_SFLOAT_S8_UINT)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .load_op(vk::AttachmentLoadOp::DONT_CARE)
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)

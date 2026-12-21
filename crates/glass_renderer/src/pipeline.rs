@@ -2303,6 +2303,9 @@ impl GraphicsPipeline {
             vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
             vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
             vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
+            // Color de vértice: el vértice PBR/de grafo lo declara en
+            // location 9 (VUID-Input-07904 si el pipeline no lo declara).
+            vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)
@@ -2420,6 +2423,9 @@ impl GraphicsPipeline {
             vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
             vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
             vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
+            // Color de vértice: el vértice PBR/de grafo lo declara en
+            // location 9 (VUID-Input-07904 si el pipeline no lo declara).
+            vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)
