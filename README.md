@@ -132,7 +132,7 @@ Sistemas implementados hoy, verificados en el código:
 
 ### MCP e IA
 
-- MCP nativo con 113 herramientas.
+- MCP nativo con 114 herramientas.
 - Cola de comandos determinista.
 - Refactor del servidor MCP en curso (P0): registro estático de herramientas con canario, despachador con fallback al camino legacy y red de caracterización de las 107 herramientas, sin cambio de comportamiento.
 

@@ -7,8 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
     AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, CanvasGroupData,
-    FogData, JointData,
-    LightData, MeshData, PostComponent,
+    FogData, JointData, LightData, LightmapData, MeshData, PostComponent,
     ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
 use glass_core::{EntityData, Prefab};
@@ -2695,17 +2694,114 @@ fn convertir_escena_con_resumen(
     prefabs: &HashMap<String, PrefabConvertido>,
 ) -> (Vec<EntityData>, Vec<String>, Vec<(String, ResumenPrefab)>) {
     let docs = partir_documentos(texto);
-    convertir_escena_con_resumen_docs(&docs, ctx, prefabs)
+    convertir_escena_con_resumen_docs(&docs, ctx, prefabs, None)
 }
+
+/// Resolutor de LightingData: GUID del asset referenciado por el
+/// LightmapSettings (clase 157) de la escena -> censo ya parseado.
+pub type ResolutorLightingData<'a> =
+    &'a dyn Fn(&str) -> Option<crate::lighting_data::CensoLightingData>;
 
 fn convertir_escena_con_resumen_docs(
     docs: &[DocumentoUnity],
     ctx: &ContextoEscena,
     prefabs: &HashMap<String, PrefabConvertido>,
+    lighting: Option<ResolutorLightingData>,
 ) -> (Vec<EntityData>, Vec<String>, Vec<(String, ResumenPrefab)>) {
-    let n = ejecutar_nucleo(docs, ctx, prefabs, true, true);
+    let mut n = ejecutar_nucleo(docs, ctx, prefabs, true, true);
+    if let Some(resolver) = lighting {
+        aplicar_lighting_data_escena(docs, ctx, resolver, &mut n);
+    }
     let avisos = n.avisos.lineas();
     (n.entidades, avisos, n.resumen)
+}
+
+/// Aplica el LightingData de la escena a las entidades convertidas.
+///
+/// Unity no serializa lightmapIndex/lightmapScaleOffset en el
+/// Renderer del YAML: viven en el LightingDataAsset que referencia
+/// el LightmapSettings (clase 157, `m_LightingDataAsset`), con la
+/// identidad de cada renderer en `m_LightmappedRendererDataIDs`
+/// (targetObject = fileID en el prefab fuente, targetPrefab =
+/// fileID de la PrefabInstance en la escena; 0 = objeto plano de la
+/// escena). El fileID compuesto de un objeto de instancia en la
+/// escena es targetObject XOR targetPrefab (el mismo esquema de los
+/// stripped, medido en el corpus), y es la clave que el núcleo ya
+/// registró en `por_fileid` al expandir. Sin esto, ningún renderer
+/// importado traía `mesh.lightmap` y el runtime no publicaba nada.
+fn aplicar_lighting_data_escena(
+    docs: &[DocumentoUnity],
+    ctx: &ContextoEscena,
+    resolver: ResolutorLightingData,
+    n: &mut Nucleo,
+) {
+    let Some(guid) = docs
+        .iter()
+        .find(|d| d.clase == 157)
+        .and_then(|d| guid_ref(&d.valor, "m_LightingDataAsset"))
+    else {
+        return;
+    };
+    let Some(censo) = resolver(&guid) else {
+        n.avisos.sumar(format!(
+            "LightingData {guid} referenciado por la escena no está en el paquete: lightmaps sin aplicar"
+        ));
+        return;
+    };
+    let (aplicados, sin_resolver, sin_atlas) =
+        aplicar_censo_lighting(&censo, &n.por_fileid, &mut n.entidades, ctx.rutas);
+    n.avisos.sumar(format!(
+        "lightmaps LightingData: {aplicados} renderers aplicados de {} ({} atlas), {sin_resolver} sin entidad, {sin_atlas} sin atlas en el paquete",
+        censo.renderers.len(),
+        censo.atlas.len()
+    ));
+}
+
+/// Núcleo del mapeo, separado para test: devuelve
+/// (aplicados, sin entidad resuelta, sin atlas resoluble).
+/// Índices 65535/65534 (sin lightmap / escala 0 en Unity) se saltan.
+fn aplicar_censo_lighting(
+    censo: &crate::lighting_data::CensoLightingData,
+    por_fileid: &HashMap<i64, u64>,
+    entidades: &mut [EntityData],
+    rutas: &dyn Fn(&str) -> Option<String>,
+) -> (usize, usize, usize) {
+    let (mut aplicados, mut sin_resolver, mut sin_atlas) = (0, 0, 0);
+    for (renderer, id) in censo.renderers.iter().zip(&censo.ids) {
+        if renderer.indice_atlas >= 65534 {
+            continue;
+        }
+        let clave = if id.target_prefab != 0 {
+            id.target_object ^ id.target_prefab
+        } else {
+            id.target_object
+        };
+        let Some(&entidad) = por_fileid.get(&clave) else {
+            sin_resolver += 1;
+            continue;
+        };
+        let Some(atlas) = censo
+            .atlas
+            .get(renderer.indice_atlas as usize)
+            .and_then(|a| a.guid.as_deref())
+            .and_then(rutas)
+        else {
+            sin_atlas += 1;
+            continue;
+        };
+        let Some(e) = entidades.iter_mut().find(|e| e.id == entidad) else {
+            sin_resolver += 1;
+            continue;
+        };
+        let mesh = e.mesh.get_or_insert_with(MeshData::default);
+        mesh.lightmap = Some(LightmapData {
+            atlas,
+            index: renderer.indice_atlas as i32,
+            st: renderer.st,
+        });
+        aplicados += 1;
+    }
+    (aplicados, sin_resolver, sin_atlas)
 }
 
 /// Vector 2D de Unity (`{x, y}`), sin conversión de ejes.
@@ -2916,7 +3012,7 @@ pub fn convertir_escena(
     informe: &mut InformeImportacion,
 ) -> Result<Vec<EntityData>, RipperError> {
     let docs = partir_documentos(texto);
-    convertir_escena_docs(guid, ruta, &docs, ctx, prefabs, informe)
+    convertir_escena_docs(guid, ruta, &docs, ctx, prefabs, None, informe)
 }
 
 /// Como `convertir_escena`, con documentos ya parseados (YAML o binario).
@@ -2929,9 +3025,11 @@ pub fn convertir_escena_docs(
     docs: &[DocumentoUnity],
     ctx: &ContextoEscena,
     prefabs: &HashMap<String, PrefabConvertido>,
+    lighting: Option<ResolutorLightingData>,
     informe: &mut InformeImportacion,
 ) -> Result<Vec<EntityData>, RipperError> {
-    let (entidades, mut avisos, resumen) = convertir_escena_con_resumen_docs(docs, ctx, prefabs);
+    let (entidades, mut avisos, resumen) =
+        convertir_escena_con_resumen_docs(docs, ctx, prefabs, lighting);
     // La portadora RenderSettings no cuenta como entidad de escena
     // para el aviso de escena vacía.
     if entidades.iter().all(|e| e.name == "RenderSettings") {
@@ -5293,5 +5391,53 @@ MonoBehaviour:
             let e = ents.iter().find(|e| e.name == "PostVolume").unwrap();
             assert!(e.post.is_none(), "extra={extra:?}");
         }
+    }
+
+    #[test]
+    fn censo_lighting_mapea_plano_instancia_y_salta_sin_lightmap() {
+        use crate::lighting_data::{CensoLightingData, IdRendererEscena, LightmapAtlas, RendererLightmap};
+        let atlas = |g: &str| LightmapAtlas {
+            guid: Some(g.to_string()),
+            guid_direccional: None,
+            guid_shadowmask: None,
+        };
+        let censo = CensoLightingData {
+            nombre: "LightingData".into(),
+            escena_guid: None,
+            modo: 0,
+            atlas: vec![atlas("lm0"), atlas("lm1")],
+            renderers: vec![
+                RendererLightmap { indice_atlas: 1, st: [0.5, 0.25, 0.1, 0.2], uv_mesh_guid: None },
+                RendererLightmap { indice_atlas: 0, st: [1.0, 1.0, 0.0, 0.0], uv_mesh_guid: None },
+                RendererLightmap { indice_atlas: 65535, st: [0.0; 4], uv_mesh_guid: None },
+                RendererLightmap { indice_atlas: 0, st: [1.0; 4], uv_mesh_guid: None },
+            ],
+            ids: vec![
+                IdRendererEscena { target_object: 111, target_prefab: 0 },
+                IdRendererEscena { target_object: 222, target_prefab: 333 },
+                IdRendererEscena { target_object: 444, target_prefab: 0 },
+                IdRendererEscena { target_object: 999, target_prefab: 0 },
+            ],
+            luces: 0,
+            reflection_probes_guid: vec![],
+            reflection_probes_escena: 0,
+            trae_light_probes: false,
+        };
+        let mut entidades: Vec<EntityData> = [7u64, 8].into_iter().map(|id| {
+            let mut e = entidad_vacia(id);
+            e.mesh = Some(MeshData::default());
+            e
+        }).collect();
+        let por_fileid: HashMap<i64, u64> = [(111, 7), (222 ^ 333, 8)].into_iter().collect();
+        let rutas = |g: &str| Some(format!("Escena/Lightmap-{g}.png"));
+        let (aplicados, sin_resolver, sin_atlas) =
+            aplicar_censo_lighting(&censo, &por_fileid, &mut entidades, &rutas);
+        assert_eq!((aplicados, sin_resolver, sin_atlas), (2, 1, 0));
+        let lm0 = entidades[0].mesh.as_ref().unwrap().lightmap.as_ref().unwrap();
+        assert_eq!(lm0.index, 1);
+        assert_eq!(lm0.st, [0.5, 0.25, 0.1, 0.2]);
+        assert!(lm0.atlas.ends_with("lm1.png"));
+        let lm1 = entidades[1].mesh.as_ref().unwrap().lightmap.as_ref().unwrap();
+        assert_eq!(lm1.index, 0);
     }
 }

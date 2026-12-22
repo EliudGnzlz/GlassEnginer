@@ -143,10 +143,14 @@ float point_shadow_factor(int i) {
 // entidad*6 + eje*2 + signo. rect: xy = uv mínimo, zw = tamaño uv.
 // bounds: xy = mínimo 2D de mundo, zw = extensión 2D de mundo.
 // Grupo ausente: todo ceros.
-layout(set = 4, binding = 0) uniform sampler2D lm_tex;
-layout(set = 5, binding = 0, std140) uniform LmData {
-    vec4 rect[384];
-    vec4 bounds[384];
+// Atlas como texture array: capa 0 = bake propio; importado =
+// una capa por atlas de LightmapSettings (lightmapIndex).
+layout(set = 4, binding = 0) uniform sampler2DArray lm_tex;
+// SSBO std430 (8192 entidades x 6 ranuras; el UBO de 64 dejaba
+// fuera los renderers horneados de una escena Unity real).
+layout(set = 5, binding = 0, std430) readonly buffer LmData {
+    vec4 rect[49152];
+    vec4 bounds[49152];
 } u_lm;
 
 // Factor de luz (1 = a pleno sol, 0 = en sombra) con PCF 5x5 (25 taps). La
@@ -306,7 +310,7 @@ vec3 perturb_normal(vec3 N, vec2 uv, vec3 world_pos, vec3 n_texel) {
 // normal geométrica (derivadas de la posición de mundo, como hace
 // el horneado por caras) y la posición se proyecta en su plano.
 // Devuelve false si la entidad no tiene grupo para esa cara.
-bool lm_uv(out vec2 uv_out) {
+bool lm_uv(out vec3 uv_out) {
     int idx = int(u_push.lm_params.x + 0.5);
     if (idx < 0) return false;
     // Lightmap importado (Unity): lm_params.y < 0 marca el modo y
@@ -314,7 +318,8 @@ bool lm_uv(out vec2 uv_out) {
     // Renderer.lightmapScaleOffset sobre Mesh.uv2.
     if (u_push.lm_params.y < 0.0) {
         vec4 st = u_lm.rect[idx * 6];
-        uv_out = v_uv2 * st.xy + st.zw;
+        float capa = u_lm.rect[idx * 6 + 1].x;
+        uv_out = vec3(v_uv2 * st.xy + st.zw, capa);
         return true;
     }
     vec3 fn = normalize(cross(dFdx(v_world_pos), dFdy(v_world_pos)));
@@ -334,7 +339,7 @@ bool lm_uv(out vec2 uv_out) {
     float atlas = max(u_push.lm_params.y, 1.0);
     vec2 size_px = r.zw * atlas;
     vec2 local_px = 0.5 + t * (size_px - 1.0);
-    uv_out = r.xy + local_px / atlas;
+    uv_out = vec3(r.xy + local_px / atlas, 0.0);
     return true;
 }
 
@@ -575,7 +580,7 @@ void main() {
     // Bake: si esta entidad tiene lightmap, su difuso del sol y su
     // ambiente son los horneados (el atlas ya trae ambiente + sol con
     // oclusión); el especular del sol y las puntuales siguen vivos.
-    vec2 lm_uv_v;
+    vec3 lm_uv_v;
     if (lm_uv(lm_uv_v)) {
         vec3 baked = texture(lm_tex, lm_uv_v).rgb;
         // La rama horneada reutiliza specular: el factor común va incluido

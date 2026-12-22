@@ -205,6 +205,10 @@ struct Importador<'v> {
     /// global en escenas/prefabs; se llena en `fase_scriptableobjects`,
     /// antes de prefabs y escenas).
     perfiles_post: HashMap<String, glass_core::scene::PostComponent>,
+    /// GUID de LightingDataAsset -> censo (atlas/renderers/ids); se
+    /// llena en `fase_scriptableobjects` y lo consume `fase_escenas`
+    /// para aplicar lightmapIndex/ST a cada renderer horneado.
+    lighting_data: HashMap<String, crate::lighting_data::CensoLightingData>,
     prefabs: HashMap<String, PrefabConvertido>,
     verificador: Option<&'v VerificadorCompilacionLote>,
     salida: Salida,
@@ -229,6 +233,7 @@ impl<'v> Importador<'v> {
             plan_fisicos: HashMap::new(),
             clases: HashMap::new(),
             perfiles_post: HashMap::new(),
+            lighting_data: HashMap::new(),
             prefabs: HashMap::new(),
             verificador,
             salida: Salida {
@@ -657,6 +662,9 @@ impl<'v> Importador<'v> {
             if let Some(post) = perfil_post_ppsv2(&docs) {
                 self.perfiles_post.insert(e.guid.clone(), post);
             }
+            if let Some(censo) = crate::lighting_data::censar_documentos(&docs) {
+                self.lighting_data.insert(e.guid.clone(), censo);
+            }
             match convertir_scriptableobject_docs(&e.guid, &docs, &clase) {
                 Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
                     Ok(json) => {
@@ -870,6 +878,8 @@ impl<'v> Importador<'v> {
             objeto_de_submalla: &objeto,
             post_de_guid: &post_de_guid,
         };
+        let lighting = &self.lighting_data;
+        let lighting_de_guid = |g: &str| lighting.get(g).cloned();
 
         for i in self.indices(Tipo::Escena) {
             let e = &self.lectura.entradas[i];
@@ -889,6 +899,7 @@ impl<'v> Importador<'v> {
                 &docs,
                 &ctx,
                 &self.prefabs,
+                Some(&lighting_de_guid),
                 &mut self.salida.informe,
             );
             match resultado {

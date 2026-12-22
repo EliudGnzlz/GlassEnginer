@@ -2137,11 +2137,12 @@ impl MeshLoader {
         Self::upload_texture_to_gpu_impl(
             device,
             allocator,
-            img,
+            std::slice::from_ref(img),
             queue,
             command_pool,
             vk::Format::R8G8B8A8_SRGB,
             true,
+            false,
         )
     }
 
@@ -2159,11 +2160,44 @@ impl MeshLoader {
         Self::upload_texture_to_gpu_impl(
             device,
             allocator,
-            img,
+            std::slice::from_ref(img),
             queue,
             command_pool,
             formato,
             false,
+            false,
+        )
+    }
+
+    /// Sube N imágenes RGBA8 del mismo tamaño como texture array
+    /// (vista TYPE_2D_ARRAY, sRGB, mips por capa). Es la forma de
+    /// publicar los atlas de lightmap importados: Unity tiene un
+    /// array de atlas (LightmapSettings.lightmaps) y cada renderer
+    /// apunta a uno por lightmapIndex; una sola textura dejaba
+    /// fuera todos los atlas menos el primero.
+    pub fn upload_texture_array_to_gpu(
+        device: &ash::Device,
+        allocator: &mut Allocator,
+        imgs: &[GltfImageData],
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+    ) -> Result<GpuTexture, String> {
+        if imgs.is_empty() {
+            return Err("texture array sin capas".into());
+        }
+        let (w, h) = (imgs[0].width, imgs[0].height);
+        if imgs.iter().any(|i| i.width != w || i.height != h) {
+            return Err("texture array con capas de distinto tamaño".into());
+        }
+        Self::upload_texture_to_gpu_impl(
+            device,
+            allocator,
+            imgs,
+            queue,
+            command_pool,
+            vk::Format::R8G8B8A8_SRGB,
+            false,
+            true,
         )
     }
 
@@ -2176,18 +2210,21 @@ impl MeshLoader {
     fn upload_texture_to_gpu_impl(
         device: &ash::Device,
         allocator: &mut Allocator,
-        img: &GltfImageData,
+        imgs: &[GltfImageData],
         queue: vk::Queue,
         command_pool: vk::CommandPool,
         formato: vk::Format,
         permitir_bc: bool,
+        vista_array: bool,
     ) -> Result<GpuTexture, String> {
-        let size = img.rgba.len() as u64;
+        let img = &imgs[0];
+        let capas = imgs.len() as u32;
+        let size: u64 = imgs.iter().map(|i| i.rgba.len() as u64).sum();
         if size == 0 || img.width == 0 || img.height == 0 {
             return Err("Textura vacía".into());
         }
         // Fase 2: si la GPU soporta BC, se comprime en CPU y se sube en BC.
-        if permitir_bc && texture_bc_enabled() && img.width >= 4 && img.height >= 4 {
+        if permitir_bc && capas == 1 && texture_bc_enabled() && img.width >= 4 && img.height >= 4 {
             return Self::upload_texture_to_gpu_bc(device, allocator, img, queue, command_pool);
         }
         let mip_levels = mip_level_count(img.width, img.height);
@@ -2202,7 +2239,15 @@ impl MeshLoader {
                 "texture_staging_buffer",
             )?;
             if let Some(ptr) = stage_alloc.mapped_ptr() {
-                std::ptr::copy_nonoverlapping(img.rgba.as_ptr(), ptr.as_ptr() as *mut u8, img.rgba.len());
+                let mut offset = 0usize;
+                for capa in imgs {
+                    std::ptr::copy_nonoverlapping(
+                        capa.rgba.as_ptr(),
+                        (ptr.as_ptr() as *mut u8).add(offset),
+                        capa.rgba.len(),
+                    );
+                    offset += capa.rgba.len();
+                }
             }
 
             // 2. Imagen GPU.
@@ -2211,7 +2256,7 @@ impl MeshLoader {
                 .format(formato)
                 .extent(vk::Extent3D { width: img.width, height: img.height, depth: 1 })
                 .mip_levels(mip_levels)
-                .array_layers(1)
+                .array_layers(capas)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
                 .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::SAMPLED)
@@ -2252,13 +2297,13 @@ impl MeshLoader {
             let subresource = vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .level_count(mip_levels)
-                .layer_count(1);
+                .layer_count(capas);
             let level_range = |base: u32| {
                 vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .base_mip_level(base)
                     .level_count(1)
-                    .layer_count(1)
+                    .layer_count(capas)
             };
             let barrier_to_dst = [vk::ImageMemoryBarrier::default()
                 .old_layout(vk::ImageLayout::UNDEFINED)
@@ -2277,17 +2322,32 @@ impl MeshLoader {
                 &barrier_to_dst,
             );
 
-            let region = [vk::BufferImageCopy::default()
-                .image_subresource(vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .layer_count(1))
-                .image_extent(vk::Extent3D { width: img.width, height: img.height, depth: 1 })];
+            let mut regiones = Vec::with_capacity(imgs.len());
+            let mut offset = 0u64;
+            for (capa, datos) in imgs.iter().enumerate() {
+                regiones.push(
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .base_array_layer(capa as u32)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: img.width,
+                            height: img.height,
+                            depth: 1,
+                        }),
+                );
+                offset += datos.rgba.len() as u64;
+            }
             device.cmd_copy_buffer_to_image(
                 cmd,
                 stage_buf,
                 image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &region,
+                &regiones,
             );
 
             // Cadena de mip-maps: cada nivel se genera por blit desde el
@@ -2322,7 +2382,7 @@ impl MeshLoader {
                         vk::ImageSubresourceLayers::default()
                             .aspect_mask(vk::ImageAspectFlags::COLOR)
                             .mip_level(level - 1)
-                            .layer_count(1),
+                            .layer_count(capas),
                     )
                     .src_offsets([
                         vk::Offset3D { x: 0, y: 0, z: 0 },
@@ -2332,7 +2392,7 @@ impl MeshLoader {
                         vk::ImageSubresourceLayers::default()
                             .aspect_mask(vk::ImageAspectFlags::COLOR)
                             .mip_level(level)
-                            .layer_count(1),
+                            .layer_count(capas),
                     )
                     .dst_offsets([
                         vk::Offset3D { x: 0, y: 0, z: 0 },
@@ -2409,7 +2469,11 @@ impl MeshLoader {
 
             let view_info = vk::ImageViewCreateInfo::default()
                 .image(image)
-                .view_type(vk::ImageViewType::TYPE_2D)
+                .view_type(if vista_array {
+                    vk::ImageViewType::TYPE_2D_ARRAY
+                } else {
+                    vk::ImageViewType::TYPE_2D
+                })
                 .format(formato)
                 .subresource_range(subresource);
             let image_view = device
@@ -2421,7 +2485,7 @@ impl MeshLoader {
             for level in 0..mip_levels {
                 let w = (img.width >> level).max(1) as u64;
                 let h = (img.height >> level).max(1) as u64;
-                vram_bytes += w * h * 4;
+                vram_bytes += w * h * 4 * capas as u64;
             }
             Ok(GpuTexture {
                 image,

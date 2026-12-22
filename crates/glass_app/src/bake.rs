@@ -64,42 +64,154 @@ pub fn load_lightmap_runtime(scene_path: &str) -> Option<LightmapRuntime> {
     })
 }
 
-/// Lightmap importado de la escena (entidades con `mesh.lightmap`):
-/// decodifica el atlas (EXR half/PIZ o PNG) del primer atlas
-/// referenciado y devuelve RGBA sRGB + ST por entidad de ese atlas.
-/// Multi-atlas es deuda declarada: entidades de otros atlas no se
-/// publican en este tramo. HDR >1 se recorta al pasar a sRGB8.
-pub fn load_imported_lightmap(
+/// Lightmaps importados de la escena (entidades con
+/// `mesh.lightmap`): decodifica TODOS los atlas referenciados
+/// (EXR half/PIZ o PNG), los normaliza a un tamaño común con
+/// padding (el texture array exige capas iguales) ajustando el ST
+/// de cada entidad, y devuelve capas + (entidad, ST, capa).
+/// HDR >1 se recorta al pasar a sRGB8 (deuda declarada).
+pub fn load_imported_lightmaps(
     entities: &[glass_core::scene::EntityData],
-) -> Option<(Vec<u8>, u32, u32, Vec<(u64, [f32; 4])>)> {
-    let primero = entities.iter().find_map(|e| e.mesh.as_ref()?.lightmap.as_ref())?;
-    let atlas = primero.atlas.clone();
-    let ruta = [atlas.clone(), format!("assets/{atlas}")]
-        .into_iter()
-        .find(|r| std::path::Path::new(r).exists())?;
-    let bytes = std::fs::read(&ruta).ok()?;
-    let img = match image::load_from_memory(&bytes) {
-        Ok(i) => i.to_rgba32f(),
-        Err(e) => { log::error!("Lightmap importado {ruta} no decodifica: {e}"); return None; }
-    };
-    let (w, h) = (img.width(), img.height());
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in img.pixels() {
-        for ch in 0..3 {
-            let l = px.0[ch].clamp(0.0, 1.0);
-            let s = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
-            rgba.push((s * 255.0).round() as u8);
+) -> Option<(
+    Vec<glass_renderer::mesh::GltfImageData>,
+    Vec<(u64, [f32; 4], u32)>,
+)> {
+    // Atlas únicos en orden de índice Unity y ruta: capa estable.
+    let mut atlas_unicos: Vec<(i32, String)> = Vec::new();
+    for e in entities {
+        if let Some(lm) = e.mesh.as_ref().and_then(|m| m.lightmap.as_ref()) {
+            let clave = (lm.index, lm.atlas.clone());
+            if !atlas_unicos.contains(&clave) {
+                atlas_unicos.push(clave);
+            }
         }
-        rgba.push(255);
     }
-    let sts: Vec<(u64, [f32; 4])> = entities
-        .iter()
-        .filter_map(|e| {
-            let lm = e.mesh.as_ref()?.lightmap.as_ref()?;
-            (lm.atlas == atlas).then_some((e.id, lm.st))
-        })
-        .collect();
-    if sts.is_empty() { return None; }
-    log::info!("Lightmap importado {ruta}: {w}x{h}, {} entidades", sts.len());
-    Some((rgba, w, h, sts))
+    if atlas_unicos.is_empty() {
+        return None;
+    }
+    atlas_unicos.sort();
+    let mut decodificados: Vec<Option<(u32, u32, Vec<u8>)>> = Vec::new();
+    let (mut max_w, mut max_h) = (0u32, 0u32);
+    for (_, atlas) in &atlas_unicos {
+        let ruta = [atlas.clone(), format!("assets/{atlas}")]
+            .into_iter()
+            .find(|r| std::path::Path::new(r).exists());
+        let decodificado = ruta.and_then(|ruta| {
+            let bytes = std::fs::read(&ruta).ok()?;
+            match image::load_from_memory(&bytes) {
+                Ok(i) => {
+                    let img = i.to_rgba32f();
+                    let (w, h) = (img.width(), img.height());
+                    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                    for px in img.pixels() {
+                        for ch in 0..3 {
+                            let l = px.0[ch].clamp(0.0, 1.0);
+                            let s = if l <= 0.003_130_8 {
+                                l * 12.92
+                            } else {
+                                1.055 * l.powf(1.0 / 2.4) - 0.055
+                            };
+                            rgba.push((s * 255.0).round() as u8);
+                        }
+                        rgba.push(255);
+                    }
+                    Some((w, h, rgba))
+                }
+                Err(e) => {
+                    log::error!("Lightmap importado {ruta} no decodifica: {e}");
+                    None
+                }
+            }
+        });
+        if let Some((w, h, _)) = &decodificado {
+            max_w = max_w.max(*w);
+            max_h = max_h.max(*h);
+        }
+        decodificados.push(decodificado);
+    }
+    if max_w == 0 || max_h == 0 {
+        return None;
+    }
+    // Capas con padding arriba a la izquierda (filas de imagen
+    // desde arriba); el ST se ajusta en `st_con_padding`.
+    let mut capas = Vec::new();
+    let mut capa_de_atlas: Vec<Option<u32>> = Vec::new();
+    for decodificado in &decodificados {
+        match decodificado {
+            Some((w, h, rgba)) => {
+                let mut capa = vec![0u8; (max_w * max_h * 4) as usize];
+                for fila in 0..*h {
+                    let src = (fila * w * 4) as usize;
+                    let dst = (fila * max_w * 4) as usize;
+                    capa[dst..dst + (w * 4) as usize]
+                        .copy_from_slice(&rgba[src..src + (w * 4) as usize]);
+                }
+                capa_de_atlas.push(Some(capas.len() as u32));
+                capas.push(glass_renderer::mesh::GltfImageData {
+                    width: max_w,
+                    height: max_h,
+                    rgba: capa,
+                });
+            }
+            None => capa_de_atlas.push(None),
+        }
+    }
+    let mut entidades = Vec::new();
+    for e in entities {
+        let Some(lm) = e.mesh.as_ref().and_then(|m| m.lightmap.as_ref()) else {
+            continue;
+        };
+        let Some(pos) = atlas_unicos
+            .iter()
+            .position(|(i, a)| *i == lm.index && a == &lm.atlas)
+        else {
+            continue;
+        };
+        let (Some(capa), Some((w, h, _))) = (capa_de_atlas[pos], &decodificados[pos]) else {
+            continue;
+        };
+        entidades.push((
+            e.id,
+            st_con_padding(lm.st, *w, *h, max_w, max_h),
+            capa,
+        ));
+    }
+    if entidades.is_empty() {
+        return None;
+    }
+    log::info!(
+        "Lightmaps importados: {} atlas ({}x{}), {} entidades",
+        capas.len(),
+        max_w,
+        max_h,
+        entidades.len()
+    );
+    Some((capas, entidades))
+}
+
+/// Ajusta un lightmapST cuando su atlas (w×h) se rellena con
+/// padding hasta (max_w×max_h) anclado arriba a la izquierda.
+/// Medido en el físico multi-atlas: en este motor la v de textura
+/// crece hacia abajo en filas de imagen (v=0 = primera fila), así
+/// que el atlas menor ocupa la franja v en [0, h/max_h] y el ST
+/// solo se escala, sin desplazamiento.
+fn st_con_padding(st: [f32; 4], w: u32, h: u32, max_w: u32, max_h: u32) -> [f32; 4] {
+    let (sx, sy) = (w as f32 / max_w as f32, h as f32 / max_h as f32);
+    [st[0] * sx, st[1] * sy, st[2] * sx, st[3] * sy]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::st_con_padding;
+
+    #[test]
+    fn st_padding_atlas_menor() {
+        // Atlas 512x256 en capa 1024x1024: escala x a la mitad e
+        // y a un cuarto, sin desplazamiento (v crece hacia abajo).
+        let st = st_con_padding([0.5, 0.5, 0.25, 0.25], 512, 256, 1024, 1024);
+        assert_eq!(st, [0.25, 0.125, 0.125, 0.0625]);
+        // Sin padding, identidad.
+        let st = st_con_padding([0.5, 0.5, 0.25, 0.25], 1024, 1024, 1024, 1024);
+        assert_eq!(st, [0.5, 0.5, 0.25, 0.25]);
+    }
 }

@@ -455,6 +455,46 @@ fn handler_glass_bake_lightmap(ctx: &mut ToolCtx<'_>) -> McpResponse {
     }
 }
 
+fn schema_glass_lightmap_info() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+
+/// Estado de lightmaps importados de la escena actual: entidades con
+/// mesh.lightmap (LightingData de Unity aplicado en importación),
+/// atlas distintos y rango de índices. Solo lectura.
+fn handler_glass_lightmap_info(ctx: &mut ToolCtx<'_>) -> McpResponse {
+    let mut entidades = 0usize;
+    let mut atlas: Vec<(i32, String)> = Vec::new();
+    for e in &ctx.scene.entities {
+        if let Some(lm) = e.mesh.as_ref().and_then(|m| m.lightmap.as_ref()) {
+            entidades += 1;
+            let clave = (lm.index, lm.atlas.clone());
+            if !atlas.contains(&clave) {
+                atlas.push(clave);
+            }
+        }
+    }
+    atlas.sort();
+    let lista: Vec<Value> = atlas
+        .iter()
+        .map(|(i, a)| json!({ "index": i, "atlas": a }))
+        .collect();
+    McpResponse::success(
+        None,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": format!(
+                    "Lightmaps importados: {} entidades, {} atlas: {}",
+                    entidades,
+                    lista.len(),
+                    serde_json::to_string(&lista).unwrap_or_default()
+                )
+            }]
+        }),
+    )
+}
+
 fn handler_glass_list_materials(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     let mut lista: Vec<serde_json::Value> = Vec::new();
     if let Ok(rd) = std::fs::read_dir("assets/materials") {
@@ -788,6 +828,14 @@ pub static DEFS_RENDER: &[ToolDef] = &[
         handler: handler_glass_bake_lightmap,
         mutante: true,
         orden: 71,
+    },
+    ToolDef {
+        nombre: "glass_lightmap_info",
+        descripcion: "Solo lectura: estado de lightmaps importados de la escena actual (entidades con mesh.lightmap del LightingData de Unity, atlas distintos e índices).",
+        input_schema: schema_glass_lightmap_info,
+        handler: handler_glass_lightmap_info,
+        mutante: false,
+        orden: 295,
     },
     ToolDef {
         nombre: "glass_list_materials",

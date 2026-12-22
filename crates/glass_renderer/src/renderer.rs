@@ -622,11 +622,17 @@ pub struct PointShadowLight {
     pub far: f32,
 }
 
-/// UBO del lightmap (set 5 del PBR): por entidad horneada (máx. 64),
-/// los 6 grupos (eje, signo) con su sub-rect en el atlas (rect, en
-/// UV) y sus cotas 2D de mundo (bounds: mínimo y extensión). Ranura =
-/// entidad*6 + eje*2 + signo. Grupo ausente: todo ceros.
-pub const MAX_LM_ENTITIES: usize = 64;
+/// SSBO del lightmap (set 5 del PBR): por entidad horneada, los 6
+/// grupos (eje, signo) con su sub-rect en el atlas (rect, en UV) y
+/// sus cotas 2D de mundo (bounds: mínimo y extensión). Ranura =
+/// entidad*6 + eje*2 + signo. Grupo ausente: todo ceros. En modo
+/// importado rect[idx*6] es el lightmapST y rect[idx*6+1].x la capa
+/// del texture array de atlas. Era UBO de 64 entidades: una escena
+/// Unity real trae cientos de renderers horneados (661 en la escena
+/// principal de NeoFPS) y el resto quedaba sin lightmap en silencio;
+/// como SSBO std430 el tope sube a 8192 sin pasar el límite de
+/// uniform buffer (64 KiB típicos).
+pub const MAX_LM_ENTITIES: usize = 8192;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -635,7 +641,7 @@ pub struct LmDataUbo {
     pub bounds: [[f32; 4]; MAX_LM_ENTITIES * 6],
 }
 
-const _: () = assert!(std::mem::size_of::<LmDataUbo>() == 12288);
+const _: () = assert!(std::mem::size_of::<LmDataUbo>() == MAX_LM_ENTITIES * 6 * 32);
 
 impl Default for LmDataUbo {
     fn default() -> Self {
@@ -671,13 +677,13 @@ fn create_lm_tex_set_layout(
     unsafe { device.create_descriptor_set_layout(&info, None) }
 }
 
-/// Layout del set 5 del lightmap: el UBO de grupos por entidad.
+/// Layout del set 5 del lightmap: el SSBO de grupos por entidad.
 fn create_lm_data_set_layout(
     device: &ash::Device,
 ) -> Result<vk::DescriptorSetLayout, vk::Result> {
     let binding = [vk::DescriptorSetLayoutBinding::default()
         .binding(0)
-        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
         .descriptor_count(1)
         .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
     let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding);
@@ -2395,7 +2401,7 @@ impl GlassRenderer {
                     .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                     .descriptor_count(2),
                 vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .ty(vk::DescriptorType::STORAGE_BUFFER)
                     .descriptor_count(1),
             ];
             let pool_info = vk::DescriptorPoolCreateInfo::default()
@@ -2406,7 +2412,7 @@ impl GlassRenderer {
             let size = std::mem::size_of::<LmDataUbo>() as u64;
             let buffer_info = vk::BufferCreateInfo::default()
                 .size(size)
-                .usage(vk::BufferUsageFlags::UNIFORM_BUFFER)
+                .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
             let buffer = device.create_buffer(&buffer_info, None)?;
             let mem_reqs = device.get_buffer_memory_requirements(buffer);
@@ -2441,7 +2447,7 @@ impl GlassRenderer {
             let write = [vk::WriteDescriptorSet::default()
                 .dst_set(data_set)
                 .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(&buffer_desc)];
             device.update_descriptor_sets(&write, &[]);
 
@@ -2462,14 +2468,14 @@ impl GlassRenderer {
                 .mipmap_mode(vk::SamplerMipmapMode::LINEAR);
             let sampler = device.create_sampler(&sampler_info, None)?;
 
-            let default_tex = crate::mesh::MeshLoader::upload_texture_to_gpu(
+            let default_tex = crate::mesh::MeshLoader::upload_texture_array_to_gpu(
                 &device,
                 &mut allocator.lock().unwrap(),
-                &crate::mesh::ImagenModelo::Rgba(crate::mesh::GltfImageData {
+                &[crate::mesh::GltfImageData {
                     width: 1,
                     height: 1,
                     rgba: vec![0, 0, 0, 255],
-                }),
+                }],
                 context.graphics_queue,
                 command_pool,
             )
@@ -3464,6 +3470,46 @@ impl GlassRenderer {
     }
 
 
+    /// Publica la textura array de atlas en el set 4 y deja el SSBO
+    /// a ceros, listo para escribir rect/bounds por ranura.
+    fn publicar_atlas_lm(&mut self, tex: crate::mesh::GpuTexture) {
+        let image_info = [vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image_view(tex.image_view)
+            .sampler(self.lm_sampler)];
+        let write = [vk::WriteDescriptorSet::default()
+            .dst_set(self.lm_runtime_tex_set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&image_info)];
+        unsafe { self.device.update_descriptor_sets(&write, &[]) };
+        if let Some(mut prev) = self.lm_atlas_texture.take() {
+            prev.destroy(&self.device, &mut self.allocator.lock().unwrap());
+        }
+        self.lm_atlas_texture = Some(tex);
+        self.lm_tex_set = self.lm_runtime_tex_set;
+        self.lm_index.clear();
+        unsafe {
+            std::ptr::write_bytes(self.lm_data_mapped, 0, std::mem::size_of::<LmDataUbo>());
+        }
+    }
+
+    /// Escribe rect[slot] en el SSBO mapeado (sin construir el
+    /// LmDataUbo entero en pila: a 8192 entidades son 1,5 MiB).
+    fn lm_escribir_rect(&self, slot: usize, valor: [f32; 4]) {
+        unsafe {
+            let base = self.lm_data_mapped as *mut [f32; 4];
+            std::ptr::write(base.add(slot), valor);
+        }
+    }
+
+    fn lm_escribir_bounds(&self, slot: usize, valor: [f32; 4]) {
+        unsafe {
+            let base = self.lm_data_mapped as *mut [f32; 4];
+            std::ptr::write(base.add(MAX_LM_ENTITIES * 6 + slot), valor);
+        }
+    }
+
     /// Publica el lightmap horneado de la escena (bake, etapa 3b):
     /// sube el atlas, rellena el UBO de grupos y deja el set 4
     /// apuntando a él. `groups[i]` corresponde a `entities[i]`; la
@@ -3478,35 +3524,19 @@ impl GlassRenderer {
         entities: &[u64],
         groups: &[Vec<glass_core::lightmap::LmGroupRect>],
     ) -> Result<(), String> {
-        let tex = crate::mesh::MeshLoader::upload_texture_to_gpu(
+        let tex = crate::mesh::MeshLoader::upload_texture_array_to_gpu(
             &self.device,
             &mut self.allocator.lock().unwrap(),
-            &crate::mesh::ImagenModelo::Rgba(crate::mesh::GltfImageData {
+            &[crate::mesh::GltfImageData {
                 width: size,
                 height: size,
                 rgba: rgba.to_vec(),
-            }),
+            }],
             queue,
             self.command_pool,
         )?;
-        let image_info = [vk::DescriptorImageInfo::default()
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .image_view(tex.image_view)
-            .sampler(self.lm_sampler)];
-        let write = [vk::WriteDescriptorSet::default()
-            .dst_set(self.lm_runtime_tex_set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&image_info)];
-        unsafe { self.device.update_descriptor_sets(&write, &[]) };
-        if let Some(mut prev) = self.lm_atlas_texture.take() {
-            prev.destroy(&self.device, &mut self.allocator.lock().unwrap());
-        }
-        self.lm_atlas_texture = Some(tex);
-        self.lm_tex_set = self.lm_runtime_tex_set;
+        self.publicar_atlas_lm(tex);
         self.lm_atlas_size = size as f32;
-        self.lm_index.clear();
-        let mut data = LmDataUbo::default();
         let fsize = size as f32;
         for (i, gs) in groups.iter().enumerate().take(MAX_LM_ENTITIES) {
             if let Some(&e) = entities.get(i) {
@@ -3514,80 +3544,53 @@ impl GlassRenderer {
             }
             for g in gs {
                 let slot = i * 6 + g.axis as usize * 2 + g.negative as usize;
-                data.rect[slot] = [
+                self.lm_escribir_rect(slot, [
                     g.x as f32 / fsize,
                     g.y as f32 / fsize,
                     g.w as f32 / fsize,
                     g.h as f32 / fsize,
-                ];
-                data.bounds[slot] =
-                    [g.min_u, g.min_v, g.max_u - g.min_u, g.max_v - g.min_v];
+                ]);
+                self.lm_escribir_bounds(slot, [
+                    g.min_u,
+                    g.min_v,
+                    g.max_u - g.min_u,
+                    g.max_v - g.min_v,
+                ]);
             }
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytemuck::bytes_of(&data).as_ptr(),
-                self.lm_data_mapped,
-                std::mem::size_of::<LmDataUbo>(),
-            );
         }
         Ok(())
     }
 
-    /// Publica un atlas de lightmap IMPORTADO (Unity): una textura
-    /// y, por entidad, su lightmapST en rect[idx*6] del UBO. El
-    /// shader muestrea uv2*ST (lm_params.y negativo marca el modo).
-    /// Multi-atlas queda deuda: un atlas publicado por escena.
-    pub fn set_imported_lightmap(
+    /// Publica los atlas de lightmap IMPORTADOS (Unity) como
+    /// texture array: una capa por atlas de LightmapSettings y, por
+    /// entidad, su lightmapST en rect[idx*6] y su capa en
+    /// rect[idx*6+1].x. El shader muestrea uv2*ST en esa capa
+    /// (lm_params.y negativo marca el modo importado). Todas las
+    /// capas comparten tamaño (el cargador rellena con padding los
+    /// atlas menores y ajusta el ST).
+    pub fn set_imported_lightmaps(
         &mut self,
         queue: vk::Queue,
-        rgba_srgb: &[u8],
-        ancho: u32,
-        alto: u32,
-        entidades_st: &[(u64, [f32; 4])],
+        capas: &[crate::mesh::GltfImageData],
+        entidades_st_capa: &[(u64, [f32; 4], u32)],
     ) -> Result<(), String> {
-        if ancho == 0 || alto == 0 || rgba_srgb.len() != (ancho * alto * 4) as usize {
-            return Err("atlas importado con tamaño inválido".to_string());
+        if capas.is_empty() {
+            return Err("lightmaps importados sin atlas".to_string());
         }
-        let tex = crate::mesh::MeshLoader::upload_texture_to_gpu(
+        let (ancho, alto) = (capas[0].width, capas[0].height);
+        let tex = crate::mesh::MeshLoader::upload_texture_array_to_gpu(
             &self.device,
             &mut self.allocator.lock().unwrap(),
-            &crate::mesh::ImagenModelo::Rgba(crate::mesh::GltfImageData {
-                width: ancho,
-                height: alto,
-                rgba: rgba_srgb.to_vec(),
-            }),
+            capas,
             queue,
             self.command_pool,
         )?;
-        let image_info = [vk::DescriptorImageInfo::default()
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .image_view(tex.image_view)
-            .sampler(self.lm_sampler)];
-        let write = [vk::WriteDescriptorSet::default()
-            .dst_set(self.lm_runtime_tex_set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&image_info)];
-        unsafe { self.device.update_descriptor_sets(&write, &[]) };
-        if let Some(mut prev) = self.lm_atlas_texture.take() {
-            prev.destroy(&self.device, &mut self.allocator.lock().unwrap());
-        }
-        self.lm_atlas_texture = Some(tex);
-        self.lm_tex_set = self.lm_runtime_tex_set;
-        self.lm_atlas_size = -(ancho as f32);
-        self.lm_index.clear();
-        let mut data = LmDataUbo::default();
-        for (i, (e, st)) in entidades_st.iter().enumerate().take(MAX_LM_ENTITIES) {
+        self.publicar_atlas_lm(tex);
+        self.lm_atlas_size = -(ancho.max(alto) as f32);
+        for (i, (e, st, capa)) in entidades_st_capa.iter().enumerate().take(MAX_LM_ENTITIES) {
             self.lm_index.insert(*e, i as u32);
-            data.rect[i * 6] = *st;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytemuck::bytes_of(&data).as_ptr(),
-                self.lm_data_mapped,
-                std::mem::size_of::<LmDataUbo>(),
-            );
+            self.lm_escribir_rect(i * 6, *st);
+            self.lm_escribir_rect(i * 6 + 1, [*capa as f32, 0.0, 0.0, 0.0]);
         }
         Ok(())
     }

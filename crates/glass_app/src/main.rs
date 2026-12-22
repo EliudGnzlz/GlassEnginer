@@ -18894,14 +18894,14 @@ impl ApplicationHandler for GlassEngineApp {
                     // propios en la app quedó retirada en la integración
                     // por duplicar ese mecanismo.
                     let importado = match self.scene_state.lock() {
-                        Ok(sc) => crate::bake::load_imported_lightmap(&sc.entities),
+                        Ok(sc) => crate::bake::load_imported_lightmaps(&sc.entities),
                         Err(_) => None,
                     };
-                    if let (Some(renderer), Some((rgba, w, h, sts)), Some(ctx)) =
+                    if let (Some(renderer), Some((capas, entidades)), Some(ctx)) =
                         (&mut self.renderer, importado, &self.vulkan_context)
                     {
-                        if let Err(e) =
-                            renderer.set_imported_lightmap(ctx.graphics_queue, &rgba, w, h, &sts)
+                        if let Err(e) = renderer
+                            .set_imported_lightmaps(ctx.graphics_queue, &capas, &entidades)
                         {
                             log::error!("No se pudo publicar el lightmap importado: {e}");
                         }
@@ -18966,15 +18966,17 @@ impl ApplicationHandler for GlassEngineApp {
                         }
                         if self.lightmap_runtime.is_none() {
                             let importado = match self.scene_state.lock() {
-                                Ok(sc) => crate::bake::load_imported_lightmap(&sc.entities),
+                                Ok(sc) => crate::bake::load_imported_lightmaps(&sc.entities),
                                 Err(_) => None,
                             };
-                            if let (Some(renderer), Some((rgba, w, h, sts)), Some(ctx)) =
+                            if let (Some(renderer), Some((capas, entidades)), Some(ctx)) =
                                 (&mut self.renderer, importado, &self.vulkan_context)
                             {
-                                if let Err(e) =
-                                    renderer.set_imported_lightmap(ctx.graphics_queue, &rgba, w, h, &sts)
-                                {
+                                if let Err(e) = renderer.set_imported_lightmaps(
+                                    ctx.graphics_queue,
+                                    &capas,
+                                    &entidades,
+                                ) {
                                     log::error!("No se pudo publicar el lightmap importado: {e}");
                                 }
                             }
