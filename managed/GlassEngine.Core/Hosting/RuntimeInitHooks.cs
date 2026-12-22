@@ -18,6 +18,25 @@ internal static class RuntimeInitHooks
     private static readonly List<(RuntimeInitializeLoadType Tipo, MethodInfo Metodo)> s_ganchos = new();
     private static readonly HashSet<MethodInfo> s_vistos = new();
 
+    // Ganchos ya corridos en esta sesión de Play. Un ensamblado
+    // recolectado tarde (compilación/carga al entrar en Play, tras
+    // disparar la secuencia inicial) no debe saltarse los momentos
+    // previos: al pedir un momento se corren primero, en orden de
+    // Unity, los ganchos de momentos anteriores que aún no corrieron
+    // en la sesión. Sin esto, un AfterSceneLoad que depende de su
+    // BeforeSceneLoad (p. ej. settings inicializados en Before y
+    // cargados en After) lanzaba NRE con los estáticos en null.
+    private static readonly HashSet<MethodInfo> s_corridosSesion = new();
+
+    private static readonly RuntimeInitializeLoadType[] s_orden =
+    {
+        RuntimeInitializeLoadType.SubsystemRegistration,
+        RuntimeInitializeLoadType.AfterAssembliesLoaded,
+        RuntimeInitializeLoadType.BeforeSplashScreen,
+        RuntimeInitializeLoadType.BeforeSceneLoad,
+        RuntimeInitializeLoadType.AfterSceneLoad,
+    };
+
     // AfterSceneLoad pendiente de esta sesión de Play: en Unity corre
     // tras el Awake/OnEnable de la escena y antes del primer Start.
     // Dispararlo al final del primer frame (tras el tick) dejaba los
@@ -98,23 +117,33 @@ internal static class RuntimeInitHooks
         else if (tipo == RuntimeInitializeLoadType.AfterSceneLoad)
             s_afterSceneLoadPendiente = false;
 
+        // SubsystemRegistration abre sesión nueva: los ganchos vuelven
+        // a poder correr (cada entrada en Play repite la secuencia).
+        if (tipo == RuntimeInitializeLoadType.SubsystemRegistration)
+            s_corridosSesion.Clear();
+
         int corridos = 0;
-        foreach ((RuntimeInitializeLoadType t, MethodInfo metodo) in s_ganchos)
+        foreach (RuntimeInitializeLoadType momento in s_orden)
         {
-            if (t != tipo)
-                continue;
-            corridos++;
-            try
+            foreach ((RuntimeInitializeLoadType t, MethodInfo metodo) in s_ganchos)
             {
-                metodo.Invoke(null, null);
+                if (t != momento || !s_corridosSesion.Add(metodo))
+                    continue;
+                corridos++;
+                try
+                {
+                    metodo.Invoke(null, null);
+                }
+                catch (Exception ex)
+                {
+                    Exception inner = ex is TargetInvocationException && ex.InnerException is not null
+                        ? ex.InnerException
+                        : ex;
+                    log(4, $"[RuntimeInitializeOnLoadMethod] {metodo.DeclaringType?.Name}.{metodo.Name} ({momento}) lanzó: {inner.Message}");
+                }
             }
-            catch (Exception ex)
-            {
-                Exception inner = ex is TargetInvocationException && ex.InnerException is not null
-                    ? ex.InnerException
-                    : ex;
-                log(4, $"[RuntimeInitializeOnLoadMethod] {metodo.DeclaringType?.Name}.{metodo.Name} ({tipo}) lanzó: {inner.Message}");
-            }
+            if (momento == tipo)
+                break;
         }
         return corridos;
     }

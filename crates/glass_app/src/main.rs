@@ -12335,6 +12335,21 @@ let resueltos = if body.has_collider {
             }
         }
 
+        // Primer frame de Play: ensamblado del proyecto cargado y
+        // ganchos [RuntimeInitializeOnLoadMethod] recolectados ANTES
+        // de la secuencia inicial (Unity inicializa los ensamblados
+        // primero). Aquí porque más abajo el renderer está prestado
+        // y cargar_scripts_del_proyecto necesita &mut self.
+        #[cfg(feature = "editor")]
+        if !self.is_standalone
+            && self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit
+            && !self.hooks_play_disparados
+        {
+            if let Some(raiz) = self.raiz_proyecto_actual.clone() {
+                self.cargar_scripts_del_proyecto(&raiz);
+            }
+        }
+
         let assets_root_ui = self.assets_root_ui();
         let (window, vk_ctx, renderer) = match (
             &self.window,
@@ -13607,6 +13622,13 @@ let resueltos = if body.has_collider {
             // escena se despierte en el primer tick. Dispararla al
             // final del frame (handle_play_transitions) dejaba los
             // managers sin inicializar para ese primer lote.
+            // Unity inicializa los ensamblados primero: asegurar el
+            // del proyecto cargado y sus ganchos recolectados ANTES de
+            // la secuencia, o un ensamblado compilado/cargado tarde
+            // (importación fresca) se saltaba BeforeSceneLoad y su
+            // AfterSceneLoad lanzaba NRE con los estáticos en null
+            // (FpsSettings, prueba limpia .124). La carga va al
+            // inicio de render_frame, antes de prestar el renderer.
             self.hooks_play_disparados = true;
             for momento in [4, 2, 3, 1] {
                 let corridos = self.script_host.run_runtime_init_hooks(momento);
