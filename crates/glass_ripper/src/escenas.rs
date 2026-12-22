@@ -3331,9 +3331,30 @@ fn derivar_variante(
             && e.prefab_local_id == Some(id_raiz_base)
     })?;
     // Una variante tiene una sola raíz expandida; si otra instancia
-    // quedó huérfana (su padre no resolvió), no es la variante que el
-    // diff puede expresar y se sigue el camino normal.
-    if n.entidades.iter().filter(|e| e.parent.is_none()).count() != 1 {
+    // añadida quedó huérfana (su padre no resolvió), no es la variante
+    // que el diff puede expresar y se sigue el camino normal. Pero una
+    // raíz extra vinculada a la base es un descendiente heredado cuyo
+    // padre ya no resolvía EN LA BASE (p. ej. Firearm_Prototype_
+    // Swappable: «Proxies» de la base cuelga de un Transform stripped
+    // de una instancia de modelo FBX omitida, y la base convierte con
+    // 2 raíces): la variante hereda esa topología, como en Unity, y
+    // el diff lo identifica por su id local en la base.
+    let ids_base: std::collections::HashSet<u64> = std::iter::once(id_raiz_base)
+        .chain(base.prefab.descendant_entities.iter().map(|e| e.id))
+        .collect();
+    let huerfana_anadida = n.entidades.iter().any(|e| {
+        e.parent.is_none()
+            && e.id != raiz_exp.id
+            // Los descendientes expandidos no llevan prefab_source
+            // (solo la raíz de la instancia); su vínculo es el id local.
+            && !(e
+                .prefab_source
+                .as_deref()
+                .is_none_or(|f| f == fuente_base)
+                && e.prefab_local_id
+                    .is_some_and(|l| l != id_raiz_base && ids_base.contains(&l)))
+    });
+    if huerfana_anadida {
         return None;
     }
     // Remapeo: id de la expansión -> id para el diff. Los vinculados a
@@ -3589,6 +3610,36 @@ Transform:
         assert_eq!(1 + prefab.descendant_entities.len(), 3);
         assert!(prefab.root_entity.prefab_source.is_none());
         assert!(avisos.iter().any(|l| l.contains("variante de")));
+    }
+
+    #[test]
+    fn variante_de_base_con_descendiente_huerfano_se_convierte() {
+        // Como Firearm_Prototype_Swappable: la base ya trae un
+        // descendiente sin padre resuelto (colgaba de una instancia
+        // omitida); la variante lo hereda vinculado a la base y no
+        // debe caer en «prefab sin GameObject raíz».
+        let mut prefabs = prefabs_casa();
+        let base = prefabs.get_mut(G_PREFAB).unwrap();
+        let puerta = base
+            .prefab
+            .descendant_entities
+            .iter_mut()
+            .find(|e| e.name == "Puerta")
+            .unwrap();
+        puerta.parent = None;
+        let (convertido, avisos) = convertir_prefab_interno(
+            "guid-variante-huerfana",
+            VARIANTE,
+            &ctx_con_prefab(),
+            &prefabs,
+        )
+        .expect("la variante de base con huérfano heredado se convierte");
+        assert_eq!(
+            convertido.prefab.variant_of.as_deref(),
+            Some("Assets/Prefabs/Casa.prefab")
+        );
+        assert_eq!(1 + convertido.prefab.descendant_entities.len(), 3);
+        assert!(avisos.iter().any(|l| l.contains("variante de")), "{avisos:?}");
     }
 
     #[test]
