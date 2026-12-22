@@ -2367,6 +2367,35 @@ fn ejecutar_nucleo(
                 )),
             }
         }
+        // Unity identifica un objeto de una instancia anidada dentro
+        // del asset contenedor con el fileID del objeto en su prefab
+        // fuente XOR el fileID de la PrefabInstance (medido en
+        // NeoFPS: el RectTransform «Fade» de HUD.prefab, 224178861146475920,
+        // dentro de HudAndMenuCanvas con PI 6088336196279364546, es
+        // 6296715075057870418; la variante FiringRange_HudAndMenuCanvas
+        // lo referencia así en su stripped). Registrar esos fileIDs
+        // compuestos en los mapas de este archivo hace que una
+        // variante/escena que instancia ESTE prefab resuelva
+        // modificaciones, stripped y padres que apuntan a objetos de
+        // instancias anidadas, en cadena por niveles (cada nivel XOR
+        // su PI). Sin esto, esos destinos caían «no resueltos» y un
+        // prefab anidado añadido bajo un descendiente heredado
+        // quedaba huérfano («prefab sin GameObject raíz»).
+        for (fid_fuente, clon) in &exp.entidad_por_fileid {
+            por_fileid.insert(fid_fuente ^ d.file_id, *clon);
+        }
+        for (fid_fuente, nombre) in &fuente.componente_por_fileid {
+            if exp.entidad_por_fileid.contains_key(fid_fuente) {
+                est.componente_por_fileid
+                    .insert(fid_fuente ^ d.file_id, nombre.clone());
+            }
+        }
+        // Los añadidos de la instancia existen como documentos de
+        // ESTE archivo: su fileID plano es el que una variante de
+        // este prefab usaría para referenciarlos.
+        for (fid, id) in &id_de_anadido {
+            por_fileid.insert(*fid, *id);
+        }
         let anclas = stripped_de
             .get(&d.file_id)
             .map(Vec::as_slice)
@@ -3819,6 +3848,102 @@ Transform:
     }
 
 
+    #[test]
+    fn variante_anade_bajo_descendiente_de_instancia_anidada() {
+        // Como FiringRange_HudAndMenuCanvas / Legacy_SwimmingHudAndMenuCanvas
+        // de NeoFPS: variante de un prefab que ya trae una instancia
+        // anidada (Contenedor = Propio + Casa), con otro prefab
+        // anidado añadido colgando de un descendiente de esa instancia
+        // (la Puerta) y una modificación sobre ese mismo descendiente.
+        // Unity referencia la Puerta dentro del Contenedor con su
+        // fileID en la Casa (401) XOR el fileID de la PrefabInstance
+        // de la Casa en el Contenedor (5000) = 4633.
+        let mut prefabs = prefabs_casa_y_punto();
+        let (contenedor, _) = convertir_prefab_interno(
+            G_PREFAB3,
+            PROPIO_E_INSTANCIA,
+            &ctx_con_prefab(),
+            &prefabs,
+        )
+        .expect("el contenedor se convierte");
+        let puerta_id = contenedor
+            .prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "Puerta")
+            .expect("falta la Puerta anidada")
+            .id;
+        assert_eq!(contenedor.entidad_por_fileid.get(&4633), Some(&puerta_id));
+        prefabs.insert(G_PREFAB3.to_string(), contenedor);
+
+        let variante = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &6000
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    m_TransformParent: {fileID: 7001}
+    m_Modifications:
+    - target: {fileID: 200, guid: 22223333444455556666777788889999, type: 3}
+      propertyPath: m_Name
+      value: PuntoEnPuerta
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 22223333444455556666777788889999, type: 3}
+--- !u!1001 &7000
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 4633, guid: 3333444455556666777788889999aaaa, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 9
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 3333444455556666777788889999aaaa, type: 3}
+--- !u!4 &7001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 4633, guid: 3333444455556666777788889999aaaa, type: 3}
+  m_PrefabInstance: {fileID: 7000}
+  m_PrefabAsset: {fileID: 0}
+"#;
+        let (convertido, avisos) =
+            convertir_prefab_interno("guid-variante-hud", variante, &ctx_con_prefab(), &prefabs)
+                .expect("la variante sobre anidado se convierte");
+        let prefab = &convertido.prefab;
+        assert_eq!(
+            prefab.variant_of.as_deref(),
+            Some("Assets/Prefabs/Contenedor.prefab")
+        );
+        let puerta = prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "Puerta")
+            .expect("falta la Puerta heredada");
+        assert!(
+            casi(puerta.transform.position[0], 9.0),
+            "la modificación sobre el descendiente anidado no se aplicó: {:?}",
+            puerta.transform.position
+        );
+        let punto = prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "PuntoEnPuerta")
+            .expect("falta el prefab añadido");
+        assert_eq!(punto.parent, Some(puerta.id));
+        let diff = prefab.variant_overrides.as_ref().expect("trae diff");
+        assert_eq!(diff.anadidas.len(), 1, "{diff:?}");
+        assert_eq!(diff.anadidas[0].nombre, "PuntoEnPuerta");
+        assert!(avisos.iter().any(|l| l.contains("variante de")), "{avisos:?}");
+        assert!(
+            !avisos.iter().any(|l| l.contains("no resuelto")),
+            "{avisos:?}"
+        );
+    }
+
     /// Referencia local de escena en un campo (Transform de otro
     /// objeto, sin guid): el $ref sale anotado con la entidad
     /// convertida para que el runtime lo resuelva.
@@ -3883,6 +4008,7 @@ Transform:
     const G_SCRIPT: &str = "aaaabbbbccccddddeeeeffff00001111";
     const G_PREFAB: &str = "11112222333344445555666677778888";
     const G_PREFAB2: &str = "22223333444455556666777788889999";
+    const G_PREFAB3: &str = "3333444455556666777788889999aaaa";
 
     fn rutas(g: &str) -> Option<String> {
         match g {
@@ -4487,6 +4613,8 @@ GameObject:
             Some("Assets/Prefabs/Casa.prefab".to_string())
         } else if g == G_PREFAB2 {
             Some("Assets/Prefabs/Punto.prefab".to_string())
+        } else if g == G_PREFAB3 {
+            Some("Assets/Prefabs/Contenedor.prefab".to_string())
         } else {
             rutas(g)
         }
