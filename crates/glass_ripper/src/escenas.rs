@@ -2725,7 +2725,31 @@ fn convertir_prefab_interno_docs(
     let senalada = raiz_legada
         .and_then(|f| n.por_fileid.get(&f))
         .and_then(|&id| raices.iter().copied().find(|&i| n.entidades[i].id == id));
-    let Some(iraiz) = senalada.or_else(|| raices.first().copied()) else {
+    // Sin GameObject propio la raíz puede ser la de una instancia
+    // expandida (variante cuya base no se pudo derivar como variante):
+    // se aplana con aviso antes que dejar el prefab sin convertir.
+    let hay_instancia = docs
+        .iter()
+        .any(|d| d.clase == 1001 && !d.stripped && d.nombre == "PrefabInstance");
+    let expandida = if raices.is_empty() && hay_instancia {
+        let todas: Vec<usize> = n
+            .entidades
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.parent.is_none())
+            .map(|(i, _)| i)
+            .collect();
+        (todas.len() == 1).then(|| todas[0])
+    } else {
+        None
+    };
+    if expandida.is_some() {
+        n.avisos.sumar(
+            "prefab sin GameObject propio: raíz tomada de la instancia expandida (aplanado)"
+                .to_string(),
+        );
+    }
+    let Some(iraiz) = senalada.or_else(|| raices.first().copied()).or(expandida) else {
         return Err("prefab sin GameObject raíz".to_string());
     };
     if raices.len() > 1 {
@@ -3230,10 +3254,20 @@ MeshCollider:
     }
 }
 
-/// Si los documentos forman una variante de Unity (exactamente una
-/// PrefabInstance cuyo origen ya está convertido y ningún GameObject
-/// propio salvo los añadidos por esa instancia), devuelve el guid de la
-/// base y la fuente que el núcleo escribirá en la raíz expandida.
+/// Si los documentos forman una variante de Unity, devuelve el guid de
+/// la base y la fuente que el núcleo escribirá en la raíz expandida.
+/// Unity serializa la variante como la PrefabInstance de la base con
+/// `m_TransformParent: {fileID: 0}` (sin padre: es la raíz del archivo,
+/// docs.unity.com «YAML serialization of prefabs»), los objetos
+/// heredados como stripped y los añadidos como documentos propios; un
+/// prefab anidado añadido a la variante es otra PrefabInstance cuyo
+/// `m_TransformParent` cuelga de un Transform stripped (p. ej. las
+/// ópticas ScopeSniperRedDot de NeoFPS: variante de la mira con el
+/// punto rojo anidado y un componente añadido a la raíz, sin ningún
+/// GameObject plano). Por eso la raíz es la única instancia sin padre
+/// y las demás deben colgar de algo; con una sola instancia se acepta
+/// también sin esa marca (formato de variantes ya convertido antes).
+/// Ningún GameObject propio salvo los añadidos por alguna instancia.
 fn detectar_variante(
     docs: &[DocumentoUnity],
     ctx: &ContextoEscena,
@@ -3243,17 +3277,29 @@ fn detectar_variante(
         .iter()
         .filter(|d| d.clase == 1001 && !d.stripped && d.nombre == "PrefabInstance")
         .collect();
-    if instancias.len() != 1 {
+    if instancias.is_empty() {
         return None;
     }
-    let instancia = instancias[0];
+    let sin_padre = |d: &DocumentoUnity| {
+        campo(&d.valor, "m_Modification")
+            .is_some_and(|m| id_ref(m, "m_TransformParent") == 0)
+    };
+    let raices: Vec<&DocumentoUnity> =
+        instancias.iter().copied().filter(|d| sin_padre(d)).collect();
+    let instancia = match (instancias.len(), raices.len()) {
+        (1, _) => instancias[0],
+        (_, 1) => raices[0],
+        _ => return None,
+    };
     let guid_base = guid_ref(&instancia.valor, "m_SourcePrefab")?;
     if !prefabs.contains_key(&guid_base) {
         return None;
     }
-    let modificacion = campo(&instancia.valor, "m_Modification")?;
-    let anadidos: std::collections::HashSet<i64> =
-        refs_modificacion(modificacion, "m_AddedGameObjects").into_iter().collect();
+    let anadidos: std::collections::HashSet<i64> = instancias
+        .iter()
+        .filter_map(|d| campo(&d.valor, "m_Modification"))
+        .flat_map(|m| refs_modificacion(m, "m_AddedGameObjects"))
+        .collect();
     let propios = docs
         .iter()
         .filter(|d| d.clase == 1 && !d.stripped)
@@ -3284,9 +3330,19 @@ fn derivar_variante(
         e.prefab_source.as_deref() == Some(fuente_base)
             && e.prefab_local_id == Some(id_raiz_base)
     })?;
-    // Remapeo: id de la expansión -> id para el diff. Los vinculados usan
-    // su id local en la base; los añadidos (sin local) reciben ids por
-    // encima del máximo de la base, en orden de aparición.
+    // Una variante tiene una sola raíz expandida; si otra instancia
+    // quedó huérfana (su padre no resolvió), no es la variante que el
+    // diff puede expresar y se sigue el camino normal.
+    if n.entidades.iter().filter(|e| e.parent.is_none()).count() != 1 {
+        return None;
+    }
+    // Remapeo: id de la expansión -> id para el diff. Los vinculados a
+    // la base usan su id local en la base; los añadidos reciben ids por
+    // encima del máximo de la base, en orden de aparición. Añadido es
+    // todo subárbol que no viene de la base: GameObjects propios (sin
+    // id local) y prefabs anidados añadidos a la variante, cuya raíz
+    // trae vínculo a OTRO prefab y cuyos ids locales son de ese otro
+    // asset (colisionarían con los de la base si se reusaran).
     let max_base = id_raiz_base.max(
         base.prefab
             .descendant_entities
@@ -3295,12 +3351,33 @@ fn derivar_variante(
             .max()
             .unwrap_or(0),
     );
+    let por_id: HashMap<u64, &EntityData> =
+        n.entidades.iter().map(|e| (e.id, e)).collect();
+    let es_anadida = |e: &EntityData| {
+        let mut actual = e;
+        loop {
+            if actual.prefab_local_id.is_none() {
+                return true;
+            }
+            if actual
+                .prefab_source
+                .as_deref()
+                .is_some_and(|f| f != fuente_base)
+            {
+                return true;
+            }
+            match actual.parent.and_then(|p| por_id.get(&p)) {
+                Some(padre) => actual = padre,
+                None => return false,
+            }
+        }
+    };
     let mut mapa: HashMap<u64, u64> = HashMap::new();
     let mut siguiente = max_base + 1;
     for e in &n.entidades {
         let nuevo = match e.prefab_local_id {
-            Some(l) => l,
-            None => {
+            Some(l) if !es_anadida(e) => l,
+            _ => {
                 let v = siguiente;
                 siguiente += 1;
                 v
@@ -3571,6 +3648,125 @@ Transform:
         assert!(convertido.prefab.variant_of.is_none());
     }
 
+    /// Variante sin ningún GameObject plano, como las ópticas
+    /// ScopeSniperRedDot de NeoFPS: la base (Casa) con
+    /// `m_TransformParent: {fileID: 0}`, un prefab anidado añadido
+    /// (Punto) colgando del Transform stripped de la raíz y un
+    /// MonoBehaviour añadido sobre el GameObject stripped de la raíz.
+    const VARIANTE_ANIDADA: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &900
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5002}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: aaaabbbbccccddddeeeeffff00001111, type: 3}
+  m_Name:
+--- !u!1001 &6000
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    m_TransformParent: {fileID: 5001}
+    m_Modifications:
+    - target: {fileID: 200, guid: 22223333444455556666777788889999, type: 3}
+      propertyPath: m_Name
+      value: PuntoRojo
+      objectReference: {fileID: 0}
+    - target: {fileID: 201, guid: 22223333444455556666777788889999, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 3
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 22223333444455556666777788889999, type: 3}
+--- !u!1 &6002 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 200, guid: 22223333444455556666777788889999, type: 3}
+  m_PrefabInstance: {fileID: 6000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &6001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 201, guid: 22223333444455556666777788889999, type: 3}
+  m_PrefabInstance: {fileID: 6000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!1001 &5000
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 100, guid: 11112222333344445555666677778888, type: 3}
+      propertyPath: m_Name
+      value: CasaVariante
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: 11112222333344445555666677778888, type: 3}
+--- !u!1 &5002 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 100, guid: 11112222333344445555666677778888, type: 3}
+  m_PrefabInstance: {fileID: 5000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &5001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 400, guid: 11112222333344445555666677778888, type: 3}
+  m_PrefabInstance: {fileID: 5000}
+  m_PrefabAsset: {fileID: 0}
+";
+
+    #[test]
+    fn variante_con_anidado_y_componente_anadido_se_convierte() {
+        let (convertido, avisos) = convertir_prefab_interno(
+            "guid-variante-anidada",
+            VARIANTE_ANIDADA,
+            &ctx_con_prefab(),
+            &prefabs_casa_y_punto(),
+        )
+        .expect("la variante con anidado se convierte");
+        let prefab = &convertido.prefab;
+        assert_eq!(prefab.variant_of.as_deref(), Some("Assets/Prefabs/Casa.prefab"));
+        assert_eq!(prefab.name, "CasaVariante");
+        // Componente añadido sobre la raíz heredada.
+        assert!(
+            prefab
+                .root_entity
+                .all_scripts()
+                .iter()
+                .any(|s| s.class_name == "Juego.Jugador"),
+            "falta el script añadido en la raíz: {:?}",
+            prefab.root_entity.all_scripts()
+        );
+        // Anidado bajo la raíz, con su hijo y su override de nombre.
+        let punto = prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "PuntoRojo")
+            .expect("falta el prefab anidado");
+        assert_eq!(punto.parent, Some(prefab.root_entity.id));
+        assert_eq!(
+            punto.prefab_source.as_deref(),
+            Some("Assets/Prefabs/Punto.prefab")
+        );
+        let lente = prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "Lente")
+            .expect("falta el hijo del anidado");
+        assert_eq!(lente.parent, Some(punto.id));
+        // Diff: el anidado entra como subárbol añadido (sus ids locales
+        // colisionan con los de la base y no deben leerse como
+        // modificaciones de la Casa/Puerta).
+        let diff = prefab.variant_overrides.as_ref().expect("trae diff");
+        assert_eq!(diff.anadidas.len(), 1, "{diff:?}");
+        assert_eq!(diff.anadidas[0].nombre, "PuntoRojo");
+        assert_eq!(diff.anadidas[0].subarbol.as_ref().map(Vec::len), Some(2));
+        assert!(diff.quitadas.is_empty(), "{diff:?}");
+        assert!(avisos.iter().any(|l| l.contains("variante de")), "{avisos:?}");
+    }
+
 
     /// Referencia local de escena en un campo (Transform de otro
     /// objeto, sin guid): el $ref sale anotado con la entidad
@@ -3635,6 +3831,7 @@ Transform:
     const G_MAT: &str = "fedcba9876543210fedcba9876543210";
     const G_SCRIPT: &str = "aaaabbbbccccddddeeeeffff00001111";
     const G_PREFAB: &str = "11112222333344445555666677778888";
+    const G_PREFAB2: &str = "22223333444455556666777788889999";
 
     fn rutas(g: &str) -> Option<String> {
         match g {
@@ -4237,6 +4434,8 @@ GameObject:
     fn rutas_con_prefab(g: &str) -> Option<String> {
         if g == G_PREFAB {
             Some("Assets/Prefabs/Casa.prefab".to_string())
+        } else if g == G_PREFAB2 {
+            Some("Assets/Prefabs/Punto.prefab".to_string())
         } else {
             rutas(g)
         }
@@ -4257,6 +4456,53 @@ GameObject:
             convertir_prefab_interno(G_PREFAB, PREFAB, &ctx(), &HashMap::new()).unwrap();
         let mut prefabs = HashMap::new();
         prefabs.insert(G_PREFAB.to_string(), conv);
+        prefabs
+    }
+
+    /// Prefab anidado de la variante: raíz con un hijo (ids locales
+    /// 1 y 2, los mismos que la Casa: colisión deliberada).
+    const PREFAB_PUNTO: &str = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &200
+GameObject:
+  m_Component:
+  - component: {fileID: 201}
+  m_Layer: 0
+  m_Name: Punto
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &201
+Transform:
+  m_GameObject: {fileID: 200}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 203}
+  m_Father: {fileID: 0}
+--- !u!1 &202
+GameObject:
+  m_Component:
+  - component: {fileID: 203}
+  m_Layer: 0
+  m_Name: Lente
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &203
+Transform:
+  m_GameObject: {fileID: 202}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 1}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 201}
+"#;
+
+    fn prefabs_casa_y_punto() -> HashMap<String, PrefabConvertido> {
+        let mut prefabs = prefabs_casa();
+        let (conv, _) =
+            convertir_prefab_interno(G_PREFAB2, PREFAB_PUNTO, &ctx(), &HashMap::new()).unwrap();
+        prefabs.insert(G_PREFAB2.to_string(), conv);
         prefabs
     }
 
