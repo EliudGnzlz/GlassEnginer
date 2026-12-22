@@ -535,7 +535,13 @@ internal static class SerializedFields
                 s_activoAsset[id] = raiz.activeSelf;
                 raiz.SetActive(false);
             }
-            s_prefabsAsset[guid] = raiz;
+            // Solo se cachea el acierto: un fallo (prefab aún no
+            // importado, registro de otro proyecto, raíz sin anclar)
+            // no debe dejar la referencia en null toda la sesión;
+            // la próxima materialización reintenta, como Unity
+            // resuelve la referencia al asset vigente.
+            if (raiz is not null)
+                s_prefabsAsset[guid] = raiz;
             return raiz;
         }
     }
@@ -726,7 +732,10 @@ internal static class SerializedFields
         string fuente = Application.dataPath ?? string.Empty;
         lock (s_regBloqueo)
         {
-            if (s_registro is not null && s_registroFuente == fuente)
+            // Un registro vacío puede ser de antes de importar el
+            // paquete o de una raíz aún sin anclar: se reintenta en
+            // vez de dejar todos los GUID sin resolver la sesión.
+            if (s_registro is not null && s_registro.Count > 0 && s_registroFuente == fuente)
                 return s_registro;
             s_registro = CargarRegistro();
             s_registroFuente = fuente;

@@ -121,11 +121,14 @@ struct EngineSceneBridge {
     /// Índice guid → ruta original del asset, leído de
     /// `assets/.glass/guids.json` (paquete 2, ScriptableObject). `None` =
     /// aún no cargado; `Some` vacío = sin registro en el proyecto.
-    so_registry: Arc<Mutex<Option<std::collections::HashMap<String, String>>>>,
+    /// (raíz VFS, mapa): si el proyecto abierto cambia, el registro
+    /// del proyecto anterior no debe resolver GUIDs del nuevo
+    /// (retest Lu FiringRange: prefabs os error 2 con registro viejo).
+    so_registry: Arc<Mutex<Option<(std::path::PathBuf, std::collections::HashMap<String, String>)>>>,
     /// Contenido del `.so.json` ya leído, por guid. También se cachea el
     /// fallo (`None`) para no releer el disco por cada campo que apunte
     /// al mismo asset ausente.
-    so_json_cache: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    so_json_cache: Arc<Mutex<std::collections::HashMap<(std::path::PathBuf, String), Option<String>>>>,
 }
 /// Entrada de la tabla de handles del puente de materiales.
 #[derive(Debug, Clone)]
@@ -945,14 +948,23 @@ impl EngineSceneBridge {
     /// (paquete 2), con caché de aciertos y fallos por guid, igual que
     /// `controlador_animator`. Sin registro o sin archivo, None.
     fn leer_scriptable_object_json(&self, guid: &str) -> Option<String> {
+        // Clave con la raíz vigente: un fallo cacheado contra otro
+        // proyecto no debe tapar el asset del proyecto abierto.
+        let raiz = self
+            .scene_manager
+            .lock()
+            .ok()
+            .map(|m| m.vfs().root().to_path_buf())
+            .unwrap_or_default();
+        let clave = (raiz, guid.to_string());
         if let Ok(cache) = self.so_json_cache.lock() {
-            if let Some(hit) = cache.get(guid) {
+            if let Some(hit) = cache.get(&clave) {
                 return hit.clone();
             }
         }
         let resultado = self.leer_so_json_sin_cache(guid);
         if let Ok(mut cache) = self.so_json_cache.lock() {
-            cache.insert(guid.to_string(), resultado.clone());
+            cache.insert(clave, resultado.clone());
         }
         resultado
     }
@@ -961,13 +973,7 @@ impl EngineSceneBridge {
     /// `assets/.glass/guids.json` → misma regla de destino que el
     /// importador (espejo + `.so.json`) → contenido del archivo.
     fn leer_so_json_sin_cache(&self, guid: &str) -> Option<String> {
-        let ruta = {
-            let mut registro = self.so_registry.lock().ok()?;
-            if registro.is_none() {
-                *registro = Self::cargar_registro_guids(&self.scene_manager);
-            }
-            registro.as_ref()?.get(guid)?.clone()
-        };
+        let ruta = self.registro_guids()?.get(guid)?.clone();
         let relativo = ruta
             .strip_prefix("Assets/")
             .or_else(|| ruta.strip_prefix("Packages/"))
@@ -998,6 +1004,22 @@ impl EngineSceneBridge {
         let assets = raiz.join("Assets");
         let assets = if assets.is_dir() { assets } else { raiz.join("assets") };
         std::fs::read_to_string(assets.join(destino)).ok()
+    }
+
+    /// Registro guid→ruta del proyecto vigente: se recarga si la
+    /// raíz VFS cambió desde la última carga (abrir otro proyecto o
+    /// escena reancla el gestor; el registro anterior resolvía GUIDs
+    /// contra rutas del proyecto viejo y los prefabs fallaban con
+    /// os error 2 aunque existieran en el proyecto abierto).
+    fn registro_guids(&self) -> Option<std::collections::HashMap<String, String>> {
+        let raiz = self.scene_manager.lock().ok()?.vfs().root().to_path_buf();
+        let mut registro = self.so_registry.lock().ok()?;
+        let vigente = matches!(&*registro, Some((r, _)) if *r == raiz);
+        if !vigente {
+            *registro = Self::cargar_registro_guids(&self.scene_manager)
+                .map(|mapa| (raiz, mapa));
+        }
+        registro.as_ref().map(|(_, mapa)| mapa.clone())
     }
 
     /// guid → ruta original del asset, desde `assets/.glass/guids.json`.
@@ -3516,16 +3538,9 @@ impl SceneBridge for EngineSceneBridge {
         // y la ruta es la convención de la carpeta de prefabs.
         let es_guid = path.len() == 32 && path.chars().all(|c| c.is_ascii_hexdigit());
         let resolved_path = if es_guid {
-            let ruta = {
-                let mut registro = match self.so_registry.lock() {
-                    Ok(r) => r,
-                    Err(_) => return None,
-                };
-                if registro.is_none() {
-                    *registro = Self::cargar_registro_guids(&self.scene_manager);
-                }
-                registro.as_ref().and_then(|r| r.get(path).cloned())
-            };
+            let ruta = self
+                .registro_guids()
+                .and_then(|r| r.get(path).cloned());
             match ruta {
                 Some(ruta) => {
                     let relativo = ruta
@@ -3547,25 +3562,48 @@ impl SceneBridge for EngineSceneBridge {
         };
         // La ruta es relativa a la raíz del proyecto, no al CWD del
         // editor (que puede ser el repo del motor).
-        let ruta_absoluta = {
-            let raiz = self
-                .scene_manager
-                .lock()
-                .ok()
-                .map(|sm| sm.vfs().root().to_path_buf());
-            match raiz {
-                Some(raiz) if raiz.join(&resolved_path).is_file() => {
-                    raiz.join(&resolved_path).to_string_lossy().into_owned()
-                }
-                _ => resolved_path.clone(),
+        // Candidatos en orden: raíz del proyecto abierto (con la
+        // convención assets/Assets que exista) y, por compatibilidad,
+        // la ruta tal cual. En Unity una referencia serializada a
+        // prefab resuelve siempre al asset del proyecto abierto,
+        // independiente del CWD del editor: el fallback silencioso a
+        // ruta relativa al CWD hacía fallar los prefabs cuando el
+        // editor se lanzaba fuera del proyecto (retest Lu).
+        let raiz_vfs = self
+            .scene_manager
+            .lock()
+            .ok()
+            .map(|sm| sm.vfs().root().to_path_buf());
+        let mut candidatos: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(raiz) = &raiz_vfs {
+            candidatos.push(raiz.join(&resolved_path));
+            if let Some(resto) = resolved_path.strip_prefix("assets/") {
+                candidatos.push(raiz.join("Assets").join(resto));
+            } else if let Some(resto) = resolved_path.strip_prefix("Assets/") {
+                candidatos.push(raiz.join("assets").join(resto));
             }
-        };
+        }
+        candidatos.push(std::path::PathBuf::from(&resolved_path));
+        let ruta_absoluta = candidatos
+            .iter()
+            .find(|c| c.is_file())
+            .cloned()
+            .unwrap_or_else(|| candidatos[0].clone());
 
         let mut prefab = match glass_core::Prefab::load_from_file(&ruta_absoluta) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!(
-                    "[InstantiatePrefab] No se pudo cargar '{resolved_path}': {e}"
+                    "[InstantiatePrefab] No se pudo cargar '{resolved_path}': {e}                      (raíz VFS: {}; intentos: {})",
+                    raiz_vfs
+                        .as_ref()
+                        .map(|r| r.display().to_string())
+                        .unwrap_or_else(|| "<sin gestor>".to_string()),
+                    candidatos
+                        .iter()
+                        .map(|c| c.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 return None;
             }
