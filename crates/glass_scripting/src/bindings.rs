@@ -614,6 +614,10 @@ pub unsafe extern "C" fn log_message(level: i32, msg: *const c_char) {
         1 => log::debug!("[C#] {}", text),
         2 => log::info!("[C#] {}", text),
         3 => log::warn!("[C#] {}", text),
+        // Nivel 5: error de script (Debug.LogError/excepción). Target
+        // propio para que la Consola lo distinga del ERROR interno
+        // del motor: solo este origen pausa con Error Pause (Unity).
+        5 => log::error!(target: "glass_scripting::script", "[C#] {}", text),
         _ => log::error!("[C#] {}", text),
     }
 }

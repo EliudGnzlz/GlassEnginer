@@ -1569,7 +1569,7 @@ namespace UnityEngine
         public static void Log(object message, Object context) => Log(message);
         public static void LogWarning(object message) => RuntimeBridge.Log(3, message?.ToString() ?? "null");
         public static void LogWarning(object message, Object context) => LogWarning(message);
-        public static void LogError(object message) => RuntimeBridge.Log(4, message?.ToString() ?? "null");
+        public static void LogError(object message) => RuntimeBridge.LogScriptError(message?.ToString() ?? "null");
         public static void LogError(object message, Object context) => LogError(message);
 
         private static string Formatear(string formato, object[] args)

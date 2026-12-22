@@ -11386,6 +11386,7 @@ let resueltos = if body.has_collider {
             self.editor_layout.empujar_consola(
                 format!("La escena pedida no cargó ({ruta}): {error}"),
                 "ERROR",
+                false,
             );
         }
         #[cfg(not(feature = "editor"))]
@@ -11440,12 +11441,13 @@ let resueltos = if body.has_collider {
             });
             if primera_vez_estado {
                 self.editor_layout
-                    .empujar_consola(format!("{titulo}. {cuerpo}"), "ERROR");
+                    .empujar_consola(format!("{titulo}. {cuerpo}"), "ERROR", false);
             }
             if primera_vez_escena {
                 self.editor_layout.empujar_consola(
                     "La escena contiene scripts C#; sus componentes no se instanciarán hasta que se reinicie el editor con .NET 8 disponible.".into(),
                     "ERROR",
+                    false,
                 );
             }
         }
@@ -15300,6 +15302,7 @@ for name in wanted {
                                         ent.name
                                     ),
                                     "WARN",
+                                    false,
                                 );
                             }
                         }
@@ -18534,8 +18537,9 @@ self.salir_del_proceso = true;
             // (Vulkan, excepciones C#, carga) entran en el panel,
             // como la Console de Unity; antes solo llegaban los
             // empujes manuales y marcaba 0 errores con ERROR en log.
-            for (texto, nivel) in logfile::drenar_consola() {
-                self.editor_layout.empujar_consola(texto, nivel);
+            for (texto, nivel, es_error_de_script) in logfile::drenar_consola() {
+                self.editor_layout
+                    .empujar_consola(texto, nivel, es_error_de_script);
             }
         }
         #[cfg(feature = "editor")]

@@ -864,7 +864,14 @@ impl EditorDockingLayout {
     }
 
     /// Añade una línea al panel de consola del editor con tope de 300 entradas.
-    pub fn empujar_consola(&mut self, texto: String, nivel: &'static str) {
+    /// `es_error_de_script` marca el origen Debug.LogError/excepción de
+    /// script, el único que pausa con Error Pause (como Unity).
+    pub fn empujar_consola(
+        &mut self,
+        texto: String,
+        nivel: &'static str,
+        es_error_de_script: bool,
+    ) {
         const TOPE: usize = 300;
         let logs = &mut self.console.logs;
         logs.push((texto, nivel));
@@ -872,11 +879,14 @@ impl EditorDockingLayout {
             let sobra = logs.len() - TOPE;
             logs.drain(0..sobra);
         }
-        // Error Pause (U7-B): un ERROR mientras se juega pausa la simulación.
+        // Error Pause (U7-B): solo un ERROR de script mientras se
+        // juega pausa la simulación, como en Unity. Los ERROR del
+        // motor/renderer que trae la consola honesta no pausan.
         if crate::panels::console::debe_pausar_por_error(
             nivel,
             self.console.error_pause,
             self.viewport.play_state == PlayState::Playing,
+            es_error_de_script,
         ) {
             self.viewport.play_state = PlayState::Paused;
         }
@@ -1038,7 +1048,7 @@ impl EditorDockingLayout {
         if let Some((msg, instante)) = self.status_message.take() {
             let nivel = clasificar_status(&msg);
             if nivel != "INFO" {
-                self.empujar_consola(msg.clone(), nivel);
+                self.empujar_consola(msg.clone(), nivel, false);
             }
             self.status_visible = Some((msg, instante));
         }

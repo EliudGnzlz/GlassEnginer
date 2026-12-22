@@ -712,8 +712,9 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         }
 
         // Se emite fuera del lock para no retener s_errors durante el log.
+        // Excepción de script: origen script (pausa con Error Pause).
         if (message.Length > 0)
-            LogError(message);
+            RuntimeBridge.LogScriptError(message);
     }
 
     /// <summary>

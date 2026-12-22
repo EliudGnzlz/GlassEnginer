@@ -5769,6 +5769,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, $"Handshake FFI {nombre}: {nulos.Count} de {campos} callbacks NULOS en índices [{string.Join(",", nulos)}]");
     }
 
+    /// <summary>
+    /// Error de script (Debug.LogError/LogException o excepción de un
+    /// MonoBehaviour): nivel 5, distinto del 4 de diagnóstico interno
+    /// de la fachada. Solo este origen pausa Play con Error Pause,
+    /// como en Unity; los ERROR del motor/renderer se ven en la
+    /// Consola pero no pausan.
+    /// </summary>
+    public static void LogScriptError(string message) => Log(5, message);
+
     public static void Log(int level, string message)
     {
         if (_logMessage is null)

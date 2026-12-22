@@ -148,15 +148,21 @@ fn abrir_append(ruta: &Path) -> io::Result<File> {
 /// sistemas desconectados y la Consola marcaba 0 errores con decenas
 /// de ERROR en el log. El formato del logger empuja aquí cada
 /// WARN/ERROR y la app lo drena al panel cada frame.
-static COLA_CONSOLA: OnceLock<Mutex<VecDeque<(String, &'static str)>>> = OnceLock::new();
+static COLA_CONSOLA: OnceLock<Mutex<VecDeque<(String, &'static str, bool)>>> = OnceLock::new();
 
-fn cola_consola() -> &'static Mutex<VecDeque<(String, &'static str)>> {
+fn cola_consola() -> &'static Mutex<VecDeque<(String, &'static str, bool)>> {
     COLA_CONSOLA.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 /// Drena las líneas WARN/ERROR acumuladas para la Consola del editor.
+/// El tercer valor dice si la línea puede pausar con Error Pause:
+/// solo los errores de script (target `glass_scripting::script`,
+/// Debug.LogError/excepciones), como en Unity. Los ERROR del motor
+/// (renderer/Vulkan, carga, FFI) se muestran pero no pausan: con la
+/// consola honesta, el primer VUID pausaba Play tras el primer frame
+/// y el personaje nunca recibía Start (NeoFPS sin arma ni contador).
 #[cfg(feature = "editor")]
-pub fn drenar_consola() -> Vec<(String, &'static str)> {
+pub fn drenar_consola() -> Vec<(String, &'static str, bool)> {
     let mut cola = match cola_consola().lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
@@ -164,13 +170,13 @@ pub fn drenar_consola() -> Vec<(String, &'static str)> {
     cola.drain(..).collect()
 }
 
-fn empujar_consola(nivel: &'static str, texto: String) {
+fn empujar_consola(nivel: &'static str, texto: String, puede_pausar: bool) {
     const TOPE: usize = 600;
     let mut cola = match cola_consola().lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
     };
-    cola.push_back((texto, nivel));
+    cola.push_back((texto, nivel, puede_pausar));
     while cola.len() > TOPE {
         cola.pop_front();
     }
@@ -190,7 +196,12 @@ fn formato_con_consola(
         _ => None,
     };
     if let Some(nivel) = nivel {
-        empujar_consola(nivel, format!("{}: {}", record.target(), record.args()));
+        let puede_pausar = record.target() == "glass_scripting::script";
+        empujar_consola(
+            nivel,
+            format!("{}: {}", record.target(), record.args()),
+            puede_pausar,
+        );
     }
     writeln!(
         buf,

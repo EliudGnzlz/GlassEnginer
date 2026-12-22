@@ -44,7 +44,8 @@ impl Default for ConsolePanel {
             filter_err: true,
             collapse: false,
             clear_on_play: true,
-            error_pause: true,            assets_path: assets_path.clone(),
+            // Como Unity: Error Pause nace apagado; lo activa el usuario.
+            error_pause: false,            assets_path: assets_path.clone(),
             current_dir: assets_path,
             asset_entries: Vec::new(),
         };
@@ -70,9 +71,17 @@ pub fn agrupar_logs<'a>(logs: &'a [(String, &'static str)]) -> Vec<(&'a str, &'s
     grupos
 }
 
-/// True solo si el log es un ERROR, Error Pause está activo y se está jugando.
-pub fn debe_pausar_por_error(nivel: &str, error_pause: bool, jugando: bool) -> bool {
-    nivel == "ERROR" && error_pause && jugando
+/// True solo si el log es un ERROR de script (Debug.LogError o
+/// excepción de un MonoBehaviour), Error Pause está activo y se está
+/// jugando. Como en Unity, los ERROR internos del motor/renderer se
+/// muestran en la Consola pero no pausan Play.
+pub fn debe_pausar_por_error(
+    nivel: &str,
+    error_pause: bool,
+    jugando: bool,
+    es_error_de_script: bool,
+) -> bool {
+    nivel == "ERROR" && error_pause && jugando && es_error_de_script
 }
 
 impl ConsolePanel {    pub fn render_console_only(&mut self, ui: &mut Ui) {
@@ -449,11 +458,17 @@ mod tests {
 
     #[test]
     fn debe_pausar_por_error_casos() {
-        assert!(debe_pausar_por_error("ERROR", true, true));
-        assert!(!debe_pausar_por_error("ERROR", false, true));
-        assert!(!debe_pausar_por_error("ERROR", true, false));
-        assert!(!debe_pausar_por_error("INFO", true, true));
-        assert!(!debe_pausar_por_error("WARN", true, true));
+        // Error de script con Error Pause activo jugando: pausa.
+        assert!(debe_pausar_por_error("ERROR", true, true, true));
+        // Error del motor/renderer (p. ej. VUID de Vulkan): se ve en
+        // la Consola pero nunca pausa, aunque Error Pause esté activo.
+        assert!(!debe_pausar_por_error("ERROR", true, true, false));
+        assert!(!debe_pausar_por_error("ERROR", false, true, true));
+        assert!(!debe_pausar_por_error("ERROR", true, false, true));
+        assert!(!debe_pausar_por_error("INFO", true, true, true));
+        assert!(!debe_pausar_por_error("WARN", true, true, true));
+        // Como Unity: Error Pause nace apagado.
+        assert!(!ConsolePanel::default().error_pause);
     }
 }
 #[cfg(test)]
