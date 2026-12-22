@@ -14,6 +14,9 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// Color de vértice COLOR_0 (blanco si la malla no trae).
     pub color: [f32; 4],
+    /// UV2 de lightmap (Mesh.uv2 de Unity / TEXCOORD_1); [0,0] si la
+    /// malla no trae segundo set. Va al final para no mover offsets.
+    pub uv2: [f32; 2],
 }
 
 impl Default for Vertex {
@@ -23,6 +26,7 @@ impl Default for Vertex {
             normal: [0.0; 3],
             uv: [0.0; 2],
             color: [1.0; 4],
+            uv2: [0.0; 2],
         }
     }
 }
@@ -1506,6 +1510,11 @@ fn merge_primitive(
         .map(|iter| iter.into_f32().collect())
         .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
 
+    let uv2s: Vec<[f32; 2]> = reader
+        .read_tex_coords(1)
+        .map(|iter| iter.into_f32().collect())
+        .unwrap_or_default();
+
     let colors: Vec<[f32; 4]> = reader
         .read_colors(0)
         .map(|iter| iter.into_rgba_f32().collect())
@@ -1540,6 +1549,7 @@ fn merge_primitive(
             normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
             uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
             color: colors.get(i).copied().unwrap_or([1.0; 4]),
+            uv2: uv2s.get(i).copied().unwrap_or([0.0, 0.0]),
         });
         if has_skin {
             vertex_joints.push(prim_joints.get(i).copied().unwrap_or([0, 0, 0, 0]));
@@ -3476,7 +3486,7 @@ mod tests {
     /// test falla aquí en vez de deformar la malla en silencio.
     #[test]
     fn skinned_vertex_respeta_el_contrato_de_offsets() {
-        assert_eq!(std::mem::size_of::<Vertex>(), 48);
+        assert_eq!(std::mem::size_of::<Vertex>(), 56);
         assert_eq!(std::mem::offset_of!(Vertex, color), 32);
         assert_eq!(std::mem::size_of::<SkinnedVertex>(), 72);
         assert_eq!(std::mem::offset_of!(SkinnedVertex, position), 0);

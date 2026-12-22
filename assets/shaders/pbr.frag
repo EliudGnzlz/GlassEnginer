@@ -4,6 +4,7 @@ layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
 layout(location = 4) in vec4 v_color;
+layout(location = 3) in vec2 v_uv2;
 
 layout(location = 0) out vec4 out_color;
 
@@ -308,6 +309,14 @@ vec3 perturb_normal(vec3 N, vec2 uv, vec3 world_pos, vec3 n_texel) {
 bool lm_uv(out vec2 uv_out) {
     int idx = int(u_push.lm_params.x + 0.5);
     if (idx < 0) return false;
+    // Lightmap importado (Unity): lm_params.y < 0 marca el modo y
+    // rect[idx*6] guarda lightmapST; uv_atlas = uv2*xy + zw, como
+    // Renderer.lightmapScaleOffset sobre Mesh.uv2.
+    if (u_push.lm_params.y < 0.0) {
+        vec4 st = u_lm.rect[idx * 6];
+        uv_out = v_uv2 * st.xy + st.zw;
+        return true;
+    }
     vec3 fn = normalize(cross(dFdx(v_world_pos), dFdy(v_world_pos)));
     vec3 afn = abs(fn);
     int axis = 0;

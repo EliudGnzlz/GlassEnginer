@@ -68,6 +68,7 @@ fn glb_estatico_con_material_y_textura() {
                 posiciones,
                 normales,
                 uvs,
+                uv2s: vec![[0.25, 0.75]; 4],
                 indices,
                 material: Some(0),
                 joints: vec![],
@@ -211,6 +212,7 @@ fn glb_con_piel_y_animacion() {
             primitivas: vec![PrimitivaIr {
                 posiciones,
                 normales,
+                uv2s: Vec::new(),
                 uvs: vec![],
                 indices,
                 material: None,
@@ -315,6 +317,7 @@ fn glb_sin_uvs_ni_material_no_rompe() {
                     [0.0, 0.0, 1.0],
                     [0.0, 0.0, 1.0],
                 ],
+                uv2s: Vec::new(),
                 uvs: vec![],
                 indices: vec![0, 1, 2],
                 material: None,

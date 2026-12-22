@@ -63,3 +63,43 @@ pub fn load_lightmap_runtime(scene_path: &str) -> Option<LightmapRuntime> {
         groups,
     })
 }
+
+/// Lightmap importado de la escena (entidades con `mesh.lightmap`):
+/// decodifica el atlas (EXR half/PIZ o PNG) del primer atlas
+/// referenciado y devuelve RGBA sRGB + ST por entidad de ese atlas.
+/// Multi-atlas es deuda declarada: entidades de otros atlas no se
+/// publican en este tramo. HDR >1 se recorta al pasar a sRGB8.
+pub fn load_imported_lightmap(
+    entities: &[glass_core::scene::EntityData],
+) -> Option<(Vec<u8>, u32, u32, Vec<(u64, [f32; 4])>)> {
+    let primero = entities.iter().find_map(|e| e.mesh.as_ref()?.lightmap.as_ref())?;
+    let atlas = primero.atlas.clone();
+    let ruta = [atlas.clone(), format!("assets/{atlas}")]
+        .into_iter()
+        .find(|r| std::path::Path::new(r).exists())?;
+    let bytes = std::fs::read(&ruta).ok()?;
+    let img = match image::load_from_memory(&bytes) {
+        Ok(i) => i.to_rgba32f(),
+        Err(e) => { log::error!("Lightmap importado {ruta} no decodifica: {e}"); return None; }
+    };
+    let (w, h) = (img.width(), img.height());
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in img.pixels() {
+        for ch in 0..3 {
+            let l = px.0[ch].clamp(0.0, 1.0);
+            let s = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            rgba.push((s * 255.0).round() as u8);
+        }
+        rgba.push(255);
+    }
+    let sts: Vec<(u64, [f32; 4])> = entities
+        .iter()
+        .filter_map(|e| {
+            let lm = e.mesh.as_ref()?.lightmap.as_ref()?;
+            (lm.atlas == atlas).then_some((e.id, lm.st))
+        })
+        .collect();
+    if sts.is_empty() { return None; }
+    log::info!("Lightmap importado {ruta}: {w}x{h}, {} entidades", sts.len());
+    Some((rgba, w, h, sts))
+}

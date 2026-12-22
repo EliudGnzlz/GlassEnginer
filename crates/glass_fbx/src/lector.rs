@@ -7,7 +7,7 @@ use std::path::Path;
 
 const MAX_JOINTS: usize = 256;
 
-type ClaveEsquina = (u32, [u32; 3], [u32; 2], [u32; 4]);
+type ClaveEsquina = (u32, [u32; 3], [u32; 2], [u32; 4], [u32; 2]);
 
 pub fn leer_escena(ruta: &std::path::Path) -> Result<crate::modelo::EscenaIr, crate::FbxError> {
     leer_escena_con_recortes(ruta, &[])
@@ -265,6 +265,7 @@ pub fn leer_escena_con_recortes(
                 posiciones: Vec::new(),
                 normales: Vec::new(),
                 uvs: Vec::new(),
+                uv2s: Vec::new(),
                 colores: Vec::new(),
                 indices: Vec::new(),
                 material,
@@ -328,6 +329,12 @@ pub fn leer_escena_con_recortes(
                             if malla.vertex_uv.exists {
                                 let uv = malla.vertex_uv[indice_esquina];
                                 primitiva.uvs.push([uv.x as f32, 1.0 - uv.y as f32]);
+                            }
+                            if let Some(set2) = malla.uv_sets.get(1) {
+                                if set2.vertex_uv.exists {
+                                    let uv = set2.vertex_uv[indice_esquina];
+                                    primitiva.uv2s.push([uv.x as f32, 1.0 - uv.y as f32]);
+                                }
                             }
                             if malla.vertex_color.exists {
                                 let c = malla.vertex_color[indice_esquina];
@@ -1216,6 +1223,13 @@ fn clave_esquina(
     } else {
         [u32::MAX, u32::MAX]
     };
+    let uv2 = match malla.uv_sets.get(1) {
+        Some(set2) if set2.vertex_uv.exists => {
+            let u = set2.vertex_uv[indice_esquina];
+            [(u.x as f32).to_bits(), (1.0 - u.y as f32).to_bits()]
+        }
+        _ => [u32::MAX, u32::MAX],
+    };
     let color = if malla.vertex_color.exists {
         let c = malla.vertex_color[indice_esquina];
         [
@@ -1227,7 +1241,7 @@ fn clave_esquina(
     } else {
         [u32::MAX; 4]
     };
-    (vertice, normal, uv, color)
+    (vertice, normal, uv, color, uv2)
 }
 
 #[cfg(test)]

@@ -6,7 +6,8 @@ layout(location = 2) in vec2 v_uv;
 // Por instancia (render instanciado): vienen del buffer de instancias a
 // través de pbr_instanced.vert.
 layout(location = 3) flat in vec4 v_object_color; // rgb = albedo, a = opacity
-layout(location = 4) flat in vec4 v_lm_params;    // x = índice de la entidad en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas en px
+layout(location = 4) flat in vec4 v_lm_params;
+layout(location = 5) in vec2 v_uv2;    // x = índice de la entidad en el UBO del lightmap (-1 = sin bake), y = tamaño del atlas en px
 
 layout(location = 0) out vec4 out_color;
 
@@ -262,6 +263,11 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 // Devuelve false si la entidad no tiene grupo para esa cara.
 bool lm_uv(out vec2 uv_out) {
     int idx = int(v_lm_params.x + 0.5);
+    if (idx >= 0 && v_lm_params.y < 0.0) {
+        vec4 st = u_lm.rect[idx * 6];
+        uv_out = v_uv2 * st.xy + st.zw;
+        return true;
+    }
     if (idx < 0) return false;
     vec3 fn = normalize(cross(dFdx(v_world_pos), dFdy(v_world_pos)));
     vec3 afn = abs(fn);

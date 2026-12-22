@@ -39,4 +39,4 @@ egui-winit = { workspace = true, optional = true }
 egui-ash-renderer = { workspace = true, optional = true }
 serde_json.workspace = true
 gilrs = "0.10"
-image.workspace = true
+image = { workspace = true, features = ["exr"] }

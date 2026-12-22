@@ -9,7 +9,7 @@
 //! `targetPrefab` = fileID de la PrefabInstance en la escena,
 //! `targetObject` = fileID del objeto dentro del prefab fuente).
 //!
-//! Este módulo solo censa: decodifica el SerializedFile con el lector
+//! Este módulo censa (el decodificador EXR vive en `crate::exr`): decodifica el SerializedFile con el lector
 //! general (`binario::documentos_binarios`, type tree incluido, así que
 //! vale para cualquier versión de Unity que traiga type tree) y extrae
 //! esas listas como datos tipados. No muestrea nada: para dibujar los

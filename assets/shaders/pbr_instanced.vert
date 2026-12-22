@@ -5,6 +5,7 @@ layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec2 in_uv;
 layout(location = 9) in vec4 in_color;
+layout(location = 10) in vec2 in_uv2;
 
 // Por instancia (binding 1, input rate INSTANCE, stride 96 B): InstanceData.
 // El mat4 ocupa las locations 3..6 (una columna por location).
@@ -19,6 +20,7 @@ layout(location = 2) out vec2 v_uv;
 // del lightmap llega exacto y el alfa sin error de interpolación).
 layout(location = 3) flat out vec4 v_object_color;
 layout(location = 4) flat out vec4 v_lm_params;
+layout(location = 5) out vec2 v_uv2;
 
 // Push constants del camino instanciado (160 B): solo campos por vista y
 // material. El vertex solo lee vp; el bloque se declara entero para que
@@ -45,6 +47,7 @@ void main() {
     v_normal = normal_matrix * in_normal;
 
     v_uv = in_uv;
+    v_uv2 = in_uv2;
     v_object_color = in_object_color;
     v_lm_params = in_lm_params;
 

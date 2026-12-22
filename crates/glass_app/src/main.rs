@@ -18779,6 +18779,19 @@ impl ApplicationHandler for GlassEngineApp {
                     // defecto S1); la versión de la rama V4 con campos
                     // propios en la app quedó retirada en la integración
                     // por duplicar ese mecanismo.
+                    let importado = match self.scene_state.lock() {
+                        Ok(sc) => crate::bake::load_imported_lightmap(&sc.entities),
+                        Err(_) => None,
+                    };
+                    if let (Some(renderer), Some((rgba, w, h, sts)), Some(ctx)) =
+                        (&mut self.renderer, importado, &self.vulkan_context)
+                    {
+                        if let Err(e) =
+                            renderer.set_imported_lightmap(ctx.graphics_queue, &rgba, w, h, &sts)
+                        {
+                            log::error!("No se pudo publicar el lightmap importado: {e}");
+                        }
+                    }
                 }
             } else if self.is_standalone {
                 let default_sc = glass_core::ProjectSettings::load_or_default("project.json").default_scene;
@@ -18835,6 +18848,21 @@ impl ApplicationHandler for GlassEngineApp {
                                 &lm.groups,
                             ) {
                                 log::error!("No se pudo publicar el lightmap: {e}");
+                            }
+                        }
+                        if self.lightmap_runtime.is_none() {
+                            let importado = match self.scene_state.lock() {
+                                Ok(sc) => crate::bake::load_imported_lightmap(&sc.entities),
+                                Err(_) => None,
+                            };
+                            if let (Some(renderer), Some((rgba, w, h, sts)), Some(ctx)) =
+                                (&mut self.renderer, importado, &self.vulkan_context)
+                            {
+                                if let Err(e) =
+                                    renderer.set_imported_lightmap(ctx.graphics_queue, &rgba, w, h, &sts)
+                                {
+                                    log::error!("No se pudo publicar el lightmap importado: {e}");
+                                }
                             }
                         }
                         // Horneado sin interfaz: con GLASS_BAKE=<densidad>

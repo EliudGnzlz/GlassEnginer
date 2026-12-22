@@ -1368,7 +1368,8 @@ pub struct GlassRenderer {
     lm_atlas_texture: Option<crate::mesh::GpuTexture>,
     /// Entidad → índice en el UBO de grupos.
     lm_index: std::collections::HashMap<u64, u32>,
-    /// Tamaño del atlas vigente (1 si no hay bake).
+    /// Tamaño del atlas vigente (1 si no hay bake). Negativo =
+    /// lightmap importado por UV2+ST (ver pbr.frag lm_uv).
     lm_atlas_size: f32,
     /// Set 6 (IBL de skybox): layout, pool y set único del renderer,
     /// UBO de parámetros mapeado y cubemap vigente. Sin entorno
@@ -3522,6 +3523,64 @@ impl GlassRenderer {
                 data.bounds[slot] =
                     [g.min_u, g.min_v, g.max_u - g.min_u, g.max_v - g.min_v];
             }
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytemuck::bytes_of(&data).as_ptr(),
+                self.lm_data_mapped,
+                std::mem::size_of::<LmDataUbo>(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Publica un atlas de lightmap IMPORTADO (Unity): una textura
+    /// y, por entidad, su lightmapST en rect[idx*6] del UBO. El
+    /// shader muestrea uv2*ST (lm_params.y negativo marca el modo).
+    /// Multi-atlas queda deuda: un atlas publicado por escena.
+    pub fn set_imported_lightmap(
+        &mut self,
+        queue: vk::Queue,
+        rgba_srgb: &[u8],
+        ancho: u32,
+        alto: u32,
+        entidades_st: &[(u64, [f32; 4])],
+    ) -> Result<(), String> {
+        if ancho == 0 || alto == 0 || rgba_srgb.len() != (ancho * alto * 4) as usize {
+            return Err("atlas importado con tamaño inválido".to_string());
+        }
+        let tex = crate::mesh::MeshLoader::upload_texture_to_gpu(
+            &self.device,
+            &mut self.allocator.lock().unwrap(),
+            &crate::mesh::ImagenModelo::Rgba(crate::mesh::GltfImageData {
+                width: ancho,
+                height: alto,
+                rgba: rgba_srgb.to_vec(),
+            }),
+            queue,
+            self.command_pool,
+        )?;
+        let image_info = [vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image_view(tex.image_view)
+            .sampler(self.lm_sampler)];
+        let write = [vk::WriteDescriptorSet::default()
+            .dst_set(self.lm_runtime_tex_set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .image_info(&image_info)];
+        unsafe { self.device.update_descriptor_sets(&write, &[]) };
+        if let Some(mut prev) = self.lm_atlas_texture.take() {
+            prev.destroy(&self.device, &mut self.allocator.lock().unwrap());
+        }
+        self.lm_atlas_texture = Some(tex);
+        self.lm_tex_set = self.lm_runtime_tex_set;
+        self.lm_atlas_size = -(ancho as f32);
+        self.lm_index.clear();
+        let mut data = LmDataUbo::default();
+        for (i, (e, st)) in entidades_st.iter().enumerate().take(MAX_LM_ENTITIES) {
+            self.lm_index.insert(*e, i as u32);
+            data.rect[i * 6] = *st;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(

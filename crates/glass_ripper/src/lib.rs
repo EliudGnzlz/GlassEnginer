@@ -16,6 +16,7 @@ pub mod documentos;
 pub mod ejes;
 pub mod escena_fisica;
 pub mod escenas;
+pub mod exr;
 pub mod entorno;
 pub mod escritor;
 pub mod fisico;

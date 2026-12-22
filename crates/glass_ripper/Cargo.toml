@@ -10,7 +10,7 @@ glass_core.workspace = true
 glass_fbx.workspace = true
 ash = { workspace = true }
 glass_renderer = { workspace = true }
-image = { workspace = true, features = ["jpeg", "tga", "bmp", "gif"] }
+image = { workspace = true, features = ["jpeg", "tga", "bmp", "gif", "exr"] }
 intel_tex_2 = { workspace = true }
 thiserror.workspace = true
 serde = { workspace = true, features = ["derive"] }

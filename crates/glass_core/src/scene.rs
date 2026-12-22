@@ -98,6 +98,16 @@ impl TransformData {
     }
 }
 
+/// Lightmap horneado importado (Unity Renderer.lightmapIndex +
+/// lightmapScaleOffset): atlas en el proyecto, índice de atlas y
+/// ST sobre la UV2 (uv_atlas = uv2*xy + zw).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LightmapData {
+    pub atlas: String,
+    pub index: i32,
+    pub st: [f32; 4],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshData {
     pub color: [f32; 3],
@@ -131,6 +141,9 @@ pub struct MeshData {
     /// declara esas propiedades; ver glass_core::shader_graph).
     #[serde(default)]
     pub shader_properties: std::collections::HashMap<String, serde_json::Value>,
+    /// Lightmap importado de esta entidad; None = sin hornear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightmap: Option<LightmapData>,
 }
 
 impl Default for MeshData {
@@ -144,6 +157,7 @@ impl Default for MeshData {
             material: String::new(),
             materials: None,
             shader_properties: Default::default(),
+            lightmap: None,
         }
     }
 }
@@ -6235,6 +6249,7 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
                     material: String::new(),
                     materials: None,
                     shader_properties: Default::default(),
+                    lightmap: None,
                 });
             }
             true

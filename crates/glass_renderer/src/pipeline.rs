@@ -823,6 +823,12 @@ impl GraphicsPipeline {
                 .binding(0)
                 .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(32),
+            // UV2 de lightmap (Vertex.uv2, offset 48).
+            vk::VertexInputAttributeDescription::default()
+                .location(10)
+                .binding(0)
+                .format(vk::Format::R32G32_SFLOAT)
+                .offset(48),
         ];
 
         // Camino instanciado: binding 1 por instancia con `InstanceData`
@@ -1443,6 +1449,11 @@ impl GraphicsPipeline {
         attribute_descriptions.push(
             vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(if skinned { 56 } else { 32 }),
         );
+        if !skinned {
+            attribute_descriptions.push(
+                vk::VertexInputAttributeDescription::default().location(10).binding(0).format(vk::Format::R32G32_SFLOAT).offset(48),
+            );
+        }
         if skinned {
             attribute_descriptions.push(
                 vk::VertexInputAttributeDescription::default().location(3).binding(0).format(vk::Format::R16G16B16A16_UINT).offset(32),
@@ -1570,6 +1581,8 @@ impl GraphicsPipeline {
             vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
             vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
             vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
+            vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
+            vk::VertexInputAttributeDescription::default().location(10).binding(0).format(vk::Format::R32G32_SFLOAT).offset(48),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)
@@ -1713,6 +1726,8 @@ impl GraphicsPipeline {
             vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
             vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(12),
             vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(24),
+            vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
+            vk::VertexInputAttributeDescription::default().location(10).binding(0).format(vk::Format::R32G32_SFLOAT).offset(48),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)
@@ -2306,6 +2321,7 @@ impl GraphicsPipeline {
             // Color de vértice: el vértice PBR/de grafo lo declara en
             // location 9 (VUID-Input-07904 si el pipeline no lo declara).
             vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
+            vk::VertexInputAttributeDescription::default().location(10).binding(0).format(vk::Format::R32G32_SFLOAT).offset(48),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)
@@ -2426,6 +2442,7 @@ impl GraphicsPipeline {
             // Color de vértice: el vértice PBR/de grafo lo declara en
             // location 9 (VUID-Input-07904 si el pipeline no lo declara).
             vk::VertexInputAttributeDescription::default().location(9).binding(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(32),
+            vk::VertexInputAttributeDescription::default().location(10).binding(0).format(vk::Format::R32G32_SFLOAT).offset(48),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&binding_descriptions)

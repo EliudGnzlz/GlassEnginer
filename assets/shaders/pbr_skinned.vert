@@ -18,6 +18,7 @@ layout(location = 0) out vec3 v_world_pos;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv;
 layout(location = 4) out vec4 v_color;
+layout(location = 3) out vec2 v_uv2;
 
 layout(push_constant) uniform PushConstants {
     mat4 mvp;                // 64 bytes (offset 0)
@@ -64,6 +65,7 @@ void main() {
     v_normal = normal_matrix * skinned_normal;
 
     v_uv = in_uv;
+    v_uv2 = vec2(0.0); // piel sin UV2 en este tramo
     v_color = in_color;
     gl_Position = u_push.mvp * skinned_position;
 }
