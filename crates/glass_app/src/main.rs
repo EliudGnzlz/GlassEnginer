@@ -4955,6 +4955,13 @@ struct GlassEngineApp {
     player_script_handle: Option<i32>,
     /// Teclas WASD/Espacio actualmente presionadas (para movimiento del jugador).
     keys_pressed: HashSet<PhysicalKey>,
+    /// Flancos de teclado encolados desde los eventos de ventana
+    /// (como los del ratón): un toque corto entre dos frames debe
+    /// verse como GetKeyDown/GetKeyUp en el frame siguiente, igual
+    /// que en Unity; derivarlos solo del held por frame los perdía
+    /// con frames lentos (recarga/melee/salto de Lu en FiringRange).
+    keys_down_edge: HashSet<PhysicalKey>,
+    keys_up_edge: HashSet<PhysicalKey>,
     /// Banco de ejes configurables (Input v2): suaviza los ejes
     /// y calcula los botones con sus bordes cada frame.
     axis_bank: glass_scripting::input_axes::AxisBank,
@@ -6835,6 +6842,8 @@ impl GlassEngineApp {
             raiz_motor: raiz_motor_actual(),
             player_script_handle: None,
             keys_pressed: HashSet::new(),
+            keys_down_edge: HashSet::new(),
+            keys_up_edge: HashSet::new(),
             axis_bank: glass_scripting::input_axes::AxisBank::new(
                 glass_scripting::input_axes::default_input_axes(),
             ),
@@ -12270,6 +12279,24 @@ let resueltos = if body.has_collider {
         let pad = self.pad_state;
         let mut down_names: std::collections::HashSet<&'static str> =
             std::collections::HashSet::new();
+        // Flancos encolados de este frame: el toque corto cuenta
+        // como presionado para ejes y máscaras aunque ya se soltó.
+        let keys_down_edge = std::mem::take(&mut self.keys_down_edge);
+        let mut keys_up_edge = std::mem::take(&mut self.keys_up_edge);
+        // Toque sub-frame: down este frame, up al siguiente (Unity).
+        for key in &keys_down_edge {
+            if keys_up_edge.contains(key) && !self.keys_pressed.contains(key) {
+                keys_up_edge.remove(key);
+                self.keys_up_edge.insert(*key);
+            }
+        }
+        for key in &keys_down_edge {
+            if let PhysicalKey::Code(code) = key {
+                if let Some(n) = key_name(*code) {
+                    down_names.insert(n);
+                }
+            }
+        }
         for key in &self.keys_pressed {
             if let PhysicalKey::Code(code) = key {
                 if let Some(n) = key_name(*code) {
@@ -12452,9 +12479,27 @@ let resueltos = if body.has_collider {
                 keys_held[(bit / 64) as usize] |= 1u64 << (bit % 64);
             }
         }
-        let (keys_held, keys_down, keys_up) =
+        let (mut keys_held, mut keys_down, mut keys_up) =
             glass_scripting::input_axes::key_masks(keys_held);
-
+        for key in &keys_down_edge {
+            if let PhysicalKey::Code(code) = key {
+                if let Some(bit) = key_name(*code)
+                    .and_then(glass_scripting::input_axes::key_bit_index)
+                {
+                    keys_down[(bit / 64) as usize] |= 1u64 << (bit % 64);
+                    keys_held[(bit / 64) as usize] |= 1u64 << (bit % 64);
+                }
+            }
+        }
+        for key in &keys_up_edge {
+            if let PhysicalKey::Code(code) = key {
+                if let Some(bit) = key_name(*code)
+                    .and_then(glass_scripting::input_axes::key_bit_index)
+                {
+                    keys_up[(bit / 64) as usize] |= 1u64 << (bit % 64);
+                }
+            }
+        }
         glass_scripting::set_input_state(glass_scripting::InputDataFfi {
             move_x,
             move_z,
@@ -19514,8 +19559,16 @@ impl ApplicationHandler for GlassEngineApp {
                         if let PhysicalKey::Code(code) = key_ev.physical_key {
                             if key_name(code).is_some() {
                                 match key_ev.state {
-                                    ElementState::Pressed => { self.keys_pressed.insert(key_ev.physical_key); }
-                                    ElementState::Released => { self.keys_pressed.remove(&key_ev.physical_key); }
+                                    ElementState::Pressed => {
+                                        if self.keys_pressed.insert(key_ev.physical_key) {
+                                            self.keys_down_edge.insert(key_ev.physical_key);
+                                        }
+                                    }
+                                    ElementState::Released => {
+                                        if self.keys_pressed.remove(&key_ev.physical_key) {
+                                            self.keys_up_edge.insert(key_ev.physical_key);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -19608,10 +19661,14 @@ impl ApplicationHandler for GlassEngineApp {
                     if key_name(code).is_some() {
                         match event.state {
                             ElementState::Pressed => {
-                                self.keys_pressed.insert(event.physical_key);
+                                if self.keys_pressed.insert(event.physical_key) {
+                                    self.keys_down_edge.insert(event.physical_key);
+                                }
                             }
                             ElementState::Released => {
-                                self.keys_pressed.remove(&event.physical_key);
+                                if self.keys_pressed.remove(&event.physical_key) {
+                                    self.keys_up_edge.insert(event.physical_key);
+                                }
                             }
                         }
                     }

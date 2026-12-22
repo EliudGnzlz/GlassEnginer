@@ -154,15 +154,35 @@ impl MouseState {
     /// de botones (held/down/up) y bordes. El estado continuo `*_held` y la
     /// posición no se limpian.
     pub fn take_frame(&mut self) -> MouseFrame {
+        // Toque sub-frame (down+up entre dos frames, típico con
+        // frames lentos): en Unity el down se ve un frame y el up
+        // al siguiente; entregar ambos juntos hacía que el script
+        // presionara y soltara antes de su FixedUpdate (disparo
+        // de Lu en FiringRange). Se difiere el up un frame y el
+        // botón cuenta como held en este.
+        let mut diferir_up = [false; 3];
+        for (i, (held_b, down_b, up_b)) in [
+            (self.left_held, self.left_down_edge, self.left_up_edge),
+            (self.right_held, self.right_down_edge, self.right_up_edge),
+            (self.middle_held, self.middle_down_edge, self.middle_up_edge),
+        ]
+        .iter()
+        .enumerate()
+        {
+            diferir_up[i] = *down_b && *up_b && !*held_b;
+        }
         let held = (self.left_held as u32)
             | ((self.right_held as u32) << 1)
-            | ((self.middle_held as u32) << 2);
+            | ((self.middle_held as u32) << 2)
+            | (diferir_up[0] as u32)
+            | ((diferir_up[1] as u32) << 1)
+            | ((diferir_up[2] as u32) << 2);
         let down = (self.left_down_edge as u32)
             | ((self.right_down_edge as u32) << 1)
             | ((self.middle_down_edge as u32) << 2);
-        let up = (self.left_up_edge as u32)
-            | ((self.right_up_edge as u32) << 1)
-            | ((self.middle_up_edge as u32) << 2);
+        let up = ((self.left_up_edge && !diferir_up[0]) as u32)
+            | (((self.right_up_edge && !diferir_up[1]) as u32) << 1)
+            | (((self.middle_up_edge && !diferir_up[2]) as u32) << 2);
 
         let frame = MouseFrame {
             delta_x: self.delta_x,
@@ -179,11 +199,11 @@ impl MouseState {
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.left_down_edge = false;
-        self.left_up_edge = false;
+        self.left_up_edge = diferir_up[0];
         self.right_down_edge = false;
-        self.right_up_edge = false;
+        self.right_up_edge = diferir_up[1];
         self.middle_down_edge = false;
-        self.middle_up_edge = false;
+        self.middle_up_edge = diferir_up[2];
         frame
     }
 
@@ -309,12 +329,16 @@ mod tests {
 
     #[test]
     fn clic_rapido_derecho_entrega_ambos_bordes() {
+        // Toque sub-frame: down+held este frame, up al siguiente.
         let mut m = MouseState::new();
         m.on_right_button(true);
         m.on_right_button(false);
         let f = m.take_frame();
-        assert_eq!(f.held & 2, 0);
+        assert_eq!(f.held & 2, 2);
         assert_eq!(f.down & 2, 2);
+        assert_eq!(f.up & 2, 0);
+        let f = m.take_frame();
+        assert_eq!(f.held & 2, 0);
         assert_eq!(f.up & 2, 2);
     }
 
@@ -328,6 +352,21 @@ mod tests {
         assert_eq!(f.scroll_y, 1.0);
         let f = m.take_frame();
         assert_eq!((f.scroll_x, f.scroll_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn toque_subframe_difiere_el_up_un_frame() {
+        let mut m = MouseState::new();
+        m.on_left_button(true);
+        m.on_left_button(false);
+        let f1 = m.take_frame();
+        assert_eq!(f1.down, 1);
+        assert_eq!(f1.up, 0);
+        assert_eq!(f1.held, 1);
+        let f2 = m.take_frame();
+        assert_eq!(f2.down, 0);
+        assert_eq!(f2.up, 1);
+        assert_eq!(f2.held, 0);
     }
 
     #[test]
