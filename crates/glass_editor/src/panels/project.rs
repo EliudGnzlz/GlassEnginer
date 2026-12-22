@@ -1198,6 +1198,72 @@ pub fn pulsaciones_en_rect(ui: &Ui, rect: egui::Rect) -> usize {
     })
 }
 
+/// ¿Debe Enter/F2 actuar sobre la selección? En Unity los atajos de
+/// la ventana Project valen cuando la VISTA tiene el foco (docs
+/// Project window: Enter abre el seleccionado en Win, F2 renombra),
+/// no cuando ningún widget lo tiene: tras clicar una fila el foco
+/// queda en esa fila y exigir `focused().is_none()` dejaba Enter
+/// muerto (fallo Lu: clic+Enter sin carga; File > Open sí abría).
+/// Aquí el foco de la vista es el id de la última fila clicada; el
+/// buscador y el renombrado tienen ids propios, así que su Enter
+/// nunca llega aquí.
+pub fn atajo_panel_activo(
+    renombrando: bool,
+    enfocado: Option<egui::Id>,
+    id_fila: Option<egui::Id>,
+) -> bool {
+    !renombrando && enfocado.is_some() && enfocado == id_fila
+}
+
+/// Fila de lista a ancho completo, como la ventana Project de Unity:
+/// toda la fila selecciona/abre/muestra menú, no solo el texto del
+/// nombre. Antes `selectable_label` solo sensaba su rect de texto y
+/// el resto (hueco, ruta padre) era zona muerta: clic derecho sin
+/// menú, doble clic y selección perdidos según dónde cayera el
+/// puntero (fallo Lu en Favoritos → Escenas). Devuelve la respuesta
+/// de la fila entera; el texto se pinta, no interactúa.
+pub fn fila_completa(
+    ui: &mut Ui,
+    seleccionada: bool,
+    texto: &str,
+    texto_derecha: Option<&str>,
+) -> egui::Response {
+    let alto = ui.spacing().interact_size.y.max(18.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), alto),
+        egui::Sense::click(),
+    );
+    if seleccionada {
+        ui.painter()
+            .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let color = if seleccionada {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter().text(
+        rect.min + egui::vec2(4.0, alto / 2.0),
+        egui::Align2::LEFT_CENTER,
+        texto,
+        egui::FontId::proportional(13.0),
+        color,
+    );
+    if let Some(derecha) = texto_derecha {
+        ui.painter().text(
+            rect.max - egui::vec2(4.0, alto / 2.0),
+            egui::Align2::RIGHT_CENTER,
+            derecha,
+            egui::FontId::proportional(12.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    resp
+}
+
 /// Nombre a enseñar en el panel para un archivo: las escenas se
 /// muestran por su nombre limpio, sin el sufijo `.scene.json` (como
 /// Unity enseña `Demo` y no `Demo.unity`). Es solo presentación: el
@@ -1488,6 +1554,9 @@ pub struct ProjectPanel {
     rename_focus: bool,
     /// Último clic en una fila/celda, para el doble clic propio.
     ultimo_clic: Option<(PathBuf, std::time::Instant)>,
+    /// Id de la última fila/celda clicada: es el «foco de la vista»
+    /// Project para Enter/F2, como en Unity.
+    id_fila_enfocada: Option<egui::Id>,
     /// Última línea de estado: (mensaje, es_error).
     pub status: Option<(String, bool)>,
     /// Rutas FUENTE (.blend/.fbx) con conversión en vuelo. Las rellena el
@@ -1572,6 +1641,7 @@ impl ProjectPanel {
             rename_buffer: String::new(),
             rename_focus: false,
             ultimo_clic: None,
+            id_fila_enfocada: None,
             status: None,
             conversiones_en_curso: Vec::new(),
             importacion_completada_en: None,
@@ -2059,11 +2129,14 @@ impl ProjectPanel {
         // Enter abre la escena seleccionada (vía explícita, además del
         // doble clic y del menú contextual): solo sin renombrado en
         // curso y sin ningún campo de texto con el foco, para no
-        // robar el Enter del buscador ni de otros paneles.
-        if self.rename_target.is_none()
-            && ui.ctx().memory(|m| m.focused().is_none())
-            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-        {
+        // robar el Enter del buscador ni de otros paneles: el foco
+        // debe ser el de la última fila clicada (ver atajo_panel_activo).
+        let atajo_activo = atajo_panel_activo(
+            self.rename_target.is_some(),
+            ui.ctx().memory(|m| m.focused()),
+            self.id_fila_enfocada,
+        );
+        if atajo_activo && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(ruta) = self.seleccion.clone() {
                 let nombre = ruta
                     .file_name()
@@ -2074,6 +2147,11 @@ impl ProjectPanel {
                     self.pending_scene_load = Some(ruta);
                     self.ultimo_clic = None;
                 }
+            }
+        }
+        if atajo_activo && ui.input(|i| i.key_pressed(egui::Key::F2)) {
+            if let Some(ruta) = self.seleccion.clone() {
+                self.iniciar_renombrado(ruta);
             }
         }
         // --- Barra superior ---------------------------------------------------
@@ -2342,6 +2420,7 @@ impl ProjectPanel {
                 let mut confirmar_renombrado = false;
                 let mut cancelar_renombrado = false;
                 let mut nuevo_arrastre: Option<PathBuf> = None;
+                let mut fila_enfocada: Option<egui::Id> = None;
 
                 for entrada in &entradas {
                     let Entrada {
@@ -2410,7 +2489,8 @@ impl ProjectPanel {
                     } else {
                         format!("{} — {} bytes", ruta.display(), bytes)
                     };
-                    let resp = ui.selectable_label(seleccionada, etiqueta).on_hover_text(pista);
+                    let resp = fila_completa(ui, seleccionada, &etiqueta, None)
+                        .on_hover_text(pista);
 
                     // Inicio del arrastre de assets instanciables (modelos y
                     // prefabs) hacia la escena o la jerarquía. No se usa
@@ -2444,8 +2524,10 @@ impl ProjectPanel {
                             std::time::Instant::now(),
                         ))
                         || pulsaciones_en_rect(ui, resp.rect) >= 2;
-                    if resp.clicked() {
+                    if resp.clicked() || resp.secondary_clicked() {
                         seleccionar = Some(ruta.clone());
+                        fila_enfocada = Some(resp.id);
+                        resp.request_focus();
                     }
                     if resp.double_clicked() || doble_propio {
                         if *es_dir {
@@ -2547,6 +2629,9 @@ impl ProjectPanel {
                 // --- Aplicar acciones diferidas ---
                 if let Some(r) = seleccionar {
                     self.seleccion = Some(r);
+                }
+                if fila_enfocada.is_some() {
+                    self.id_fila_enfocada = fila_enfocada;
                 }
                 if let Some(r) = entrar {
                     self.entrar_en(r);
@@ -3005,6 +3090,7 @@ impl ProjectPanel {
         let mut a_crear_variante: Option<PathBuf> = None;
         let mut abrir_explorador: Option<PathBuf> = None;
         let mut nuevo_arrastre: Option<PathBuf> = None;
+        let mut fila_enfocada: Option<egui::Id> = None;
         let mut confirmar: bool = false;
         let mut cancelar: bool = false;
 
@@ -3049,51 +3135,33 @@ impl ProjectPanel {
                         .unwrap_or(false);
                     let icono = icono_para(&nombre, false);
 
-                    ui.horizontal(|ui| {
-                        let resp = ui.selectable_label(
-                            seleccionada,
-                            format!("{icono} {}", nombre_visible(&nombre)),
-                        );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                // Sense::empty: la ruta padre se dibuja
-                                // después y su rect cubre gran parte de
-                                // la fila; con sentido hover se quedaba
-                                // los clics sobre el nombre (a x=500 la
-                                // fila ni seleccionaba; fallo Lu .122).
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(ruta_legible(
-                                            &self.assets_root,
-                                            padre,
-                                        ))
-                                        .weak(),
-                                    )
-                                    .sense(egui::Sense::empty()),
-                                );
-                            },
-                        );
-
-                        let doble_propio = (resp.clicked()
-                            && detectar_doble_clic(
-                                &mut self.ultimo_clic,
-                                ruta,
-                                std::time::Instant::now(),
-                            ))
-                            || pulsaciones_en_rect(ui, resp.rect) >= 2;
-                        if resp.clicked() {
-                            a_seleccionar = Some(ruta.clone());
+                    let resp = fila_completa(
+                        ui,
+                        seleccionada,
+                        &format!("{icono} {}", nombre_visible(&nombre)),
+                        Some(&ruta_legible(&self.assets_root, padre)),
+                    );
+                    let doble_propio = (resp.clicked()
+                        && detectar_doble_clic(
+                            &mut self.ultimo_clic,
+                            ruta,
+                            std::time::Instant::now(),
+                        ))
+                        || pulsaciones_en_rect(ui, resp.rect) >= 2;
+                    if resp.clicked() || resp.secondary_clicked() {
+                        a_seleccionar = Some(ruta.clone());
+                        fila_enfocada = Some(resp.id);
+                        resp.request_focus();
+                    }
+                    if resp.double_clicked() || doble_propio {
+                        if es_escena(&nombre) {
+                            abrir_escena = Some(ruta.clone());
+                        } else if es_prefab(&nombre) {
+                            instanciar_prefab = Some(ruta.clone());
+                        } else {
+                            info = Some(format!("Archivo seleccionado: {}", ruta.display()));
                         }
-                        if resp.double_clicked() || doble_propio {
-                            if es_escena(&nombre) {
-                                abrir_escena = Some(ruta.clone());
-                            } else if es_prefab(&nombre) {
-                                instanciar_prefab = Some(ruta.clone());
-                            } else {
-                                info = Some(format!("Archivo seleccionado: {}", ruta.display()));
-                            }
-                        }
+                    }
 
                         // Mismo patrón probado de la lista: origen de la
                         // pulsación dentro de la fila + arrastre decidido.
@@ -3141,7 +3209,6 @@ impl ProjectPanel {
                                 ui.close();
                             }
                         });
-                    });
                 }
             });
 
@@ -3153,6 +3220,9 @@ impl ProjectPanel {
         }
         if let Some(ruta) = a_seleccionar {
             self.seleccion = Some(ruta);
+        }
+        if fila_enfocada.is_some() {
+            self.id_fila_enfocada = fila_enfocada;
         }
         if let Some(ruta) = abrir_escena {
             self.seleccion = Some(ruta.clone());
@@ -3225,6 +3295,7 @@ impl ProjectPanel {
         let mut refrescar_click: bool = false;
         let mut confirmar: bool = false;
         let mut cancelar: bool = false;
+        let mut fila_enfocada: Option<egui::Id> = None;
 
         // La ventana visible de la columna, para limitar el fondo como en
         // la lista (con el clip heredado robaba los clics de la izquierda).
@@ -3419,8 +3490,10 @@ impl ProjectPanel {
                                 std::time::Instant::now(),
                             ))
                             || pulsaciones_en_rect(ui, resp.rect) >= 2;
-                        if resp.clicked() {
+                        if resp.clicked() || resp.secondary_clicked() {
                             a_seleccionar = Some(ruta.clone());
+                            fila_enfocada = Some(resp.id);
+                            resp.request_focus();
                         }
                         if resp.double_clicked() || doble_propio {
                             if es_dir {
@@ -3546,6 +3619,9 @@ impl ProjectPanel {
         }
         if let Some(ruta) = a_seleccionar {
             self.seleccion = Some(ruta);
+        }
+        if fila_enfocada.is_some() {
+            self.id_fila_enfocada = fila_enfocada;
         }
         if let Some(ruta) = abrir_escena {
             self.seleccion = Some(ruta.clone());
@@ -5111,6 +5187,37 @@ mod tests_doble_clic_escena {
             &ruta,
             t0 + Duration::from_millis(500)
         ));
+    }
+
+    #[test]
+    fn enter_solo_con_foco_de_la_fila() {
+        // Unity: atajos Project con foco en la vista. Tras clicar la
+        // fila el foco es suyo y Enter abre; con foco en buscador u
+        // otro panel (id distinto) o sin foco, no; renombrando, no.
+        let fila = egui::Id::new("fila_escena");
+        let buscador = egui::Id::new("buscador");
+        assert!(atajo_panel_activo(false, Some(fila), Some(fila)));
+        assert!(!atajo_panel_activo(false, Some(buscador), Some(fila)));
+        assert!(!atajo_panel_activo(false, None, Some(fila)));
+        assert!(!atajo_panel_activo(true, Some(fila), Some(fila)));
+        assert!(!atajo_panel_activo(false, Some(fila), None));
+    }
+
+    #[test]
+    fn fila_completa_cubre_todo_el_ancho() {
+        // La zona muerta de Lu: clic a la derecha del nombre (sobre
+        // la ruta padre) debe caer dentro de la respuesta de la fila.
+        let ctx = egui::Context::default();
+        let mut rect_fila = egui::Rect::NOTHING;
+        let mut salida = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = fila_completa(ui, true, "🎬 FiringRange", Some("assets/Escenas"));
+                rect_fila = resp.rect;
+            });
+        });
+        salida.textures_delta.clear();
+        assert!(rect_fila.width() > 400.0, "ancho {}", rect_fila.width());
+        assert!(rect_fila.contains(egui::pos2(rect_fila.right() - 5.0, rect_fila.center().y)));
     }
 
     #[test]
