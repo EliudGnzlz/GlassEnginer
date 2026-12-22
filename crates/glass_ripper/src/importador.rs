@@ -892,7 +892,15 @@ impl<'v> Importador<'v> {
                 &mut self.salida.informe,
             );
             match resultado {
-                Ok(entidades) => match serde_json::to_string_pretty(&entidades) {
+                // La escena importada ya nace en la convención vigente
+                // (X de Unity, cuaternión autoritativo): se escribe con
+                // la versión actual del esquema, no como array desnudo
+                // v0, para que la migración SIGNO X no la niegue al
+                // cargarla (invertía el sol y el skybox quedaba de noche).
+                Ok(entidades) => match glass_core::scene::serializar_escena(
+                    glass_core::scene::UI_SCHEMA_VERSION_ACTUAL,
+                    &entidades,
+                ) {
                     Ok(json) => {
                         self.salida
                             .escribir_informado(&e.guid, ruta, destino, json.as_bytes());

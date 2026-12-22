@@ -63,6 +63,15 @@ impl TransformData {
         }
     }
 
+    /// ¿El archivo traía cuaternión guardado? Las escenas importadas
+    /// de Unity lo traen (es la orientación autoritativa, ya en la
+    /// convención vigente); las escenas viejas del motor anteriores
+    /// al campo no. La migración SIGNO X lo usa para no negar la X
+    /// de una orientación importada que ya está bien.
+    pub fn tiene_quat_guardado(&self) -> bool {
+        self.rotation_quat != [0.0, 0.0, 0.0, 0.0]
+    }
+
     /// Fija la orientación desde un cuaternión y refresca la vista Euler.
     pub fn set_rotation_quat(&mut self, quat: [f32; 4]) {
         let q = crate::math::quat_normalize(quat);

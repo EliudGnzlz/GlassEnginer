@@ -233,9 +233,17 @@ pub fn migrar_escena_cargada(
     // entidad: con la fórmula nueva, el cuaternión resultante es
     // idéntico al viejo, así que la escena se ve igual. Solo se hace
     // una vez (la versión sube a 2 al final de esta función).
+    // Excepción: las escenas importadas de Unity se escribían como
+    // array desnudo (versión 0) pero con la X ya en convención Unity
+    // y cuaternión autoritativo guardado; negarlas invertía el sol
+    // (X +75° pasaba a -75° y el skybox quedaba de noche). Con
+    // cuaternión guardado la orientación ya es la verdad: no tocar.
     if version_cargada < 2 {
         let mut cambiadas = 0usize;
         for entidad in scene.entities.iter_mut() {
+            if entidad.transform.tiene_quat_guardado() {
+                continue;
+            }
             let rot = entidad.transform.rotation();
             if rot[0] != 0.0 {
                 entidad
@@ -686,6 +694,48 @@ mod tests {
         migrar_escena_cargada(&mut scene, None, false);
         let t2 = &scene.get_entity(1).unwrap().transform;
         assert!((t2.rotation()[0] - 55.0).abs() < 1.0e-4, "segunda pasada no debe tocar");
+    }
+
+    #[test]
+    fn signo_x_no_toca_escena_importada_con_quat() {
+        // Escena importada de Unity: array desnudo (v0) pero X ya en
+        // convención Unity (+75° el sol) y cuaternión guardado. La
+        // migración no debe negarla: hacerlo ponía el sol bajo el
+        // horizonte y el skybox procedural quedaba de noche.
+        use glass_core::scene::{parsear_escena, SceneState};
+        let json = r#"[{
+            "id": 1, "active": true, "name": "Sol", "tag": "Untagged",
+            "layer": "Default", "is_static": false,
+            "components": ["Transform", "Light"],
+            "transform": {
+                "position": [0.0, 7.0, 9.0],
+                "rotation": [75.0, 11.0, -29.5],
+                "rotation_quat": [-0.5675, 0.2278, -0.1448, 0.7778],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "mesh": null, "script": null, "script_data": null,
+            "physics": null, "audio": null, "camera": null,
+            "light": {"light_type": "Directional", "color": [1.0, 1.0, 1.0],
+                      "intensity": 0.75, "range": 0.0, "cast_shadow": true,
+                      "spot_outer_deg": 45, "spot_inner_deg": 30,
+                      "area_width": 1.0, "area_height": 1.0},
+            "canvas": null, "rect_transform": null, "ui_text": null,
+            "ui_button": null, "ui_image": null, "ui_input_field": null,
+            "parent": null, "children": []
+        }]"#;
+        let (version, entities) = parsear_escena(json).expect("parsear la escena importada");
+        assert_eq!(version, 0);
+        let mut scene = SceneState::new();
+        scene.replace_entities(entities);
+        scene.ui_schema_version = version;
+        migrar_escena_cargada(&mut scene, None, false);
+        let t = &scene.get_entity(1).unwrap().transform;
+        assert!(
+            (t.rotation()[0] - 75.0).abs() < 1.0e-4,
+            "la X importada no se niega: es {}",
+            t.rotation()[0]
+        );
+        assert_eq!(t.rotation_quat(), [-0.5675, 0.2278, -0.1448, 0.7778]);
     }
 
     #[test]
