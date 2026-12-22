@@ -4343,7 +4343,15 @@ pub fn resolve_ui_rect_in(rt: &RectTransformData, parent: [f32; 4]) -> [f32; 4] 
     let w = (ax1 - ax0) + rt.size_delta[0];
     let h = (ay1 - ay0) + rt.size_delta[1];
     let px = ax0 + (ax1 - ax0) * rt.pivot[0] + rt.anchored_position[0];
-    let py = ay0 + (ay1 - ay0) * rt.pivot[1] - rt.anchored_position[1];
+    // Punto de referencia de anclas Unity: Lerp(anchor_min, anchor_max,
+    // pivot) con pivot.y desde ABAJO (0 = borde inferior). En pantalla
+    // (Y hacia abajo) ay0 es el borde superior del span y ay1 el
+    // inferior, así que el pivot se mide desde ay1: con la fórmula
+    // anterior (desde ay0) todo contenedor estirado en Y con pivot.y
+    // != 0.5 (p. ej. BottomRight pivot 0) caía fuera de pantalla por
+    // arriba y su hijo contador con él. Ancla puntual y pivot 0.5 no
+    // cambian.
+    let py = ay1 - (ay1 - ay0) * rt.pivot[1] - rt.anchored_position[1];
     let x = px - w * rt.pivot[0];
     let y = py - h * (1.0 - rt.pivot[1]);
     [x, y, w.max(10.0), h.max(10.0)]
@@ -8016,6 +8024,44 @@ mod tests {
         };
         let r = resolve_ui_rect_in(&rt, [0.0, 0.0, 1280.0, 720.0]);
         assert_eq!(r, [0.0, 0.0, 1280.0, 50.0]);
+    }
+
+    #[test]
+    fn ancla_estirada_vertical_pivot_abajo_y_arriba() {
+        // Contenedor tipo BottomRight de un HUD Unity: anclas (1,0)-(1,1)
+        // (estirado en Y), pivot (1,0) abajo-derecha, pos [-10,10],
+        // size_delta [300,0] en canvas 1920x1080. El pivot (borde
+        // inferior) queda 10 px sobre el borde inferior: rect
+        // [1610,-10,300,1080]. Antes caía en y=-1090, fuera por arriba.
+        let rt = RectTransformData {
+            anchored_position: [-10.0, 10.0],
+            size_delta: [300.0, 0.0],
+            anchor_min: [1.0, 0.0],
+            anchor_max: [1.0, 1.0],
+            pivot: [1.0, 0.0],
+        };
+        let r = resolve_ui_rect(&rt, 1920.0, 1080.0);
+        assert_eq!(r, [1610.0, -10.0, 300.0, 1080.0]);
+        // Hijo contador anclado a la esquina inferior izquierda del
+        // contenedor con pivot (1,0): visible abajo, [1310,926,300,144].
+        let hijo = RectTransformData {
+            anchored_position: [0.0, 0.0],
+            size_delta: [300.0, 144.0],
+            anchor_min: [0.0, 0.0],
+            anchor_max: [0.0, 0.0],
+            pivot: [1.0, 0.0],
+        };
+        assert_eq!(resolve_ui_rect_in(&hijo, r), [1310.0, 926.0, 300.0, 144.0]);
+        // Espejo: estirado en Y con pivot arriba (1) y pos y=-10 (10 px
+        // hacia abajo desde el borde superior): rect [0,10,300,1080].
+        let rt = RectTransformData {
+            anchored_position: [0.0, -10.0],
+            size_delta: [300.0, 0.0],
+            anchor_min: [0.0, 0.0],
+            anchor_max: [0.0, 1.0],
+            pivot: [0.0, 1.0],
+        };
+        assert_eq!(resolve_ui_rect(&rt, 1920.0, 1080.0), [0.0, 10.0, 300.0, 1080.0]);
     }
 
     #[test]
