@@ -5085,6 +5085,29 @@ pub fn derivar_ui_desde_scripts(
             num(o.get("a")).unwrap_or(1.0),
         ])
     }
+    /// Texto serializado Unity: cadena, o numero YAML sin comillas
+    /// (m_Text: 30 se parsea int/float, no string). Sin esto el
+    /// contador caia al texto por defecto de UITextData.
+    fn texto_escalar(v: Option<&serde_json::Value>) -> Option<String> {
+        match v? {
+            serde_json::Value::String(t) => Some(t.clone()),
+            serde_json::Value::Number(n) => Some(
+                n.as_i64()
+                    .map(|i| i.to_string())
+                    .or_else(|| n.as_u64().map(|u| u.to_string()))
+                    .unwrap_or_else(|| {
+                        let f = n.as_f64().unwrap_or(0.0);
+                        if f.fract() == 0.0 && f.abs() < 1e15 {
+                            format!("{}", f as i64)
+                        } else {
+                            // Display de f64 ya recorta ceros finales.
+                            format!("{f}")
+                        }
+                    }),
+            ),
+            _ => None,
+        }
+    }
     fn guid_ref(v: Option<&serde_json::Value>) -> Option<String> {
         v?.get("$ref")?.get("guid")?.as_str().map(str::to_string)
     }
@@ -5191,14 +5214,36 @@ pub fn derivar_ui_desde_scripts(
                 }
                 anadir(e, "RawImage");
             }
-            "UnityEngine.UI.Text" => {
+            // TMP (TextMeshProUGUI/TextMeshPro) es un Text de UI en
+            // Unity: sin derivarlo, todo el HUD TMP importado era
+            // invisible (326 entidades en NeoFPS). Llega con campos
+            // uGUI (m_Text/m_FontData) o nativos TMP (m_text/
+            // m_fontSize/m_fontColor) segun el paquete.
+            "UnityEngine.UI.Text" | "TMPro.TextMeshProUGUI" | "TMPro.TextMeshPro" => {
                 if e.ui_text.is_none() {
                     let mut txt = UITextData::default();
-                    if let Some(t) = campos.get("m_Text").and_then(|v| v.as_str()) {
-                        txt.text = t.to_string();
+                    if let Some(t) = texto_escalar(
+                        campos.get("m_Text").or_else(|| campos.get("m_text")),
+                    ) {
+                        txt.text = t;
                     }
-                    if let Some(c) = color(campos.get("m_Color")) {
+                    if let Some(c) = color(
+                        campos.get("m_Color").or_else(|| campos.get("m_fontColor")),
+                    ) {
                         txt.color = c;
+                    }
+                    if let Some(fs) = num(campos.get("m_fontSize")) {
+                        if fs > 0.0 {
+                            txt.font_size = fs;
+                        }
+                    }
+                    txt.auto_size =
+                        bandera(campos.get("m_enableAutoSizing"), txt.auto_size);
+                    if let Some(mn) = num(campos.get("m_fontSizeMin")) {
+                        txt.min_size = mn;
+                    }
+                    if let Some(mx) = num(campos.get("m_fontSizeMax")) {
+                        txt.max_size = mx;
                     }
                     txt.raycast_target =
                         bandera(campos.get("m_RaycastTarget"), true);
@@ -13178,6 +13223,61 @@ mod sombras_dato_escena {
         // Idempotente: no pisa lo derivado/autorado.
         derivar_ui_desde_scripts(&mut e, &|_| Some("x.png".into()));
         assert_eq!(e.ui_text.as_ref().unwrap().text, "Spawn");
+    }
+
+    #[test]
+    fn derivar_ui_tmp_cadena_y_numero() {
+        // TMP con campos uGUI y m_Text numerico YAML (contador).
+        let mut e = EntityData::new(10, "Ammo".into(), vec!["Script".into()]);
+        let mut tmp = ScriptComponentData {
+            class_name: "TMPro.TextMeshProUGUI".into(),
+            ..ScriptComponentData::default()
+        };
+        tmp.campos.insert("m_Text".into(), serde_json::json!(30));
+        tmp.campos.insert(
+            "m_FontData".into(),
+            serde_json::json!({"m_FontSize": 36, "m_Alignment": 8}),
+        );
+        e.add_script(tmp);
+        derivar_ui_desde_scripts(&mut e, &|_| None);
+        let t = e.ui_text.clone().expect("ui_text TMP derivado");
+        assert_eq!(t.text, "30");
+        assert_eq!(t.font_size, 36.0);
+        assert_eq!(t.align, "Right");
+        assert!(e.components.iter().any(|c| c == "Text"));
+
+        // TMP nativo: m_text cadena + m_fontSize/m_fontColor.
+        let mut e2 = EntityData::new(11, "Salud".into(), vec!["Script".into()]);
+        let mut tmp2 = ScriptComponentData {
+            class_name: "TMPro.TextMeshProUGUI".into(),
+            ..ScriptComponentData::default()
+        };
+        tmp2.campos
+            .insert("m_text".into(), serde_json::json!("100"));
+        tmp2.campos.insert("m_fontSize".into(), serde_json::json!(28));
+        tmp2.campos.insert(
+            "m_fontColor".into(),
+            serde_json::json!({"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}),
+        );
+        e2.add_script(tmp2);
+        derivar_ui_desde_scripts(&mut e2, &|_| None);
+        let t2 = e2.ui_text.clone().expect("ui_text TMP nativo");
+        assert_eq!(t2.text, "100");
+        assert_eq!(t2.font_size, 28.0);
+        assert_eq!(t2.color, [1.0, 0.0, 0.0, 1.0]);
+
+        // UI.Text numerico flotante entero y decimal.
+        for (valor, esperado) in [(serde_json::json!(4.0), "4"), (serde_json::json!(2.5), "2.5")] {
+            let mut e3 = EntityData::new(12, "N".into(), vec!["Script".into()]);
+            let mut tx = ScriptComponentData {
+                class_name: "UnityEngine.UI.Text".into(),
+                ..ScriptComponentData::default()
+            };
+            tx.campos.insert("m_Text".into(), valor);
+            e3.add_script(tx);
+            derivar_ui_desde_scripts(&mut e3, &|_| None);
+            assert_eq!(e3.ui_text.unwrap().text, esperado);
+        }
     }
 
     #[test]
