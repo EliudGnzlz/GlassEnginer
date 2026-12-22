@@ -1806,6 +1806,43 @@ impl Default for CanvasData {
     }
 }
 
+/// CanvasGroup de Unity (clase 225): controla un subárbol UI entero.
+/// El alfa efectivo de un elemento es su alfa propio multiplicado por
+/// el producto de los alfas de los grupos desde él hasta la raíz,
+/// parando en un grupo con `ignore_parent_groups` (manual Unity
+/// class-CanvasGroup). `interactable=false` deshabilita la entrada
+/// del grupo y `blocks_raycasts=false` lo excluye del raycast gráfico.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CanvasGroupData {
+    #[serde(default = "uno_f32")]
+    pub alpha: f32,
+    #[serde(default = "verdadero")]
+    pub interactable: bool,
+    #[serde(default = "verdadero")]
+    pub blocks_raycasts: bool,
+    #[serde(default)]
+    pub ignore_parent_groups: bool,
+}
+
+fn uno_f32() -> f32 {
+    1.0
+}
+
+fn verdadero() -> bool {
+    true
+}
+
+impl Default for CanvasGroupData {
+    fn default() -> Self {
+        Self {
+            alpha: 1.0,
+            interactable: true,
+            blocks_raycasts: true,
+            ignore_parent_groups: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RectTransformData {
     pub anchored_position: [f32; 2],
@@ -4399,6 +4436,11 @@ pub struct EntityData {
     #[serde(default)]
     pub shadow: Option<ShadowComponent>,
     pub canvas: Option<CanvasData>,
+    /// CanvasGroup serializado (clase 225). `#[serde(default)]`: las
+    /// escenas anteriores no traen el campo y el grupo vale por
+    /// defecto (alfa 1) si solo está el marcador en `components`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_group: Option<CanvasGroupData>,
     pub rect_transform: Option<RectTransformData>,
     pub ui_text: Option<UITextData>,
     pub ui_button: Option<UIButtonData>,
@@ -4846,6 +4888,7 @@ impl EntityData {
             post: None,
             shadow: None,
             canvas,
+            canvas_group: None,
             rect_transform,
             ui_text,
             ui_button,

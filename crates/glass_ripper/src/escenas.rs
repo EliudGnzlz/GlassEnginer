@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, FogData, JointData,
+    AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, CanvasGroupData,
+    FogData, JointData,
     LightData, MeshData, PostComponent,
     ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
@@ -517,6 +518,23 @@ pub(crate) fn anotar_refs_locales(
             });
             if es_ref_local {
                 if let Some(r) = mapa.get_mut("$ref").and_then(|r| r.as_object_mut()) {
+                    // Referencia escrita por una modificación de
+                    // PrefabInstance: su fileID es del archivo
+                    // contenedor. En la anotación de la expansión
+                    // (marcar_nulo) se le quita la etiqueta y se deja
+                    // sin resolver para la pasada del contenedor; en
+                    // esa pasada se resuelve como cualquier local.
+                    if r.remove("de_modificacion").is_some() && marcar_nulo {
+                        // Si el fileID existe en el prefab fuente, la
+                        // referencia es a un objeto de la propia
+                        // instancia y resuelve al clon; si no, es del
+                        // contenedor y queda para su pasada final.
+                        let fid = r.get("fileID").and_then(|f| f.as_i64()).unwrap_or(0);
+                        if let Some(ent) = resolver(fid) {
+                            r.insert("entity".to_string(), serde_json::json!(ent));
+                        }
+                        return;
+                    }
                     match r.get("entity").and_then(|e| e.as_u64()) {
                         Some(vieja) => {
                             if let Some(nueva) =
@@ -919,6 +937,7 @@ fn joint_de(clase: i32, v: &Value) -> JointData {
 
 fn entidad_vacia(id: u64) -> EntityData {
     EntityData {
+        canvas_group: None,
         id,
         active: true,
         name: String::new(),
@@ -1267,10 +1286,18 @@ impl<'c, 'a> Estado<'c, 'a> {
             }
             223 => e.canvas = Some(self.canvas(v)),
             225 => {
-                // CanvasGroup: sin dato propio en el formato v1 (alpha/
-                // interactable serializados se pierden, declarado); el
-                // marcador en `components` basta para que la fachada
-                // materialice el componente como en Unity.
+                // CanvasGroup: dato serializado completo (manual Unity
+                // class-CanvasGroup). Sin esto el alfa de un Fade a 0
+                // o a 1 se perdía y el pintor no podía componer el
+                // grupo; el marcador en `components` sigue para que la
+                // fachada materialice el componente como en Unity.
+                e.canvas_group = Some(CanvasGroupData {
+                    alpha: flotante(v, "m_Alpha").unwrap_or(1.0).clamp(0.0, 1.0),
+                    interactable: campo(v, "m_Interactable").is_none_or(|_| booleano(v, "m_Interactable")),
+                    blocks_raycasts: campo(v, "m_BlocksRaycasts")
+                        .is_none_or(|_| booleano(v, "m_BlocksRaycasts")),
+                    ignore_parent_groups: booleano(v, "m_IgnoreParentGroups"),
+                });
             }
             95 => e.animator = Some(self.animator(v)),
             114 => {

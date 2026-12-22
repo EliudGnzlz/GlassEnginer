@@ -1,5 +1,5 @@
 use crate::api::{DocumentoColocado, NodoColocado, RectColocado};
-use crate::documento::{Documento, NodoDocumento, TipoGraphic};
+use crate::documento::{alfa_grupo, Documento, NodoDocumento, TipoGraphic};
 use crate::estilos::StyleProps;
 use glass_core::scene::{
     canvas_scale_factor, desplazamiento_sombra, desplazamientos_contorno,
@@ -393,7 +393,11 @@ pub fn pintar_documento(
         }
 
         let estilos = &nc.estilos;
-        let opacity = estilos.opacity.unwrap_or(1.0);
+        // CanvasGroup: el alfa del grupo (producto de ancestros)
+        // compone con la opacidad CSS del nodo, una sola vez aquí;
+        // la fachada C# solo escribe el dato del grupo, no hornea
+        // colores de hijos (evita la doble multiplicación).
+        let opacity = estilos.opacity.unwrap_or(1.0) * alfa_grupo(doc, idx);
 
         // Si opacity es 0, no emitir nada.
         if opacity == 0.0 {
@@ -1612,6 +1616,7 @@ mod tests {
     /// Helper: crea un NodoDocumento mínimo activo sin graphic.
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad, nombre: String::new(),
             padre,
             hijos,
@@ -1691,6 +1696,53 @@ rect_mask2d: None,
         assert_eq!(segs[1].rect.ancho, 50.0);
         assert_eq!(segs[1].rect.alto, 30.0);
         assert_eq!(segs[1].orden, 1);
+    }
+
+    #[test]
+    fn pintor_canvas_group_multiplica_alfa_e_ignore_parent_corta() {
+        // Unity class-CanvasGroup: alfa del grupo x alfa del elemento,
+        // grupos anidados se multiplican e ignoreParentGroups corta
+        // la herencia de los superiores.
+        let grupo = |alpha: f32, ignore: bool| {
+            Some(glass_core::scene::CanvasGroupData {
+                alpha,
+                ignore_parent_groups: ignore,
+                ..Default::default()
+            })
+        };
+        let mut raiz = nodo_base(1, None, vec![1]);
+        raiz.canvas_group = grupo(0.5, false);
+        let mut hijo = nodo_base(2, Some(0), vec![2]);
+        hijo.canvas_group = grupo(0.5, false);
+        let mut nieto = nodo_base(3, Some(1), vec![]);
+        nieto.canvas_group = grupo(1.0, true);
+        let doc = Documento {
+            canvas_raiz: 0,
+            nodos: vec![raiz, hijo, nieto],
+            avisos: vec![],
+        };
+        let colocado = DocumentoColocado {
+            nodos: (0..3)
+                .map(|i| NodoColocado {
+                    nodo: i,
+                    entidad: (i + 1) as u64,
+                    rect: RectColocado { x: 0.0, y: 0.0, ancho: 10.0, alto: 10.0 },
+                    estilos: StyleProps {
+                        background_color: Some([1.0, 1.0, 1.0, 1.0]),
+                        ..Default::default()
+                    },
+                    mapa_texto: MapaTexto::default(),
+                    estado: EstadoPseudo::default(),
+                    color_boton: None,
+                })
+                .collect(),
+        };
+        let segs = pintar_documento(&doc, &colocado, &MedidaImagenNula);
+        assert_eq!(segs.len(), 3);
+        // premultiplicado: alfa efectivo 0.5, 0.25 y 1.0 (ignore corta).
+        assert_eq!(segs[0].color[3], 0.5);
+        assert_eq!(segs[1].color[3], 0.25);
+        assert_eq!(segs[2].color[3], 1.0);
     }
 
     #[test]

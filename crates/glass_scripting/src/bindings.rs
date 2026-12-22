@@ -3337,6 +3337,12 @@ pub struct SceneQueryCallbacks {
     pub has_component: unsafe extern "C" fn(u64, *const c_char) -> i32,
     pub entity_script_classes: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
     pub entity_script_data: unsafe extern "C" fn(u64, *const c_char, *mut c_char, usize) -> i32,
+    // CanvasGroup (al final de la tabla, mismo orden que en C#):
+    // get devuelve 1 y escribe alpha+banderas si hay grupo; set
+    // escribe el dato nativo que compone el pintor.
+    pub canvas_group_get: unsafe extern "C" fn(u64, *mut f32, *mut i32) -> i32,
+    pub canvas_group_set: extern "C" fn(u64, f32, i32) -> i32,
+    pub cursor_set: extern "C" fn(i32, i32),
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3352,7 +3358,46 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     has_component: scene_has_component,
     entity_script_classes: scene_entity_script_classes,
     entity_script_data: scene_entity_script_data,
+    canvas_group_get: scene_canvas_group_get,
+    canvas_group_set: scene_canvas_group_set,
+    cursor_set: scene_cursor_set,
 };
+
+/// CanvasGroup serializado de la entidad para la fachada.
+/// # Safety
+/// `out_alpha`/`out_banderas` null o memoria válida escribible.
+pub unsafe extern "C" fn scene_canvas_group_get(
+    entity_id: u64,
+    out_alpha: *mut f32,
+    out_banderas: *mut i32,
+) -> i32 {
+    match crate::bridge::canvas_group(entity_id) {
+        Some((alpha, banderas)) => {
+            unsafe {
+                if !out_alpha.is_null() {
+                    *out_alpha = alpha;
+                }
+                if !out_banderas.is_null() {
+                    *out_banderas = banderas;
+                }
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Escribe el CanvasGroup nativo desde la fachada (setter de alpha y
+/// banderas); el pintor compone desde este dato, una sola vez.
+pub extern "C" fn scene_canvas_group_set(entity_id: u64, alpha: f32, banderas: i32) -> i32 {
+    i32::from(crate::bridge::set_canvas_group(entity_id, alpha, banderas))
+}
+
+/// Cursor.lockState/visible de la fachada: la app lo aplica a la
+/// ventana (grab + visibilidad) como Unity.
+pub extern "C" fn scene_cursor_set(modo: i32, visible: i32) {
+    crate::bridge::set_cursor(modo, visible != 0);
+}
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el
 /// puente no está disponible (p. ej. antes de cargar el proyecto).

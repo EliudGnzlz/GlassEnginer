@@ -3,7 +3,7 @@
 //! de la escena, no un segundo formato guardado.
 
 use glass_core::scene::{
-    CanvasData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
+    CanvasData, CanvasGroupData, ContentSizeFitterData, GridLayoutGroupData, LayoutElementData, LayoutGroupData,
     RectMask2DData, RectTransformData, UIAspectRatioFitterData, UIButtonData, UIDragData,
     UIDropdownData, UIImageData, UIMaskData, UIOutlineData, UIScrollRectData, UIScrollbarData,
     UIShadowData, UISliderData, UITextData, UIToggleData,
@@ -49,6 +49,8 @@ pub struct NodoDocumento {
     pub activo: bool,
     pub rect_transform: RectTransformData,
     pub canvas: Option<CanvasData>,
+    /// CanvasGroup de la entidad (alfa/interacción del subárbol).
+    pub canvas_group: Option<CanvasGroupData>,
     pub imagen: Option<UIImageData>,
     pub texto: Option<UITextData>,
     pub boton: Option<UIButtonData>,
@@ -107,4 +109,65 @@ pub struct Documento {
     /// Avisos de la derivación (gráficos duplicados, referencias
     /// rotas, etc.), ya agregados y legibles.
     pub avisos: Vec<String>,
+}
+
+/// Alfa efectivo de CanvasGroup para un nodo: producto de los alfas
+/// de los grupos desde el nodo hasta la raíz, parando tras un grupo
+/// con `ignore_parent_groups` (manual Unity class-CanvasGroup: el
+/// alfa del grupo se multiplica con el del elemento y con el de los
+/// grupos anidados). Sin grupo en la cadena vale 1.
+pub fn alfa_grupo(doc: &Documento, idx: usize) -> f32 {
+    let mut alfa = 1.0f32;
+    let mut actual = Some(idx);
+    while let Some(i) = actual {
+        let nodo = &doc.nodos[i];
+        if let Some(grupo) = &nodo.canvas_group {
+            alfa *= grupo.alpha.clamp(0.0, 1.0);
+            if grupo.ignore_parent_groups {
+                break;
+            }
+        }
+        actual = nodo.padre;
+    }
+    alfa
+}
+
+/// ¿El grupo (nodo o ancestro) permite raycast gráfico? En Unity,
+/// `blocksRaycasts=false` en un CanvasGroup hace que el raycasting
+/// gráfico ignore todo el grupo; `ignoreParentGroups` corta la
+/// herencia de los grupos superiores.
+pub fn grupo_bloquea_raycast(doc: &Documento, idx: usize) -> bool {
+    let mut actual = Some(idx);
+    while let Some(i) = actual {
+        let nodo = &doc.nodos[i];
+        if let Some(grupo) = &nodo.canvas_group {
+            if !grupo.blocks_raycasts {
+                return false;
+            }
+            if grupo.ignore_parent_groups {
+                break;
+            }
+        }
+        actual = nodo.padre;
+    }
+    true
+}
+
+/// ¿El grupo (nodo o ancestro) es interactable? En Unity,
+/// `interactable=false` deshabilita la entrada de todo el grupo.
+pub fn grupo_interactable(doc: &Documento, idx: usize) -> bool {
+    let mut actual = Some(idx);
+    while let Some(i) = actual {
+        let nodo = &doc.nodos[i];
+        if let Some(grupo) = &nodo.canvas_group {
+            if !grupo.interactable {
+                return false;
+            }
+            if grupo.ignore_parent_groups {
+                break;
+            }
+        }
+        actual = nodo.padre;
+    }
+    true
 }

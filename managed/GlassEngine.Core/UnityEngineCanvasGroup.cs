@@ -1,20 +1,18 @@
 // ============================================================
-// F9: CanvasGroup — el grupo de UI de Unity que atenúa y
-// habilita/deshabilita un subárbol entero de elementos.
+// CanvasGroup — el grupo de UI de Unity que atenúa y
+// habilita/deshabilita un subárbol entero de elementos
+// (manual Unity class-CanvasGroup: el alfa del grupo se
+// multiplica con el del elemento y con el de los grupos
+// anidados; ignoreParentGroups corta la herencia).
 //
-// alpha tiene comportamiento real: al cambiar, recorre los
-// Text/Image del subárbol y reaplica su color con el alfa
-// efectivo (el alfa propio del elemento por el producto de los
-// alfas de los CanvasGroup desde él hasta la raíz, parando en
-// un grupo con ignoreParentGroups). El alfa propio de cada
-// elemento se captura la primera vez y se recaptura si cambió
-// por fuera desde la última aplicación.
-//
-// interactable y blocksRaycasts guardan el estado como en
-// Unity; el pase nativo de eventos de UI aún no los consulta
-// (queda declarado en el inventario del frente).
+// Una sola fuente de verdad: el dato nativo CanvasGroupData de
+// la entidad. La fachada lee el serializado al materializarse
+// y los setters escriben ese dato por el puente; el pintor
+// compone el alfa efectivo una sola vez. Antes el setter
+// horneaba el alfa en los colores de Text/Image hijos: con el
+// pintor componiendo el grupo eso multiplicaba dos veces.
 // ============================================================
-using System.Collections.Generic;
+using GlassEngine.Core;
 using UnityEngine.EventSystems;
 
 namespace UnityEngine
@@ -25,99 +23,59 @@ namespace UnityEngine
         private bool _interactable = true;
         private bool _blocksRaycasts = true;
         private bool _ignoreParentGroups = false;
+        private bool _cargado;
 
-        // Alfa propio capturado por elemento y último alfa
-        // efectivo aplicado (para detectar cambios por fuera).
-        private static readonly Dictionary<Component, float> s_alfaPropio = new();
-        private static readonly Dictionary<Component, float> s_alfaAplicado = new();
+        // El componente se materializa sin datos (GetComponent sobre
+        // el marcador de la entidad): el serializado se lee del
+        // puente en el primer acceso, como en Unity el campo ya
+        // viene puesto al devolver el componente.
+        private void CargarSiFalta()
+        {
+            if (_cargado)
+                return;
+            _cargado = true;
+            if (gameObject is not null && gameObject.EntityId != 0
+                && RuntimeBridge.CanvasGroupGet(gameObject.EntityId, out float alpha, out int banderas))
+            {
+                _alpha = Mathf.Clamp01(alpha);
+                _interactable = (banderas & 1) != 0;
+                _blocksRaycasts = (banderas & 2) != 0;
+                _ignoreParentGroups = (banderas & 4) != 0;
+            }
+        }
+
+        private void EscribirNativo()
+        {
+            if (gameObject is null || gameObject.EntityId == 0)
+                return;
+            int banderas = (_interactable ? 1 : 0)
+                | (_blocksRaycasts ? 2 : 0)
+                | (_ignoreParentGroups ? 4 : 0);
+            RuntimeBridge.CanvasGroupSet(gameObject.EntityId, _alpha, banderas);
+        }
 
         public float alpha
         {
-            get => _alpha;
-            set
-            {
-                _alpha = Mathf.Clamp01(value);
-                AplicarAlfaAlSubarbol();
-            }
+            get { CargarSiFalta(); return _alpha; }
+            set { CargarSiFalta(); _alpha = Mathf.Clamp01(value); EscribirNativo(); }
         }
 
         public bool interactable
         {
-            get => _interactable;
-            set => _interactable = value;
+            get { CargarSiFalta(); return _interactable; }
+            set { CargarSiFalta(); _interactable = value; EscribirNativo(); }
         }
 
         public bool blocksRaycasts
         {
-            get => _blocksRaycasts;
-            set => _blocksRaycasts = value;
+            get { CargarSiFalta(); return _blocksRaycasts; }
+            set { CargarSiFalta(); _blocksRaycasts = value; EscribirNativo(); }
         }
 
         public bool ignoreParentGroups
         {
-            get => _ignoreParentGroups;
-            set
-            {
-                _ignoreParentGroups = value;
-                AplicarAlfaAlSubarbol();
-            }
-        }
-
-        /// <summary>El alfa que le toca a un elemento: su alfa propio por los grupos del camino.</summary>
-        internal static float AlfaEfectivo(Component elemento, float alfaPropio)
-        {
-            float factor = 1f;
-            Transform t = elemento.transform;
-            while (t != null)
-            {
-                var grupo = t.GetComponent<CanvasGroup>();
-                if (grupo != null)
-                {
-                    factor *= grupo._alpha;
-                    if (grupo._ignoreParentGroups)
-                        break;
-                }
-                t = t.parent;
-            }
-            return Mathf.Clamp01(alfaPropio * factor);
-        }
-
-        private void AplicarAlfaAlSubarbol()
-        {
-            if (gameObject == null)
-                return;
-            // Los de la propia entidad van por GetComponents (directo);
-            // los descendientes, por el recorrido de la jerarquía.
-            foreach (Text texto in gameObject.GetComponents<Text>())
-                AplicarA(texto, texto.color, c => texto.color = c);
-            foreach (Image imagen in gameObject.GetComponents<Image>())
-                AplicarA(imagen, imagen.color, c => imagen.color = c);
-            foreach (Text texto in gameObject.GetComponentsInChildren<Text>(true))
-                AplicarA(texto, texto.color, c => texto.color = c);
-            foreach (Image imagen in gameObject.GetComponentsInChildren<Image>(true))
-                AplicarA(imagen, imagen.color, c => imagen.color = c);
-        }
-
-        private static void AplicarA(Component elemento, Color colorActual, System.Action<Color> asignar)
-        {
-            // Si el alfa actual no es el último que aplicamos, el
-            // elemento cambió por fuera: su alfa actual es el nuevo
-            // alfa propio. Si es el aplicado, el propio sigue siendo
-            // el capturado.
-            if (!s_alfaAplicado.TryGetValue(elemento, out float aplicado) ||
-                !Mathf.Approximately(colorActual.a, aplicado))
-            {
-                s_alfaPropio[elemento] = colorActual.a;
-            }
-            float propio = s_alfaPropio.TryGetValue(elemento, out float p) ? p : colorActual.a;
-            float efectivo = AlfaEfectivo(elemento, propio);
-            s_alfaAplicado[elemento] = efectivo;
-            if (!Mathf.Approximately(colorActual.a, efectivo))
-            {
-                var c = colorActual;
-                c.a = efectivo;
-                asignar(c);
-            }
+            get { CargarSiFalta(); return _ignoreParentGroups; }
+            set { CargarSiFalta(); _ignoreParentGroups = value; EscribirNativo(); }
         }
     }
 }

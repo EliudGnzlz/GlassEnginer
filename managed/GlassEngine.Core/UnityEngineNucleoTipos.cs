@@ -69,19 +69,30 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Cursor del SO. Respaldo local: el motor aún no aplica visibilidad ni bloqueo en v1.
+    /// Cursor del SO: lockState/visible se aplican a la ventana del
+    /// motor (grab + visibilidad) como en Unity. Con Locked el
+    /// cursor queda centrado e inmóvil y el delta sigue llegando
+    /// indefinidamente (sin esto el pitch se agotaba en el borde).
     /// </summary>
     public static class Cursor
     {
-        /// <summary>
-        /// Visibilidad del cursor. Respaldo local; el motor aún no lo aplica en v1.
-        /// </summary>
-        public static bool visible { get; set; } = true;
+        private static bool _visible = true;
+        private static CursorLockMode _lockState;
 
-        /// <summary>
-        /// Estado de bloqueo del cursor. Respaldo local; el motor aún no lo aplica en v1.
-        /// </summary>
-        public static CursorLockMode lockState { get; set; }
+        public static bool visible
+        {
+            get => _visible;
+            set { _visible = value; Aplicar(); }
+        }
+
+        public static CursorLockMode lockState
+        {
+            get => _lockState;
+            set { _lockState = value; Aplicar(); }
+        }
+
+        private static void Aplicar()
+            => GlassEngine.Core.RuntimeBridge.CursorSet((int)_lockState, _visible);
     }
 
     // Tipos IMGUI de Unity para que el código que los nombra compile y funcione como dato.

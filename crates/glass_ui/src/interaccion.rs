@@ -1,6 +1,6 @@
 use crate::api::{DestinoSoltar, DocumentoColocado, EstadoPseudo, SesionArrastre};
 use glass_core::scene::{resolver_transicion_boton, TransicionBoton, UIButtonData};
-use crate::documento::Documento;
+use crate::documento::{grupo_bloquea_raycast, grupo_interactable, Documento};
 use crate::pintor::{clip_para_nodo, dentro_rect_redondeado, MedidaImagenNula};
 
 /// Devuelve los índices de `doc.nodos` en orden de pintado:
@@ -64,6 +64,12 @@ pub fn hit_test(
             continue;
         }
         if !nodo.raycast_target {
+            continue;
+        }
+        // CanvasGroup: blocksRaycasts=false excluye el grupo entero
+        // del raycast gráfico e interactable=false deshabilita su
+        // entrada (manual Unity class-CanvasGroup).
+        if !grupo_bloquea_raycast(doc, idx) || !grupo_interactable(doc, idx) {
             continue;
         }
         if !nc.rect.contiene(x, y) {
@@ -453,6 +459,7 @@ mod tests {
     fn doc_boton(interactable: bool) -> (Documento, DocumentoColocado) {
         let nodos = vec![
             NodoDocumento {
+                canvas_group: None,
                 entidad: 1,
                 nombre: "Canvas".into(),
                 padre: None,
@@ -483,6 +490,7 @@ rect_mask2d: None,
                 raycast_target: false,
             },
             NodoDocumento {
+                canvas_group: None,
                 entidad: 2,
                 nombre: "Play".into(),
                 padre: Some(0),
@@ -551,6 +559,7 @@ rect_mask2d: None,
 
     fn nodo_base(entidad: u64, padre: Option<usize>, hijos: Vec<usize>) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad,
             nombre: format!("nodo-{entidad}"),
             padre,

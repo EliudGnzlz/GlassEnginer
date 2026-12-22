@@ -260,6 +260,45 @@ pub fn expandir_instancia(
                     ajuste.esc[componente] = Some(v);
                     aplicadas += 1;
                 }
+            } else if matches!(
+                path.as_str(),
+                "m_Alpha" | "m_Interactable" | "m_BlocksRaycasts" | "m_IgnoreParentGroups"
+            ) && clones
+                .get(ent_idx)
+                .is_some_and(|e| e.canvas_group.is_some() || e.components.iter().any(|c| c == "CanvasGroup"))
+            {
+                // Override de CanvasGroup (variante/instancia): el dato
+                // serializado del clon manda sobre el del prefab base,
+                // como cualquier campo serializado en Unity.
+                if let Some(ent) = clones.get_mut(ent_idx) {
+                    let grupo = ent.canvas_group.get_or_insert_with(Default::default);
+                    match path.as_str() {
+                        "m_Alpha" => {
+                            if let Some(v) = valor.and_then(valor_f32) {
+                                grupo.alpha = v.clamp(0.0, 1.0);
+                                aplicadas += 1;
+                            }
+                        }
+                        "m_Interactable" => {
+                            if let Some(v) = valor.and_then(valor_bool) {
+                                grupo.interactable = v;
+                                aplicadas += 1;
+                            }
+                        }
+                        "m_BlocksRaycasts" => {
+                            if let Some(v) = valor.and_then(valor_bool) {
+                                grupo.blocks_raycasts = v;
+                                aplicadas += 1;
+                            }
+                        }
+                        _ => {
+                            if let Some(v) = valor.and_then(valor_bool) {
+                                grupo.ignore_parent_groups = v;
+                                aplicadas += 1;
+                            }
+                        }
+                    }
+                }
             } else if path.starts_with("m_LocalEulerAnglesHint.") || path == "m_RootOrder" {
                 // Redundantes con el cuaternión o con el orden de documento.
             } else if path.starts_with("m_Children.") {
@@ -688,11 +727,21 @@ fn valor_override(item: &Value, actual: Option<&serde_json::Value>) -> serde_jso
     // override es escalar y manda value. Solo sin value es null.
     if let Some(r) = campo(item, "objectReference").and_then(referencia) {
         if r.file_id != 0 || r.guid.is_some() {
-            return serde_json::json!({"$ref": {
+            // La referencia de una modificación vive en el espacio de
+            // fileID del archivo CONTENEDOR (donde está la
+            // PrefabInstance), no en el del prefab fuente: se etiqueta
+            // para que la anotación de la expansión no la resuelva ni
+            // la marque null contra el fuente (caso m_HudGroup → Fade
+            // del contenedor, que quedaba null en runtime).
+            let mut ref_json = serde_json::json!({
                 "guid": r.guid,
                 "fileID": r.file_id,
                 "type": r.tipo,
-            }});
+            });
+            if r.guid.is_none() {
+                ref_json["de_modificacion"] = serde_json::json!(true);
+            }
+            return serde_json::json!({ "$ref": ref_json });
         }
         if campo(item, "value").and_then(texto_valor).is_none() {
             return serde_json::Value::Null;
@@ -1038,6 +1087,7 @@ mod tests {
 
     fn entidad(id: u64, parent: Option<u64>, children: Vec<u64>) -> EntityData {
         EntityData {
+            canvas_group: None,
             id,
             active: true,
             name: format!("E{id}"),
@@ -1767,6 +1817,71 @@ m_Modifications:
         assert_eq!(
             campos["m_Destino"]["$ref"]["entity"],
             serde_json::json!(hijo_id)
+        );
+    }
+
+    #[test]
+    fn override_referencia_al_contenedor_no_queda_null() {
+        // Caso HUD NeoFPS: la modificación pone m_HudGroup apuntando
+        // a un CanvasGroup del archivo CONTENEDOR (fileID que no
+        // existe en el prefab fuente). La expansión no debe marcarla
+        // null: queda sin entity para que la pasada final del
+        // contenedor la resuelva. Y un override m_Alpha sobre un
+        // CanvasGroup del clon aplica al dato serializado.
+        let (material, modelo) = sin_resolutores();
+        let componente = |f: i64| -> Option<(u64, String)> {
+            (f == 300).then(|| (10, "MiScript".to_string()))
+        };
+        let resolutores = ResolutoresInstancia {
+            material: &material,
+            modelo: &modelo,
+            componente_de_fileid: Some(&componente as &dyn Fn(i64) -> Option<(u64, String)>),
+        };
+        let mut fuente = prefab_fabricado();
+        fuente.entidad_por_fileid.insert(300, 10);
+        fuente.prefab.root_entity.canvas_group = Some(Default::default());
+        fuente.prefab.root_entity.components.push("CanvasGroup".to_string());
+        let mut datos = glass_core::scene::ScriptComponentData {
+            class_name: "MiScript".to_string(),
+            ..Default::default()
+        };
+        datos
+            .campos
+            .insert("m_HudGroup".to_string(), serde_json::Value::Null);
+        fuente.prefab.root_entity.set_scripts(vec![datos]);
+        let modv = modificacion(
+            r#"
+m_Modifications:
+- target: {fileID: 300}
+  propertyPath: m_HudGroup
+  objectReference: {fileID: 225171758281880784}
+- target: {fileID: 100}
+  propertyPath: m_Alpha
+  value: "0.25"
+  objectReference: {fileID: 0}
+"#,
+        );
+        let mut siguiente = 1;
+        let exp = expandir_instancia(
+            &fuente,
+            &modv,
+            &mut siguiente,
+            &resolutores,
+            None,
+            &AnadidosInstancia::default(),
+        );
+        let campos = &exp.entidades[0].all_scripts()[0].campos;
+        let r = &campos["m_HudGroup"]["$ref"];
+        assert_eq!(r["fileID"], serde_json::json!(225171758281880784i64));
+        assert!(
+            r.get("entity").is_none(),
+            "sin marcar null: la resuelve el contenedor, r={r}"
+        );
+        assert!(r.get("de_modificacion").is_none(), "etiqueta consumida");
+        assert_eq!(
+            exp.entidades[0].canvas_group.map(|g| g.alpha),
+            Some(0.25),
+            "override m_Alpha aplicado"
         );
     }
 

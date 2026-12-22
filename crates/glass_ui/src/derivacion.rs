@@ -312,6 +312,7 @@ fn construir_nodo(
         activo,
         rect_transform,
         canvas: ent.canvas.clone(),
+        canvas_group: ent.canvas_group,
         imagen,
         texto,
         boton,

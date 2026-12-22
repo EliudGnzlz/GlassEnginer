@@ -1112,6 +1112,7 @@ mod pruebas {
 
     fn nodo_texto(extra: &str) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad: 1, nombre: String::new(),
             padre: None,
             hijos: vec![],
@@ -1226,6 +1227,7 @@ rect_mask2d: None,
     fn imagen_gana_a_target_graphic_color_del_boton() {
         fn nodo_boton(imagen: Option<[f32; 4]>, boton_color: [f32; 4]) -> NodoDocumento {
             NodoDocumento {
+                canvas_group: None,
                 entidad: 1,
                 nombre: String::new(),
                 padre: None,

@@ -294,8 +294,12 @@ namespace UnityEngine.InputSystem
         { displayName = "Mouse", name = "Mouse" };
         public Vector2Control position =>
             new Vector2Control(() => Input.mousePosition);
+        // Input System: delta en píxeles CRUDOS, sin la sensibilidad
+        // 0.1 del eje legacy GetAxis("Mouse X/Y") (docs Unity
+        // corresponding-old-new-api). Entregar el eje escalado daba
+        // 10x menos recorrido y el pitch moría en el borde.
         public Vector2Control delta => new Vector2Control(() =>
-            new Vector2(Input.GetAxis("Mouse X"), Input.GetAxis("Mouse Y")));
+            new Vector2(Input.GetAxis("Mouse X") * 10f, Input.GetAxis("Mouse Y") * 10f));
         public Vector2Control scroll => new Vector2Control(() =>
             new Vector2(0f, Input.GetAxis("Mouse ScrollWheel")));
         public ButtonControl leftButton => new ButtonControl("mouse 0");
@@ -477,8 +481,8 @@ namespace UnityEngine.InputSystem
             if (BotonPath(path, 0)) return 1f;
             if (path == "<Mouse>/scroll/y")
                 return Input.GetAxis("Mouse ScrollWheel");
-            if (path == "<Mouse>/delta/x") return Input.GetAxis("Mouse X");
-            if (path == "<Mouse>/delta/y") return Input.GetAxis("Mouse Y");
+            if (path == "<Mouse>/delta/x") return Input.GetAxis("Mouse X") * 10f;
+            if (path == "<Mouse>/delta/y") return Input.GetAxis("Mouse Y") * 10f;
             return 0f;
         }
 
@@ -487,7 +491,7 @@ namespace UnityEngine.InputSystem
             return path switch
             {
                 "<Mouse>/delta" => new Vector2(
-                    Input.GetAxis("Mouse X"), Input.GetAxis("Mouse Y")),
+                    Input.GetAxis("Mouse X") * 10f, Input.GetAxis("Mouse Y") * 10f),
                 "<Mouse>/position" => Input.mousePosition,
                 "<Mouse>/scroll" => new Vector2(
                     0f, Input.GetAxis("Mouse ScrollWheel")),

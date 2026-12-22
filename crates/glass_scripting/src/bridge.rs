@@ -1073,6 +1073,19 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// CanvasGroup serializado de la entidad: (alpha, banderas) con
+    /// bit0 interactable, bit1 blocksRaycasts, bit2
+    /// ignoreParentGroups; `None` si la entidad no tiene grupo.
+    fn canvas_group(&self, _entity_id: u64) -> Option<(f32, i32)> {
+        None
+    }
+
+    /// Escribe el CanvasGroup nativo (la fachada C# es la dueña del
+    /// valor en Play; el pintor compone el alfa desde este dato).
+    fn set_canvas_group(&self, _entity_id: u64, _alpha: f32, _banderas: i32) -> bool {
+        false
+    }
+
     /// Clases de script declaradas por la entidad: la fachada las usa
     /// para materializar el componente en GetComponent antes de que
     /// la reconciliación del frame cree la instancia (Unity devuelve
@@ -2618,6 +2631,44 @@ pub(crate) fn has_rect_transform(entity_id: u64) -> bool {
 pub(crate) fn has_component(entity_id: u64, nombre: &str) -> bool {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.has_component(entity_id, nombre)
+    } else {
+        false
+    }
+}
+
+/// Estado de cursor pedido por la fachada (Cursor.lockState/visible
+/// de Unity): modo 0 None, 1 Locked, 2 Confined + visibilidad. La
+/// app lo aplica a la ventana cada frame; sin esto el delta se
+/// agotaba en el borde de la ventana y el pitch no llegaba al cielo.
+static CURSOR_MODO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_cursor(modo: i32, visible: bool) {
+    CURSOR_MODO.store(modo, std::sync::atomic::Ordering::SeqCst);
+    CURSOR_VISIBLE.store(visible, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn cursor() -> (i32, bool) {
+    (
+        CURSOR_MODO.load(std::sync::atomic::Ordering::SeqCst),
+        CURSOR_VISIBLE.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// CanvasGroup de una entidad según el puente instalado.
+pub(crate) fn canvas_group(entity_id: u64) -> Option<(f32, i32)> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.canvas_group(entity_id)
+    } else {
+        None
+    }
+}
+
+/// Escribe el CanvasGroup nativo según el puente instalado.
+pub(crate) fn set_canvas_group(entity_id: u64, alpha: f32, banderas: i32) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.set_canvas_group(entity_id, alpha, banderas)
     } else {
         false
     }

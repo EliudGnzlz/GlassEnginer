@@ -98,6 +98,20 @@ impl MouseState {
         self.pos = (x, y);
     }
 
+    /// Delta relativo crudo (DeviceEvent::MouseMotion) con el cursor
+    /// capturado: no depende de la posición ni se agota en el borde.
+    pub fn on_mouse_motion(&mut self, dx: f64, dy: f64) {
+        self.delta_x += dx as f32;
+        self.delta_y += dy as f32;
+    }
+
+    /// Fija la referencia de posición sin generar delta (warp al
+    /// centro al capturar, para no inventar un salto).
+    pub fn reset_last_pos(&mut self, x: f64, y: f64) {
+        self.last_pos = Some((x, y));
+        self.pos = (x, y);
+    }
+
     fn update_button(
         held: &mut bool,
         down_edge: &mut bool,

@@ -1624,6 +1624,7 @@ mod tests {
         };
 
         let nodo_raiz = NodoDocumento {
+            canvas_group: None,
             entidad: 1, nombre: String::new(),
             padre: None,
             hijos: vec![1],
@@ -1654,6 +1655,7 @@ rect_mask2d: None,
         };
 
         let nodo_inactivo = NodoDocumento {
+            canvas_group: None,
             entidad: 2, nombre: String::new(),
             padre: Some(0),
             hijos: vec![2],
@@ -1678,6 +1680,7 @@ rect_mask2d: None,
         };
 
         let nodo_hijo = NodoDocumento {
+            canvas_group: None,
             entidad: 3, nombre: String::new(),
             padre: Some(1),
             hijos: vec![],
@@ -1750,6 +1753,7 @@ rect_mask2d: None,
         grupo: Option<glass_core::scene::LayoutGroupData>,
     ) -> crate::documento::NodoDocumento {
         crate::documento::NodoDocumento {
+            canvas_group: None,
             entidad, nombre: String::new(),
             padre,
             hijos,
@@ -1783,6 +1787,7 @@ rect_mask2d: None,
     /// Canvas raíz de referencia = viewport (escala 1).
     fn canvas_flex(entidad: u64, hijos: Vec<usize>, w: f32, h: f32) -> crate::documento::NodoDocumento {
         crate::documento::NodoDocumento {
+            canvas_group: None,
             entidad, nombre: String::new(),
             padre: None,
             hijos,
@@ -1972,6 +1977,7 @@ rect_mask2d: None,
             canvas_raiz: 0,
             nodos: vec![
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 1, nombre: String::new(), padre: None, hijos: vec![1, 2, 3],
                     graphic: TipoGraphic::Ninguno, es_canvas: true, es_canvas_raiz: true,
                     activo: true,
@@ -1986,6 +1992,7 @@ rect_mask2d: None,
                     raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 2, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -1998,6 +2005,7 @@ rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 3, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -2010,6 +2018,7 @@ rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 4, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -2044,6 +2053,7 @@ rect_mask2d: None,
             canvas_raiz: 0,
             nodos: vec![
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 1, nombre: String::new(), padre: None, hijos: vec![1, 2, 3],
                     graphic: TipoGraphic::Ninguno, es_canvas: true, es_canvas_raiz: true,
                     activo: true,
@@ -2058,6 +2068,7 @@ rect_mask2d: None,
                     raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 2, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -2070,6 +2081,7 @@ rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 3, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -2082,6 +2094,7 @@ rect_mask2d: None,
                     style_extra: String::new(), raycast_target: false,
                 },
                 NodoDocumento {
+                    canvas_group: None,
                     entidad: 4, nombre: String::new(), padre: Some(0), hijos: vec![],
                     graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                     activo: true,
@@ -2115,6 +2128,7 @@ rect_mask2d: None,
                 canvas_raiz: 0,
                 nodos: vec![
                     NodoDocumento {
+                        canvas_group: None,
                         entidad: 1, nombre: String::new(), padre: None, hijos: vec![1],
                         graphic: TipoGraphic::Ninguno, es_canvas: true, es_canvas_raiz: true,
                         activo: true,
@@ -2128,6 +2142,7 @@ rect_mask2d: None,
                         style_extra: String::new(), raycast_target: false,
                     },
                     NodoDocumento {
+                        canvas_group: None,
                         entidad, nombre: String::new(), padre: Some(0), hijos: vec![],
                         graphic: TipoGraphic::Ninguno, es_canvas: false, es_canvas_raiz: false,
                         activo: true,
@@ -2511,6 +2526,7 @@ rect_mask2d: None,
     ) -> crate::documento::NodoDocumento {
         use glass_core::scene::UITextData;
         crate::documento::NodoDocumento {
+            canvas_group: None,
             entidad, nombre: String::new(),
             padre: Some(0),
             hijos: vec![],
@@ -2722,6 +2738,7 @@ mod tests_v5b1 {
     /// Nodo mínimo con defaults razonables.
     fn nodo_base(entidad: u64, padre: Option<usize>, activo: bool) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad,
             nombre: format!("nodo_{}", entidad),
             padre,
@@ -3053,6 +3070,7 @@ mod tests_v5b2 {
 
     fn nodo_base(entidad: u64, padre: Option<usize>, activo: bool) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad,
             nombre: format!("nodo_{}", entidad),
             padre,
@@ -3345,6 +3363,7 @@ mod tests_v5b3 {
 
     fn nodo_base(entidad: u64, padre: Option<usize>, activo: bool) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad,
             nombre: format!("nodo_{}", entidad),
             padre,
@@ -3704,6 +3723,7 @@ mod tests_v5b3 {
             pivot: [0.5, 0.5],
         };
         let canvas = NodoDocumento {
+            canvas_group: None,
             entidad: 1,
             nombre: String::new(),
             padre: None,
@@ -3746,6 +3766,7 @@ mod tests_v5b3 {
             activo: true,
             rect_transform: rt,
             canvas: None,
+            canvas_group: None,
             imagen: None,
             texto: None,
             boton: Some(boton),
@@ -3827,6 +3848,7 @@ mod tests_scrollrect {
 
     fn nodo_base(entidad: u64, padre: Option<usize>) -> NodoDocumento {
         NodoDocumento {
+            canvas_group: None,
             entidad,
             nombre: format!("nodo_{}", entidad),
             padre,

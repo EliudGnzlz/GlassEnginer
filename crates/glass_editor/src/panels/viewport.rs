@@ -5146,6 +5146,7 @@ mod tests {
             activo: true,
             rect_transform: glass_core::scene::RectTransformData::default(),
             canvas: Some(canvas),
+            canvas_group: None,
             imagen: None,
             texto: None,
             boton: None,

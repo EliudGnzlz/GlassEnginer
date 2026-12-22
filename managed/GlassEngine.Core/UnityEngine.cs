@@ -2021,6 +2021,28 @@ namespace UnityEngine
         /// </summary>
         private static GameObject? ClonarGameObject(GameObject original)
         {
+            // Raíz-asset de prefab: en Unity el asset no vive en
+            // ninguna escena e Instantiate lo instancia fresco en la
+            // actual; aquí la raíz escondida muere al recargar la
+            // escena o al Stop. Instanciar desde el asset por GUID,
+            // que sobrevive a todo eso.
+            if (GlassEngine.Core.Hosting.SerializedFields.s_guidPorRaizAsset
+                    .TryGetValue(original.EntityId, out string? guidAsset))
+            {
+                ulong idFresco = RuntimeBridge.InstantiatePrefab(
+                    guidAsset, GlassEngine.Core.Interop.Vector3.Zero);
+                if (idFresco != 0)
+                {
+                    var fresco = GameObject.GetOrCreate(idFresco, original.name);
+                    fresco.name = original.name + " (Clone)";
+                    if (GlassEngine.Core.Hosting.SerializedFields.s_activoAsset
+                            .TryGetValue(original.EntityId, out bool activoFresco))
+                        fresco.SetActive(activoFresco);
+                    return fresco;
+                }
+                // Sin asset resoluble se cae al clon de entidad.
+            }
+
             ulong nuevoId = RuntimeBridge.CloneEntity(original.EntityId);
             if (nuevoId == 0)
             {

@@ -13,7 +13,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Tamaño a partir del cual el registro se rota a `glass.log.old`.
 const TAMANO_MAX_LOG: u64 = 5 * 1024 * 1024;
@@ -141,6 +142,66 @@ fn abrir_append(ruta: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(ruta)
 }
 
+/// Cola de líneas WARN/ERROR del logger para la Consola del editor.
+/// Unity muestra en su Console los errores y advertencias reales del
+/// motor y de los scripts; aquí el logger (glass.log) y el panel eran
+/// sistemas desconectados y la Consola marcaba 0 errores con decenas
+/// de ERROR en el log. El formato del logger empuja aquí cada
+/// WARN/ERROR y la app lo drena al panel cada frame.
+static COLA_CONSOLA: OnceLock<Mutex<VecDeque<(String, &'static str)>>> = OnceLock::new();
+
+fn cola_consola() -> &'static Mutex<VecDeque<(String, &'static str)>> {
+    COLA_CONSOLA.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Drena las líneas WARN/ERROR acumuladas para la Consola del editor.
+#[cfg(feature = "editor")]
+pub fn drenar_consola() -> Vec<(String, &'static str)> {
+    let mut cola = match cola_consola().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    cola.drain(..).collect()
+}
+
+fn empujar_consola(nivel: &'static str, texto: String) {
+    const TOPE: usize = 600;
+    let mut cola = match cola_consola().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    cola.push_back((texto, nivel));
+    while cola.len() > TOPE {
+        cola.pop_front();
+    }
+}
+
+/// Formato de línea del logger: el mismo de env_logger por defecto
+/// (`[timestamp NIVEL target] mensaje`) y, de paso, cada WARN/ERROR
+/// entra en la cola de la Consola del editor.
+fn formato_con_consola(
+    buf: &mut env_logger::fmt::Formatter,
+    record: &log::Record,
+) -> io::Result<()> {
+    use std::io::Write as _;
+    let nivel = match record.level() {
+        log::Level::Error => Some("ERROR"),
+        log::Level::Warn => Some("WARN"),
+        _ => None,
+    };
+    if let Some(nivel) = nivel {
+        empujar_consola(nivel, format!("{}: {}", record.target(), record.args()));
+    }
+    writeln!(
+        buf,
+        "[{} {} {}] {}",
+        buf.timestamp_millis(),
+        record.level(),
+        record.target(),
+        record.args()
+    )
+}
+
 /// Instala el logger a archivo y el hook de pánico. Devuelve la ruta del log.
 ///
 /// Nunca entra en pánico: si el archivo no se puede abrir, el logger queda
@@ -160,10 +221,13 @@ pub fn iniciar() -> PathBuf {
             };
             let _ = env_logger::Builder::from_env(entorno)
                 .target(env_logger::Target::Pipe(Box::new(escritor)))
+                .format(formato_con_consola)
                 .try_init();
         }
         Err(e) => {
-            let _ = env_logger::Builder::from_env(entorno).try_init();
+            let _ = env_logger::Builder::from_env(entorno)
+                .format(formato_con_consola)
+                .try_init();
             log::warn!("No se pudo abrir el registro {}: {e}", ruta.display());
         }
     }

@@ -1413,6 +1413,31 @@ impl SceneBridge for EngineSceneBridge {
             .is_some_and(|e| e.components.iter().any(|c| c == nombre))
     }
 
+    fn canvas_group(&self, entity_id: u64) -> Option<(f32, i32)> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let grupo = ent.canvas_group?;
+        let banderas = i32::from(grupo.interactable)
+            | (i32::from(grupo.blocks_raycasts) << 1)
+            | (i32::from(grupo.ignore_parent_groups) << 2);
+        Some((grupo.alpha, banderas))
+    }
+
+    fn set_canvas_group(&self, entity_id: u64, alpha: f32, banderas: i32) -> bool {
+        let Ok(mut state) = self.scene_state.lock() else {
+            return false;
+        };
+        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            return false;
+        };
+        let grupo = ent.canvas_group.get_or_insert_with(Default::default);
+        grupo.alpha = alpha.clamp(0.0, 1.0);
+        grupo.interactable = banderas & 1 != 0;
+        grupo.blocks_raycasts = banderas & 2 != 0;
+        grupo.ignore_parent_groups = banderas & 4 != 0;
+        true
+    }
+
     fn entity_script_classes(&self, entity_id: u64) -> Vec<String> {
         let Ok(state) = self.scene_state.lock() else {
             return Vec::new();
@@ -4190,7 +4215,9 @@ fn reconcile_spawned_scripts(
                         let _ = script_host.apply_script_data(handle, &sobre);
                         sobres_reaplicar.push((handle, sobre));
                     }
-                    log::info!(
+                    // debug: una línea info por instancia con flush
+                    // por escritura costaba segundos en escenas NeoFPS.
+                    log::debug!(
                         "Script spawneado '{class_name}' instanciado para entidad {entity_id} (handle {handle})."
                     );
                     if class_name.ends_with("PlayerController") {
@@ -4978,6 +5005,10 @@ struct GlassEngineApp {
     /// Estado del ratón alimentado por `CursorMoved`/`MouseInput` de
     /// winit en `window_event` y consumido por frame en `render_frame`.
     mouse: mouse_input::MouseState,
+    /// Cursor aplicado a la ventana (modo, visible) y si Escape lo
+    /// liberó a mano hasta el siguiente clic (como el editor Unity).
+    cursor_aplicado: (i32, bool),
+    cursor_liberado_escape: bool,
     /// Gesto de clic sobre botones del Canvas en curso (solo standalone).
     rastreador_clic: glass_ui::api::RastreadorClic,
     /// Despachador de eventos de puntero de EventSystems (F10): se
@@ -6861,6 +6892,8 @@ impl GlassEngineApp {
             },
             pad_state: PadState::default(),
             mouse: mouse_input::MouseState::new(),
+            cursor_aplicado: (0, true),
+            cursor_liberado_escape: false,
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
             despachador_puntero: glass_ui::eventos::DespachadorPuntero::new(),
             press_puntero: None,
@@ -10879,30 +10912,41 @@ fn lanzar_hub_al_salir() {
     /// `bootstrap_scene_scripts_and_physics`).
     #[cfg(feature = "editor")]
     fn restore_play_snapshot(&mut self, snapshot: SceneState) {
-        // Un único bloqueo: se sustituye la escena y se compone `scripted`
-        // con el mismo guard, que se suelta al salir del bloque.
-        let (scripted, num_entidades): (Vec<(u64, String)>, usize) = {
+        // Tiempos por fase: Stop corre síncrono en el hilo principal
+        // y sin esto no se sabe qué fase congela el editor en campo.
+        let t_total = std::time::Instant::now();
+        let num_entidades: usize = {
             let Ok(mut scene) = self.scene_state.lock() else {
                 log::error!("Stop: no se pudo bloquear la escena; la foto de Play se descarta.");
                 return;
             };
             *scene = snapshot;
-            let scripted = scene
-                .entities
-                .iter()
-                .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
-                .collect();
-            (scripted, scene.entities.len())
+            scene.entities.len()
         };
         self.audio_system.stop_all();
         self.player_script_handle = None;
         self.player_body_handle = None;
+        let t = std::time::Instant::now();
         self.script_host.destroy_all_instances();
+        let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
         glass_scripting::bindings::clear_interaction_point_state();
         self.reset_skinning_runtime();
+        let t = std::time::Instant::now();
         self.rebuild_physics_from_scene();
-        self.instantiate_scene_scripts(&scripted);
-        log::info!("Stop: escena restaurada a su estado previo a Play ({} entidades).", num_entidades);
+        let ms_fisica = t.elapsed().as_secs_f32() * 1000.0;
+        // Como Unity al salir de Play: la escena revierte y los
+        // MonoBehaviour de edición no se reinstancian todos (su
+        // Awake/OnEnable no corre en Edit salvo ExecuteAlways, que
+        // tick_scripts_en_edicion crea por su cuenta); el resto nace
+        // en el siguiente EnterPlay. Reinstanciar miles aquí era el
+        // grueso del congelamiento de Stop con corpus grande.
+        log::info!(
+            "Stop: escena restaurada a su estado previo a Play ({} entidades) en {:.1} ms (destroy {:.1} ms, física {:.1} ms).",
+            num_entidades,
+            t_total.elapsed().as_secs_f32() * 1000.0,
+            ms_destroy,
+            ms_fisica
+        );
     }
 
     fn rebuild_physics_from_scene(&mut self) {
@@ -11460,7 +11504,7 @@ let resueltos = if body.has_collider {
             }
             match self.script_host.create_instance(*entity_id, class_name) {
                 Ok(handle) => {
-                    log::info!("Script '{class_name}' instanciado para entidad {entity_id} (handle {handle}).");
+                    log::debug!("Script '{class_name}' instanciado para entidad {entity_id} (handle {handle}).");
                     // Sobre C0 del huésped MonoBehaviour: nombre, tag y
                     // estado activo de la entidad. La fachada devuelve 1
                     // si la instancia no es un huésped (GlassBehaviour de
@@ -12080,6 +12124,51 @@ let resueltos = if body.has_collider {
             );
         }
         (hover, estados, colores, instante)
+    }
+
+    /// Aplica Cursor.lockState/visible de la fachada a la ventana,
+    /// como Unity: Locked centra e inmoviliza el cursor y el delta
+    /// sigue llegando (MouseMotion); fuera de Play en el editor se
+    /// libera siempre para no secuestrar la UI.
+    fn aplicar_cursor(&mut self) {
+        let (modo_pedido, visible_pedido) = glass_scripting::bridge::cursor();
+        #[cfg(feature = "editor")]
+        let jugando = self.is_standalone
+            || self.editor_layout.viewport.play_state == glass_editor::PlayState::Playing;
+        #[cfg(not(feature = "editor"))]
+        let jugando = true;
+        let modo = if jugando && !self.cursor_liberado_escape {
+            modo_pedido
+        } else {
+            0
+        };
+        let visible = if modo == 1 { false } else { visible_pedido || modo == 0 };
+        if (modo, visible) == self.cursor_aplicado {
+            return;
+        }
+        let Some(window) = self.window.as_ref().map(|w| &w.inner) else { return };
+        use winit::window::CursorGrabMode;
+        let grab = match modo {
+            1 => window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)),
+            2 => window.set_cursor_grab(CursorGrabMode::Confined),
+            _ => window.set_cursor_grab(CursorGrabMode::None),
+        };
+        if let Err(e) = grab {
+            log::warn!("Cursor: no se pudo aplicar grab modo {modo}: {e}");
+        }
+        window.set_cursor_visible(visible);
+        if modo == 1 {
+            let size = window.inner_size();
+            let centro = winit::dpi::PhysicalPosition::new(
+                f64::from(size.width) / 2.0,
+                f64::from(size.height) / 2.0,
+            );
+            let _ = window.set_cursor_position(centro);
+            self.mouse.reset_last_pos(centro.x, centro.y);
+        }
+        self.cursor_aplicado = (modo, visible);
     }
 
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -18418,6 +18507,16 @@ self.salir_del_proceso = true;
         #[cfg(feature = "editor")]
         self.tick_scripts_en_edicion();
         #[cfg(feature = "editor")]
+        {
+            // Consola honesta: los WARN/ERROR del logger del motor
+            // (Vulkan, excepciones C#, carga) entran en el panel,
+            // como la Console de Unity; antes solo llegaban los
+            // empujes manuales y marcaba 0 errores con ERROR en log.
+            for (texto, nivel) in logfile::drenar_consola() {
+                self.editor_layout.empujar_consola(texto, nivel);
+            }
+        }
+        #[cfg(feature = "editor")]
         self.redirigir_seleccion_base();
         self.apply_pending_scene_load();
 
@@ -18430,6 +18529,21 @@ self.salir_del_proceso = true;
 }
 
 impl ApplicationHandler for GlassEngineApp {
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        // Delta relativo con el cursor capturado: no se agota en el
+        // borde de la ventana (pitch al cielo).
+        if self.cursor_aplicado.0 == 1 {
+            if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+                self.mouse.on_mouse_motion(delta.0, delta.1);
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -19002,6 +19116,7 @@ impl ApplicationHandler for GlassEngineApp {
             // 3. Ejecutar 5 frames de simulación con Update C# y renderizado offscreen
             for _ in 0..5 {
                 self.script_host.update_all(0.016667);
+                self.aplicar_cursor();
                 if let Err(e) = self.render_frame() {
                     log::error!("Fallo en render_frame durante test C#: {}", e);
                     event_loop.exit();
@@ -19664,6 +19779,19 @@ impl ApplicationHandler for GlassEngineApp {
             } if self.ui_dropdown_abierto.is_some() => {
                 self.ui_dropdown_abierto = None;
             }
+            // Escape con el cursor capturado lo libera (como el
+            // editor de Unity) hasta el siguiente clic.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::Escape),
+                        state: ElementState::Pressed,
+                        ..
+                    },
+                ..
+            } if self.cursor_aplicado.0 != 0 && !self.is_standalone => {
+                self.cursor_liberado_escape = true;
+            }
             // Escape solo cierra la app en modo standalone/juego. En modo editor es una
             // tecla de trabajo (cancela el Grab de la herramienta 3D y operaciones
             // equivalentes, que ya la recibieron vía egui); allí se sale por CloseRequested/menú.
@@ -19707,10 +19835,19 @@ impl ApplicationHandler for GlassEngineApp {
             // modo editor, egui-winit ya recibió su copia más arriba y la
             // UI del editor se comporta exactamente como antes.
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse.on_cursor_moved(position.x, position.y);
+                if self.cursor_aplicado.0 == 1 {
+                    // Capturado: el delta viene de MouseMotion; la
+                    // posición solo se anota sin generar delta.
+                    self.mouse.reset_last_pos(position.x, position.y);
+                } else {
+                    self.mouse.on_cursor_moved(position.x, position.y);
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                if pressed && button == MouseButton::Left {
+                    self.cursor_liberado_escape = false;
+                }
                 match button {
                     MouseButton::Left => self.mouse.on_left_button(pressed),
                     MouseButton::Right => self.mouse.on_right_button(pressed),

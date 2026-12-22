@@ -3950,6 +3950,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr HasComponent;
         public IntPtr EntityScriptClasses;
         public IntPtr EntityScriptData;
+        // CanvasGroup (al final, mismo orden que en Rust).
+        public IntPtr CanvasGroupGet;
+        public IntPtr CanvasGroupSet;
+        public IntPtr CursorSet;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -3963,6 +3967,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneHasComponentDelegate(ulong entityId, IntPtr nombreUtf8);
     private delegate int SceneEntityScriptClassesDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
     private delegate int SceneEntityScriptDataDelegate(ulong entityId, IntPtr claseUtf8, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneCanvasGroupGetDelegate(ulong entityId, out float alpha, out int banderas);
+    private delegate int SceneCanvasGroupSetDelegate(ulong entityId, float alpha, int banderas);
+    private delegate void SceneCursorSetDelegate(int modo, int visible);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -3975,6 +3982,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneHasComponentDelegate? _sceneHasComponent;
     private static SceneEntityScriptClassesDelegate? _sceneEntityScriptClasses;
     private static SceneEntityScriptDataDelegate? _sceneEntityScriptData;
+    private static SceneCanvasGroupGetDelegate? _sceneCanvasGroupGet;
+    private static SceneCanvasGroupSetDelegate? _sceneCanvasGroupSet;
+    private static SceneCursorSetDelegate? _sceneCursorSet;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -4008,6 +4018,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneEntityScriptClasses = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptClassesDelegate>(cb.EntityScriptClasses);
         if (cb.EntityScriptData != IntPtr.Zero)
             _sceneEntityScriptData = Marshal.GetDelegateForFunctionPointer<SceneEntityScriptDataDelegate>(cb.EntityScriptData);
+        if (cb.CanvasGroupGet != IntPtr.Zero)
+            _sceneCanvasGroupGet = Marshal.GetDelegateForFunctionPointer<SceneCanvasGroupGetDelegate>(cb.CanvasGroupGet);
+        if (cb.CanvasGroupSet != IntPtr.Zero)
+            _sceneCanvasGroupSet = Marshal.GetDelegateForFunctionPointer<SceneCanvasGroupSetDelegate>(cb.CanvasGroupSet);
+        if (cb.CursorSet != IntPtr.Zero)
+            _sceneCursorSet = Marshal.GetDelegateForFunctionPointer<SceneCursorSetDelegate>(cb.CursorSet);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4082,6 +4098,22 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         try { return _sceneHasComponent(entityId, utf8) != 0; }
         finally { Marshal.FreeCoTaskMem(utf8); }
     }
+
+    /// <summary>CanvasGroup serializado: alpha y banderas (bit0 interactable, bit1 blocksRaycasts, bit2 ignoreParentGroups). False sin grupo o sin puente.</summary>
+    public static bool CanvasGroupGet(ulong entityId, out float alpha, out int banderas)
+    {
+        alpha = 1f; banderas = 3;
+        return _sceneCanvasGroupGet is not null
+            && _sceneCanvasGroupGet(entityId, out alpha, out banderas) != 0;
+    }
+
+    /// <summary>Escribe el CanvasGroup nativo; el pintor compone el alfa desde ese dato.</summary>
+    public static bool CanvasGroupSet(ulong entityId, float alpha, int banderas)
+        => _sceneCanvasGroupSet is not null && _sceneCanvasGroupSet(entityId, alpha, banderas) != 0;
+
+    /// <summary>Cursor.lockState/visible: la app aplica grab y visibilidad a la ventana.</summary>
+    public static void CursorSet(int modo, bool visible)
+        => _sceneCursorSet?.Invoke(modo, visible ? 1 : 0);
 
     /// <summary>Clases de script declaradas por la entidad (JSON del puente).</summary>
     public static string[] EntityScriptClasses(ulong entityId)
@@ -5936,7 +5968,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             int handle = _nextHandle++;
             _instances[handle] = instance;
-            Log(2, $"Instancia de script C# '{type.Name}' creada con handle {handle} para entidad {entityId}.");
+            // Sin log por instancia: miles de líneas con flush por
+            // escritura congelaban Play/Stop en escenas grandes.
             return handle;
         }
     }
@@ -7290,20 +7323,24 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     [UnmanagedCallersOnly(EntryPoint = "DestroyScriptInstance")]
     public static void DestroyScriptInstance(int handle)
     {
+        // OnDestroy es código de usuario: fuera del cerrojo, como en
+        // DestroyInstancesForEntities. Dentro, un OnDestroy que
+        // espera a otro hilo que necesita _sync congela el editor
+        // (Stop destruye todas las instancias por esta vía).
         GlassBehaviour? inst;
         lock (_sync)
         {
-            if (_instances.Remove(handle, out inst))
+            _instances.Remove(handle, out inst);
+        }
+        if (inst is not null)
+        {
+            try
             {
-                try
-                {
-                    inst?.OnDestroy();
-                }
-                catch (Exception ex)
-                {
-                    Log(4, $"Error en OnDestroy para handle {handle}: {ex.Message}");
-                }
-                Log(2, $"Instancia de script handle {handle} destruida.");
+                inst.OnDestroy();
+            }
+            catch (Exception ex)
+            {
+                Log(4, $"Error en OnDestroy para handle {handle}: {ex.Message}");
             }
         }
     }
@@ -7311,9 +7348,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// <summary>
     /// Finaliza síncronamente las instancias de script de un conjunto de
     /// entidades (núcleo de DestroyImmediate/Destroy, paquete P-A):
-    /// a diferencia de DestroyScriptInstance (que llama OnDestroy DENTRO
-    /// del cerrojo porque su único handle no puede reentrar sobre sí
-    /// mismo), aquí se recogen primero los handles bajo el cerrojo y se
+    /// como DestroyScriptInstance, aquí se recogen primero los handles bajo el cerrojo y se
     /// llama a OnDestroy FUERA de él, porque el código de usuario puede
     /// destruir más objetos (reentrancia) y retener el cerrojo durante
     /// ese código se arriesgaría a un deadlock si otro hilo necesita
@@ -7357,7 +7392,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 Log(4, $"Error en OnDestroy para handle {handle}: {ex.Message}");
             }
-            Log(2, $"Instancia de script handle {handle} destruida.");
         }
         return recogidos.Count;
     }
@@ -7394,7 +7428,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             Log(4, $"Error en OnDestroy para handle {handleEncontrado}: {ex.Message}");
         }
-        Log(2, $"Instancia de script handle {handleEncontrado} destruida.");
         return true;
     }
 

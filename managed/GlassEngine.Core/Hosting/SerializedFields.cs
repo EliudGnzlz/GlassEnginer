@@ -521,18 +521,35 @@ internal static class SerializedFields
     // despertaba (popup pre-spawn de NeoFPS, 2026-12-17).
     internal static readonly Dictionary<ulong, bool> s_activoAsset = new();
 
+    // GUID del asset por raíz materializada: Instantiate sobre una
+    // raíz-asset instancia FRESCO desde el asset en la escena viva
+    // (semántica Unity: el prefab no vive en ninguna escena), no
+    // clona la entidad escondida, que muere al recargar/cambiar de
+    // escena o al Stop y dejaba el clon en null (NeoFpsSoloPlayer
+    // en prueba limpia .124, 2026-12-22).
+    internal static readonly Dictionary<ulong, string> s_guidPorRaizAsset = new();
+
     private static GameObject? RaizPrefabAsset(string guid)
     {
         lock (s_prefabsAsset)
         {
             if (s_prefabsAsset.TryGetValue(guid, out GameObject? cacheada))
-                return cacheada;
+            {
+                // La raíz escondida vive en la escena: si una recarga
+                // la destruyó, la caché apunta a una entidad muerta
+                // (o a un id reutilizado). Rematerializar.
+                if (cacheada is not null
+                    && RuntimeBridge.GetEntityName(cacheada.EntityId) == cacheada.name)
+                    return cacheada;
+                s_prefabsAsset.Remove(guid);
+            }
             GameObject? raiz = null;
             ulong id = RuntimeBridge.InstantiatePrefab(guid, GlassEngine.Core.Interop.Vector3.Zero);
             if (id != 0)
             {
                 raiz = GameObject.MaterializarDeEscena(id);
                 s_activoAsset[id] = raiz.activeSelf;
+                s_guidPorRaizAsset[id] = guid;
                 raiz.SetActive(false);
             }
             // Solo se cachea el acierto: un fallo (prefab aún no
