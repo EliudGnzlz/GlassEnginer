@@ -5795,7 +5795,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(
                         new System.IO.MemoryStream(bytes));
                     _projectAssembly = assembly;
-                    Log(2, $"Ensamblado de scripts '{assembly.GetName().Name}': {TiposCargables(assembly).Length} tipos cargables.");
+                    Type[] cargables = TiposCargables(assembly);
+                    Assembly fachada = typeof(RuntimeBridge).Assembly;
+                    string refFachada = assembly.GetReferencedAssemblies()
+                        .FirstOrDefault(a => a.Name == "GlassEngine.Core")?.Version?.ToString() ?? "sin referencia";
+                    Log(2, $"Ensamblado de scripts '{assembly.GetName().Name}': {cargables.Length} tipos cargables (referencia GlassEngine.Core v{refFachada}; fachada cargada v{fachada.GetName().Version} MVID {fachada.ManifestModule.ModuleVersionId} desde {fachada.Location}).");
+                    if (cargables.Length == 0)
+                        Log(4, $"Ensamblado de scripts '{assembly.GetName().Name}' SIN tipos cargables: ninguna clase del proyecto resolverá. Si no salió 'Tipos no cargables' con motivos, el DLL compilado está vacío (sin Compile efectivos); si salió, la referencia de fachada no coincide con la cargada.");
                     // Ganchos [RuntimeInitializeOnLoadMethod] del proyecto
                     // y de la fachada: se recogen al cargar y el motor los
                     // dispara con RunRuntimeInitHooks en cada momento.

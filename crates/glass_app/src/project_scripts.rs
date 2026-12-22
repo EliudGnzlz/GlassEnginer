@@ -50,7 +50,7 @@ fn dll_existente(dir_bin: &Path) -> Option<PathBuf> {
     }
     mejor.map(|(_, ruta)| ruta)
 }
-const DIRECTORIOS_EXCLUIDOS: [&str; 3] = ["Editor", "bin", "obj"];
+const DIRECTORIOS_EXCLUIDOS: [&str; 4] = ["Editor", "bin", "obj", "Incompatibles"];
 const MAX_LINEAS_ERROR: usize = 15;
 
 /// Compila (si hace falta) los scripts del proyecto y devuelve la ruta del
@@ -77,24 +77,28 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
         .join("GlassEngine.Core.dll");
 
     if let Some(dll) = dll_existente(&dir_bin) {
-        if esta_fresco(&dll, &scripts, &fachada_dll) {
+        if esta_fresco(&dll, &scripts, &fachada_dll) && !dll_sospechosamente_vacio(&dll) {
             return Some(dll);
         }
+    }
+    // Compilar contra el DLL de fachada que el host carga (ya asegurado
+    // vigente), nunca contra su proyecto: un ProjectReference puede
+    // resolver a otra copia de la fachada o reconstruirla durante el
+    // build de scripts, y los tipos compilados contra una identidad
+    // distinta de la cargada no resuelven (retest Lu 161238a: 0 tipos
+    // cargables). En Unity los scripts compilan contra los ensamblados
+    // del motor ya cargados.
+    asegurar_fachada_actualizada(&raiz_motor);
+    if !fachada_dll.is_file() {
+        log::error!(
+            "No existe el DLL de la fachada en {}: no se pueden compilar los scripts del proyecto.",
+            fachada_dll.display()
+        );
+        return None;
     }
     let nombre = nombre_ensamblado_unico();
     let dll = dir_bin.join(format!("{nombre}.dll"));
 
-    let fachada_csproj = raiz_motor
-        .join("managed")
-        .join("GlassEngine.Core")
-        .join("GlassEngine.Core.csproj");
-    if !fachada_csproj.is_file() {
-        log::error!(
-            "No se encuentra el proyecto de la fachada en {}: no se pueden compilar los scripts del proyecto.",
-            fachada_csproj.display()
-        );
-        return None;
-    }
 
     if let Err(e) = fs::create_dir_all(&dir_build) {
         log::error!(
@@ -104,8 +108,12 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
         return None;
     }
 
+    // obj limpio por compilación: la caché incremental de MSBuild
+    // (project.assets, CoreCompileInputs) reutilizada entre versiones
+    // del motor puede conservar referencias o items de otra pasada.
+    let _ = fs::remove_dir_all(dir_build.join("obj"));
     let csproj = dir_build.join(format!("{NOMBRE_ENSAMBLADO}.csproj"));
-    if let Err(e) = fs::write(&csproj, texto_csproj(&raices, &fachada_csproj, &nombre)) {
+    if let Err(e) = fs::write(&csproj, texto_csproj(&scripts, &fachada_dll, &nombre)) {
         log::error!("No se pudo escribir {}: {e}", csproj.display());
         return None;
     }
@@ -155,11 +163,23 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
                 }
             }
         }
+        let tamano = fs::metadata(&dll).map(|m| m.len()).unwrap_or(0);
+        if dll_sospechosamente_vacio(&dll) {
+            log::error!(
+                "La compilación de scripts produjo un DLL sospechosamente vacío ({} bytes para {} archivos .cs): {}. No se carga; revisa la lista de Compile del csproj generado.",
+                tamano,
+                scripts.len(),
+                dll.display()
+            );
+            return None;
+        }
         log::info!(
-            "Scripts del proyecto compilados: {} archivos .cs en {:.1} s -> {}",
+            "Scripts del proyecto compilados: {} archivos .cs en {:.1} s -> {} ({} bytes, fachada {})",
             scripts.len(),
             duracion.as_secs_f64(),
-            dll.display()
+            dll.display(),
+            tamano,
+            fachada_dll.display()
         );
         return Some(dll);
     }
@@ -310,16 +330,25 @@ fn fachada_desactualizada(dir_fachada: &Path, dll: &Path) -> bool {
     hay_fuente_mas_nueva(dir_fachada, mtime_dll)
 }
 
-/// Contenido del .csproj que compila los scripts del proyecto contra la fachada.
-fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path, nombre: &str) -> String {
+/// Un DLL de scripts con tipos reales pesa cientos de KB; uno de
+/// pocos KB es un ensamblado vacío (sin Compile efectivos), que al
+/// cargar da 0 tipos y ninguna clase resuelve.
+fn dll_sospechosamente_vacio(dll: &Path) -> bool {
+    fs::metadata(dll).map(|m| m.len() < 8192).unwrap_or(true)
+}
+
+/// Contenido del .csproj que compila los scripts del proyecto contra
+/// el DLL de fachada cargado. La lista de Compile es explícita (los
+/// .cs recolectados por el motor), no un glob: un glob puede evaluar
+/// a cero items por caracteres de ruta, mayúsculas o Exclude, y el
+/// build "con éxito" produce un ensamblado vacío con 0 tipos.
+fn texto_csproj(scripts: &[PathBuf], fachada_dll: &Path, nombre: &str) -> String {
     let mut compile = String::new();
-    for raiz in raices_assets {
-        let r = escapar_xml(&escapar_msbuild(&ruta_msbuild(raiz)));
-        compile.push_str(&format!(
-            "    <Compile Include=\"{r}/**/*.cs\" Exclude=\"{r}/**/Editor/**/*.cs;{r}/**/bin/**/*.cs;{r}/**/obj/**/*.cs;{r}/**/Incompatibles/**/*.cs\" />\n"
-        ));
+    for script in scripts {
+        let r = escapar_xml(&escapar_msbuild(&ruta_msbuild(script)));
+        compile.push_str(&format!("    <Compile Include=\"{r}\" />\n"));
     }
-    let fachada = escapar_xml(&escapar_msbuild(&ruta_msbuild(fachada_csproj)));
+    let fachada = escapar_xml(&escapar_msbuild(&ruta_msbuild(fachada_dll)));
 
     format!(
         r#"<Project Sdk="Microsoft.NET.Sdk">
@@ -345,9 +374,13 @@ fn texto_csproj(raices_assets: &[PathBuf], fachada_csproj: &Path, nombre: &str) 
   <ItemGroup>
 {compile}  </ItemGroup>
   <ItemGroup>
-    <!-- Private=false: la fachada ya está cargada en el runtime; una copia junto
-         al DLL podría cargarse dos veces y duplicar los tipos (GlassBehaviour). -->
-    <ProjectReference Include="{fachada}" Private="false" />
+    <!-- Referencia directa al DLL de fachada que el host carga, con
+         Private=false: una copia junto al DLL de scripts podría
+         cargarse dos veces y duplicar los tipos (GlassBehaviour). -->
+    <Reference Include="GlassEngine.Core">
+      <HintPath>{fachada}</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 </Project>
 "#
@@ -468,6 +501,8 @@ fn escapar_msbuild(texto: &str) -> String {
             ';' => salida.push_str("%3B"),
             '$' => salida.push_str("%24"),
             '@' => salida.push_str("%40"),
+            '*' => salida.push_str("%2A"),
+            '?' => salida.push_str("%3F"),
             _ => salida.push(c),
         }
     }
@@ -512,26 +547,25 @@ mod tests {
     }
 
     #[test]
-    fn csproj_contiene_globs_exclusiones_y_fachada() {
-        let raices = vec![
-            PathBuf::from("/proyecto/Assets"),
-            PathBuf::from("/proyecto/assets"),
+    fn csproj_lista_explicita_y_referencia_al_dll_de_fachada() {
+        let scripts = vec![
+            PathBuf::from("/proyecto/Assets/Jugador.cs"),
+            PathBuf::from("/proyecto/assets/Enemigo.cs"),
         ];
-        let fachada = PathBuf::from("/motor/managed/GlassEngine.Core/GlassEngine.Core.csproj");
-        let texto = texto_csproj(&raices, &fachada, "GlassProjectScripts_abc_1");
+        let fachada =
+            PathBuf::from("/motor/managed/GlassEngine.Core/bin/Debug/net8.0/GlassEngine.Core.dll");
+        let texto = texto_csproj(&scripts, &fachada, "GlassProjectScripts_abc_1");
 
-        for raiz in &raices {
-            let r = raiz.display().to_string();
-            assert!(texto.contains(&format!("<Compile Include=\"{r}/**/*.cs\"")));
-            assert!(texto.contains(&format!("{r}/**/Editor/**/*.cs")));
-            assert!(texto.contains(&format!("{r}/**/bin/**/*.cs")));
-            assert!(texto.contains(&format!("{r}/**/obj/**/*.cs")));
-            assert!(texto.contains(&format!("{r}/**/Incompatibles/**/*.cs")));
+        for script in &scripts {
+            assert!(texto.contains(&format!(
+                "<Compile Include=\"{}\" />",
+                script.display()
+            )));
         }
-        assert!(texto.contains(&format!(
-            "<ProjectReference Include=\"{}\"",
-            fachada.display()
-        )));
+        assert!(!texto.contains("/**/*.cs"), "sin glob: lista explícita");
+        assert!(texto.contains("<Reference Include=\"GlassEngine.Core\">"));
+        assert!(texto.contains(&format!("<HintPath>{}</HintPath>", fachada.display())));
+        assert!(!texto.contains("ProjectReference"));
         assert!(texto.contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>"));
         assert!(texto.contains("<AssemblyName>GlassProjectScripts_abc_1</AssemblyName>"));
     }
@@ -539,12 +573,12 @@ mod tests {
     #[test]
     fn csproj_escapa_rutas() {
         let texto = texto_csproj(
-            &[PathBuf::from("/a&b/Assets")],
-            Path::new("/motor/<x>/GlassEngine.Core.csproj"),
+            &[PathBuf::from("/a&b/Assets/Jugador;1.cs")],
+            Path::new("/motor/<x>/GlassEngine.Core.dll"),
             "GlassProjectScripts_abc_1",
         );
-        assert!(texto.contains("/a&amp;b/Assets/**/*.cs"));
-        assert!(texto.contains("/motor/&lt;x&gt;/GlassEngine.Core.csproj"));
+        assert!(texto.contains("/a&amp;b/Assets/Jugador%3B1.cs"));
+        assert!(texto.contains("/motor/&lt;x&gt;/GlassEngine.Core.dll"));
     }
 
     #[test]

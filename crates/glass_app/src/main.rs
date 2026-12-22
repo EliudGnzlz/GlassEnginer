@@ -19752,6 +19752,25 @@ fn proyecto_de_args(args: &[String]) -> Option<String> {
 /// trabajo (build de desarrollo: el ejecutable vive en target/ y el
 /// payload es el propio repo).
 fn resolver_raiz_motor(exe_dir: &std::path::Path, cwd: &std::path::Path) -> std::path::PathBuf {
+    // Build de desarrollo: el exe vive en <repo>/target/<perfil>. Una
+    // copia de managed/ dentro de target (p. ej. de un standalone)
+    // secuestraría la raíz y el host cargaría una fachada vieja
+    // distinta de las fuentes del repo; la raíz es el repo.
+    let es_perfil_target = exe_dir
+        .file_name()
+        .is_some_and(|n| n == "debug" || n == "release")
+        && exe_dir
+            .parent()
+            .is_some_and(|p| p.file_name().is_some_and(|n| n == "target"));
+    if es_perfil_target {
+        if let Some(repo) = exe_dir.parent().and_then(|p| p.parent()) {
+            if repo.join("Cargo.toml").is_file()
+                && repo.join("managed/GlassEngine.Core").is_dir()
+            {
+                return repo.to_path_buf();
+            }
+        }
+    }
     if exe_dir.join("managed/GlassEngine.Core").is_dir() {
         exe_dir.to_path_buf()
     } else {
@@ -21881,6 +21900,24 @@ mod standalone_launch_tests {
         std::fs::create_dir_all(&cwd).unwrap();
 
         assert_eq!(resolver_raiz_motor(&exe_dir, &cwd), cwd);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolver_raiz_motor_repo_gana_a_copia_en_target() {
+        let base = std::env::temp_dir().join(format!(
+            "glass_raiz_motor_target_{}",
+            std::process::id()
+        ));
+        let exe_dir = base.join("target/debug");
+        let cwd = base.join("cwd");
+        std::fs::create_dir_all(exe_dir.join("managed/GlassEngine.Core")).unwrap();
+        std::fs::create_dir_all(base.join("managed/GlassEngine.Core")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(base.join("Cargo.toml"), "[workspace]\n").unwrap();
+
+        assert_eq!(resolver_raiz_motor(&exe_dir, &cwd), base);
 
         let _ = std::fs::remove_dir_all(&base);
     }
