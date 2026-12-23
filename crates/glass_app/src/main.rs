@@ -7726,6 +7726,72 @@ impl GlassEngineApp {
         self.open_scene_file(scene_path);
     }
 
+    /// Publica en el renderer los lightmaps importados (Unity) de la
+    /// escena viva, o los retira si la escena no trae ninguno.
+    ///
+    /// Unity actualiza `LightmapSettings.lightmaps` automáticamente
+    /// al cargar/descargar escenas y el sistema de lightmapping fija
+    /// `Renderer.lightmapIndex` cuando la escena carga o se entra en
+    /// Play (docs oficiales de LightmapSettings.lightmaps y
+    /// Renderer.lightmapIndex). Aquí solo el arranque `--scene` y el
+    /// standalone publicaban: al cambiar de escena dentro del editor
+    /// (Project, menú, MCP `glass_scene_load`, SceneManager en Play)
+    /// los conteos existían en la escena pero el renderer nunca
+    /// recibía los atlas — y una escena sin lightmaps heredaba los
+    /// de la anterior. Esta es la única vía: la llaman todas las
+    /// sustituciones de escena. Idempotente (publicar limpia antes
+    /// el índice y el SSBO); el coste es decodificar los atlas, solo
+    /// en la transición. Sin renderer todavía (arranque/headless) es
+    /// no-op: la vía de arranque vuelve a llamarla con renderer.
+    fn publicar_lightmaps_escena_actual(&mut self) {
+        // El lightmap horneado propio (standalone) manda sobre el
+        // importado, como en la vía de arranque de siempre.
+        if self.lightmap_runtime.is_some() {
+            return;
+        }
+        if self.renderer.is_none() {
+            return;
+        }
+        #[cfg(feature = "editor")]
+        let raiz_proyecto = self.raiz_proyecto_actual.clone();
+        #[cfg(not(feature = "editor"))]
+        let raiz_proyecto: Option<std::path::PathBuf> = None;
+        let importado = match self.scene_state.lock() {
+            Ok(sc) => crate::bake::load_imported_lightmaps(
+                &sc.entities,
+                raiz_proyecto.as_deref(),
+            ),
+            Err(_) => None,
+        };
+        match importado {
+            Some((capas, entidades)) => {
+                if let (Some(renderer), Some(ctx)) =
+                    (&mut self.renderer, &self.vulkan_context)
+                {
+                    if let Err(e) = renderer.set_imported_lightmaps(
+                        ctx.graphics_queue,
+                        &capas,
+                        &entidades,
+                    ) {
+                        log::error!(
+                            "No se pudo publicar el lightmap importado: {e}"
+                        );
+                    }
+                }
+            }
+            // Escena sin lightmaps tras una con lightmaps: fuera el
+            // atlas anterior (clear_lightmap limpia índice y SSBO).
+            None => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.clear_lightmap();
+                    log::info!(
+                        "Lightmaps importados: ninguno publicado para la escena actual (sin lightmaps o atlas ausentes); atlas anterior retirado."
+                    );
+                }
+            }
+        }
+    }
+
     /// Abre una escena desde un archivo .scene.json por la misma vía
     /// probada del arranque con --scene: load_from_json + bootstrap
     /// de scripts y física.
@@ -7771,6 +7837,7 @@ impl GlassEngineApp {
         }
         if cargada {
             self.bootstrap_scene_scripts_and_physics(scene_path);
+            self.publicar_lightmaps_escena_actual();
             #[cfg(feature = "editor")]
             {
                 // Una escena normal cierra el modo de edición de prefab.
@@ -7854,6 +7921,9 @@ impl GlassEngineApp {
         self.editor_layout.prefab_en_edicion = Some((ruta.to_path_buf(), raiz_id, variante));
         self.editor_layout.hierarchy.selected_entity = Some(raiz_id);
         self.rebuild_physics_from_scene();
+        // La vista de prefab sustituye la escena: sus lightmaps (o
+        // ninguno) son los que se muestrean, no los de la escena.
+        self.publicar_lightmaps_escena_actual();
         // Vista simple: no se instancian los scripts del prefab.
         self.editor_layout.status_message = Some((
             format!("Editando prefab {nombre}: Guardar escribe el .prefab.json"),
@@ -7886,6 +7956,7 @@ impl GlassEngineApp {
         Self::construir_escena_vacia(&mut state);
         drop(state);
         self.editor_layout.prefab_en_edicion = None;
+        self.publicar_lightmaps_escena_actual();
     }
 
     /// Si el modelo importado trae piel, sube también su malla gemela con
@@ -9741,6 +9812,12 @@ fn lanzar_hub_al_salir() {
                     }
                 }
                 self.instantiate_scene_scripts(&loaded.scripted);
+
+                // 4. Lightmaps de la escena nueva en el renderer (o
+                // fuera los de la anterior si no trae): Unity los
+                // actualiza al cargar la escena; sin esto, el cambio
+                // por MCP/SceneManager dejaba los atlas sin publicar.
+                self.publicar_lightmaps_escena_actual();
             }
             Ok(None) => {}
             Err(e) => {
@@ -10984,6 +11061,9 @@ fn lanzar_hub_al_salir() {
         // tick_scripts_en_edicion crea por su cuenta); el resto nace
         // en el siguiente EnterPlay. Reinstanciar miles aquí era el
         // grueso del congelamiento de Stop con corpus grande.
+        // Si en Play se cambió de escena, el renderer trae los
+        // lightmaps de esa; la escena restaurada republica los suyos.
+        self.publicar_lightmaps_escena_actual();
         log::info!(
             "Stop: escena restaurada a su estado previo a Play ({} entidades) en {:.1} ms (destroy {:.1} ms, física {:.1} ms).",
             num_entidades,
@@ -19033,19 +19113,7 @@ impl ApplicationHandler for GlassEngineApp {
                     // defecto S1); la versión de la rama V4 con campos
                     // propios en la app quedó retirada en la integración
                     // por duplicar ese mecanismo.
-                    let importado = match self.scene_state.lock() {
-                        Ok(sc) => crate::bake::load_imported_lightmaps(&sc.entities),
-                        Err(_) => None,
-                    };
-                    if let (Some(renderer), Some((capas, entidades)), Some(ctx)) =
-                        (&mut self.renderer, importado, &self.vulkan_context)
-                    {
-                        if let Err(e) = renderer
-                            .set_imported_lightmaps(ctx.graphics_queue, &capas, &entidades)
-                        {
-                            log::error!("No se pudo publicar el lightmap importado: {e}");
-                        }
-                    }
+                    self.publicar_lightmaps_escena_actual();
                 }
             } else if self.is_standalone {
                 let default_sc = glass_core::ProjectSettings::load_or_default("project.json").default_scene;
@@ -19104,23 +19172,8 @@ impl ApplicationHandler for GlassEngineApp {
                                 log::error!("No se pudo publicar el lightmap: {e}");
                             }
                         }
-                        if self.lightmap_runtime.is_none() {
-                            let importado = match self.scene_state.lock() {
-                                Ok(sc) => crate::bake::load_imported_lightmaps(&sc.entities),
-                                Err(_) => None,
-                            };
-                            if let (Some(renderer), Some((capas, entidades)), Some(ctx)) =
-                                (&mut self.renderer, importado, &self.vulkan_context)
-                            {
-                                if let Err(e) = renderer.set_imported_lightmaps(
-                                    ctx.graphics_queue,
-                                    &capas,
-                                    &entidades,
-                                ) {
-                                    log::error!("No se pudo publicar el lightmap importado: {e}");
-                                }
-                            }
-                        }
+                        // Sin horneado propio: los importados de Unity.
+                        self.publicar_lightmaps_escena_actual();
                         // Horneado sin interfaz: con GLASS_BAKE=<densidad>
                         // se hornea el lightmap de la escena cargada, se
                         // escribe en assets/lightmaps/ y el proceso sale.

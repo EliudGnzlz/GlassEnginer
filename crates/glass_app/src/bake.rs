@@ -64,6 +64,27 @@ pub fn load_lightmap_runtime(scene_path: &str) -> Option<LightmapRuntime> {
     })
 }
 
+/// Resuelve la ruta de un atlas importado: la escena guarda la ruta
+/// relativa a `assets/` del proyecto (p. ej.
+/// `NeoFPS/.../Lightmap-0_comp_light.png`), así que con el editor
+/// lanzado desde el repo y el proyecto en otra carpeta hay que
+/// resolver contra la raíz del proyecto, no contra el CWD. Orden:
+/// `<raíz>/assets/<atlas>`, `<raíz>/<atlas>`, `<atlas>` y
+/// `assets/<atlas>` (CWD, vía `--scene`/standalone de siempre).
+fn resolver_ruta_atlas(
+    atlas: &str,
+    raiz_proyecto: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let mut candidatas: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(raiz) = raiz_proyecto {
+        candidatas.push(raiz.join("assets").join(atlas));
+        candidatas.push(raiz.join(atlas));
+    }
+    candidatas.push(std::path::PathBuf::from(atlas));
+    candidatas.push(std::path::PathBuf::from("assets").join(atlas));
+    candidatas.into_iter().find(|r| r.exists())
+}
+
 /// Lightmaps importados de la escena (entidades con
 /// `mesh.lightmap`): decodifica TODOS los atlas referenciados
 /// (EXR half/PIZ o PNG), los normaliza a un tamaño común con
@@ -72,6 +93,7 @@ pub fn load_lightmap_runtime(scene_path: &str) -> Option<LightmapRuntime> {
 /// HDR >1 se recorta al pasar a sRGB8 (deuda declarada).
 pub fn load_imported_lightmaps(
     entities: &[glass_core::scene::EntityData],
+    raiz_proyecto: Option<&std::path::Path>,
 ) -> Option<(
     Vec<glass_renderer::mesh::GltfImageData>,
     Vec<(u64, [f32; 4], u32)>,
@@ -92,10 +114,12 @@ pub fn load_imported_lightmaps(
     atlas_unicos.sort();
     let mut decodificados: Vec<Option<(u32, u32, Vec<u8>)>> = Vec::new();
     let (mut max_w, mut max_h) = (0u32, 0u32);
+    let mut atlas_ausentes = 0usize;
     for (_, atlas) in &atlas_unicos {
-        let ruta = [atlas.clone(), format!("assets/{atlas}")]
-            .into_iter()
-            .find(|r| std::path::Path::new(r).exists());
+        let ruta = resolver_ruta_atlas(atlas, raiz_proyecto);
+        if ruta.is_none() {
+            atlas_ausentes += 1;
+        }
         let decodificado = ruta.and_then(|ruta| {
             let bytes = std::fs::read(&ruta).ok()?;
             match image::load_from_memory(&bytes) {
@@ -118,7 +142,10 @@ pub fn load_imported_lightmaps(
                     Some((w, h, rgba))
                 }
                 Err(e) => {
-                    log::error!("Lightmap importado {ruta} no decodifica: {e}");
+                    log::error!(
+                        "Lightmap importado {} no decodifica: {e}",
+                        ruta.display()
+                    );
                     None
                 }
             }
@@ -128,6 +155,18 @@ pub fn load_imported_lightmaps(
             max_h = max_h.max(*h);
         }
         decodificados.push(decodificado);
+    }
+    if atlas_ausentes > 0 {
+        // Sin este aviso, una escena con lightmaps cuyos atlas no se
+        // encuentran (proyecto movido, CWD distinto) se veía igual
+        // que una sin lightmaps: conteos en la escena, nada muestreado.
+        log::warn!(
+            "Lightmaps importados: {atlas_ausentes} de {} atlas no encontrados en disco (raíz de proyecto: {})",
+            atlas_unicos.len(),
+            raiz_proyecto
+                .map(|r| r.display().to_string())
+                .unwrap_or_else(|| "ninguna".to_string())
+        );
     }
     if max_w == 0 || max_h == 0 {
         return None;
@@ -202,7 +241,33 @@ fn st_con_padding(st: [f32; 4], w: u32, h: u32, max_w: u32, max_h: u32) -> [f32;
 
 #[cfg(test)]
 mod tests {
-    use super::st_con_padding;
+    use super::{resolver_ruta_atlas, st_con_padding};
+
+    #[test]
+    fn atlas_se_resuelve_contra_la_raiz_del_proyecto() {
+        // La escena guarda la ruta relativa a assets/ del proyecto;
+        // con el editor en otro CWD solo la raíz la encuentra.
+        let raiz = std::env::temp_dir().join(format!(
+            "glass-lm-atlas-test-{}",
+            std::process::id()
+        ));
+        let dir = raiz.join("assets").join("Escena");
+        std::fs::create_dir_all(&dir).unwrap();
+        let archivo = dir.join("Lightmap-0_comp_light.png");
+        std::fs::write(&archivo, b"png").unwrap();
+        let resuelta = resolver_ruta_atlas(
+            "Escena/Lightmap-0_comp_light.png",
+            Some(&raiz),
+        );
+        assert_eq!(resuelta.as_deref(), Some(archivo.as_path()));
+        // Sin raíz y sin archivo en el CWD: ausente, no inventado.
+        assert!(resolver_ruta_atlas(
+            "Escena/NoExiste_comp_light.png",
+            Some(&raiz)
+        )
+        .is_none());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
 
     #[test]
     fn st_padding_atlas_menor() {
