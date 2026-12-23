@@ -1133,6 +1133,16 @@ impl UiRenderer {
         }
     }
 
+    /// Devuelve el binding 1 (máscara) al atlas propio: el estado con
+    /// el que nace el pase y el único válido cuando no hay atlas de
+    /// imágenes. Sin esto, destruir ese atlas deja el descriptor
+    /// apuntando a una vista destruida y cada draw de texto emite
+    /// VUID-vkCmdDraw-None-08114 (el shader declara el binding
+    /// aunque la máscara no se use en ese lote).
+    pub fn reset_mask_texture(&mut self) {
+        self.set_mask_texture(self.atlas_view);
+    }
+
     /// Graba el lote de UI sobre el framebuffer del target dentro del
     /// command buffer dado (ya comenzado). El llamador gestiona el
     /// fence/envío, siguiendo el patrón serializado del renderer.

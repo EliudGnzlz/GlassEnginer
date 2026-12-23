@@ -3470,9 +3470,26 @@ impl GlassRenderer {
     }
 
 
+    /// Espera a que la GPU termine todo lo enviado: el punto seguro
+    /// para reescribir un descriptor set único o destruir una vista
+    /// que un set enlazado referenciaba. Sin UPDATE_AFTER_BIND, un
+    /// set no se puede alterar entre grabar el comando y que la cola
+    /// lo complete, ni destruir su imageView mientras un frame en
+    /// vuelo lo usa (VUID-vkCmdDraw-None-08114). Solo para
+    /// transiciones raras (atlas UI, lightmap, IBL, canvas), como ya
+    /// hace `set_graph_global_textures`; nunca por frame.
+    fn esperar_gpu_para_reescribir(&self, contexto: &str) {
+        unsafe {
+            if let Err(e) = self.device.device_wait_idle() {
+                log::warn!("{contexto}: device_wait_idle falló ({e:?})");
+            }
+        }
+    }
+
     /// Publica la textura array de atlas en el set 4 y deja el SSBO
     /// a ceros, listo para escribir rect/bounds por ranura.
     fn publicar_atlas_lm(&mut self, tex: crate::mesh::GpuTexture) {
+        self.esperar_gpu_para_reescribir("lightmap");
         let image_info = [vk::DescriptorImageInfo::default()
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .image_view(tex.image_view)
@@ -3598,6 +3615,7 @@ impl GlassRenderer {
     /// Retira el lightmap publicado: el set 4 vuelve a la textura
     /// 1×1, el UBO se pone a ceros y el atlas se destruye.
     pub fn clear_lightmap(&mut self) {
+        self.esperar_gpu_para_reescribir("lightmap");
         self.lm_tex_set = self.lm_default_tex_set;
         if let Some(mut prev) = self.lm_atlas_texture.take() {
             prev.destroy(&self.device, &mut self.allocator.lock().unwrap());
@@ -3637,6 +3655,7 @@ impl GlassRenderer {
             )?
         };
 
+        self.esperar_gpu_para_reescribir("IBL");
         let image_info = [vk::DescriptorImageInfo::default()
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .image_view(new_cube.image_view)
@@ -7460,6 +7479,9 @@ impl GlassRenderer {
         if set == vk::DescriptorSet::null() {
             return;
         }
+        // El llamador destruye la RT justo después: ni el set ni su
+        // vista pueden seguir en uso en un frame en vuelo.
+        self.esperar_gpu_para_reescribir("canvas");
         unsafe {
             let _ = self
                 .device
@@ -7475,9 +7497,10 @@ impl GlassRenderer {
         rgba: Vec<u8>,
         size: u32,
     ) -> Result<(), RendererError> {
-        if let Some(mut old) = self.ui_images.take() {
-            old.destroy(&mut self.allocator.lock().unwrap());
-        }
+        // Crear ANTES de destruir: si la creación falla, el atlas
+        // vigente y los bindings de máscara que lo referencian
+        // quedan intactos (antes se destruía primero y un fallo
+        // dejaba la máscara apuntando a una vista destruida).
         let renderer = UiRenderer::new_for_texture(
             self.device.clone(),
             &mut self.allocator.lock().unwrap(),
@@ -7486,6 +7509,7 @@ impl GlassRenderer {
             rgba,
             size,
         )?;
+        self.esperar_gpu_para_reescribir("atlas de imágenes UI");
         // Máscara (Controles UI 12): el pase de imágenes ya nace con
         // su binding 1 apuntando a su propio atlas; el pase de fuente
         // y los de fuentes con nombre necesitan re-enlazarse a él.
@@ -7493,6 +7517,9 @@ impl GlassRenderer {
         self.ui.set_mask_texture(vista_mascara);
         for pass in self.ui_named_fonts.values_mut() {
             pass.set_mask_texture(vista_mascara);
+        }
+        if let Some(mut old) = self.ui_images.take() {
+            old.destroy(&mut self.allocator.lock().unwrap());
         }
         self.ui_images = Some(renderer);
         Ok(())
@@ -7539,6 +7566,18 @@ impl GlassRenderer {
     /// usa elementos Imagen).
     pub fn clear_ui_image_atlas(&mut self) {
         if let Some(mut old) = self.ui_images.take() {
+            self.esperar_gpu_para_reescribir("atlas de imágenes UI");
+            // La máscara (binding 1) de la fuente y de las fuentes
+            // con nombre apuntaba a este atlas: vuelve al atlas
+            // propio de cada pase ANTES de destruirlo. Sin esto,
+            // cada draw de texto posterior enlazaba un descriptor
+            // con la vista destruida (VUID-vkCmdDraw-None-08114,
+            // 575 ERROR en Play NeoFPS limpio: la lista de sprites
+            // activos se vacía y el texto del HUD sigue dibujando).
+            self.ui.reset_mask_texture();
+            for pass in self.ui_named_fonts.values_mut() {
+                pass.reset_mask_texture();
+            }
             old.destroy(&mut self.allocator.lock().unwrap());
         }
     }
