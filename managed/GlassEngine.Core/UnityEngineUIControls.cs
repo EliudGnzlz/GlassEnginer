@@ -100,25 +100,93 @@ namespace UnityEngine.UI
         private TextGenerator m_TextCache;
         private TextGenerator m_TextCacheForLayout;
 
+        // Lo que se dibuja es el ui_text nativo de la entidad; el
+        // setter de Unity (UI.Text.text, «The string value this Text
+        // displays») tiene que empujarlo por el puente, como ya hacía
+        // el Text plano de la fachada. Sin esto, un HUD que actualiza
+        // text cada disparo (p. ej. un contador de munición) dejaba
+        // en pantalla el texto serializado del prefab para siempre.
+        // Las banderas marcan qué se asignó por código: si al asignar
+        // aún no hay GameObject/entidad (campos serializados), el
+        // valor se re-sincroniza en OnEnable; lo no asignado no se
+        // empuja, para no pisar el ui_text serializado con defaults.
+        private bool m_TextoAsignado;
+        private bool m_TamanoAsignado;
+        private bool m_ColorAsignado;
+
+        private void SincronizarTextoNativo()
+        {
+            if (gameObject != null && gameObject.EntityId != 0)
+                GlassEngine.Core.RuntimeBridge.UiSetText(
+                    gameObject.EntityId, m_Text ?? string.Empty);
+        }
+
+        private void SincronizarTamanoNativo()
+        {
+            if (gameObject != null && gameObject.EntityId != 0)
+                GlassEngine.Core.RuntimeBridge.UiSetFontSize(
+                    gameObject.EntityId, m_FontSize);
+        }
+
+        private void SincronizarColorNativo()
+        {
+            if (gameObject != null && gameObject.EntityId != 0)
+                GlassEngine.Core.RuntimeBridge.UiSetTextColor(
+                    gameObject.EntityId, color.r, color.g, color.b, color.a);
+        }
+
+        protected override void OnEnable()
+        {
+            base.OnEnable();
+            if (m_TextoAsignado)
+                SincronizarTextoNativo();
+            if (m_TamanoAsignado)
+                SincronizarTamanoNativo();
+            if (m_ColorAsignado)
+                SincronizarColorNativo();
+        }
+
         public virtual string text
         {
             get => m_Text;
             set
             {
+                m_TextoAsignado = true;
                 if (string.IsNullOrEmpty(value))
                 {
                     if (string.IsNullOrEmpty(m_Text))
+                    {
+                        SincronizarTextoNativo();
                         return;
+                    }
                     m_Text = string.Empty;
                 }
                 else
                 {
                     if (m_Text == value)
+                    {
+                        // Idempotente: el nativo puede traer el texto
+                        // serializado aunque el campo ya valga esto.
+                        SincronizarTextoNativo();
                         return;
+                    }
                     m_Text = value;
                 }
+                SincronizarTextoNativo();
                 SetVerticesDirty();
                 SetLayoutDirty();
+            }
+        }
+
+        public override Color color
+        {
+            get => base.color;
+            set
+            {
+                base.color = value;
+                m_ColorAsignado = true;
+                SincronizarColorNativo();
+                SetVerticesDirty();
             }
         }
 
@@ -141,9 +209,14 @@ namespace UnityEngine.UI
             get => m_FontSize;
             set
             {
+                m_TamanoAsignado = true;
                 if (m_FontSize == value)
+                {
+                    SincronizarTamanoNativo();
                     return;
+                }
                 m_FontSize = value;
+                SincronizarTamanoNativo();
                 SetVerticesDirty();
                 SetLayoutDirty();
             }
