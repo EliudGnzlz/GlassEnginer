@@ -65,12 +65,16 @@ pub fn load_lightmap_runtime(scene_path: &str) -> Option<LightmapRuntime> {
 }
 
 /// Resuelve la ruta de un atlas importado: la escena guarda la ruta
-/// relativa a `assets/` del proyecto (p. ej.
+/// relativa a la carpeta de assets del proyecto (p. ej.
 /// `NeoFPS/.../Lightmap-0_comp_light.png`), así que con el editor
 /// lanzado desde el repo y el proyecto en otra carpeta hay que
-/// resolver contra la raíz del proyecto, no contra el CWD. Orden:
-/// `<raíz>/assets/<atlas>`, `<raíz>/<atlas>`, `<atlas>` y
-/// `assets/<atlas>` (CWD, vía `--scene`/standalone de siempre).
+/// resolver contra la raíz del proyecto, no contra el CWD. Esa
+/// carpeta es `assets/` en proyectos GlassEnginer y `Assets/` con
+/// mayúscula en proyectos importados tipo Unity; en Linux, sensible
+/// a mayúsculas, hay que probar ambas. Orden:
+/// `<raíz>/assets/<atlas>`, `<raíz>/Assets/<atlas>`,
+/// `<raíz>/<atlas>`, `<atlas>`, `assets/<atlas>` y
+/// `Assets/<atlas>` (CWD, vía `--scene`/standalone de siempre).
 fn resolver_ruta_atlas(
     atlas: &str,
     raiz_proyecto: Option<&std::path::Path>,
@@ -78,10 +82,12 @@ fn resolver_ruta_atlas(
     let mut candidatas: Vec<std::path::PathBuf> = Vec::new();
     if let Some(raiz) = raiz_proyecto {
         candidatas.push(raiz.join("assets").join(atlas));
+        candidatas.push(raiz.join("Assets").join(atlas));
         candidatas.push(raiz.join(atlas));
     }
     candidatas.push(std::path::PathBuf::from(atlas));
     candidatas.push(std::path::PathBuf::from("assets").join(atlas));
+    candidatas.push(std::path::PathBuf::from("Assets").join(atlas));
     candidatas.into_iter().find(|r| r.exists())
 }
 
@@ -260,6 +266,26 @@ mod tests {
             Some(&raiz),
         );
         assert_eq!(resuelta.as_deref(), Some(archivo.as_path()));
+        // Proyecto importado tipo Unity: la carpeta es Assets/ con
+        // mayúscula y la escena referencia sin prefijo; en Linux
+        // solo la candidata con mayúscula lo encuentra.
+        let raiz_unity = std::env::temp_dir().join(format!(
+            "glass-lm-atlas-test-unity-{}",
+            std::process::id()
+        ));
+        let dir_unity = raiz_unity.join("Assets").join("Escena");
+        std::fs::create_dir_all(&dir_unity).unwrap();
+        let archivo_unity = dir_unity.join("Lightmap-0_comp_light.png");
+        std::fs::write(&archivo_unity, b"png").unwrap();
+        let resuelta_unity = resolver_ruta_atlas(
+            "Escena/Lightmap-0_comp_light.png",
+            Some(&raiz_unity),
+        );
+        assert_eq!(
+            resuelta_unity.as_deref(),
+            Some(archivo_unity.as_path())
+        );
+        let _ = std::fs::remove_dir_all(&raiz_unity);
         // Sin raíz y sin archivo en el CWD: ausente, no inventado.
         assert!(resolver_ruta_atlas(
             "Escena/NoExiste_comp_light.png",
