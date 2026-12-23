@@ -171,6 +171,10 @@ namespace UnityEngine
 
         public static bool isEditor => RuntimeBridge.AppIsEditor();
 
+        // Unity: en el editor, si la Game View tiene foco; en el
+        // jugador, si la ventana tiene foco del sistema.
+        public static bool isFocused => RuntimeBridge.AppIsFocused();
+
         public static RuntimePlatform platform
         {
             get

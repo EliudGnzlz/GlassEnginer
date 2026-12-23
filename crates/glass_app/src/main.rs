@@ -5019,6 +5019,12 @@ struct GlassEngineApp {
     cursor_grab_error: Option<String>,
     cursor_reaplicar: bool,
     cursor_ultimo_motivo: String,
+    /// Contadores de eventos de entrada de winit (observabilidad
+    /// MCP): si no suben al pulsar, el evento no llega a la
+    /// ventana (foco OS), no es el personaje.
+    eventos_teclado: u64,
+    eventos_raton: u64,
+    eventos_movimiento: u64,
     /// Gesto de clic sobre botones del Canvas en curso (solo standalone).
     rastreador_clic: glass_ui::api::RastreadorClic,
     /// Despachador de eventos de puntero de EventSystems (F10): se
@@ -6909,6 +6915,9 @@ impl GlassEngineApp {
             cursor_grab_error: None,
             cursor_reaplicar: true,
             cursor_ultimo_motivo: "sin_aplicar".to_string(),
+            eventos_teclado: 0,
+            eventos_raton: 0,
+            eventos_movimiento: 0,
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
             despachador_puntero: glass_ui::eventos::DespachadorPuntero::new(),
             press_puntero: None,
@@ -10780,6 +10789,26 @@ fn lanzar_hub_al_salir() {
                 }
                 self.editor_layout.viewport.active_tab = glass_editor::ViewportTab::GameView;
                 self.editor_layout.focus_game_tab();
+                // Unity enfoca la Game View al entrar en Play: sin
+                // foco OS la ventana no recibe teclado/ratón y la
+                // entrada parece muerta aunque el motor la capture
+                // sin puerta de foco (prueba limpia: todo muerto
+                // con 0 ERROR). Pedir el foco aquí cubre todas las
+                // vías de Play (botón, Ctrl+P, menú, MCP).
+                if let Some(window) = &self.window {
+                    window.inner.focus_window();
+                    // winit en X11 solo manda _NET_ACTIVE_WINDOW al
+                    // gestor de ventanas: sin WM (Xvfb, sesiones
+                    // mínimas) nadie concede el foco y el teclado
+                    // nunca llega. XSetInputFocus directo es lo
+                    // que hace xdotool windowfocus.
+                    #[cfg(target_os = "linux")]
+                    enfocar_ventana_x11(&window.inner);
+                }
+                log::info!(
+                    "Play: foco de ventana solicitado (ventana_enfocada={:?})",
+                    self.ventana_enfocada
+                );
 
                 // Unity recompila y recarga los scripts antes de entrar
                 // en Play: si el ensamblado del proyecto no estaba
@@ -12231,6 +12260,9 @@ let resueltos = if body.has_collider {
                 cambios_foco: 0,
                 cambios_grab: 0,
                 ultimo_motivo: self.cursor_ultimo_motivo.clone(),
+                eventos_teclado: self.eventos_teclado,
+                eventos_raton: self.eventos_raton,
+                eventos_movimiento: self.eventos_movimiento,
             },
         );
     }
@@ -13660,6 +13692,18 @@ let resueltos = if body.has_collider {
         #[cfg(not(feature = "editor"))]
         let jugando = true;
         glass_scripting::app_info::set_playing(jugando);
+        // Application.isFocused (Unity): ventana OS enfocada y, en
+        // el editor, jugando con la Game View al frente. Sin evento
+        // de foco aún no se afirma foco.
+        #[cfg(feature = "editor")]
+        let enfocado = self.ventana_enfocada == Some(true)
+            && (self.is_standalone
+                || (jugando
+                    && self.editor_layout.viewport.active_tab
+                        == glass_editor::ViewportTab::GameView));
+        #[cfg(not(feature = "editor"))]
+        let enfocado = self.ventana_enfocada == Some(true);
+        glass_scripting::app_info::set_focused(enfocado);
         // La foto de Play se toma AQUÍ, antes de que ningún script o
         // paso de física de este frame toque la escena: la transición
         // se detecta al final del frame (handle_play_transitions) y
@@ -18632,8 +18676,9 @@ impl ApplicationHandler for GlassEngineApp {
     ) {
         // Delta relativo con el cursor capturado: no se agota en el
         // borde de la ventana (pitch al cielo).
-        if self.cursor_aplicado.0 == 1 {
-            if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            self.eventos_movimiento += 1;
+            if self.cursor_aplicado.0 == 1 {
                 self.mouse.on_mouse_motion(delta.0, delta.1);
             }
         }
@@ -19790,6 +19835,13 @@ impl ApplicationHandler for GlassEngineApp {
             return;
         }
 
+        match &event {
+            WindowEvent::KeyboardInput { .. } => self.eventos_teclado += 1,
+            WindowEvent::MouseInput { .. } => self.eventos_raton += 1,
+            WindowEvent::CursorMoved { .. } => self.eventos_movimiento += 1,
+            _ => {}
+        }
+
         #[cfg(feature = "editor")]
         if !self.is_standalone {
             if let Some(window) = &self.window {
@@ -19946,6 +19998,15 @@ impl ApplicationHandler for GlassEngineApp {
                     } else {
                         self.cursor_grab_actual = None;
                         self.cursor_ultimo_motivo = "foco_perdido".to_string();
+                        // Unity resetea los dispositivos al perder
+                        // foco: sin esto una tecla/botón pulsado al
+                        // salir queda pegado para siempre (el
+                        // Released nunca llega sin foco).
+                        self.keys_pressed.clear();
+                        self.keys_down_edge.clear();
+                        self.keys_up_edge.clear();
+                        self.mouse.reset_buttons();
+                        log::info!("Ventana sin foco: dispositivos de entrada reseteados");
                     }
                 }
             }
@@ -22901,6 +22962,40 @@ enum PlayTransition {
 
 /// EnterPlay solo en Edit→Playing (Paused→Playing es la misma sesión);
 /// StopPlay en Playing|Paused→Edit; el resto, None.
+/// Foco de teclado X11 directo (XSetInputFocus) sobre la ventana
+/// del editor/juego. Complementa `focus_window` de winit, que en
+/// X11 depende del gestor de ventanas. En Wayland no hay handle
+/// X11 y no se hace nada (el compositor manda, como en Unity).
+#[cfg(all(target_os = "linux", feature = "editor"))]
+fn enfocar_ventana_x11(window: &winit::window::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let ventana = match handle.as_raw() {
+        RawWindowHandle::Xlib(h) => h.window as u32,
+        RawWindowHandle::Xcb(h) => h.window.get(),
+        _ => return,
+    };
+    match x11rb::connect(None) {
+        Ok((conn, _)) => {
+            match conn.set_input_focus(InputFocus::PARENT, ventana, x11rb::CURRENT_TIME) {
+                Ok(cookie) => match cookie.check() {
+                    Ok(()) => {
+                        let _ = conn.flush();
+                        log::info!("Play: foco X11 directo concedido a la ventana {ventana}");
+                    }
+                    Err(e) => log::warn!("Play: XSetInputFocus rechazado: {e}"),
+                },
+                Err(e) => log::warn!("Play: XSetInputFocus no enviado: {e}"),
+            }
+        }
+        Err(e) => log::warn!("Play: sin conexión X11 para enfocar: {e}"),
+    }
+}
+
 #[cfg(feature = "editor")]
 fn play_transition(prev: glass_editor::PlayState, now: glass_editor::PlayState) -> PlayTransition {
     use glass_editor::PlayState as P;

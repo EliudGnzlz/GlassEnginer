@@ -157,6 +157,24 @@ impl MouseState {
         );
     }
 
+    /// Reset de botones al perder foco la ventana (Unity resetea
+    /// los dispositivos): ningún botón queda pegado si su
+    /// liberación ocurrió con otra ventana enfocada.
+    pub fn reset_buttons(&mut self) {
+        self.left_held = false;
+        self.right_held = false;
+        self.middle_held = false;
+        self.left_down_edge = false;
+        self.left_up_edge = false;
+        self.right_down_edge = false;
+        self.right_up_edge = false;
+        self.middle_down_edge = false;
+        self.middle_up_edge = false;
+        self.delta_x = 0.0;
+        self.delta_y = 0.0;
+        self.last_pos = None;
+    }
+
     /// Acumula rueda en líneas (+x derecha, +y arriba/adelante, semántica
     /// winit 0.30). El llamante conserva su propio acumulador para ScrollRect.
     pub fn on_scroll(&mut self, scroll_x: f32, scroll_y: f32) {
@@ -381,6 +399,23 @@ mod tests {
         assert_eq!(f2.down, 0);
         assert_eq!(f2.up, 1);
         assert_eq!(f2.held, 0);
+    }
+
+    #[test]
+    fn reset_buttons_al_perder_foco_no_deja_botones_pegados() {
+        let mut m = MouseState::new();
+        m.on_cursor_moved(0.0, 0.0);
+        m.on_cursor_moved(9.0, 9.0);
+        m.on_left_button(true);
+        m.on_right_button(true);
+        m.reset_buttons();
+        let f = m.take_frame();
+        assert_eq!((f.held, f.down, f.up), (0, 0, 0));
+        assert_eq!((f.delta_x, f.delta_y), (0.0, 0.0));
+        // El primer movimiento tras recuperar foco no inventa delta.
+        m.on_cursor_moved(100.0, 100.0);
+        let f = m.take_frame();
+        assert_eq!((f.delta_x, f.delta_y), (0.0, 0.0));
     }
 
     #[test]

@@ -118,6 +118,9 @@ struct ApplicationBridgeCallbacks {
     get_target_frame_rate: *const c_void,
     set_target_frame_rate: *const c_void,
     request_quit: *const c_void,
+    // Añadido AL FINAL: un ensamblado managed anterior lee solo los
+    // 8 punteros originales; este noveno queda fuera de su struct.
+    is_focused: *const c_void,
 }
 
 #[repr(C)]
@@ -1379,6 +1382,7 @@ impl ScriptHost {
                     set_target_frame_rate: crate::bindings::application_set_target_frame_rate
                         as *const c_void,
                     request_quit: crate::bindings::application_request_quit as *const c_void,
+                    is_focused: crate::bindings::application_is_focused as *const c_void,
                 }));
             }
         } else {

@@ -70,6 +70,7 @@ internal sealed class MagicMethods
         Update = FindByName("Update", null);
         FixedUpdate = FindByName("FixedUpdate", null);
         LateUpdate = FindByName("LateUpdate", null);
+        OnApplicationFocus = FindByName("OnApplicationFocus", typeof(bool));
 
         CollisionEnter = FindContact("OnCollisionEnter", typeof(UnityEngine.Collision), ContactParam.Collision);
         CollisionStay = FindContact("OnCollisionStay", typeof(UnityEngine.Collision), ContactParam.Collision);
@@ -96,6 +97,8 @@ internal sealed class MagicMethods
     internal MethodInfo? FixedUpdate { get; }
 
     internal MethodInfo? LateUpdate { get; }
+
+    internal MethodInfo? OnApplicationFocus { get; }
 
     internal ContactMethod? CollisionEnter { get; }
 

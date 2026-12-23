@@ -44,6 +44,10 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     private static readonly HashSet<string> s_warnedOnce = new();
     // Una vez por proceso: ResetAll no lo reinicia a propósito.
     private static float s_frameDeltaTime = 1f / 60f;
+    // Último foco despachado a OnApplicationFocus (null = aún ninguno:
+    // el primer frame de Play despacha el estado inicial, como Unity
+    // al ganar foco la Game View).
+    private static bool? s_ultimoFoco;
 
     private readonly Type _type;
     private readonly MagicMethods _magic;
@@ -383,6 +387,22 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
         UnityEngine.Time.BeginFrame(dt);
         s_frameDeltaTime = dt;
+
+        // OnApplicationFocus(bool) de Unity: al ganar/perder foco el
+        // jugador (en el editor, la Game View). Sin esto un script
+        // que pausa o captura el cursor según foco nunca se enteraba.
+        bool foco = UnityEngine.Application.isFocused;
+        if (s_ultimoFoco != foco)
+        {
+            s_ultimoFoco = foco;
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                if (snapshot[i] is MonoBehaviourHost h
+                    && h.State == HostState.Awake
+                    && h._magic.OnApplicationFocus is { } metodo)
+                    h.Call(metodo, new object?[] { foco }, "OnApplicationFocus");
+            }
+        }
         // Callbacks started/performed/canceled del Input System.
         UnityEngine.InputSystem.RegistroAcciones.PollTodas();
 

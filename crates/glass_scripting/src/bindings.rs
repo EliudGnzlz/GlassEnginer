@@ -961,6 +961,14 @@ pub unsafe extern "C" fn application_is_editor() -> i32 {
     i32::from(crate::app_info::is_editor_host())
 }
 
+/// 1 si el jugador tiene foco (`Application.isFocused`): ventana OS
+/// enfocada y, en el editor, Game View al frente.
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn application_is_focused() -> i32 {
+    i32::from(crate::app_info::is_focused())
+}
+
 /// Escribe en `out` un campo de texto de la información del proyecto.
 /// Claves: `productName`, `companyName`, `version`, `dataPath`,
 /// `projectRoot`. Con `cap == 0` sólo informa del tamaño necesario.

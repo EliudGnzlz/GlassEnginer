@@ -2682,6 +2682,13 @@ pub struct CursorObservabilidad {
     pub cambios_foco: u64,
     pub cambios_grab: u64,
     pub ultimo_motivo: String,
+    /// Eventos de entrada recibidos de winit desde el arranque
+    /// (teclado, botones de ratón, movimiento). Separan «el evento
+    /// no llega a la ventana» (foco OS) de «llega pero no llega al
+    /// personaje»: si no suben al pulsar, la ventana no tiene foco.
+    pub eventos_teclado: u64,
+    pub eventos_raton: u64,
+    pub eventos_movimiento: u64,
 }
 
 impl Default for CursorObservabilidad {
@@ -2698,6 +2705,9 @@ impl Default for CursorObservabilidad {
             cambios_foco: 0,
             cambios_grab: 0,
             ultimo_motivo: "sin_aplicar".to_string(),
+            eventos_teclado: 0,
+            eventos_raton: 0,
+            eventos_movimiento: 0,
         }
     }
 }
@@ -2723,6 +2733,9 @@ static CURSOR_OBS: std::sync::Mutex<CursorObservabilidad> =
         cambios_foco: 0,
         cambios_grab: 0,
         ultimo_motivo: String::new(),
+        eventos_teclado: 0,
+        eventos_raton: 0,
+        eventos_movimiento: 0,
     });
 
 /// Publica el estado observable; los contadores solo suben cuando
@@ -2859,6 +2872,9 @@ mod cursor_observabilidad_tests {
             cambios_foco: 0,
             cambios_grab: 0,
             ultimo_motivo: "test".to_string(),
+            eventos_teclado: 0,
+            eventos_raton: 0,
+            eventos_movimiento: 0,
         }
     }
 

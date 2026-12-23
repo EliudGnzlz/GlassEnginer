@@ -84,6 +84,13 @@ pub static IS_PLAYING: AtomicBool = AtomicBool::new(false);
 /// cuenta como jugador).
 pub static IS_EDITOR_HOST: AtomicBool = AtomicBool::new(false);
 
+/// Foco del jugador (`Application.isFocused`): en el editor Unity
+/// corresponde a que la Game View tenga foco; aquí el anfitrión lo
+/// escribe cada fotograma (ventana OS enfocada y vista de juego al
+/// frente en Play). Nace en false: sin ventana enfocada no se
+/// afirma foco que nadie concedió.
+pub static IS_FOCUSED: AtomicBool = AtomicBool::new(false);
+
 /// Petición de salida (`Application.Quit`): la levanta la fachada y
 /// la consume el bucle del anfitrión — en el jugador cierra la
 /// aplicación; en el editor detiene Play.
@@ -111,6 +118,14 @@ pub fn is_editor_host() -> bool {
 
 pub fn set_editor_host(value: bool) {
     IS_EDITOR_HOST.store(value, Ordering::SeqCst);
+}
+
+pub fn is_focused() -> bool {
+    IS_FOCUSED.load(Ordering::SeqCst)
+}
+
+pub fn set_focused(value: bool) {
+    IS_FOCUSED.store(value, Ordering::SeqCst);
 }
 
 pub fn request_quit() {
@@ -145,6 +160,16 @@ mod tests {
         request_quit();
         assert!(take_quit_request());
         assert!(!take_quit_request());
+    }
+
+    #[test]
+    fn is_focused_lo_escribe_el_anfitrion() {
+        let previo = is_focused();
+        set_focused(true);
+        assert!(is_focused());
+        set_focused(false);
+        assert!(!is_focused());
+        set_focused(previo);
     }
 
     #[test]

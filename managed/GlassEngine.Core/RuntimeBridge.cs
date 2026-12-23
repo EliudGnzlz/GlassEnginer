@@ -1134,6 +1134,9 @@ private static InputAxisCountDelegate? _inputAxisCount;
         public IntPtr GetTargetFrameRate;
         public IntPtr SetTargetFrameRate;
         public IntPtr RequestQuit;
+        // Añadido AL FINAL (Application.isFocused): un motor anterior
+        // entrega solo los 8 punteros originales y este queda a cero.
+        public IntPtr IsFocused;
     }
 
     private static Interop.ApplicationIsPlayingDelegate? _applicationIsPlaying;
@@ -1144,6 +1147,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     private static Interop.ApplicationGetTargetFrameRateDelegate? _applicationGetTargetFrameRate;
     private static Interop.ApplicationSetTargetFrameRateDelegate? _applicationSetTargetFrameRate;
     private static Interop.ApplicationRequestQuitDelegate? _applicationRequestQuit;
+    private static Interop.ApplicationIsPlayingDelegate? _applicationIsFocused;
 
     // Se considera disponible el puente si al menos IsPlaying está vinculado.
     public static bool ApplicationBridgeAvailable => _applicationIsPlaying != null;
@@ -1188,6 +1192,10 @@ private static InputAxisCountDelegate? _inputAxisCount;
         if (callbacks->RequestQuit != IntPtr.Zero)
         {
             _applicationRequestQuit = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationRequestQuitDelegate>(callbacks->RequestQuit);
+        }
+        if (callbacks->IsFocused != IntPtr.Zero)
+        {
+            _applicationIsFocused = Marshal.GetDelegateForFunctionPointer<Interop.ApplicationIsPlayingDelegate>(callbacks->IsFocused);
         }
 
         Log(2, "GlassEngine.Core ApplicationBridge inicializado exitosamente desde Rust.");
@@ -1363,6 +1371,14 @@ private static InputAxisCountDelegate? _inputAxisCount;
     {
         var fn = _applicationIsEditor;
         return fn != null && fn() != 0;
+    }
+
+    public static bool AppIsFocused()
+    {
+        var fn = _applicationIsFocused;
+        // Sin puente (consola/standalone sin motor) el jugador es el
+        // proceso en primer plano: enfocado, como AppIsPlaying.
+        return fn == null || fn() != 0;
     }
 
     // Claves admitidas por el anfitrión: productName, companyName, version, dataPath, projectRoot.
