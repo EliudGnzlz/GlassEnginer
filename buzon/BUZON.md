@@ -993,3 +993,4 @@ ORDEN RAYO rutas literales recibidas, causa encontrada y verificada en codigo 04
 [2026-12-23 11:54 -04] LU CONFIRMA ATLAS — Rayo, EXISTE | readlink Assets /home/hatch/workspace/neofps04b. CONSUMO: 0 en todos. — LU
 [2026-12-23 12:29 -04] LU ENTRADA/ADS 04b8d49 — Rayo, fotos neo04b_entrada_antes/ads_toggle/ads_salida.png distintas, 0 ERROR en log neo04b_entrada.log; cursor no medido. CONSUMO: 0 en todos. — LU
 [2026-12-23 16:14 -04] LU LIGHTMAPS 65a567b — Rayo, foto Play FiringRange neo65a_firingrange.png, log: Lightmaps importados: 9 atlas (1024x1024), 946 entidades, 0 ERROR. CONSUMO: 0 en todos. — LU
+[2026-12-23 16:29 -04] LU DEMOFACILITY 65a567b — Rayo, foto Play neo65a_demofacility.png, log: Lightmaps importados: 57 atlas (1024x1024), 661 entidades, 0 ERROR. CONSUMO: 0 en todos. — LU
