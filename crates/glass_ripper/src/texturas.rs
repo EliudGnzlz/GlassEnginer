@@ -12,7 +12,13 @@ const FIRMA_PNG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 ///   la cabecera es PNG.
 /// - jpg/jpeg/tga/bmp/gif → se decodifica con el crate `image` y se
 ///   codifica a PNG.
-/// - psd/exr y cualquier otra extensión → error Conversion con
+/// - exr → se decodifica lineal f32 (atlas de lightmap de Unity,
+///   half/PIZ) y se guarda en PNG con los valores LINEALES crudos
+///   recortados a 0..1, SIN curva sRGB: el runtime de lightmaps
+///   (`load_imported_lightmaps`) aplica lineal→sRGB una sola vez al
+///   cargar; codificar sRGB aquí la aplicaría dos veces. HDR >1 se
+///   recorta (deuda sRGB8 declarada) y se avisa.
+/// - psd y cualquier otra extensión → error Conversion con
 ///   motivo "formato de textura no convertible en v1: <ext>".
 pub fn convertir_textura(
     ruta: &str,
@@ -22,7 +28,41 @@ pub fn convertir_textura(
 ) -> Result<(Vec<u8>, Vec<String>), RipperError> {
     let extension = extension.trim_start_matches('.').to_lowercase();
 
+    let mut avisos_extra: Vec<String> = Vec::new();
     let png = match extension.as_str() {
+        "exr" => {
+            let atlas = crate::exr::decodificar_exr(bytes).map_err(|motivo| {
+                RipperError::Conversion {
+                    ruta: ruta.to_owned(),
+                    motivo,
+                }
+            })?;
+            let mut recortados = 0usize;
+            let mut rgba = image::RgbaImage::new(atlas.ancho, atlas.alto);
+            for (px, lineal) in rgba.pixels_mut().zip(&atlas.rgba) {
+                let mut canal = [0u8; 4];
+                for (i, v) in lineal.iter().enumerate() {
+                    if *v > 1.0 {
+                        recortados += 1;
+                    }
+                    canal[i] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+                *px = image::Rgba(canal);
+            }
+            if recortados > 0 {
+                avisos_extra.push(format!(
+                    "EXR HDR: {recortados} canales >1 recortados a 1 (PNG lineal 8-bit)"
+                ));
+            }
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                .map_err(|error| RipperError::Conversion {
+                    ruta: ruta.to_owned(),
+                    motivo: format!("no se pudo codificar el EXR como PNG: {error}"),
+                })?;
+            png
+        }
         "png" => {
             if !bytes.starts_with(&FIRMA_PNG) {
                 return Err(RipperError::Conversion {
@@ -64,7 +104,8 @@ pub fn convertir_textura(
     };
 
     let png = aplicar_ajustes_canales(ruta, png, meta)?;
-    Ok((png, avisos_de_ajustes(meta)))
+    avisos_extra.extend(avisos_de_ajustes(meta));
+    Ok((png, avisos_extra))
 }
 
 /// Aplica la semántica de canales del TextureImporter de Unity que el
@@ -327,5 +368,26 @@ mod tests {
         let (_, avisos) =
             convertir_textura("albedo.png", "png", PNG_MINIMO, Some(&meta)).unwrap();
         assert!(avisos.is_empty());
+    }
+
+    #[test]
+    fn exr_lightmap_guarda_lineal_crudo_sin_curva_srgb() {
+        // Atlas EXR de Unity: lineal 0.25 debe quedar 64 (crudo),
+        // no 137 (sRGB); el runtime aplica la curva una sola vez.
+        // HDR 4.0 recorta a 255 y avisa.
+        let mut img = image::Rgba32FImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([0.25, 0.5, 1.0, 1.0]));
+        img.put_pixel(1, 0, image::Rgba([4.0, 0.0, 0.0, 1.0]));
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, ImageFormat::OpenExr).unwrap();
+        let (png, avisos) =
+            convertir_textura("Lightmap-0_comp_light.exr", "exr", bytes.get_ref(), None)
+                .unwrap();
+        assert_eq!(
+            pixeles_de(&png),
+            vec![[64, 128, 255, 255], [255, 0, 0, 255]]
+        );
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].contains("recortados"), "{avisos:?}");
     }
 }
