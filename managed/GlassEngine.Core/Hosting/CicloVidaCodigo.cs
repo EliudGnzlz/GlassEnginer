@@ -42,6 +42,21 @@ internal static class CicloVidaCodigo
 
     private const int MaxProfundidad = 64;
 
+    /// <summary>
+    /// True si el tipo ejecuta en Edit como en Unity
+    /// ([ExecuteAlways]/[ExecuteInEditMode]): por defecto los
+    /// MonoBehaviour solo ejecutan en Play, y su Awake/OnEnable no
+    /// corre en Edit aunque SetActive o la aplicación del sobre de
+    /// escena lo pidan (fuga que inicializaba managers en Edit y
+    /// dejaba su proxy sin planificador de corrutinas).
+    /// </summary>
+    internal static bool EjecutaEnEdicion(MonoBehaviour mb)
+    {
+        Type tipo = mb.GetType();
+        return tipo.IsDefined(typeof(ExecuteAlways), inherit: true)
+            || tipo.IsDefined(typeof(ExecuteInEditMode), inherit: true);
+    }
+
     /// <summary>Tras AddComponent: despierta en el acto si se juega y el objeto está activo.</summary>
     internal static void AlAnadir(MonoBehaviour mb)
     {

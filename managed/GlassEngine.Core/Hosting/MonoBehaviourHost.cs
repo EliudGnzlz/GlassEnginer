@@ -289,11 +289,18 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     /// <summary>
     /// Despierta ya al usuario si sigue pendiente y su GameObject está
     /// activo. Lo usan las entradas que llegan antes del BeginFrame
-    /// (contacto, clic, evento de animación) y SetActive(true).
+    /// (contacto, clic, evento de animación) y SetActive(true). En
+    /// Edit no despierta scripts normales: como en Unity, su
+    /// Awake/OnEnable solo corre en Play (salvo
+    /// [ExecuteAlways]/[ExecuteInEditMode]); despertarlo al aplicar
+    /// el sobre de escena en Edit inicializaba managers fuera de
+    /// Play y su proxy de corrutinas nacía sin planificador.
     /// </summary>
     internal void EnsureAwake()
     {
-        if (State == HostState.Bound && Wrapped.gameObject.activeInHierarchy)
+        if (State == HostState.Bound
+            && Wrapped.gameObject.activeInHierarchy
+            && (UnityEngine.Application.isPlaying || CicloVidaCodigo.EjecutaEnEdicion(Wrapped)))
             RunAwake();
     }
 

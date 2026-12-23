@@ -4628,7 +4628,7 @@ private int _layer;
 
                 _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
                 _Registrar(methodName, inv);
-                inv.corrutina = Planificador()?.Start(_RutinaInvoke(inv, time), null)!;
+                inv.corrutina = PlanificadorParaInvoke()?.Start(_RutinaInvoke(inv, time), null)!;
             }
 
             /// <summary>
@@ -4645,7 +4645,7 @@ private int _layer;
 
                 _InvocacionProgramada inv = new _InvocacionProgramada { nombre = methodName };
                 _Registrar(methodName, inv);
-                inv.corrutina = Planificador()?.Start(_RutinaInvokeRepeating(inv, time, repeatRate), null)!;
+                inv.corrutina = PlanificadorParaInvoke()?.Start(_RutinaInvokeRepeating(inv, time, repeatRate), null)!;
             }
 
             /// <summary>
@@ -4699,18 +4699,9 @@ private int _layer;
             /// <summary>Host válido para arrancar corrutinas; loguea y devuelve null si no lo hay.</summary>
             private GlassEngine.Core.Hosting.CoroutineScheduler? HostParaCorrutinas()
             {
-                // Componente de código añadido fuera de Play y aún sin
-                // despertar: Unity lo habría despertado en AddComponent.
-                if (Host is null && _corrutinasCodigo is null)
-                    GlassEngine.Core.Hosting.CicloVidaCodigo.AsegurarDespierto(this);
-                var host = Planificador();
-                if (host is null)
-                {
-                    Debug.LogError(
-                        $"Coroutine couldn't be started because the script '{GetType().Name}' is not hosted by the engine");
-                    return null;
-                }
-
+                // Inactivo primero, como Unity: su error es el de objeto
+                // inactivo, no el de falta de host (comprobar el host
+                // antes enmascaraba la causa real).
                 if (!gameObject.activeInHierarchy)
                 {
                     Debug.LogError(
@@ -4718,7 +4709,53 @@ private int _layer;
                     return null;
                 }
 
+                var host = Planificador();
+                if (host is not null)
+                    return host;
+
+                // Sin planificador y sin jugar: el componente aún no
+                // despertó (proxy de manager creado en Edit); en Unity
+                // las corrutinas no corren en Edit y al entrar en Play
+                // su OnEnable/Start la pide de nuevo ya despierto. No
+                // es un error del script: se devuelve null en silencio.
+                if (!Application.isPlaying)
+                    return null;
+
+                // Jugando y activo pero aún sin despertar (añadido por
+                // código antes del primer BeginFrame): Unity lo habría
+                // despertado en AddComponent.
+                if (Host is not null)
+                    Host.EnsureAwake();
+                else
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.AsegurarDespierto(this);
+                host = Planificador();
+                if (host is null)
+                {
+                    Debug.LogError(
+                        $"Coroutine couldn't be started because the script '{GetType().Name}' is not hosted by the engine");
+                    return null;
+                }
+
                 return host;
+            }
+
+            /// <summary>
+            /// Planificador para Invoke/InvokeRepeating: como el de
+            /// corrutinas, despierta al componente si se juega y está
+            /// activo (antes se perdía en silencio si aún no había
+            /// planificador); en Edit o inactivo devuelve el que haya
+            /// o null, sin loguear.
+            /// </summary>
+            private GlassEngine.Core.Hosting.CoroutineScheduler? PlanificadorParaInvoke()
+            {
+                var host = Planificador();
+                if (host is not null || !Application.isPlaying || !gameObject.activeInHierarchy)
+                    return host;
+                if (Host is not null)
+                    Host.EnsureAwake();
+                else
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.AsegurarDespierto(this);
+                return Planificador();
             }
 
             /// <summary>

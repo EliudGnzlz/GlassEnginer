@@ -6465,8 +6465,16 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public static int OnDisableCount;
         public static int OnDestroyCount;
         public int valor;
+        public int pasosCorrutina;
         public SondaCicloVidaComponente? referenciaInterna;
         public UnityEngine.GameObject? referenciaExterna;
+
+        public System.Collections.IEnumerator RutinaSonda()
+        {
+            pasosCorrutina++;
+            yield return null;
+            pasosCorrutina++;
+        }
 
         // Métodos mágicos privados estilo Unity (ocultan los virtuales):
         // el despacho debe encontrar la declaración más derivada.
@@ -6553,6 +6561,34 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             UnityEngine.Object.Destroy(go);
             UnityEngine.Object.Destroy(goInactivo);
 
+            // Host de escena normal + SetActive (la vía del sobre de
+            // escena): en Edit su Awake NO debe correr (solo Play o
+            // [ExecuteAlways]); despertarlo en Edit inicializaba
+            // managers fuera de Play y su proxy nacía sin host de
+            // corrutinas (ERROR RuntimeBehaviour en Play limpio).
+            var goHost = new UnityEngine.GameObject("LifecycleProbeHost");
+            var hostSonda = new GlassEngine.Core.Hosting.MonoBehaviourHost(
+                typeof(SondaCicloVidaComponente));
+            hostSonda.EntityId = goHost.EntityId;
+            hostSonda.Awake();
+            int awakeAntesHost = SondaCicloVidaComponente.AwakeCount;
+            hostSonda.NotifyActiveChanged(true);
+            int awakeHostTrasSetActive =
+                SondaCicloVidaComponente.AwakeCount - awakeAntesHost;
+            hostSonda.OnDestroy();
+            UnityEngine.Object.Destroy(goHost);
+
+            // Proxy de manager añadido por código que pide corrutina
+            // en el acto: en Edit devuelve null sin ERROR (despierta
+            // al entrar en Play y su OnEnable/Start la pide de nuevo);
+            // en Play arranca y da el primer paso síncrono.
+            var goProxy = new UnityEngine.GameObject("LifecycleProbeProxy");
+            var proxy = goProxy.AddComponent<SondaCicloVidaComponente>();
+            var corrutinaProxy = proxy.StartCoroutine(proxy.RutinaSonda());
+            bool corrutinaProxyHandleNull = corrutinaProxy is null;
+            int corrutinaProxyPasos = proxy.pasosCorrutina;
+            UnityEngine.Object.Destroy(goProxy);
+
             var contextoFachada = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(
                 typeof(RuntimeBridge).Assembly);
             string json = System.Text.Json.JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, object?>
@@ -6579,6 +6615,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 ["clon_referencia_externa_compartida"] = clonReferenciaExternaCompartida,
                 ["clon_nombre"] = clonNombre,
                 ["ondestroy_del_clon"] = onDestroyDelClon,
+                ["awake_host_tras_setactive"] = awakeHostTrasSetActive,
+                ["corrutina_proxy_handle_null"] = corrutinaProxyHandleNull,
+                ["corrutina_proxy_pasos"] = corrutinaProxyPasos,
             });
 
             return EscribirUtf8EnBufer(json, bufer, capacidad);
