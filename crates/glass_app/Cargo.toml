@@ -38,9 +38,9 @@ egui = { workspace = true, optional = true }
 egui-winit = { workspace = true, optional = true }
 egui-ash-renderer = { workspace = true, optional = true }
 serde_json.workspace = true
+gilrs = "0.10"
+image = { workspace = true, features = ["exr"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
 x11rb = "0.13"
-gilrs = "0.10"
-image = { workspace = true, features = ["exr"] }
