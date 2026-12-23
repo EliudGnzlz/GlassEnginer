@@ -2656,6 +2656,98 @@ pub fn cursor() -> (i32, bool) {
     )
 }
 
+/// Observabilidad de foco/grab del cursor, publicada por la app y
+/// leída por el MCP (`glass_input_state`). Unity avisa de que el
+/// estado del cursor puede cambiarlo el SO o el propio editor
+/// (Escape, cambio de aplicación) y de que hay que comprobarlo al
+/// recuperar el foco: sin separar lo pedido de lo conseguido, un
+/// Locked que cae a Confined en la plataforma queda enmascarado.
+/// - `solicitado_*`: lo que pidió la fachada (`Cursor.lockState`).
+/// - `efectivo_modo`: intención tras las reglas de Play/Escape.
+/// - `grab_actual`: resultado de la última llamada de grab
+///   (0 None, 1 Locked, 2 Confined); `None` = desconocido (aún sin
+///   aplicar, error, o foco perdido sin liberación confirmada).
+/// - `visible_comandado`: visibilidad enviada a la ventana; winit
+///   no la confirma, así que es comandada, no verificada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorObservabilidad {
+    pub solicitado_modo: i32,
+    pub solicitado_visible: bool,
+    pub efectivo_modo: i32,
+    pub visible_comandado: bool,
+    pub grab_actual: Option<i32>,
+    pub grab_error: Option<String>,
+    pub liberado_escape: bool,
+    pub ventana_enfocada: Option<bool>,
+    pub cambios_foco: u64,
+    pub cambios_grab: u64,
+    pub ultimo_motivo: String,
+}
+
+impl Default for CursorObservabilidad {
+    fn default() -> Self {
+        Self {
+            solicitado_modo: 0,
+            solicitado_visible: true,
+            efectivo_modo: 0,
+            visible_comandado: true,
+            grab_actual: None,
+            grab_error: None,
+            liberado_escape: false,
+            ventana_enfocada: None,
+            cambios_foco: 0,
+            cambios_grab: 0,
+            ultimo_motivo: "sin_aplicar".to_string(),
+        }
+    }
+}
+
+impl CursorObservabilidad {
+    /// Lo conseguido no coincide con la intención efectiva (p. ej.
+    /// Locked pedido y Confined conseguido, o grab desconocido).
+    pub fn mismatch(&self) -> bool {
+        self.grab_actual != Some(self.efectivo_modo)
+    }
+}
+
+static CURSOR_OBS: std::sync::Mutex<CursorObservabilidad> =
+    std::sync::Mutex::new(CursorObservabilidad {
+        solicitado_modo: 0,
+        solicitado_visible: true,
+        efectivo_modo: 0,
+        visible_comandado: true,
+        grab_actual: None,
+        grab_error: None,
+        liberado_escape: false,
+        ventana_enfocada: None,
+        cambios_foco: 0,
+        cambios_grab: 0,
+        ultimo_motivo: String::new(),
+    });
+
+/// Publica el estado observable; los contadores solo suben cuando
+/// el foco o el grab cambian de verdad (publicar cada frame el
+/// mismo estado no los infla).
+pub fn publicar_cursor_observabilidad(mut nueva: CursorObservabilidad) {
+    if let Ok(mut actual) = CURSOR_OBS.lock() {
+        nueva.cambios_foco = actual.cambios_foco
+            + u64::from(
+                actual.ventana_enfocada.is_some()
+                    && actual.ventana_enfocada != nueva.ventana_enfocada,
+            );
+        nueva.cambios_grab = actual.cambios_grab
+            + u64::from(actual.grab_actual != nueva.grab_actual);
+        *actual = nueva;
+    }
+}
+
+pub fn cursor_observabilidad() -> CursorObservabilidad {
+    CURSOR_OBS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 /// CanvasGroup de una entidad según el puente instalado.
 pub(crate) fn canvas_group(entity_id: u64) -> Option<(f32, i32)> {
     if let Ok(cell) = get_bridge_cell().read() {
@@ -2747,5 +2839,51 @@ pub(crate) fn ui_clear_custom_mesh(entity_id: u64) -> bool {
         cell.ui_clear_custom_mesh(entity_id)
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod cursor_observabilidad_tests {
+    use super::*;
+
+    fn obs(grab: Option<i32>, foco: Option<bool>) -> CursorObservabilidad {
+        CursorObservabilidad {
+            solicitado_modo: 1,
+            solicitado_visible: false,
+            efectivo_modo: 1,
+            visible_comandado: false,
+            grab_actual: grab,
+            grab_error: None,
+            liberado_escape: false,
+            ventana_enfocada: foco,
+            cambios_foco: 0,
+            cambios_grab: 0,
+            ultimo_motivo: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn locked_que_cae_a_confined_es_mismatch_visible() {
+        // El fallback de plataforma no se enmascara como Locked.
+        assert!(obs(Some(2), Some(true)).mismatch());
+        assert!(!obs(Some(1), Some(true)).mismatch());
+        // Grab desconocido (foco perdido) también es mismatch.
+        assert!(obs(None, Some(false)).mismatch());
+    }
+
+    #[test]
+    fn contadores_solo_suben_con_cambio_real() {
+        publicar_cursor_observabilidad(obs(Some(1), Some(true)));
+        let base = cursor_observabilidad();
+        // Republicar lo mismo (cada frame) no infla contadores.
+        publicar_cursor_observabilidad(obs(Some(1), Some(true)));
+        let misma = cursor_observabilidad();
+        assert_eq!(misma.cambios_foco, base.cambios_foco);
+        assert_eq!(misma.cambios_grab, base.cambios_grab);
+        // Perder foco y grab desconocido: +1 y +1.
+        publicar_cursor_observabilidad(obs(None, Some(false)));
+        let perdida = cursor_observabilidad();
+        assert_eq!(perdida.cambios_foco, base.cambios_foco + 1);
+        assert_eq!(perdida.cambios_grab, base.cambios_grab + 1);
     }
 }

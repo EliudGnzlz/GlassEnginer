@@ -893,7 +893,27 @@ fn handler_glass_input_state(_ctx: &mut ToolCtx<'_>) -> McpResponse {
             })
         })
         .collect();
+    let cur = glass_scripting::bridge::cursor_observabilidad();
+    let nombre_modo = |m: i32| match m {
+        1 => "locked",
+        2 => "confined",
+        _ => "none",
+    };
     let texto = serde_json::to_string_pretty(&json!({
+        "cursor": {
+            "requested_mode": nombre_modo(cur.solicitado_modo),
+            "requested_visible": cur.solicitado_visible,
+            "effective_mode": nombre_modo(cur.efectivo_modo),
+            "commanded_visible": cur.visible_comandado,
+            "grab_actual": cur.grab_actual.map(nombre_modo),
+            "grab_error": cur.grab_error,
+            "mismatch": cur.mismatch(),
+            "released_by_escape": cur.liberado_escape,
+            "window_focused": cur.ventana_enfocada,
+            "focus_changes": cur.cambios_foco,
+            "grab_changes": cur.cambios_grab,
+            "last_reason": cur.ultimo_motivo,
+        },
         "move_x": st.move_x,
         "move_z": st.move_z,
         "jump": st.jump,
@@ -1299,7 +1319,7 @@ pub static DEFS_RESTO: &[ToolDef] = &[
     },
     ToolDef {
         nombre: "glass_input_state",
-        descripcion: r#"Devuelve el estado de entrada en vivo del último frame publicado por la app: teclas mantenidas/pulsadas/soltadas por nombre canónico, botones y posición/delta del ratón, ejes configurables con valor y botón, y move_x/move_z/jump/run/camera. Para diagnosticar si una tecla o clic llega al motor durante Play."#,
+        descripcion: r#"Devuelve el estado de entrada en vivo del último frame publicado por la app: teclas mantenidas/pulsadas/soltadas por nombre canónico, botones y posición/delta del ratón, ejes configurables con valor y botón, move_x/move_z/jump/run/camera y bloque cursor (modo solicitado/efectivo, grab realmente conseguido con mismatch si Locked cayó a Confined o es desconocido, liberado por Escape, foco de ventana y contadores). Para diagnosticar si una tecla o clic llega al motor durante Play y si el cursor está capturado de verdad."#,
         input_schema: schema_glass_input_state,
         handler: handler_glass_input_state,
         mutante: false,

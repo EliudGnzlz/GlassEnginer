@@ -5009,6 +5009,16 @@ struct GlassEngineApp {
     /// liberó a mano hasta el siguiente clic (como el editor Unity).
     cursor_aplicado: (i32, bool),
     cursor_liberado_escape: bool,
+    /// Observabilidad foco/grab (MCP `glass_input_state`): foco de
+    /// ventana (None hasta el primer evento), grab realmente
+    /// conseguido (None = desconocido/error/foco perdido), último
+    /// error de grab y si hay que reaplicar al recuperar el foco
+    /// (Unity resetea el cursor al cambiar de aplicación).
+    ventana_enfocada: Option<bool>,
+    cursor_grab_actual: Option<i32>,
+    cursor_grab_error: Option<String>,
+    cursor_reaplicar: bool,
+    cursor_ultimo_motivo: String,
     /// Gesto de clic sobre botones del Canvas en curso (solo standalone).
     rastreador_clic: glass_ui::api::RastreadorClic,
     /// Despachador de eventos de puntero de EventSystems (F10): se
@@ -6894,6 +6904,11 @@ impl GlassEngineApp {
             mouse: mouse_input::MouseState::new(),
             cursor_aplicado: (0, true),
             cursor_liberado_escape: false,
+            ventana_enfocada: None,
+            cursor_grab_actual: None,
+            cursor_grab_error: None,
+            cursor_reaplicar: true,
+            cursor_ultimo_motivo: "sin_aplicar".to_string(),
             rastreador_clic: glass_ui::api::RastreadorClic::new(),
             despachador_puntero: glass_ui::eventos::DespachadorPuntero::new(),
             press_puntero: None,
@@ -12131,7 +12146,11 @@ let resueltos = if body.has_collider {
     /// Aplica Cursor.lockState/visible de la fachada a la ventana,
     /// como Unity: Locked centra e inmoviliza el cursor y el delta
     /// sigue llegando (MouseMotion); fuera de Play en el editor se
-    /// libera siempre para no secuestrar la UI.
+    /// libera siempre para no secuestrar la UI. Publica la
+    /// observabilidad foco/grab para el MCP: lo pedido, la
+    /// intención efectiva y el grab realmente conseguido (un
+    /// Locked que cae a Confined se ve como Confined, no se
+    /// enmascara). Se llama cada frame desde `render_frame`.
     fn aplicar_cursor(&mut self) {
         let (modo_pedido, visible_pedido) = glass_scripting::bridge::cursor();
         #[cfg(feature = "editor")]
@@ -12145,32 +12164,75 @@ let resueltos = if body.has_collider {
             0
         };
         let visible = if modo == 1 { false } else { visible_pedido || modo == 0 };
-        if (modo, visible) == self.cursor_aplicado {
-            return;
+        if (modo, visible) != self.cursor_aplicado || self.cursor_reaplicar {
+            if let Some(window) = self.window.as_ref().map(|w| &w.inner) {
+                use winit::window::CursorGrabMode;
+                // Resultado real de cada intento: el fallback
+                // Locked->Confined queda registrado como Confined.
+                let (grab_actual, grab_error) = match modo {
+                    1 => match window.set_cursor_grab(CursorGrabMode::Locked) {
+                        Ok(()) => (Some(1), None),
+                        Err(e_locked) => match window.set_cursor_grab(CursorGrabMode::Confined) {
+                            Ok(()) => (
+                                Some(2),
+                                Some(format!("Locked no disponible ({e_locked}); Confined")),
+                            ),
+                            Err(e) => (None, Some(format!("Locked: {e_locked}; Confined: {e}"))),
+                        },
+                    },
+                    2 => match window.set_cursor_grab(CursorGrabMode::Confined) {
+                        Ok(()) => (Some(2), None),
+                        Err(e) => (None, Some(e.to_string())),
+                    },
+                    _ => match window.set_cursor_grab(CursorGrabMode::None) {
+                        Ok(()) => (Some(0), None),
+                        Err(e) => (None, Some(e.to_string())),
+                    },
+                };
+                if grab_actual.is_none() {
+                    log::warn!(
+                        "Cursor: no se pudo aplicar grab modo {modo}: {}",
+                        grab_error.as_deref().unwrap_or("?")
+                    );
+                }
+                self.cursor_grab_actual = grab_actual;
+                self.cursor_grab_error = grab_error;
+                window.set_cursor_visible(visible);
+                if modo == 1 {
+                    let size = window.inner_size();
+                    let centro = winit::dpi::PhysicalPosition::new(
+                        f64::from(size.width) / 2.0,
+                        f64::from(size.height) / 2.0,
+                    );
+                    let _ = window.set_cursor_position(centro);
+                    self.mouse.reset_last_pos(centro.x, centro.y);
+                }
+                self.cursor_aplicado = (modo, visible);
+                self.cursor_reaplicar = false;
+                self.cursor_ultimo_motivo = if self.cursor_liberado_escape {
+                    "escape".to_string()
+                } else if !jugando {
+                    "fuera_de_play".to_string()
+                } else {
+                    "aplicado".to_string()
+                };
+            }
         }
-        let Some(window) = self.window.as_ref().map(|w| &w.inner) else { return };
-        use winit::window::CursorGrabMode;
-        let grab = match modo {
-            1 => window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined)),
-            2 => window.set_cursor_grab(CursorGrabMode::Confined),
-            _ => window.set_cursor_grab(CursorGrabMode::None),
-        };
-        if let Err(e) = grab {
-            log::warn!("Cursor: no se pudo aplicar grab modo {modo}: {e}");
-        }
-        window.set_cursor_visible(visible);
-        if modo == 1 {
-            let size = window.inner_size();
-            let centro = winit::dpi::PhysicalPosition::new(
-                f64::from(size.width) / 2.0,
-                f64::from(size.height) / 2.0,
-            );
-            let _ = window.set_cursor_position(centro);
-            self.mouse.reset_last_pos(centro.x, centro.y);
-        }
-        self.cursor_aplicado = (modo, visible);
+        glass_scripting::bridge::publicar_cursor_observabilidad(
+            glass_scripting::bridge::CursorObservabilidad {
+                solicitado_modo: modo_pedido,
+                solicitado_visible: visible_pedido,
+                efectivo_modo: modo,
+                visible_comandado: visible,
+                grab_actual: self.cursor_grab_actual,
+                grab_error: self.cursor_grab_error.clone(),
+                liberado_escape: self.cursor_liberado_escape,
+                ventana_enfocada: self.ventana_enfocada,
+                cambios_foco: 0,
+                cambios_grab: 0,
+                ultimo_motivo: self.cursor_ultimo_motivo.clone(),
+            },
+        );
     }
 
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -12188,6 +12250,13 @@ let resueltos = if body.has_collider {
             let server = self.mcp_server.clone();
             server.pump_queue_with(|tool, args| self.ejecutar_tool_app(tool, args));
         }
+
+        // Cursor de la fachada (Cursor.lockState/visible) a la
+        // ventana, cada frame: antes `aplicar_cursor` solo se
+        // llamaba desde el test M7 y el grab nunca se aplicaba en
+        // Play real (el pitch llegaba por CursorMoved, no por
+        // MouseMotion capturado).
+        self.aplicar_cursor();
 
         // Antes de recargar o expulsar activos hay que garantizar que la GPU
         // terminó el frame anterior: la recarga en caliente y `evict_idle`
@@ -19862,6 +19931,24 @@ impl ApplicationHandler for GlassEngineApp {
             // de juego y los clics del Canvas. No consume el evento: en
             // modo editor, egui-winit ya recibió su copia más arriba y la
             // UI del editor se comporta exactamente como antes.
+            // Foco de ventana: Unity resetea el cursor al cambiar de
+            // aplicación y hay que comprobar/restaurar el estado al
+            // recuperar el foco. Al perderlo el grab queda
+            // desconocido (no se afirma liberado sin confirmación) y
+            // al recuperarlo se reaplica lo pedido si sigue en Play
+            // y Escape no lo liberó (aplicar_cursor decide el modo).
+            WindowEvent::Focused(enfocada) => {
+                if self.ventana_enfocada != Some(enfocada) {
+                    self.ventana_enfocada = Some(enfocada);
+                    if enfocada {
+                        self.cursor_reaplicar = true;
+                        self.cursor_ultimo_motivo = "foco_recuperado".to_string();
+                    } else {
+                        self.cursor_grab_actual = None;
+                        self.cursor_ultimo_motivo = "foco_perdido".to_string();
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if self.cursor_aplicado.0 == 1 {
                     // Capturado: el delta viene de MouseMotion; la

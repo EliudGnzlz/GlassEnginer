@@ -250,7 +250,9 @@ mod tests {
     // Regenerada al ampliar `glass_editor_selection` con
     // set_collider_edit (misma tool, descripción nueva).
     // Regenerada al añadir `glass_lightmap_info` (113 -> 114).
-    const TOOLS_LIST_GOLDEN_HASH: u64 = 15021477879818671679;
+    // Regenerada al ampliar `glass_input_state` con el bloque
+    // cursor foco/grab (misma tool, descripción nueva).
+    const TOOLS_LIST_GOLDEN_HASH: u64 = 9871051035226288444;
 
     #[test]
     fn snapshot_tools_list_contra_dorada() {
