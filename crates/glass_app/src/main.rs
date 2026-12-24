@@ -65,6 +65,7 @@ mod prefabs_vivos;
 mod luces_objeto;
 mod ibl;
 mod mouse_input;
+mod clips_proyecto;
 mod logfile;
 #[cfg(feature = "editor")]
 mod proyecto_lock;
@@ -4992,6 +4993,11 @@ struct GlassEngineApp {
     /// Si ya se avisó en consola de que la escena tiene scripts sin instanciar.
     aviso_escena_consola_hecho: bool,
     pub audio_system: Arc<AudioSystem>,
+    /// Huellas de los clips `.wav` del proyecto ya registrados en
+    /// el backend de audio (ver `clips_proyecto`): re-escanear al
+    /// abrir proyecto y al entrar en Play solo carga los nuevos.
+    clips_proyecto_cache:
+        std::collections::HashMap<std::path::PathBuf, clips_proyecto::HuellaClip>,
     pub physics_world: Arc<Mutex<PhysicsWorld>>,
     /// Lightmap horneado de la escena en curso (bake, etapa 3b): el
     /// atlas y los grupos por entidad, si la escena tiene bake en
@@ -6925,6 +6931,7 @@ impl GlassEngineApp {
             aviso_dotnet_consola_hecho: None,
             aviso_escena_consola_hecho: false,
             audio_system,
+            clips_proyecto_cache: std::collections::HashMap::new(),
             physics_world,
             lightmap_runtime: None,
             pending_script_spawns: Arc::new(Mutex::new(Vec::new())),
@@ -8131,6 +8138,45 @@ fn lanzar_hub_al_salir() {
     /// "scene" de project.glass o el primer *.scene.json), la carga o
     /// deja la escena vacia, apunta el panel y el vigia a los assets
     /// del proyecto, lo registra, guarda el registro y entra al editor.
+    /// Registra en el backend de audio los clips `.wav` del
+    /// proyecto (todo `Assets/`, recursivo, por stem): el
+    /// mecanismo Unity de resolver el `AudioClip` serializado
+    /// contra los activos del proyecto, no solo contra
+    /// `assets/audio/` del directorio de lanzamiento. Se llama
+    /// al abrir el proyecto y al entrar en Play (cubre lo
+    /// importado con el proyecto ya abierto); la caché de
+    /// huellas hace que solo se carguen los nuevos/cambiados.
+    fn cargar_clips_audio_proyecto(&mut self, raiz: &std::path::Path) {
+        let escaneo = clips_proyecto::escanear_clips(raiz, &mut self.clips_proyecto_cache);
+        for (nombre, ganador, perdedor) in &escaneo.colisiones {
+            log::warn!(
+                "Audio: dos clips se llaman '{nombre}' ({} y {}); por nombre gana el primero",
+                ganador.display(),
+                perdedor.display()
+            );
+        }
+        let mut cargados = 0_usize;
+        for (nombre, ruta) in &escaneo.cargar {
+            match std::fs::read(ruta) {
+                Ok(bytes) => {
+                    self.audio_system.load_clip(nombre.clone(), bytes);
+                    cargados += 1;
+                }
+                Err(e) => {
+                    log::warn!("Audio: no se pudo leer el clip {}: {e}", ruta.display());
+                    // Sin huella en caché: el siguiente escaneo reintenta.
+                    self.clips_proyecto_cache.remove(ruta);
+                }
+            }
+        }
+        if cargados > 0 || escaneo.total > 0 {
+            log::info!(
+                "Audio: {cargados} clips .wav del proyecto registrados ({} en total bajo Assets/)",
+                escaneo.total
+            );
+        }
+    }
+
     #[cfg(feature = "editor")]
     fn abrir_proyecto(&mut self, path: &std::path::Path) {
         // 0) Lock de proyecto (P1): antes de cargar nada. Si otra
@@ -8218,6 +8264,8 @@ fn lanzar_hub_al_salir() {
             self.lock_proyecto = Some(lock);
         }
         self.raiz_proyecto_actual = Some(path.to_path_buf());
+        // Clips del proyecto resueltos por nombre antes de Play.
+        self.cargar_clips_audio_proyecto(path);
         // El gestor y la librería de materiales físicos ya se reanclaron
         // a este proyecto ANTES de cargar la escena (ver reanclar_al_proyecto
         // más arriba): las cargas por nombre y los .physmat.json de la
@@ -11236,6 +11284,11 @@ fn lanzar_hub_al_salir() {
             return;
         }
         self.play_scripts_preparados = true;
+        // Clips importados con el proyecto ya abierto: resueltos
+        // antes del primer tick (la caché evita recargar).
+        if let Some(raiz) = self.raiz_proyecto_actual.clone() {
+            self.cargar_clips_audio_proyecto(&raiz);
+        }
         if self.play_snapshot.is_none() {
             if let Ok(scene) = self.scene_state.lock() {
                 self.play_snapshot = Some((*scene).clone());
@@ -11295,6 +11348,12 @@ fn lanzar_hub_al_salir() {
         let now = self.editor_layout.viewport.play_state;
         match play_transition(self.prev_play_state, now) {
             PlayTransition::EnterPlay => {
+                // Sesión nueva: un Escape de la sesión anterior no
+                // puede dejar el cursor liberado en esta (en Unity
+                // entrar en Play enfoca la Game View y la captura
+                // pedida por los scripts se aplica sin clic previo).
+                self.cursor_liberado_escape = false;
+                self.cursor_reaplicar = true;
                 // Clear on Play (U7-B): la consola se limpia al entrar en
                 // Play (la reanudación desde Pausa no limpia).
                 if self.editor_layout.console.clear_on_play {
@@ -11419,6 +11478,8 @@ fn lanzar_hub_al_salir() {
                 let _ = self.script_host.run_runtime_init_hooks(0);
             }
             PlayTransition::StopPlay => {
+                self.cursor_liberado_escape = false;
+                self.cursor_reaplicar = true;
                 // Destruir los CC autorados creados al entrar (la lista
                 // guardada, no la escena actual: durante Play la escena
                 // pudo cambiar o perder entidades) antes de restaurar,
@@ -12726,6 +12787,36 @@ let resueltos = if body.has_collider {
     /// Locked que cae a Confined se ve como Confined, no se
     /// enmascara). Se llama cada frame desde `render_frame`.
     fn aplicar_cursor(&mut self) {
+        // Foco real de la ventana, sondeado cada frame: winit no
+        // garantiza un `Focused(true)` inicial si la ventana nace
+        // enfocada, y `ventana_enfocada` quedaba en None para
+        // siempre. Con eso `Application.isFocused` era false en
+        // todo Play (el teclado llegaba igual, sin puerta), los
+        // scripts nunca recibían `OnApplicationFocus(true)` ni
+        // pedían `Cursor.lockState=Locked`, y el ratón no giraba
+        // hasta clicar la vista. En Unity la Game View nace
+        // enfocada al entrar en Play y ese foco es el que dispara
+        // la captura; aquí se mide el foco OS real, no se afirma.
+        if let Some(window) = self.window.as_ref().map(|w| &w.inner) {
+            let enfocada = window.has_focus();
+            if self.ventana_enfocada != Some(enfocada) {
+                let primera = self.ventana_enfocada.is_none();
+                self.ventana_enfocada = Some(enfocada);
+                if enfocada {
+                    self.cursor_reaplicar = true;
+                    self.cursor_ultimo_motivo = "foco_recuperado".to_string();
+                } else if !primera {
+                    // Pérdida real (no el estado inicial): mismo
+                    // reset de dispositivos que el evento Focused.
+                    self.cursor_grab_actual = None;
+                    self.cursor_ultimo_motivo = "foco_perdido".to_string();
+                    self.keys_pressed.clear();
+                    self.keys_down_edge.clear();
+                    self.keys_up_edge.clear();
+                    self.mouse.reset_buttons();
+                }
+            }
+        }
         let (modo_pedido, visible_pedido) = glass_scripting::bridge::cursor();
         #[cfg(feature = "editor")]
         let jugando = self.is_standalone
@@ -12763,7 +12854,7 @@ let resueltos = if body.has_collider {
                         Err(e) => (None, Some(e.to_string())),
                     },
                 };
-                if grab_actual.is_none() {
+                if grab_actual.is_none() && grab_error != self.cursor_grab_error {
                     log::warn!(
                         "Cursor: no se pudo aplicar grab modo {modo}: {}",
                         grab_error.as_deref().unwrap_or("?")
@@ -12782,7 +12873,11 @@ let resueltos = if body.has_collider {
                     self.mouse.reset_last_pos(centro.x, centro.y);
                 }
                 self.cursor_aplicado = (modo, visible);
-                self.cursor_reaplicar = false;
+                // Grab fallido (p. ej. ventana aún sin foco OS en
+                // el primer frame de Play): reintentar el frame
+                // siguiente en vez de darlo por aplicado para
+                // siempre; el aviso ya se deduplica por texto.
+                self.cursor_reaplicar = grab_actual.is_none() && modo != 0;
                 self.cursor_ultimo_motivo = if self.cursor_liberado_escape {
                     "escape".to_string()
                 } else if !jugando {
@@ -19515,6 +19610,9 @@ impl ApplicationHandler for GlassEngineApp {
             .map(|m| m.vfs().root().to_path_buf());
         if let Some(raiz) = raiz_info {
             registrar_info_aplicacion(&raiz);
+            // Clips del proyecto/juego resueltos por nombre también
+            // en el jugador puro (su raíz es la del gestor).
+            self.cargar_clips_audio_proyecto(&raiz);
         }
         // La fachada cargada tiene que ser la de las fuentes vigentes:
         // si el DLL es viejo, los scripts del proyecto compilan contra
@@ -20581,7 +20679,11 @@ impl ApplicationHandler for GlassEngineApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed && button == MouseButton::Left {
+                // Clic en la vista recaptura tras Escape (Unity:
+                // clicar la Game View le devuelve el foco); vale
+                // cualquier botón, no solo el izquierdo, para que
+                // el primer clic derecho (ADS) no se gaste en eso.
+                if pressed {
                     self.cursor_liberado_escape = false;
                 }
                 match button {

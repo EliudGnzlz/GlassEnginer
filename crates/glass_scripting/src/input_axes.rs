@@ -637,6 +637,20 @@ mod tests {
         assert_eq!(down, [0, 0]);
         assert_eq!(up, [a, f12]);
 
+        // Sonda recarga (R): el borde de bajada se entrega una
+        // sola vez aunque la tecla siga pulsada, y el de subida
+        // al soltar; un segundo toque vuelve a entregar down.
+        reset_key_masks();
+        let r = 1u64 << key_bit_index("r").expect("r canónica");
+        let (held, down, _) = key_masks([r, 0]);
+        assert_eq!((held, down), ([r, 0], [r, 0]));
+        let (_, down, _) = key_masks([r, 0]);
+        assert_eq!(down, [0, 0], "mantenida: sin down repetido");
+        let (_, _, up) = key_masks([0, 0]);
+        assert_eq!(up, [r, 0]);
+        let (_, down, _) = key_masks([r, 0]);
+        assert_eq!(down, [r, 0], "segundo toque: down otra vez");
+
         reset_key_masks();
     }
 }

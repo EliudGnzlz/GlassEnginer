@@ -124,7 +124,7 @@ internal static class SerializedFields
                     or "m_EditorHideFlags" or "m_EditorClassIdentifier"
                     or "m_CorrespondingSourceObject")
                 continue;
-            FieldInfo? campo = BuscarCampo(tipo, nombre);
+            FieldInfo? campo = BuscarCampo(tipo, nombre) ?? BuscarCampoConvencion(tipo, nombre);
             if (campo is null)
             {
                 // Fachada uGUI/TMP: Unity serializa m_Foo y la
@@ -302,6 +302,46 @@ internal static class SerializedFields
             foreach (FormerlySerializedAsAttribute alias in campo.GetCustomAttributes<FormerlySerializedAsAttribute>(inherit: false))
             {
                 if (alias.OldName == nombre)
+                    return campo;
+            }
+        }
+        return null;
+    }
+
+    // Convenciones de nombre de Unity cuando el exacto y el alias
+    // fallan: el dato serializado `m_Foo` puede vivir en el campo
+    // de respaldo de la auto-propiedad `foo`
+    // (`<foo>k__BackingField`, lo que Unity serializa con
+    // [field: SerializeField]) o en un campo `m_foo`/`_foo`/`foo`
+    // sin [SerializeField] visible para la elegibilidad (p. ej.
+    // declarado en una base de otro ensamblado). Si el dato está
+    // en el activo, Unity lo serializó desde algún campo: se
+    // busca ese campo antes de declarar el dato desconocido.
+    private static FieldInfo? BuscarCampoConvencion(Type tipo, string nombre)
+    {
+        if (!nombre.StartsWith("m_", StringComparison.Ordinal) || nombre.Length <= 2)
+            return null;
+        string resto = nombre[2..];
+        string camel = char.ToLowerInvariant(resto[0]) + resto[1..];
+        string[] candidatos =
+        {
+            $"<{camel}>k__BackingField",
+            $"m_{camel}",
+            $"_{camel}",
+            camel,
+            resto,
+        };
+        foreach (string candidato in candidatos)
+        {
+            for (Type? nivel = tipo;
+                 nivel is not null && nivel != typeof(MonoBehaviour)
+                     && nivel != typeof(object) && nivel != typeof(ValueType);
+                 nivel = nivel.BaseType)
+            {
+                FieldInfo? campo = nivel.GetField(candidato,
+                    Instancia | BindingFlags.DeclaredOnly);
+                if (campo is not null && !campo.IsInitOnly
+                    && !campo.IsDefined(typeof(NonSerializedAttribute), inherit: false))
                     return campo;
             }
         }

@@ -374,6 +374,44 @@ mod tests {
         assert_eq!(f.up & 2, 2);
     }
 
+    /// Sonda ADS toggle al primer intento: un consumidor que
+    /// alterna estado en el borde de bajada del botón derecho
+    /// entra con el primer clic y sale con el segundo, sin
+    /// re-alternar mientras se mantiene ni al soltar.
+    #[test]
+    fn toggle_derecho_primer_clic_entra_segundo_sale() {
+        let mut m = MouseState::new();
+        let mut apuntando = false;
+        let mut alternancias = 0;
+        fn frame(m: &mut MouseState, apuntando: &mut bool, alternancias: &mut i32) -> MouseFrame {
+            let f = m.take_frame();
+            if f.down & 2 != 0 {
+                *apuntando = !*apuntando;
+                *alternancias += 1;
+            }
+            f
+        }
+        // Primer clic derecho: entra en ese mismo frame.
+        m.on_right_button(true);
+        let f = frame(&mut m, &mut apuntando, &mut alternancias);
+        assert!(apuntando && f.held & 2 != 0);
+        // Mantenido varios frames: no re-alterna.
+        for _ in 0..5 {
+            frame(&mut m, &mut apuntando, &mut alternancias);
+        }
+        assert!(apuntando && alternancias == 1);
+        // Soltar no alterna; segundo clic sale al primer intento.
+        m.on_right_button(false);
+        frame(&mut m, &mut apuntando, &mut alternancias);
+        assert!(apuntando && alternancias == 1);
+        m.on_right_button(true);
+        frame(&mut m, &mut apuntando, &mut alternancias);
+        assert!(!apuntando && alternancias == 2);
+        m.on_right_button(false);
+        frame(&mut m, &mut apuntando, &mut alternancias);
+        assert!(!apuntando && alternancias == 2);
+    }
+
     #[test]
     fn rueda_se_acumula_y_se_consume_una_vez() {
         let mut m = MouseState::new();
