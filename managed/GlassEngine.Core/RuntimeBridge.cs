@@ -7405,6 +7405,132 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    /// <summary>
+    /// Domain reload equivalente (frente 3, cierre .127): reinicia
+    /// los estáticos del ensamblado del proyecto a su inicializador
+    /// y quita sus suscriptores de los eventos estáticos de la
+    /// fachada, como Unity al entrar/salir de Play. El motor lo
+    /// llama tras el teardown de instancias y ANTES de los ganchos
+    /// [RuntimeInitializeOnLoadMethod] (que pueden poblar estáticos
+    /// de la sesión nueva). Devuelve campos reiniciados; 0 = sin
+    /// proyecto cargado; -1 = error interno ya logueado. Mecanismo
+    /// y deudas en Hosting/ResetEstaticosUsuario.cs.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ResetUserStatics")]
+    public static int ResetUserStatics()
+    {
+        try
+        {
+            var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
+                _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
+            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Cctors} constructores estáticos, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos.");
+            return r.Campos;
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"ResetUserStatics falló: {ex.Message}");
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// Sonda E2E de domain reload: muta SondaDomainReload como un
+    /// primer Play, corre el mismo núcleo de reset de producción y
+    /// mide contador/inicializador/lista/handlers antes y después,
+    /// incluido un segundo Play simulado (el handler no debe
+    /// duplicar). Idempotente: empieza limpiando su propio estado
+    /// porque el lector de búfer Rust la llama dos veces.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "DomainReloadProbe")]
+    public static int DomainReloadProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            Assembly fachada = typeof(RuntimeBridge).Assembly;
+            Type sonda = typeof(GlassEngine.Core.Scripts.SondaDomainReload);
+            int HandlersEscena()
+            {
+                FieldInfo? campo = typeof(UnityEngine.SceneManagement.SceneManager)
+                    .GetField("sceneLoaded", BindingFlags.Static
+                        | BindingFlags.Public | BindingFlags.NonPublic);
+                return campo?.GetValue(null) is Delegate d
+                    ? d.GetInvocationList().Length
+                    : 0;
+            }
+
+            // Estado conocido de partida (idempotencia entre llamadas).
+            GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .LimpiarSuscriptoresFachada(fachada, fachada, Log);
+            GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .ReiniciarTipos(new[] { sonda }, Log);
+            int baseEscena = HandlersEscena();
+
+            // Play 1: mutación + suscripciones tipo Awake.
+            GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
+            int llamadasPlay1 =
+                GlassEngine.Core.Scripts.SondaDomainReload.DispararPropio();
+            int contadorAntes = GlassEngine.Core.Scripts.SondaDomainReload.Contador;
+            int inicializadorAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.ConInicializador;
+            int listaAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.Lista?.Count ?? -1;
+            int handlersPlay1 = HandlersEscena() - baseEscena;
+
+            // Stop -> Play: el reset de producción (la sonda vive en
+            // la fachada, así que la limpieza de suscriptores la
+            // busca en ese ensamblado; en producción busca en el del
+            // proyecto).
+            int limpiados = GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .LimpiarSuscriptoresFachada(fachada, fachada, Log);
+            var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .ReiniciarTipos(new[] { sonda }, Log);
+            int contadorDespues = GlassEngine.Core.Scripts.SondaDomainReload.Contador;
+            int inicializadorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.ConInicializador;
+            int listaDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Lista?.Count ?? -1;
+            int soloLecturaDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLectura;
+            int eventoVacioDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.EventoPropioVacio ? 1 : 0;
+            int handlersTrasReset = HandlersEscena() - baseEscena;
+
+            // Play 2: mismo Awake; el handler debe existir una vez.
+            GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
+            int llamadasPlay2 =
+                GlassEngine.Core.Scripts.SondaDomainReload.DispararPropio();
+            int handlersPlay2 = HandlersEscena() - baseEscena;
+
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new System.Collections.Generic.Dictionary<string, object?>
+                {
+                    ["contador_antes"] = contadorAntes,
+                    ["contador_despues"] = contadorDespues,
+                    ["inicializador_antes"] = inicializadorAntes,
+                    ["inicializador_despues"] = inicializadorDespues,
+                    ["lista_antes"] = listaAntes,
+                    ["lista_despues"] = listaDespues,
+                    ["solo_lectura_despues"] = soloLecturaDespues,
+                    ["evento_propio_vacio_despues"] = eventoVacioDespues,
+                    ["llamadas_handler_play1"] = llamadasPlay1,
+                    ["llamadas_handler_play2"] = llamadasPlay2,
+                    ["handlers_escena_play1"] = handlersPlay1,
+                    ["handlers_escena_tras_reset"] = handlersTrasReset,
+                    ["handlers_escena_play2"] = handlersPlay2,
+                    ["suscriptores_limpiados"] = limpiados,
+                    ["campos"] = r.Campos,
+                    ["cctors"] = r.Cctors,
+                    ["fallos"] = r.Fallos,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"DomainReloadProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "UpdateScriptInstance")]
     public static void UpdateScriptInstance(int handle, float deltaTime)
     {

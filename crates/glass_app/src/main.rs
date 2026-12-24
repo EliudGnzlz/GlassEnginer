@@ -11113,11 +11113,12 @@ fn lanzar_hub_al_salir() {
     /// instancias de Edit sin bump y su estado de edición entraba
     /// en la partida.
     ///
-    /// DEUDA ESCALADA (sin contrato inventado): no hay domain
-    /// reload, así que los estáticos de usuario sobreviven
-    /// Edit→Play y Play→Play. Unity los reinicia salvo
-    /// [RuntimeInitializeOnLoadMethod]/SubsystemRegistration; aquí
-    /// esa garantía no existe hasta que Eliud decida el contrato.
+    /// Domain reload equivalente (frente 3, cierre .127): tras el
+    /// teardown y antes de los ganchos, ResetUserStatics reinicia
+    /// los estáticos del proyecto a su inicializador y quita sus
+    /// suscriptores de los eventos de la fachada, como Unity al
+    /// entrar en Play. Mecanismo y deudas declaradas en
+    /// managed/GlassEngine.Core/Hosting/ResetEstaticosUsuario.cs.
     #[cfg(feature = "editor")]
     fn preparar_entrada_play(&mut self) {
         if self.play_scripts_preparados {
@@ -11141,6 +11142,17 @@ fn lanzar_hub_al_salir() {
             &std::collections::HashSet::new(),
             raiz.as_deref(),
         );
+        // Domain reload equivalente: estáticos de usuario a su
+        // inicializador y suscriptores de fachada del Play anterior
+        // fuera, antes de que los ganchos pueblen la sesión nueva.
+        match self.script_host.reset_user_statics() {
+            Some(campos) => log::info!(
+                "Play: domain reload, {campos} campos estáticos de usuario reiniciados."
+            ),
+            None => log::warn!(
+                "Play: fachada sin ResetUserStatics; los estáticos de usuario sobreviven (fallback declarado)."
+            ),
+        }
         // Ganchos de arranque antes de ningún Awake de Play.
         if !self.hooks_play_disparados {
             self.hooks_play_disparados = true;
@@ -11346,6 +11358,18 @@ fn lanzar_hub_al_salir() {
         // OnDisable/OnDestroy resucitaban lo destruido.
         let t = std::time::Instant::now();
         self.script_host.destroy_all_instances();
+        // Domain reload equivalente también al salir de Play (Unity
+        // recarga el dominio en ambos sentidos): los estáticos de
+        // usuario vuelven a su inicializador para Edit, no quedan
+        // con el estado de la partida hasta el siguiente Play.
+        match self.script_host.reset_user_statics() {
+            Some(campos) => log::info!(
+                "Stop: domain reload, {campos} campos estáticos de usuario reiniciados."
+            ),
+            None => log::warn!(
+                "Stop: fachada sin ResetUserStatics; los estáticos de usuario sobreviven (fallback declarado)."
+            ),
+        }
         let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
         self.sobres_reaplicar.clear();
         if let Ok(mut q) = self.pending_script_spawns.lock() {

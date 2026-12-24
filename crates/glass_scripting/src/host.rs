@@ -889,6 +889,13 @@ type InvokeScriptMethodFn = unsafe extern "system" fn(u64, *const c_char) -> i32
 /// RunRuntimeInitHooks(momento) -> i32: ganchos
 /// [RuntimeInitializeOnLoadMethod] corridos; negativos = error.
 type RunRuntimeInitHooksFn = unsafe extern "system" fn(i32) -> i32;
+/// ResetUserStatics() -> i32: domain reload equivalente (frente 3):
+/// campos estáticos del proyecto reiniciados a su inicializador;
+/// 0 = sin proyecto cargado; -1 = error interno ya logueado.
+type ResetUserStaticsFn = unsafe extern "system" fn() -> i32;
+/// DomainReloadProbe(búfer, capacidad) -> i32: JSON de la sonda
+/// E2E de domain reload (contador/handlers medidos Play->reset->Play).
+type DomainReloadProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// Init dedicado del lote de transforms (patrón de la casa: Init
 /// nuevo y separado; nunca se toca un Init existente). Recibe los
 /// dos punteros que C# usará para pedir y devolver el lote completo
@@ -985,6 +992,12 @@ pub struct ScriptHost {
     invoke_script_method_fn: Option<InvokeScriptMethodFn>,
     /// Opcional: ganchos [RuntimeInitializeOnLoadMethod].
     run_runtime_init_hooks_fn: Option<RunRuntimeInitHooksFn>,
+    /// Opcional (frente 3): domain reload equivalente al entrar/
+    /// salir de Play. Sin export, los estáticos sobreviven y se
+    /// declara en el log al inicializar.
+    reset_user_statics_fn: Option<ResetUserStaticsFn>,
+    /// Opcional (frente 3): sonda E2E de domain reload.
+    domain_reload_probe_fn: Option<DomainReloadProbeFn>,
     active_instances: HashMap<i32, InstanceKey>, // handle -> identidad completa
 }
 
@@ -1086,6 +1099,8 @@ impl ScriptHost {
             list_script_classes_fn: None,
             invoke_script_method_fn: None,
             run_runtime_init_hooks_fn: None,
+            reset_user_statics_fn: None,
+            domain_reload_probe_fn: None,
             active_instances: HashMap::new(),
         }
     }
@@ -2647,6 +2662,28 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        // Domain reload equivalente (frente 3): resolución tolerante
+        // — una fachada anterior no lo exporta y los estáticos de
+        // usuario sobreviven entre Play y Play, declarado aquí.
+        let reset_user_statics_fn = loader
+            .get_function_with_unmanaged_callers_only::<ResetUserStaticsFn>(
+                bridge_type,
+                pdcstr!("ResetUserStatics"),
+            )
+            .ok();
+        if reset_user_statics_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta ResetUserStatics: sin domain reload, los estáticos de usuario sobreviven entre Play y Play (fallback declarado)."
+            );
+        }
+        self.reset_user_statics_fn = reset_user_statics_fn.map(|f| *f);
+        self.domain_reload_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<DomainReloadProbeFn>(
+                bridge_type,
+                pdcstr!("DomainReloadProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
         self.update_instance_fn = Some(*update_fn);
         self.destroy_instance_fn = Some(*destroy_fn);
@@ -2857,6 +2894,27 @@ impl ScriptHost {
     pub fn run_runtime_init_hooks(&self, load_type: i32) -> Option<i32> {
         let f = self.run_runtime_init_hooks_fn?;
         Some(unsafe { f(load_type) })
+    }
+
+    /// Domain reload equivalente (frente 3): reinicia los estáticos
+    /// del ensamblado del proyecto a su inicializador y quita sus
+    /// suscriptores de los eventos estáticos de la fachada, como
+    /// Unity al entrar/salir de Play. Debe llamarse tras el teardown
+    /// de instancias y antes de los ganchos
+    /// [RuntimeInitializeOnLoadMethod]. Devuelve campos
+    /// reiniciados (0 = sin proyecto), o `None` si la fachada no
+    /// exporta el símbolo (fallback declarado al inicializar).
+    pub fn reset_user_statics(&self) -> Option<i32> {
+        let f = self.reset_user_statics_fn?;
+        Some(unsafe { f() })
+    }
+
+    /// JSON de la sonda E2E de domain reload (contador, inicializador
+    /// y handlers medidos en Play -> reset -> Play). `None` sin
+    /// export (fachada antigua).
+    pub fn domain_reload_probe(&mut self) -> Option<String> {
+        let f = self.domain_reload_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
     /// Generación vigente que este host sella en los spawns.
@@ -3746,6 +3804,26 @@ mod tests_generacion_instancias {
         ALIVE.store(0, Ordering::SeqCst);
         host.destroy_all_instances();
         assert_eq!(host.active_instance_count(), 0);
+    }
+
+    static RESET_ESTATICOS_LLAMADAS: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn fake_reset_user_statics() -> i32 {
+        RESET_ESTATICOS_LLAMADAS.fetch_add(1, Ordering::SeqCst);
+        17
+    }
+
+    #[test]
+    fn reset_user_statics_usa_el_export_y_sin_export_es_none() {
+        // Sin export (fachada antigua): None declarado, no un falso 0.
+        let mut host = ScriptHost::new();
+        assert_eq!(host.reset_user_statics(), None);
+        assert_eq!(host.domain_reload_probe(), None);
+        // Con export: una llamada y el conteo de campos de la fachada.
+        host.reset_user_statics_fn = Some(fake_reset_user_statics);
+        let antes = RESET_ESTATICOS_LLAMADAS.load(Ordering::SeqCst);
+        assert_eq!(host.reset_user_statics(), Some(17));
+        assert_eq!(RESET_ESTATICOS_LLAMADAS.load(Ordering::SeqCst), antes + 1);
     }
 
     #[test]
