@@ -714,6 +714,18 @@ type DestroyAllScriptInstancesFn = unsafe extern "system" fn() -> i32;
 /// la fachada destruye lo de generaciones viejas no superviviente,
 /// re-sella supervivientes y purga _entityMap/cachés. Opcional.
 type PurgeSceneGenerationFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
+/// SyncSceneGeneration(generación) -> u64: fija en C# la generación
+/// vigente del proceso (nunca retrocede) y devuelve la que quedó.
+/// Opcional: sin él, la generación viaja solo en create/purge.
+type SyncSceneGenerationFn = unsafe extern "system" fn(u64) -> u64;
+/// ScriptInstanceAlive(handle) -> i32: 1 si el handle sigue vivo en
+/// C#, 0 si no. Confirmación transaccional del destroy en bloque:
+/// el registro Rust solo olvida lo confirmado muerto. Opcional.
+type ScriptInstanceAliveFn = unsafe extern "system" fn(i32) -> i32;
+/// SceneGenerationProbe(búfer, capacidad) -> i32: JSON con los
+/// conteos reales de la sonda de generación (Awake/OnDisable/
+/// OnDestroy/Update y vivas por generación). Opcional.
+type SceneGenerationProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// Entrega el clic de un botón del Canvas al runtime C#: entidad pulsada y
 /// nombre de la acción (`UIButtonData.on_click_action`). Devuelve 0 si el
 /// método nombrado se invocó; códigos negativos según el motivo (ver
@@ -927,6 +939,13 @@ pub struct ScriptHost {
     /// Opcional: destrucción de todas las instancias en una llamada.
     destroy_all_instances_fn: Option<DestroyAllScriptInstancesFn>,
     purge_generation_fn: Option<PurgeSceneGenerationFn>,
+    sync_generation_fn: Option<SyncSceneGenerationFn>,
+    instance_alive_fn: Option<ScriptInstanceAliveFn>,
+    scene_generation_probe_fn: Option<SceneGenerationProbeFn>,
+    /// Generación de escena vigente según Rust (contador monótono
+    /// del proceso en glass_core): única fuente para sellar spawns
+    /// y se sincroniza a C# en cada transición. Nunca retrocede.
+    generacion_vigente: u64,
     invoke_click_fn: Option<InvokeButtonClickFn>,
     /// Opcional (F10): las fachadas sin despachador de EventSystems
     /// no lo exportan; sin él los eventos de puntero no llegan a C#.
@@ -1041,6 +1060,10 @@ impl ScriptHost {
             destroy_instance_fn: None,
             destroy_all_instances_fn: None,
             purge_generation_fn: None,
+            sync_generation_fn: None,
+            instance_alive_fn: None,
+            scene_generation_probe_fn: None,
+            generacion_vigente: 0,
             invoke_click_fn: None,
             dispatch_pointer_event_fn: None,
             tick_all_fn: None,
@@ -2593,6 +2616,37 @@ impl ScriptHost {
             );
         }
         self.purge_generation_fn = purge_generation_fn.map(|f| *f);
+        let sync_generation_fn = loader
+            .get_function_with_unmanaged_callers_only::<SyncSceneGenerationFn>(
+                bridge_type,
+                pdcstr!("SyncSceneGeneration"),
+            )
+            .ok();
+        if sync_generation_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta SyncSceneGeneration: la generación vigente viajará solo en create/purge (fallback declarado)."
+            );
+        }
+        self.sync_generation_fn = sync_generation_fn.map(|f| *f);
+        let instance_alive_fn = loader
+            .get_function_with_unmanaged_callers_only::<ScriptInstanceAliveFn>(
+                bridge_type,
+                pdcstr!("ScriptInstanceAlive"),
+            )
+            .ok();
+        if instance_alive_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta ScriptInstanceAlive: el destroy en bloque confiará en su código de retorno (fallback declarado)."
+            );
+        }
+        self.instance_alive_fn = instance_alive_fn.map(|f| *f);
+        self.scene_generation_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<SceneGenerationProbeFn>(
+                bridge_type,
+                pdcstr!("SceneGenerationProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
         self.update_instance_fn = Some(*update_fn);
         self.destroy_instance_fn = Some(*destroy_fn);
@@ -2633,6 +2687,10 @@ impl ScriptHost {
         // suyo); solo tras el éxito, para no perder el registro si
         // la carga falla y el ensamblado viejo sigue vivo.
         self.active_instances.clear();
+        // La generación del proceso no se reinicia con el ensamblado:
+        // se re-sincroniza para que materializar en C# selle igual.
+        let vigente = self.generacion_vigente;
+        self.sync_generation(vigente);
         Ok(())
     }
 
@@ -2757,6 +2815,14 @@ impl ScriptHost {
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
+    /// JSON de la sonda de generación de escena (conteos reales de
+    /// Awake/OnDisable/OnDestroy/Update de SondaGeneracionEscena y
+    /// vivas en el registro C#). `None` sin export (fachada antigua).
+    pub fn scene_generation_probe(&mut self) -> Option<String> {
+        let f = self.scene_generation_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
     /// Ejecuta la sonda del frente núcleo: capa por puente, orden
     /// entre hermanos, Plane, SmoothDamp, Euler(Vector3),
     /// proyecciones de Camera, RectTransform, TryGetComponent,
@@ -2793,12 +2859,97 @@ impl ScriptHost {
         Some(unsafe { f(load_type) })
     }
 
+    /// Generación vigente que este host sella en los spawns.
+    pub fn generacion_vigente(&self) -> u64 {
+        self.generacion_vigente
+    }
+
+    /// Sincroniza la generación vigente Rust↔C#: adopta el máximo
+    /// (nunca retrocede) y lo empuja a la fachada, que devuelve la
+    /// suya; si C# fuera por delante (no debe con el contador del
+    /// proceso), Rust adopta ese valor para sellar igual que
+    /// materializa `GetComponent`. Devuelve la vigente resultante.
+    pub fn sync_generation(&mut self, generation: u64) -> u64 {
+        if generation > self.generacion_vigente {
+            self.generacion_vigente = generation;
+        }
+        if let Some(sync_fn) = self.sync_generation_fn {
+            let en_cs = unsafe { sync_fn(self.generacion_vigente) };
+            if en_cs > self.generacion_vigente {
+                log::warn!(
+                    "SyncSceneGeneration: C# iba en generación {en_cs} y Rust en {}; se adopta la de C#.",
+                    self.generacion_vigente
+                );
+                self.generacion_vigente = en_cs;
+            }
+        }
+        self.generacion_vigente
+    }
+
+    /// Asignador único de identidad de spawn/Instantiate: dada la
+    /// entidad, la clase y las ocurrencias DECLARADAS de esa clase
+    /// en la entidad (orden de `script_refs`), devuelve la clave
+    /// (generación vigente, entidad, clase, ocurrencia) de la
+    /// primera ocurrencia declarada aún no registrada en Rust.
+    /// `None` si todas ya nacieron (cola duplicada: no se inventa
+    /// una ocurrencia no declarada). C# materializa con la misma
+    /// regla —generación sincronizada y ocurrencia por orden
+    /// declarado—, así que ambas vías convergen en la misma clave
+    /// y el dedupe devuelve la misma instancia.
+    pub fn asignar_clave_spawn(
+        &self,
+        entity_id: u64,
+        class: &str,
+        ocurrencias_declaradas: &[u32],
+    ) -> Option<InstanceKey> {
+        let corto = class.rsplit('.').next().unwrap_or(class);
+        let ocupadas: HashSet<u32> = self
+            .active_instances
+            .values()
+            .filter(|k| {
+                k.generation == self.generacion_vigente
+                    && k.entity_id == entity_id
+                    && (k.class == class
+                        || k.class.rsplit('.').next() == Some(corto))
+            })
+            .map(|k| k.occurrence)
+            .collect();
+        ocurrencias_declaradas
+            .iter()
+            .find(|o| !ocupadas.contains(o))
+            .map(|o| {
+                InstanceKey::new(self.generacion_vigente, entity_id, class, *o)
+            })
+    }
+
     /// Instantiates a C# script (e.g. "GlassEngine.Core.Scripts.Rotator") attached to an entity.
     ///
-    /// Vía clásica sin identidad de escena: delega en
-    /// `create_instance_ex` con generación 0 y ocurrencia 0.
+    /// Vía clásica: el asignador sella generación vigente y la
+    /// siguiente ocurrencia libre de esa clase en la entidad (antes
+    /// generación 0/ocurrencia 0: un clon con la misma clase dos
+    /// veces deduplicaba en C# contra la generación vigente y la
+    /// segunda instancia nunca nacía).
     pub fn create_instance(&mut self, entity_id: u64, script_name: &str) -> Result<i32, ScriptError> {
-        self.create_instance_ex(InstanceKey::new(0, entity_id, script_name, 0))
+        let corto = script_name.rsplit('.').next().unwrap_or(script_name);
+        let siguiente = self
+            .active_instances
+            .values()
+            .filter(|k| {
+                k.generation == self.generacion_vigente
+                    && k.entity_id == entity_id
+                    && (k.class == script_name
+                        || k.class.rsplit('.').next() == Some(corto))
+            })
+            .map(|k| k.occurrence + 1)
+            .max()
+            .unwrap_or(0);
+        let generacion = self.generacion_vigente;
+        self.create_instance_ex(InstanceKey::new(
+            generacion,
+            entity_id,
+            script_name,
+            siguiente,
+        ))
     }
 
     /// Crea una instancia con identidad completa (generación,
@@ -2809,6 +2960,16 @@ impl ScriptHost {
     /// declarado al create clásico y la identidad completa queda
     /// registrada solo en este host.
     pub fn create_instance_ex(&mut self, key: InstanceKey) -> Result<i32, ScriptError> {
+        // Una clave de generación anterior a la vigente es de una
+        // escena muerta: crearla resucitaría un zombi que la purga
+        // siguiente mataría (o duplicaría vía GetComponent).
+        if key.generation < self.generacion_vigente {
+            return Err(ScriptError::InstantiationFailed(format!(
+                "Clave obsoleta: '{}' entidad {} generación {} < vigente {}",
+                key.class, key.entity_id, key.generation, self.generacion_vigente
+            )));
+        }
+        self.sync_generation(key.generation);
         let c_script_name = CString::new(key.class.as_str())
             .map_err(|e| ScriptError::InvalidCString(e.to_string()))?;
 
@@ -2970,12 +3131,27 @@ impl ScriptHost {
         }
     }
 
+    /// ¿Sigue vivo el handle en C#? `None` sin export de
+    /// confirmación (fachada antigua, fallback declarado).
+    fn instancia_viva_en_cs(&self, handle: i32) -> Option<bool> {
+        self.instance_alive_fn
+            .map(|f| unsafe { f(handle) } != 0)
+    }
+
     /// Destroys a script instance in the managed runtime.
+    /// Transaccional: si C# confirma que sigue viva, el registro la
+    /// conserva y se reporta; no se olvida una instancia viva.
     pub fn destroy_instance(&mut self, handle: i32) {
         if let Some(destroy_fn) = self.destroy_instance_fn {
             unsafe {
                 destroy_fn(handle);
             }
+        }
+        if self.instancia_viva_en_cs(handle) == Some(true) {
+            log::error!(
+                "DestroyScriptInstance({handle}): C# confirma que sigue viva; queda registrada."
+            );
+            return;
         }
         self.active_instances.remove(&handle);
     }
@@ -2989,16 +3165,42 @@ impl ScriptHost {
     pub fn destroy_all_instances(&mut self) {
         // Camino en bloque: si el ensamblado exporta
         // DestroyAllScriptInstances, UNA llamada destruye todo lo
-        // managed y el registro local se vacía de golpe. Sin el
-        // export, el bucle clásico handle a handle.
+        // managed. Transaccional: el registro solo olvida lo que C#
+        // confirma muerto (ScriptInstanceAlive); si la llamada
+        // devuelve error y no hay confirmación, no se vacía nada.
+        // Sin el export, el bucle clásico handle a handle (cada uno
+        // con su confirmación en destroy_instance).
         if let Some(destroy_all_fn) = self.destroy_all_instances_fn {
             let resultado = unsafe { destroy_all_fn() };
             if resultado != 0 {
                 log::warn!(
-                    "DestroyAllScriptInstances devolvió {resultado}: el registro local se vacía igualmente."
+                    "DestroyAllScriptInstances devolvió {resultado}: se conserva lo que C# no confirme muerto."
                 );
             }
-            self.active_instances.clear();
+            let handles: Vec<i32> = self.active_instances.keys().copied().collect();
+            let mut quedan = 0usize;
+            for handle in handles {
+                match self.instancia_viva_en_cs(handle) {
+                    Some(true) => quedan += 1,
+                    Some(false) => {
+                        self.active_instances.remove(&handle);
+                    }
+                    None => {
+                        // Fallback declarado sin confirmación: solo
+                        // se olvida si la llamada dijo éxito.
+                        if resultado == 0 {
+                            self.active_instances.remove(&handle);
+                        } else {
+                            quedan += 1;
+                        }
+                    }
+                }
+            }
+            if quedan > 0 {
+                log::error!(
+                    "DestroyAll: {quedan} instancia(s) siguen vivas en C# y quedan registradas."
+                );
+            }
             return;
         }
         let handles: Vec<i32> = self.active_instances.keys().copied().collect();
@@ -3019,6 +3221,10 @@ impl ScriptHost {
     /// destruya otras entidades se recoge en el relevo siguiente,
     /// no en cascada dentro de este.
     pub fn destroy_stale(&mut self, generation: u64, survivors: &HashSet<u64>) -> usize {
+        // La generación nueva pasa a ser la vigente en ambos lados
+        // antes de purgar: materializar durante los callbacks de
+        // teardown está bloqueado en C#, y al salir ya sella la nueva.
+        let generation = self.sync_generation(generation);
         let obsoletas: Vec<i32> = self
             .active_instances
             .iter()
@@ -3027,38 +3233,65 @@ impl ScriptHost {
             })
             .map(|(handle, _)| *handle)
             .collect();
-        let n = obsoletas.len();
+        let mut destruidas = 0usize;
         if let Some(purge_fn) = self.purge_generation_fn {
-            // Purga managed en bloque (dos fases + cachés): las
-            // obsoletas ya murieron en C#, aquí solo salen del
-            // registro, sin segundo OnDestroy por handle.
+            // Purga managed en bloque (dos fases + cachés).
+            // Transaccional: solo salen del registro las que C#
+            // confirma muertas; un rc de error sin confirmación no
+            // olvida ninguna, y lo no destruido queda registrado y
+            // reportado para el relevo siguiente.
             let csv = survivors
                 .iter()
                 .map(|id| id.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            if let Ok(csv_c) = CString::new(csv) {
-                let rc = unsafe { purge_fn(generation, csv_c.as_ptr()) };
-                if rc != 0 {
-                    log::warn!("PurgeSceneGeneration devolvió {rc}.");
+            let rc = match CString::new(csv) {
+                Ok(csv_c) => unsafe { purge_fn(generation, csv_c.as_ptr()) },
+                Err(e) => {
+                    log::error!("PurgeSceneGeneration: CSV de supervivientes inválido: {e}");
+                    -1
                 }
+            };
+            if rc != 0 {
+                log::warn!(
+                    "PurgeSceneGeneration devolvió {rc}: se conserva lo que C# no confirme muerto."
+                );
             }
             for handle in obsoletas {
-                self.active_instances.remove(&handle);
+                match self.instancia_viva_en_cs(handle) {
+                    Some(true) => log::error!(
+                        "PurgeSceneGeneration: handle {handle} sigue vivo en C#; queda registrado."
+                    ),
+                    Some(false) => {
+                        self.active_instances.remove(&handle);
+                        destruidas += 1;
+                    }
+                    None => {
+                        if rc == 0 {
+                            self.active_instances.remove(&handle);
+                            destruidas += 1;
+                        }
+                    }
+                }
             }
         } else {
             for handle in obsoletas {
                 self.destroy_instance(handle);
+                if !self.active_instances.contains_key(&handle) {
+                    destruidas += 1;
+                }
             }
         }
         // Re-sello: lo que queda de generaciones anteriores es, por
-        // construcción, superviviente; pasa a la generación nueva.
+        // construcción, superviviente (o no confirmado muerto, que
+        // NO se re-sella: sigue obsoleto y el próximo relevo lo
+        // reintenta); pasa a la generación nueva solo el superviviente.
         for key in self.active_instances.values_mut() {
             if key.generation != generation && survivors.contains(&key.entity_id) {
                 key.generation = generation;
             }
         }
-        n
+        destruidas
     }
 
     /// Entrega al runtime C# el clic de un botón del Canvas: la entidad del
@@ -3414,41 +3647,105 @@ mod tests_generacion_instancias {
             "la identidad completa vive en el host aunque cree el clásico"
         );
 
-        // La vía clásica delega con generación 0 y ocurrencia 0.
+        // La vía clásica sella la generación vigente (3, sincronizada
+        // por el create_ex anterior) y la siguiente ocurrencia libre.
         let handle = host.create_instance(9, "Mover").expect("vía clásica");
         assert_eq!(
             host.instance_keys()
                 .into_iter()
                 .find(|(h, _)| *h == handle)
                 .map(|(_, k)| k),
-            Some(InstanceKey::new(0, 9, "Mover", 0))
+            Some(InstanceKey::new(3, 9, "Mover", 2))
         );
     }
 
     #[test]
-    fn sonda_play_stop_play_y_destroy_cronometrado() {
-        // Play (gen 1) -> Stop (destroy en bloque) -> Play (gen 2):
-        // tras Stop no queda ninguna instancia viva y la segunda
-        // sesión estrena claves de su generación.
+    fn asignador_spawn_ocurrencias_declaradas_y_generacion_vigente() {
+        // Clon con la misma clase dos veces: la primera asignación
+        // da ocurrencia 0, registrada esa, la segunda da la 1; sin
+        // ocurrencias declaradas libres no se inventa ninguna.
         let mut host = ScriptHost::new();
-        host.destroy_all_instances_fn = Some(fake_destroy_all);
-        for i in 0..5000i32 {
-            host.active_instances.insert(
-                i + 1,
-                InstanceKey::new(1, i as u64, "Rotator", 0),
-            );
-        }
-        let t = std::time::Instant::now();
-        host.destroy_all_instances();
-        let ms = t.elapsed().as_secs_f32() * 1000.0;
-        assert_eq!(host.active_instance_count(), 0, "tras Stop, cero vivas");
-        assert!(ms < 1000.0, "destroy en bloque de 5000 tardó {ms:.1} ms");
-        host.active_instances
-            .insert(9001, InstanceKey::new(2, 7, "Rotator", 0));
+        host.sync_generation(5);
+        let clave0 = host
+            .asignar_clave_spawn(7, "Rotator", &[0, 1])
+            .expect("primera ocurrencia declarada");
+        assert_eq!(clave0, InstanceKey::new(5, 7, "Rotator", 0));
+        host.active_instances.insert(1, clave0);
+        // Nombre completo y corto son la misma clase a estos efectos.
+        let clave1 = host
+            .asignar_clave_spawn(7, "Ns.Rotator", &[0, 1])
+            .expect("segunda ocurrencia declarada");
+        assert_eq!(clave1, InstanceKey::new(5, 7, "Ns.Rotator", 1));
+        host.active_instances.insert(2, clave1);
         assert_eq!(
-            host.instance_keys(),
-            vec![(9001, InstanceKey::new(2, 7, "Rotator", 0))]
+            host.asignar_clave_spawn(7, "Rotator", &[0, 1]),
+            None,
+            "cola duplicada: ninguna ocurrencia declarada libre"
         );
+        // Otra entidad sí tiene su ocurrencia 0 libre.
+        assert_eq!(
+            host.asignar_clave_spawn(8, "Rotator", &[0]),
+            Some(InstanceKey::new(5, 8, "Rotator", 0))
+        );
+        // La generación nunca retrocede al sincronizar.
+        assert_eq!(host.sync_generation(2), 5);
+    }
+
+    static PURGE_RC: AtomicI32 = AtomicI32::new(0);
+    static ALIVE: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn fake_purge(_gen: u64, _csv: *const c_char) -> i32 {
+        PURGE_RC.load(Ordering::SeqCst)
+    }
+
+    unsafe extern "system" fn fake_alive(_handle: i32) -> i32 {
+        ALIVE.load(Ordering::SeqCst)
+    }
+
+    unsafe extern "system" fn fake_destroy_all_falla() -> i32 {
+        -1
+    }
+
+    #[test]
+    fn destroy_transaccional_no_olvida_lo_no_confirmado() {
+        // Purga que falla y C# confirma vivas: el registro conserva.
+        let mut host = host_con(&[
+            (10, InstanceKey::new(1, 7, "Rotator", 0)),
+            (11, InstanceKey::new(1, 9, "Guardian", 0)),
+        ]);
+        host.purge_generation_fn = Some(fake_purge);
+        host.instance_alive_fn = Some(fake_alive);
+        PURGE_RC.store(-1, Ordering::SeqCst);
+        ALIVE.store(1, Ordering::SeqCst);
+        let supervivientes: HashSet<u64> = [9].into_iter().collect();
+        assert_eq!(host.destroy_stale(2, &supervivientes), 0, "nada confirmado muerto");
+        assert_eq!(host.active_instance_count(), 2, "lo vivo no se olvida");
+        // La obsoleta no se re-sella (sigue para el próximo relevo);
+        // la superviviente sí.
+        let mut claves = host.instance_keys();
+        claves.sort_by_key(|(h, _)| *h);
+        assert_eq!(
+            claves,
+            vec![
+                (10, InstanceKey::new(1, 7, "Rotator", 0)),
+                (11, InstanceKey::new(2, 9, "Guardian", 0)),
+            ]
+        );
+        // C# confirma muerta aunque el rc sea de error: se olvida.
+        ALIVE.store(0, Ordering::SeqCst);
+        assert_eq!(host.destroy_stale(2, &supervivientes), 1);
+        assert_eq!(host.active_instance_count(), 1);
+
+        // DestroyAll con error y sin export de confirmación: conserva.
+        let mut host = host_con(&[(1, InstanceKey::new(1, 7, "Rotator", 0))]);
+        host.destroy_all_instances_fn = Some(fake_destroy_all_falla);
+        host.destroy_all_instances();
+        assert_eq!(host.active_instance_count(), 1, "sin confirmación ni éxito, no se vacía");
+        // Con confirmación de muerte, sí.
+        host.instance_alive_fn = Some(fake_alive);
+        ALIVE.store(0, Ordering::SeqCst);
+        host.destroy_all_instances();
+        assert_eq!(host.active_instance_count(), 0);
     }
 
     #[test]

@@ -96,6 +96,23 @@ pub struct SceneLoaded {
     pub entity_ids: Vec<u64>,
 }
 
+/// Carga de escena preparada y aún no confirmada (ver
+/// `SceneManager::preparar_carga_pendiente`): entidades ya parseadas
+/// y repartidas con los supervivientes DontDestroyOnLoad, y la
+/// generación del proceso reservada para sellarla. Entre preparar y
+/// confirmar, el llamante destruye lo saliente con la escena vieja
+/// viva; la escena nueva todavía no existe para ningún callback.
+#[derive(Debug, Clone)]
+pub struct CargaPreparada {
+    pub name: String,
+    pub asset_key: String,
+    pub path: PathBuf,
+    pub version: u32,
+    pub entities: Vec<crate::scene::EntityData>,
+    pub survivor_ids: std::collections::HashSet<u64>,
+    pub generation: u64,
+}
+
 /// Gestor de escenas del motor.
 pub struct SceneManager {
     vfs: AssetVfs,
@@ -211,7 +228,30 @@ impl SceneManager {
     /// Devuelve `Ok(None)` cuando no había nada que hacer, `Ok(Some(_))` cuando
     /// la escena se sustituyó realmente, y `Err(_)` cuando falló —en cuyo caso
     /// la escena anterior queda intacta.
+    ///
+    /// Atajo preparar+confirmar sin teardown intermedio: quien tenga
+    /// instancias de script vivas (la app) debe usar
+    /// `preparar_carga_pendiente` + teardown + `confirmar_carga`, para
+    /// destruir lo saliente con la escena vieja aún viva (orden Unity).
     pub fn apply_pending(&mut self, scene: &mut SceneState) -> Result<Option<SceneLoaded>, SceneError> {
+        let Some(carga) = self.preparar_carga_pendiente(scene)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.confirmar_carga(scene, carga)))
+    }
+
+    /// Prepara la carga pendiente SIN sustituir la escena: lee y
+    /// parsea el archivo, reparte DontDestroyOnLoad contra la escena
+    /// actual y reserva la generación nueva del proceso. Si falla,
+    /// la escena anterior queda intacta (ni `ui_schema_version` se
+    /// toca). El llamante destruye lo saliente con la escena vieja
+    /// viva —supervivientes explícitos en `carga.survivor_ids`— y
+    /// después confirma con `confirmar_carga`. Una carga preparada y
+    /// no confirmada solo quema una generación (hueco monótono).
+    pub fn preparar_carga_pendiente(
+        &mut self,
+        scene: &SceneState,
+    ) -> Result<Option<CargaPreparada>, SceneError> {
         let Some(key) = self.pending.take() else {
             return Ok(None);
         };
@@ -232,29 +272,44 @@ impl SceneManager {
                 message: e,
             }
         })?;
-        scene.ui_schema_version = version;
 
-        // A partir de aquí nada puede fallar: la escena se sustituye de golpe.
-        // El parseo se hizo sobre `entities` (no releyendo el archivo dentro de
-        // `load_from_json`) para reportar un `SceneError::Parse` con la ruta y el
-        // mensaje de serde, y para no leer el disco dos veces.
-        //
         // DontDestroyOnLoad (Unity): las entidades marcadas de la escena
         // actual —con todos sus descendientes— NO se destruyen: se suman a
         // la escena nueva. Sus ids se conservan intactos (sus instancias de
         // script y sus wrappers de C# siguen vivos con ese id); los ids de
         // la escena nueva que choquen con una superviviente se reasignan.
         let (nuevas, supervivientes) = repartir_cambio_escena(&scene.entities, entities);
-        let n_supervivientes = supervivientes.len();
         let survivor_ids: std::collections::HashSet<u64> =
             supervivientes.iter().map(|e| e.id).collect();
         let mut todas = nuevas;
         todas.extend(supervivientes);
-        scene.replace_entities(todas);
+
+        Ok(Some(CargaPreparada {
+            name: short_scene_name(&key),
+            asset_key: key,
+            path,
+            version,
+            entities: todas,
+            survivor_ids,
+            generation: crate::scene::reservar_generacion_proceso(),
+        }))
+    }
+
+    /// Confirma una carga preparada: sustituye las entidades con la
+    /// generación reservada y marca la escena activa. Nada puede
+    /// fallar aquí (el parseo ya ocurrió al preparar).
+    pub fn confirmar_carga(
+        &mut self,
+        scene: &mut SceneState,
+        carga: CargaPreparada,
+    ) -> SceneLoaded {
+        scene.ui_schema_version = carga.version;
+        let n_supervivientes = carga.survivor_ids.len();
+        scene.replace_entities_con_generacion(carga.entities, carga.generation);
         if n_supervivientes > 0 {
             log::info!(
                 "DontDestroyOnLoad: {n_supervivientes} entidad(es) sobreviven al cambio a '{}'.",
-                short_scene_name(&key)
+                carga.name
             );
         }
 
@@ -272,19 +327,19 @@ impl SceneManager {
             })
             .collect();
 
-        self.active_name = short_scene_name(&key);
-        self.active_key = key.clone();
-        self.active_path = Some(path);
+        self.active_name = carga.name;
+        self.active_key = carga.asset_key;
+        self.active_path = Some(carga.path);
         self.applied_count += 1;
 
-        Ok(Some(SceneLoaded {
+        SceneLoaded {
             name: self.active_name.clone(),
-            asset_key: key,
+            asset_key: self.active_key.clone(),
             generation: scene.generation,
-            survivor_ids,
+            survivor_ids: carga.survivor_ids,
             scripted,
             entity_ids: scene.entities.iter().map(|e| e.id).collect(),
-        }))
+        }
     }
 
     /// Clave de asset donde debe guardarse la escena activa.
@@ -956,7 +1011,7 @@ mod tests {
             .expect("debe aplicar")
             .expect("debe haber carga");
 
-        assert_eq!(loaded.generation, generacion_antes + 1);
+        assert!(loaded.generation > generacion_antes, "generación del proceso, monótona");
         assert_eq!(loaded.generation, scene.generation);
         assert_eq!(
             loaded.survivor_ids,
@@ -1012,10 +1067,11 @@ mod tests {
             cargas.push(mgr.apply_pending(&mut scene).unwrap().unwrap());
         }
 
-        assert_eq!(
-            cargas.iter().map(|c| c.generation).collect::<Vec<_>>(),
-            vec![1, 2, 3],
-            "cada carga estrena generación"
+        assert!(
+            cargas[0].generation < cargas[1].generation
+                && cargas[1].generation < cargas[2].generation,
+            "cada carga estrena generación (del proceso, monótona): {:?}",
+            cargas.iter().map(|c| c.generation).collect::<Vec<_>>()
         );
         assert_eq!(
             cargas[0].scripted, cargas[2].scripted,

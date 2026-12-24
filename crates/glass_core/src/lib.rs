@@ -51,7 +51,8 @@ pub use scene::{
     UIShadowData, UIOutlineData, UIMaskData, UIScrollRectData,
     UIColorBlockData,
 };
-pub use scenes::{SceneError, SceneManager, SceneLoaded};
+pub use scene::{generacion_proceso_vigente, reservar_generacion_proceso};
+pub use scenes::{CargaPreparada, SceneError, SceneManager, SceneLoaded};
 pub use types::TransformFfi;
 pub use vfs::{AssetVfs, VfsError, normalize_asset_path};
 pub use window::{titulo_editor, GlassWindow, WindowConfig};

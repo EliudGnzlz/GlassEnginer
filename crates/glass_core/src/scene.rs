@@ -1,5 +1,27 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Contador de generación de escena DEL PROCESO, fuera de cualquier
+/// `SceneState`: la generación nunca retrocede en el proceso. Antes
+/// vivía solo en la escena y restaurar la foto de Play (clonada con
+/// la generación de entonces) la hacía retroceder tras dos o más
+/// `LoadScene` en Play: la foto restaurada estrenaba una generación
+/// menor que la vigente en C#, y `GetComponent` materializaba una
+/// segunda instancia de la misma clase/entidad bajo la generación
+/// mayor. Toda sustitución reserva aquí su generación; una reserva
+/// quemada (carga preparada y no confirmada) solo deja un hueco.
+static GENERACION_PROCESO: AtomicU64 = AtomicU64::new(0);
+
+/// Reserva la siguiente generación del proceso (monótona, única).
+pub fn reservar_generacion_proceso() -> u64 {
+    GENERACION_PROCESO.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Generación más alta reservada hasta ahora en el proceso.
+pub fn generacion_proceso_vigente() -> u64 {
+    GENERACION_PROCESO.load(Ordering::SeqCst)
+}
 
 /// Profundidad máxima de jerarquía que el motor recorre al componer matrices de
 /// mundo. `reparent` ya rechaza ciclos, así que este tope es una red de
@@ -4954,16 +4976,20 @@ impl EntityData {
 pub struct SceneState {
     pub entities: Vec<EntityData>,
     pub next_entity_id: u64,
-    /// Generación del mundo: sube en cada sustitución completa de
-    /// entidades (`replace_entities`, el punto único) y con
+    /// Generación del mundo: sale del contador monótono del proceso
+    /// (`reservar_generacion_proceso`) en cada sustitución completa
+    /// de entidades (`replace_entities`, el punto único) y con
     /// `bump_generation` en las vías que sustituyen sin pasar por él.
-    /// Distingue instancias de script de escenas distintas aunque
-    /// reutilicen entity_id+clase+ocurrencia (A→B→A): una instancia
-    /// sellada con una generación vieja es obsoleta salvo que su
-    /// entidad sobreviva (DontDestroyOnLoad), caso en el que se
-    /// re-sella. No viaja en el JSON de escena (la escena guardada
-    /// no tiene generación: nace en 0, el `#[serde(default)]`
-    /// equivalente para un campo que `SceneState` no serializa).
+    /// Nunca retrocede aunque se restaure una foto clonada con una
+    /// generación vieja: el bump reserva sobre el contador del
+    /// proceso, no sobre el valor de la foto. Distingue instancias
+    /// de script de escenas distintas aunque reutilicen
+    /// entity_id+clase+ocurrencia (A→B→A): una instancia sellada con
+    /// una generación vieja es obsoleta salvo que su entidad
+    /// sobreviva (DontDestroyOnLoad), caso en el que se re-sella. No
+    /// viaja en el JSON de escena (la escena guardada no tiene
+    /// generación: nace en 0, el `#[serde(default)]` equivalente para
+    /// un campo que `SceneState` no serializa).
     pub generation: u64,
     /// Versión del esquema de UI de la escena (fase UI/Canvas):
     /// 0 = formato anterior a la fase (raíz JSON = array de entidades);
@@ -6665,15 +6691,31 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
     /// instancias de script viejas parecerían de la escena nueva si
     /// coinciden entity_id+clase+ocurrencia.
     pub fn bump_generation(&mut self) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
+        // Sobre el contador del proceso, no sobre `self.generation`:
+        // una foto restaurada trae la generación de cuando se clonó
+        // y sumarle 1 retrocedía por debajo de la vigente.
+        self.generation = reservar_generacion_proceso();
         self.generation
     }
 
-    pub fn replace_entities(&mut self, mut entities: Vec<EntityData>) {
+    pub fn replace_entities(&mut self, entities: Vec<EntityData>) {
+        let generacion = reservar_generacion_proceso();
+        self.replace_entities_con_generacion(entities, generacion);
+    }
+
+    /// Como `replace_entities` pero con una generación ya reservada
+    /// del proceso: el pipeline de carga la reserva ANTES del
+    /// teardown (la purga en C# necesita la generación nueva con la
+    /// escena vieja aún viva) y confirma la sustitución con ella.
+    pub fn replace_entities_con_generacion(
+        &mut self,
+        mut entities: Vec<EntityData>,
+        generacion: u64,
+    ) {
         // La sustitución completa estrena generación: todo lo sellado
         // con la anterior es obsoleto salvo supervivientes
         // DontDestroyOnLoad, que el llamante re-sella.
-        self.bump_generation();
+        self.generation = generacion;
         // Único punto de sustitución del mundo (carga, importador
         // directo, MCP): la coherencia tag/is_main se repara aquí.
         sincronizar_marca_camara_principal(&mut entities);
@@ -13464,16 +13506,43 @@ mod generacion_escena_tests {
 
     #[test]
     fn generacion_sube_en_replace_entities_y_con_bump() {
+        // La generación es del proceso: otros tests en paralelo
+        // reservan las suyas, así que se afirma monotonía, no valores.
         let mut scene = SceneState::new();
         assert_eq!(scene.generation, 0, "la escena nace en generación 0");
         scene.replace_entities(vec![EntityData::new(1, "A".into(), vec![])]);
-        assert_eq!(scene.generation, 1);
+        let g1 = scene.generation;
+        assert!(g1 > 0);
         // Recargar LA MISMA escena (A→B→A) también estrena generación:
         // sin eso, una instancia vieja parecería de la escena nueva.
         scene.replace_entities(vec![EntityData::new(1, "A".into(), vec![])]);
-        assert_eq!(scene.generation, 2);
-        assert_eq!(scene.bump_generation(), 3);
-        assert_eq!(scene.generation, 3);
+        assert!(scene.generation > g1);
+        let g2 = scene.generation;
+        assert_eq!(scene.bump_generation(), scene.generation);
+        assert!(scene.generation > g2);
+    }
+
+    #[test]
+    fn foto_restaurada_no_retrocede_la_generacion() {
+        // Ruta Play→2×LoadScene→Stop: la foto se clona al entrar en
+        // Play, la generación avanza dos cargas, y al restaurar la
+        // foto el bump debe quedar POR ENCIMA de la última carga,
+        // no foto+1 (que retrocedía y duplicaba instancias vía
+        // GetComponent bajo la generación vigente en C#).
+        let mut scene = SceneState::new();
+        scene.replace_entities(vec![EntityData::new(1, "A".into(), vec![])]);
+        let foto = scene.clone();
+        scene.replace_entities(vec![EntityData::new(1, "B".into(), vec![])]);
+        scene.replace_entities(vec![EntityData::new(1, "C".into(), vec![])]);
+        let vigente = scene.generation;
+        let mut restaurada = foto;
+        assert!(restaurada.generation < vigente, "la foto trae la generación vieja");
+        restaurada.bump_generation();
+        assert!(
+            restaurada.generation > vigente,
+            "restaurar nunca retrocede: {} > {vigente}",
+            restaurada.generation
+        );
     }
 
     #[test]

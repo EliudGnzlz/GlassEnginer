@@ -6002,6 +6002,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         if (EnTeardown)
             return -1;
 
+        // Clave de una generación ya superada: es de una escena
+        // muerta. Crearla duplicaría la instancia que GetComponent
+        // materializa bajo la generación vigente.
+        if (generation < _generacionActual)
+        {
+            Log(4, $"CreateScriptInstance rechazado: '{typeName}' entidad {entityId} generación {generation} < vigente {_generacionActual}.");
+            return -1;
+        }
+
         Type? type = ResolveType(typeName);
         bool esGlass = type is not null
             && typeof(GlassBehaviour).IsAssignableFrom(type) && !type.IsAbstract;
@@ -7694,6 +7703,76 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     /// <summary>
+    /// Export opcional (generación de escena): sincroniza la
+    /// generación vigente del proceso Rust→C#. Nunca retrocede:
+    /// devuelve la que quedó vigente para que Rust adopte el máximo.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SyncSceneGeneration")]
+    public static ulong SyncSceneGeneration(ulong generation)
+    {
+        if (generation > _generacionActual)
+            _generacionActual = generation;
+        return _generacionActual;
+    }
+
+    /// <summary>
+    /// Export opcional (destroy transaccional): 1 si el handle sigue
+    /// vivo en el registro C#, 0 si no. Rust solo olvida del suyo lo
+    /// confirmado muerto aquí.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ScriptInstanceAlive")]
+    public static int ScriptInstanceAlive(int handle)
+    {
+        lock (_sync)
+        {
+            return _instances.ContainsKey(handle) ? 1 : 0;
+        }
+    }
+
+    /// <summary>
+    /// Export opcional (sonda E2E de generación): JSON con los
+    /// conteos reales de SondaGeneracionEscena, la generación
+    /// vigente y cuántas instancias quedan vivas en el registro.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SceneGenerationProbe")]
+    public static int SceneGenerationProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            int vivas;
+            int vivasSonda = 0;
+            lock (_sync)
+            {
+                vivas = _instances.Count;
+                foreach (GlassBehaviour instancia in _instances.Values)
+                {
+                    if (instancia is GlassEngine.Core.Scripts.SondaGeneracionEscena)
+                        vivasSonda++;
+                }
+            }
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new System.Collections.Generic.Dictionary<string, object?>
+                {
+                    ["awake"] = GlassEngine.Core.Scripts.SondaGeneracionEscena.AwakeCount,
+                    ["on_disable"] = GlassEngine.Core.Scripts.SondaGeneracionEscena.OnDisableCount,
+                    ["on_destroy"] = GlassEngine.Core.Scripts.SondaGeneracionEscena.OnDestroyCount,
+                    ["update"] = GlassEngine.Core.Scripts.SondaGeneracionEscena.UpdateCount,
+                    ["generaciones_actualizadas"] =
+                        GlassEngine.Core.Scripts.SondaGeneracionEscena.GeneracionesActualizadas,
+                    ["generacion_vigente"] = _generacionActual,
+                    ["vivas"] = vivas,
+                    ["vivas_sonda"] = vivasSonda,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"SceneGenerationProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
     /// Export opcional nuevo (generación de escena): destruye TODAS
     /// las instancias de script en dos fases (OnDisable de todos
     /// los huéspedes y código, luego OnDestroy de todos), con
@@ -7709,8 +7788,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         try
         {
-            DestruirEnBloque(supervivientes: null, nuevaGeneracion: null);
-            return 0;
+            var (_, fallidos) = DestruirEnBloque(supervivientes: null, nuevaGeneracion: null);
+            return fallidos > 0 ? -1 : 0;
         }
         catch (Exception ex)
         {
@@ -7751,8 +7830,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     supervivientes.Add(entityId);
                 }
             }
-            PurgarGeneracion(generation, supervivientes);
-            return 0;
+            var (_, fallidos) = DestruirEnBloque(supervivientes, generation);
+            return fallidos > 0 ? -1 : 0;
         }
         catch (Exception ex)
         {
@@ -7778,7 +7857,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         // Null se lee como «ningún superviviente» (declarado).
         supervivientes ??= new HashSet<ulong>();
-        return DestruirEnBloque(supervivientes, generacion);
+        return DestruirEnBloque(supervivientes, generacion).Destruidos;
     }
 
     // Tope de pasadas de teardown/purga: cada pasada destruye lo
@@ -7788,15 +7867,47 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     // registros vacíos igualmente.
     private const int MaxPasadasTeardown = 8;
 
-    private static int DestruirEnBloque(HashSet<ulong>? supervivientes, ulong? nuevaGeneracion)
+    /// ¿Queda alguna instancia condenada por la purga sin destruir?
+    private static bool HayCondenadosRestantes(
+        HashSet<ulong> supervivientes, ulong? nuevaGeneracion)
     {
+        lock (_sync)
+        {
+            foreach (GlassBehaviour instancia in _instances.Values)
+            {
+                if (instancia.Generation != nuevaGeneracion
+                    && !supervivientes.Contains(instancia.EntityId))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static (int Destruidos, int Fallidos) DestruirEnBloque(
+        HashSet<ulong>? supervivientes, ulong? nuevaGeneracion)
+    {
+        // Reentrancia: un OnDestroy que pide otro teardown/purga no
+        // re-entra (destruiría dos veces la misma foto de condenados);
+        // las pasadas del teardown exterior recogen lo que quede.
+        if (EnTeardown)
+        {
+            Log(3, "Teardown/purga reentrante ignorado: el exterior recoge lo que quede.");
+            return (0, 0);
+        }
         bool todo = supervivientes is null;
         int totalDestruidos = 0;
+        int fallidos = 0;
         EntrarTeardown();
         try
         {
-            if (nuevaGeneracion is { } generacion)
-                _generacionActual = generacion;
+            // La generación nunca retrocede: una purga con generación
+            // menor que la vigente se ejecuta contra la vigente.
+            if (nuevaGeneracion is { } generacionPedida)
+            {
+                if (generacionPedida > _generacionActual)
+                    _generacionActual = generacionPedida;
+                nuevaGeneracion = _generacionActual;
+            }
 
             for (int pasada = 0; pasada < MaxPasadasTeardown; pasada++)
             {
@@ -8065,41 +8176,31 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
             }
 
-            if (todo)
+            // Tope de pasadas alcanzado con registros aún vivos
+            // (callbacks creando sin fin): NO se vacía a la fuerza.
+            // Lo no destruido queda registrado y se reporta como
+            // fallido; Rust lo conserva y el próximo relevo reintenta.
             {
-                // Tope alcanzado con registros aún vivos (callbacks
-                // creando sin fin): limpieza forzada en bloque para
-                // no dejar la escena muerta a medias.
-                bool quedanRegistros;
+                int quedanInstancias;
                 lock (_sync)
                 {
-                    quedanRegistros = _instances.Count > 0;
+                    quedanInstancias = _instances.Count;
                 }
-                quedanRegistros = quedanRegistros
-                    || GlassEngine.Core.Hosting.MonoBehaviourRegistry.HayHosts
-                    || GlassEngine.Core.Hosting.MonoBehaviourHost.HayPendientes
-                    || GlassEngine.Core.Hosting.CicloVidaCodigo.HayRegistros
-                    || UnityEngine.GameObject.FotoEntityMap().Count > 0;
+                bool quedanRegistros = todo
+                    ? quedanInstancias > 0
+                        || GlassEngine.Core.Hosting.MonoBehaviourRegistry.HayHosts
+                        || GlassEngine.Core.Hosting.MonoBehaviourHost.HayPendientes
+                        || GlassEngine.Core.Hosting.CicloVidaCodigo.HayRegistros
+                        || UnityEngine.GameObject.FotoEntityMap().Count > 0
+                    : quedanInstancias > 0 && HayCondenadosRestantes(supervivientes!, nuevaGeneracion);
                 if (quedanRegistros)
                 {
-                    Log(3, $"DestroyAllScriptInstances: tope de {MaxPasadasTeardown} pasadas alcanzado con registros vivos; limpieza forzada en bloque.");
-                    VaciarRegistroInstancias();
-                    var hostsRestantes = new HashSet<GlassEngine.Core.Hosting.MonoBehaviourHost>(
-                        GlassEngine.Core.Hosting.MonoBehaviourRegistry.All,
-                        ReferenceEqualityComparer.Instance);
-                    GlassEngine.Core.Hosting.MonoBehaviourHost.LimpiarPendientesEnBloque(hostsRestantes);
-                    GlassEngine.Core.Hosting.MonoBehaviourRegistry.Clear();
-                    GlassEngine.Core.Hosting.CicloVidaCodigo.Reset();
-                    UnityEngine.GameObject.ClearEntityMap();
-                    UnityEngine.Camera.VaciarCache();
-                    GlassEngine.Core.Hosting.SerializedFields.PurgarCacheEntidades(
-                        new HashSet<ulong>(), new HashSet<ulong>());
-                    GlassEngine.Core.Hosting.ScriptInspect.PurgarEntidades(
-                        new HashSet<ulong>(), new HashSet<ulong>());
+                    fallidos = Math.Max(fallidos, 1);
+                    Log(4, $"Teardown/purga: tope de {MaxPasadasTeardown} pasadas con registros vivos; quedan registrados sin destruir (instancias vivas: {quedanInstancias}).");
                 }
             }
 
-            return totalDestruidos;
+            return (totalDestruidos, fallidos);
         }
         finally
         {
