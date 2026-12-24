@@ -121,8 +121,8 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
     );
     assert!(conteo(&v, "campos") >= 5, "campos reiniciados medidos: {v}");
     assert!(
-        conteo(&v, "cctors") >= 1,
-        "constructor estático re-ejecutado: {v}"
+        conteo(&v, "snapshots") >= 1,
+        "snapshot de iniciales aplicado (mecanismo real, el cctor no se re-invoca en .NET Core): {v}"
     );
 
     // Play 2: el mismo Awake no duplica el handler.

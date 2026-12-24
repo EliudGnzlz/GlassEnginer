@@ -7423,7 +7423,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
                 _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
-            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Cctors} constructores estáticos, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos.");
+            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos.");
             return r.Campos;
         }
         catch (Exception ex)
@@ -7519,7 +7519,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["handlers_escena_play2"] = handlersPlay2,
                     ["suscriptores_limpiados"] = limpiados,
                     ["campos"] = r.Campos,
-                    ["cctors"] = r.Cctors,
+                    ["snapshots"] = r.Snapshots,
                     ["fallos"] = r.Fallos,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);

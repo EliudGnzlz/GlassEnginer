@@ -65,7 +65,7 @@ namespace GlassEngine.Core.Hosting;
 internal static class ResetEstaticosUsuario
 {
     internal readonly record struct Resultado(
-        int Tipos, int Campos, int Cctors, int Fallos, int SuscriptoresLimpiados);
+        int Tipos, int Campos, int Snapshots, int Fallos, int SuscriptoresLimpiados);
 
     private const BindingFlags FlagsEstaticos =
         BindingFlags.Static | BindingFlags.Public
@@ -171,9 +171,17 @@ internal static class ResetEstaticosUsuario
                 }
             }
         }
-        // Cctors = 0: ya no se re-invocan (no-op en .NET Core);
-        // el conteo honesto es campos restaurados desde snapshot.
-        return new Resultado(tocados, campos, 0, fallos, 0);
+        // Snapshots aplicados: tipos cuyo inicial capturado se
+        // restauró en este reset (el .cctor no se re-invoca: en
+        // .NET Core sería un no-op, ver cabecera).
+        int snapshots = 0;
+        foreach (Type tipo in tipos)
+        {
+            if (!tipo.ContainsGenericParameters && !tipo.IsEnum
+                && Capturados.Contains(tipo))
+                snapshots++;
+        }
+        return new Resultado(tocados, campos, snapshots, fallos, 0);
     }
 
     private static object? Clonar(object? valor)
