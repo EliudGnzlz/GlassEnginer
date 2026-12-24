@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.127-beta**.
+Versión actual: **0.10.25.128-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.127-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.127-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.126-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.126-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.128-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.128-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.127-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.127-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.127-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.127-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.127-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.128-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.128-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.128-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -42,6 +42,7 @@ Sistemas implementados hoy, verificados en el código:
 
 ### Compatibilidad Unity / NeoFPS
 
+- Lote generación de escena y teardown (0.10.25.128): identidad completa de scripts (generación de escena monótona de proceso + ocurrencia, sincronizada Rust↔C#, claves de generación obsoleta rechazadas), pipeline único teardown-antes-de-sustituir para LoadScene, abrir escena, prefab, New Scene, undo/redo y Stop, con supervivientes DontDestroyOnLoad explícitos y la escena saliente viva durante OnDisable/OnDestroy; Play entra con instancias frescas (sin estado de Edit), destroy transaccional que solo olvida lo confirmado muerto, asignador único de identidad para spawn/Instantiate y sonda E2E real Rust+CoreCLR+C# de Play-Stop-Play y escenas con ids solapados. Observabilidad de congelación: log de Play en la primera línea, marcas de fase en frames lentos, fences con timeout y log, y decodificación de lightmaps con LUT sRGB. Deuda declarada: estáticos de usuario sin domain reload entre Play y Play; la AppImage de Linux sigue pidiendo `libfuse.so.2` del sistema (corrección preparada, pendiente de publicar) — si falta, usar el zip o `./GlassEnginer-Launcher-….AppImage --appimage-extract-and-run`.
 - Lote lightmaps y entrada (0.10.25.127): atlas de lightmap importados se resuelven también bajo `Assets/` con mayúscula en proyectos tipo Unity y contra la raíz del proyecto, con publicación al cambiar de escena en el editor (MCP/Project/SceneManager) y conversión de atlas EXR de Unity a PNG lineal; retest físico NeoFPS: FiringRange 9 atlas/946 entidades y DemoFacility 57 atlas/661 entidades, 0 ERROR en ambos. Play enfoca la ventana como Unity (Application.isFocused y OnApplicationFocus, reset al perder foco), con observabilidad de foco/grab de cursor en MCP y contadores winit.
 - Lote Error Pause, contador y ciclo de vida (0.10.25.126): Error Pause como Unity (solo pausa por errores de script y apagado por defecto; los diagnósticos internos del motor se ven en la Consola sin pausar Play), el texto UI sincroniza de verdad con el pintado nativo (contador de munición refresca al disparar y recargar: 28 → 22 → 30 medido), la máscara UI vuelve al atlas propio al limpiar imágenes (0 errores de validación Vulkan VUID-vkCmdDraw-None-08114 en físico de 90 s), y los scripts normales ya no despiertan en Edit como en Unity (solo Play o ExecuteAlways; 0 «not hosted» y corrutina corriendo en Play). Pitch de MinimalCharacter medido a ambos topes (89°/−79°) con Escape liberando el cursor y clic re-capturando.
 - Lote HUD, ciclo de vida y lightmaps (0.10.25.125): texto TMP (TextMeshProUGUI) deriva a UI nativa con valores numéricos, CanvasGroup real con alfa e interacción como Unity y pivot Y de RectTransform estirado correcto (contador de munición en pantalla), el jugador prefab se instancia tras recargar/cambiar de escena y tras Stop → Play, Stop ya no reinstancia todos los scripts, cursor capturado en Play, la Consola muestra los WARN/ERROR reales del log, RuntimeInitialize corre con el ensamblado cargado antes de la secuencia, y lightmaps importados multi-atlas completos (LightingData aplicado a entidades, texture array y SSBO; DemoFacility 661/661 renderers con 57 atlas). MCP nativo con 114 herramientas (glass_lightmap_info). Deuda declarada: UV2 generado por Unity y HDR de lightmap recortado a sRGB8.
@@ -311,7 +312,7 @@ Los `.spv` de `assets/shaders/` se incrustan en el binario al compilar, así que
 
 ## Estado del proyecto
 
-GlassEnginer **0.10.25.127-beta** es una beta en desarrollo activo. El repositorio está publicado y la CI corre sobre cada commit de `main`.
+GlassEnginer **0.10.25.128-beta** es una beta en desarrollo activo. El repositorio está publicado y la CI corre sobre cada commit de `main`.
 
 ## Créditos
 
