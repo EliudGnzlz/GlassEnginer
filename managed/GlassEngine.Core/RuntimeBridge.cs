@@ -7491,6 +7491,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 GlassEngine.Core.Scripts.SondaDomainReload.Lista?.Count ?? -1;
             int soloLecturaDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.SoloLectura;
+            int soloLecturaArrayDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaArray[0];
+            int soloLecturaSetDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaSet.Count;
             int eventoVacioDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.EventoPropioVacio ? 1 : 0;
             int handlersTrasReset = HandlersEscena() - baseEscena;
@@ -7511,6 +7515,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["lista_antes"] = listaAntes,
                     ["lista_despues"] = listaDespues,
                     ["solo_lectura_despues"] = soloLecturaDespues,
+                    ["solo_lectura_array_despues"] = soloLecturaArrayDespues,
+                    ["solo_lectura_set_despues"] = soloLecturaSetDespues,
                     ["evento_propio_vacio_despues"] = eventoVacioDespues,
                     ["llamadas_handler_play1"] = llamadasPlay1,
                     ["llamadas_handler_play2"] = llamadasPlay2,

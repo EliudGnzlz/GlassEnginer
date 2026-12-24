@@ -33,6 +33,14 @@ public static class SondaDomainReload
     /// <summary>Readonly con inicializador: su valor de nacimiento.</summary>
     public static readonly int SoloLectura = 42;
 
+    /// <summary>Readonly array: mutar un elemento en Play no debe
+    /// sobrevivir al reset (IList fijo: Clear lanzaría).</summary>
+    public static readonly int[] SoloLecturaArray = { 1, 2 };
+
+    /// <summary>Readonly HashSet: lo añadido en Play no debe
+    /// sobrevivir al reset (no es IList ni IDictionary).</summary>
+    public static readonly HashSet<int> SoloLecturaSet = new() { 7 };
+
     /// <summary>Evento estático propio: las suscripciones del Play
     /// anterior no sobreviven al reset.</summary>
     public static event Action? AlAlgo;
@@ -55,6 +63,8 @@ public static class SondaDomainReload
         ConInicializador = 99;
         Lista.Add(1);
         Lista.Add(2);
+        SoloLecturaArray[0] = 99;
+        SoloLecturaSet.Add(8);
         AlAlgo += HandlerPropio;
         UnityEngine.SceneManagement.SceneManager.sceneLoaded += HandlerEscena;
     }

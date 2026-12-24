@@ -95,18 +95,20 @@ internal static class ResetEstaticosUsuario
     private static readonly Dictionary<FieldInfo, object?> Iniciales = new();
     private static readonly HashSet<Type> Capturados = new();
 
-    private static void CapturarIniciales(
+    private static int CapturarIniciales(
         IReadOnlyList<Type> tipos, Action<int, string> log)
     {
+        int fallos = 0;
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
                 continue;
-            if (!Capturados.Add(tipo))
+            if (Capturados.Contains(tipo))
                 continue;
+            bool completo = true;
             foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
             {
-                if (campo.IsLiteral)
+                if (campo.IsLiteral || Iniciales.ContainsKey(campo))
                     continue;
                 try
                 {
@@ -116,10 +118,17 @@ internal static class ResetEstaticosUsuario
                 }
                 catch (Exception ex)
                 {
+                    // No se marca capturado: el siguiente reset
+                    // reintenta y el fallo cuenta en Resultado.
+                    completo = false;
+                    fallos++;
                     log(4, $"DomainReload: no se pudo capturar el inicial de '{tipo.FullName}.{campo.Name}': {ex.GetType().Name}: {ex.Message}");
                 }
             }
+            if (completo)
+                Capturados.Add(tipo);
         }
+        return fallos;
     }
 
     /// <summary>
@@ -130,24 +139,27 @@ internal static class ResetEstaticosUsuario
     public static Resultado ReiniciarTipos(
         IReadOnlyList<Type> tipos, Action<int, string> log)
     {
-        CapturarIniciales(tipos, log);
-        int campos = 0, fallos = 0, tocados = 0;
+        int fallos = CapturarIniciales(tipos, log);
+        int campos = 0, tocados = 0, snapshots = 0;
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
                 continue;
             tocados++;
+            bool snapshotAplicado = false;
             foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
             {
                 if (campo.IsLiteral)
                     continue; // const: no hay estado que reiniciar
                 try
                 {
-                    object? inicial = Iniciales.TryGetValue(campo, out object? v)
-                        ? v
-                        : campo.FieldType.IsValueType
-                            ? Activator.CreateInstance(campo.FieldType)
-                            : null;
+                    if (!Iniciales.TryGetValue(campo, out object? inicial))
+                    {
+                        // Sin snapshot (captura fallida) no se pisa
+                        // el campo con un default inventado.
+                        fallos++;
+                        continue;
+                    }
                     if (campo.IsInitOnly)
                     {
                         // static readonly: no reescribible; su valor
@@ -163,6 +175,7 @@ internal static class ResetEstaticosUsuario
                         campo.SetValue(null, Clonar(inicial));
                     }
                     campos++;
+                    snapshotAplicado = true;
                 }
                 catch (Exception ex)
                 {
@@ -170,17 +183,12 @@ internal static class ResetEstaticosUsuario
                     log(4, $"DomainReload: no se pudo restaurar '{tipo.FullName}.{campo.Name}': {ex.GetType().Name}: {ex.Message}");
                 }
             }
-        }
-        // Snapshots aplicados: tipos cuyo inicial capturado se
-        // restauró en este reset (el .cctor no se re-invoca: en
-        // .NET Core sería un no-op, ver cabecera).
-        int snapshots = 0;
-        foreach (Type tipo in tipos)
-        {
-            if (!tipo.ContainsGenericParameters && !tipo.IsEnum
-                && Capturados.Contains(tipo))
+            if (snapshotAplicado)
                 snapshots++;
         }
+        // Snapshots aplicados: tipos con al menos un campo
+        // restaurado desde su inicial capturado en este reset
+        // (el .cctor no se re-invoca: en .NET Core sería no-op).
         return new Resultado(tocados, campos, snapshots, fallos, 0);
     }
 
@@ -217,12 +225,20 @@ internal static class ResetEstaticosUsuario
             catch { /* sin ctor sin parámetros: cae a MemberwiseClone */ }
             if (copia is not null)
             {
-                MethodInfo? agregar =
-                    tipo.GetMethod("Add") ?? tipo.GetMethod("Enqueue")
-                    ?? tipo.GetMethod("Push");
+                MethodInfo? agregar = MetodoUnParametro(tipo, "Add")
+                    ?? MetodoUnParametro(tipo, "AddLast")
+                    ?? MetodoUnParametro(tipo, "Enqueue")
+                    ?? MetodoUnParametro(tipo, "Push");
                 if (agregar is not null)
                 {
+                    var items = new List<object?>();
                     foreach (object? item in enumerable)
+                        items.Add(item);
+                    // Stack enumera LIFO: reinsertar al revés para
+                    // que el clon conserve el orden original.
+                    if (agregar.Name == "Push")
+                        items.Reverse();
+                    foreach (object? item in items)
                         agregar.Invoke(copia, new[] { item });
                     return copia;
                 }
@@ -243,22 +259,73 @@ internal static class ResetEstaticosUsuario
         }
     }
 
+    private static MethodInfo? MetodoUnParametro(Type tipo, string nombre)
+    {
+        foreach (MethodInfo metodo in tipo.GetMethods(
+                     BindingFlags.Instance | BindingFlags.Public))
+        {
+            if (metodo.Name == nombre
+                && metodo.GetParameters().Length == 1
+                && !metodo.ContainsGenericParameters)
+                return metodo;
+        }
+        return null;
+    }
+
     private static void RestaurarContenido(object? actual, object? inicial)
     {
         if (actual is null || inicial is null)
             return;
+        if (ReferenceEquals(actual, inicial))
+            return; // nunca vaciar el propio snapshot
+        if (actual is Array arrayActual && inicial is Array arrayInicial)
+        {
+            // readonly T[]: no Clear (IList fijo lanza); copiar
+            // elemento a elemento sobre el mismo array.
+            int n = Math.Min(arrayActual.Length, arrayInicial.Length);
+            Array.Copy(arrayInicial, arrayActual, n);
+            return;
+        }
         if (actual is IDictionary dictActual && inicial is IDictionary dictInicial)
         {
+            if (dictActual.IsReadOnly)
+                return;
             dictActual.Clear();
             foreach (DictionaryEntry entrada in dictInicial)
                 dictActual[entrada.Key] = entrada.Value;
             return;
         }
-        if (actual is IList listaActual && inicial is IEnumerable enumerable)
+        if (actual is IList listaActual && inicial is IEnumerable enumerableLista)
         {
+            if (listaActual.IsReadOnly || listaActual.IsFixedSize)
+                return;
             listaActual.Clear();
-            foreach (object? item in enumerable)
+            foreach (object? item in enumerableLista)
                 listaActual.Add(item);
+            return;
+        }
+        if (actual is IEnumerable && inicial is IEnumerable enumerable)
+        {
+            // HashSet/Queue/Stack/LinkedList readonly: Clear +
+            // reinserción por el método propio de la colección.
+            Type tipo = actual.GetType();
+            MethodInfo? limpiar = tipo.GetMethod(
+                "Clear", BindingFlags.Instance | BindingFlags.Public,
+                null, Type.EmptyTypes, null);
+            MethodInfo? agregar = MetodoUnParametro(tipo, "Add")
+                ?? MetodoUnParametro(tipo, "AddLast")
+                ?? MetodoUnParametro(tipo, "Enqueue")
+                ?? MetodoUnParametro(tipo, "Push");
+            if (limpiar is null || agregar is null)
+                return;
+            var items = new List<object?>();
+            foreach (object? item in enumerable)
+                items.Add(item);
+            if (agregar.Name == "Push")
+                items.Reverse();
+            limpiar.Invoke(actual, null);
+            foreach (object? item in items)
+                agregar.Invoke(actual, new[] { item });
         }
     }
 

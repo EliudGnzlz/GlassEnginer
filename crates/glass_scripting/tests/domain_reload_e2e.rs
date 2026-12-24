@@ -101,6 +101,16 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
         "readonly a su nacimiento: {v}"
     );
     assert_eq!(
+        conteo(&v, "solo_lectura_array_despues"),
+        1,
+        "readonly array restaurado elemento a elemento: {v}"
+    );
+    assert_eq!(
+        conteo(&v, "solo_lectura_set_despues"),
+        1,
+        "readonly HashSet sin lo añadido en Play: {v}"
+    );
+    assert_eq!(
         conteo(&v, "evento_propio_vacio_despues"),
         1,
         "evento estático propio sin suscriptores del Play anterior: {v}"
