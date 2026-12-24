@@ -28,6 +28,80 @@ pub enum VulkanError {
     },
 }
 
+/// Tope total de espera de un fence antes de declarar la GPU
+/// colgada y devolver `Err(vk::Result::TIMEOUT)`.
+const FENCE_TIMEOUT_TOTAL_SECS: u64 = 30;
+
+/// Espera un fence en tramos de 1 s en vez de `u64::MAX`: con Mesa,
+/// un `vkWaitForFences` infinito puede no volver nunca (p. ej. tras
+/// SIGTERM o con la GPU colgada, devuelve `VK_TIMEOUT` repetido o no
+/// despierta), y el proceso quedaba congelado sin diagnóstico. Cada
+/// tramo vencido deja un `warn` con los segundos acumulados; al
+/// llegar al tope de 30 s devuelve `Err(TIMEOUT)` para que el
+/// llamante propague sin resetear el fence a ciegas (si la GPU
+/// termina después, el fence queda señalizado y la siguiente espera
+/// lo recoge).
+///
+/// # Safety
+/// `fence` debe ser un fence válido de `device` (mismo contrato que
+/// `ash::Device::wait_for_fences`).
+pub(crate) unsafe fn esperar_fence(
+    device: &ash::Device,
+    fence: vk::Fence,
+    contexto: &str,
+) -> Result<(), vk::Result> {
+    let inicio = std::time::Instant::now();
+    loop {
+        let tramo = std::time::Instant::now();
+        match device.wait_for_fences(&[fence], true, 1_000_000_000) {
+            Ok(()) => return Ok(()),
+            Err(vk::Result::TIMEOUT) => {
+                // Si el driver devuelve TIMEOUT al instante en vez de
+                // bloquear el tramo, dormir el resto: ni bucle ocupado
+                // ni avalancha de logs.
+                if let Some(resto) =
+                    std::time::Duration::from_secs(1).checked_sub(tramo.elapsed())
+                {
+                    std::thread::sleep(resto);
+                }
+                let transcurrido = inicio.elapsed().as_secs();
+                if transcurrido >= FENCE_TIMEOUT_TOTAL_SECS {
+                    log::error!(
+                        "{contexto}: fence sin señalizar tras {transcurrido} s;                          se abandona la espera (GPU colgada o driver sin respuesta)"
+                    );
+                    return Err(vk::Result::TIMEOUT);
+                }
+                log::warn!(
+                    "{contexto}: fence sin señalizar tras {transcurrido} s;                      sigo esperando (tope {FENCE_TIMEOUT_TOTAL_SECS} s)"
+                );
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `device_wait_idle` cronometrado: no admite timeout en la API, así
+/// que al menos un bloqueo >1 s queda registrado con su contexto
+/// para diagnosticar congelaciones al reescribir recursos.
+///
+/// # Safety
+/// Mismo contrato que `ash::Device::device_wait_idle`.
+pub(crate) unsafe fn esperar_device_idle(
+    device: &ash::Device,
+    contexto: &str,
+) -> Result<(), vk::Result> {
+    let inicio = std::time::Instant::now();
+    let resultado = device.device_wait_idle();
+    let transcurrido = inicio.elapsed();
+    if transcurrido > std::time::Duration::from_secs(1) {
+        log::warn!(
+            "{contexto}: device_wait_idle tardó {:.1} s",
+            transcurrido.as_secs_f64()
+        );
+    }
+    resultado
+}
+
 unsafe extern "system" fn vulkan_debug_callback(
     message_severity: vk::DebugUtilsMessageSeverityFlagsEXT,
     message_type: vk::DebugUtilsMessageTypeFlagsEXT,
@@ -676,7 +750,7 @@ impl Drop for VulkanContext {
     fn drop(&mut self) {
         unsafe {
             log::info!("Destruyendo VulkanContext en orden inverso seguro...");
-            self.device.device_wait_idle().unwrap_or(());
+            esperar_device_idle(&self.device, "Drop de VulkanContext").unwrap_or(());
             self.device.destroy_device(None);
             self.surface_loader.destroy_surface(self.surface, None);
 

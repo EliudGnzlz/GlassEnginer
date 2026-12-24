@@ -325,6 +325,90 @@ internal static class CicloVidaCodigo
         }
     }
 
+    /// <summary>True si queda algún componente de código registrado.</summary>
+    internal static bool HayRegistros
+        => s_vivos.Count > 0 || s_startPendientes.Count > 0 || s_pendientesSinJugar.Count > 0;
+
+    /// <summary>
+    /// Foto sin duplicados de todo componente de código registrado
+    /// (vivos, Start pendientes y pendientes sin jugar).
+    /// </summary>
+    internal static List<MonoBehaviour> FotoRegistrados()
+    {
+        var vistos = new HashSet<MonoBehaviour>(ReferenceEqualityComparer.Instance);
+        var foto = new List<MonoBehaviour>();
+        foreach (List<MonoBehaviour> lista in new[] { s_vivos, s_startPendientes, s_pendientesSinJugar })
+        {
+            foreach (MonoBehaviour mb in lista)
+            {
+                if (vistos.Add(mb))
+                    foto.Add(mb);
+            }
+        }
+        return foto;
+    }
+
+    /// <summary>
+    /// Fase 1 del teardown/purga para código: OnDisable solo si el
+    /// OnEnable llegó a entregarse (idempotente).
+    /// </summary>
+    internal static void EntregarOnDisableEnBloque(MonoBehaviour mb)
+    {
+        if (mb.Host is null && !mb._cicloDestruido)
+            EntregarOnDisable(mb);
+    }
+
+    /// <summary>
+    /// Fase 2 del teardown/purga para código: como
+    /// <see cref="AlDestruirComponente"/> pero SIN s_vivos.Remove
+    /// por objeto; el llamante limpia las listas en bloque tras la
+    /// pasada. OnDestroy mágico siempre una vez, aunque nunca
+    /// despertara (mismo criterio que AlDestruirComponente).
+    /// </summary>
+    internal static void DestruirEnBloque(MonoBehaviour mb)
+    {
+        if (mb.Host is not null || mb._cicloDestruido)
+            return;
+        mb._cicloDestruido = true;
+        mb._cicloStart = false;
+        mb._corrutinasCodigo?.StopAll();
+        if (mb._cicloEnableEntregado)
+            EntregarOnDisable(mb);
+        InvocarSeguro(mb, MagicMethods.For(mb.GetType()).OnDestroy, "OnDestroy");
+        mb.MarcarDestruido();
+    }
+
+    /// <summary>
+    /// Limpieza en bloque tras una pasada de teardown/purga. Si es
+    /// teardown total y no entró nada nuevo durante los callbacks,
+    /// <see cref="Reset"/> deja las tres listas vacías de una vez;
+    /// si hay supervivientes o altas nuevas, un RemoveAll por lista
+    /// retira solo los condenados.
+    /// </summary>
+    internal static void LimpiarEnBloque(HashSet<MonoBehaviour> condenados, bool todo)
+    {
+        if (todo)
+        {
+            bool hayNuevos = false;
+            foreach (MonoBehaviour mb in FotoRegistrados())
+            {
+                if (!condenados.Contains(mb))
+                {
+                    hayNuevos = true;
+                    break;
+                }
+            }
+            if (!hayNuevos)
+            {
+                Reset();
+                return;
+            }
+        }
+        s_vivos.RemoveAll(condenados.Contains);
+        s_startPendientes.RemoveAll(condenados.Contains);
+        s_pendientesSinJugar.RemoveAll(condenados.Contains);
+    }
+
     /// <summary>Reset entre sesiones de Play: sin vivos ni Start pendientes.</summary>
     internal static void Reset()
     {

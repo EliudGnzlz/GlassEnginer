@@ -529,6 +529,59 @@ internal static class SerializedFields
     // en prueba limpia .124, 2026-12-22).
     internal static readonly Dictionary<ulong, string> s_guidPorRaizAsset = new();
 
+    /// <summary>
+    /// Purga de cachés por entidad (teardown/purga por generación):
+    /// fuera las entradas de entidades condenadas y, si hay conjunto
+    /// de supervivientes, también las de cualquier entidad que no
+    /// sobreviva. Las raíces de prefab condenadas/destruidas salen
+    /// de s_prefabsAsset para rematerializar frescas en la escena
+    /// nueva. Reconstrucción en bloque, sin Remove por objeto.
+    /// </summary>
+    internal static void PurgarCacheEntidades(
+        HashSet<ulong> entidadesCondenadas, HashSet<ulong>? supervivientes)
+    {
+        bool Condenada(ulong id)
+            => entidadesCondenadas.Contains(id)
+               || (supervivientes is not null && !supervivientes.Contains(id));
+
+        var activoQuedan = new List<KeyValuePair<ulong, bool>>();
+        foreach (KeyValuePair<ulong, bool> par in s_activoAsset)
+        {
+            if (!Condenada(par.Key))
+                activoQuedan.Add(par);
+        }
+        s_activoAsset.Clear();
+        foreach (KeyValuePair<ulong, bool> par in activoQuedan)
+            s_activoAsset[par.Key] = par.Value;
+
+        var guidQuedan = new List<KeyValuePair<ulong, string>>();
+        foreach (KeyValuePair<ulong, string> par in s_guidPorRaizAsset)
+        {
+            if (!Condenada(par.Key))
+                guidQuedan.Add(par);
+        }
+        s_guidPorRaizAsset.Clear();
+        foreach (KeyValuePair<ulong, string> par in guidQuedan)
+            s_guidPorRaizAsset[par.Key] = par.Value;
+
+        lock (s_prefabsAsset)
+        {
+            var prefabsQuedan = new List<KeyValuePair<string, GameObject?>>();
+            foreach (KeyValuePair<string, GameObject?> par in s_prefabsAsset)
+            {
+                GameObject? raiz = par.Value;
+                bool condenada = raiz is null
+                    || raiz.Destruido
+                    || (raiz.EntityId != 0 && Condenada(raiz.EntityId));
+                if (!condenada)
+                    prefabsQuedan.Add(par);
+            }
+            s_prefabsAsset.Clear();
+            foreach (KeyValuePair<string, GameObject?> par in prefabsQuedan)
+                s_prefabsAsset[par.Key] = par.Value;
+        }
+    }
+
     private static GameObject? RaizPrefabAsset(string guid)
     {
         lock (s_prefabsAsset)

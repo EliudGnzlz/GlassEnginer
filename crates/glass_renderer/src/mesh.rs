@@ -2457,8 +2457,9 @@ impl MeshLoader {
             device
                 .queue_submit(queue, &submit_info, fence)
                 .map_err(|e| format!("Error en queue_submit de textura: {}", e))?;
-            device
-                .wait_for_fences(&[fence], true, u64::MAX)
+            // Fence temporal de subida: al tope se propaga el error
+            // sin destruir fence/staging (la GPU aún puede usarlos).
+            crate::context::esperar_fence(device, fence, "subida de textura")
                 .map_err(|e| format!("Error esperando fence de textura: {}", e))?;
             device.destroy_fence(fence, None);
             device.free_command_buffers(command_pool, &[cmd]);
@@ -2672,8 +2673,9 @@ impl MeshLoader {
             device
                 .queue_submit(queue, &submit_info, fence)
                 .map_err(|e| format!("Error en queue_submit de textura BC: {}", e))?;
-            device
-                .wait_for_fences(&[fence], true, u64::MAX)
+            // Fence temporal de subida BC: igual que la subida sin
+            // comprimir, propagar sin destruir lo que la GPU usa.
+            crate::context::esperar_fence(device, fence, "subida de textura BC")
                 .map_err(|e| format!("Error esperando fence de textura BC: {}", e))?;
             device.destroy_fence(fence, None);
             device.free_command_buffers(command_pool, &[cmd]);
@@ -2787,8 +2789,9 @@ impl MeshLoader {
             .queue_submit(queue, &submit_info, fence)
             .map_err(|e| format!("Error en queue_submit de copia: {}", e))?;
 
-        device
-            .wait_for_fences(&[fence], true, u64::MAX)
+        // Fence temporal de copia: propagar sin destruir fence ni
+        // command buffer si la GPU no terminó al llegar al tope.
+        crate::context::esperar_fence(device, fence, "copia de buffer")
             .map_err(|e| format!("Error esperando fence de copia: {}", e))?;
 
         device.destroy_fence(fence, None);

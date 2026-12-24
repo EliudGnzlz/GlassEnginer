@@ -1681,6 +1681,13 @@ namespace UnityEngine
         // Cerrojo único para el mapa de entidades y las asignaciones perezosas.
         private static readonly object _cerrojoInstanceId = new();
 
+        // Logs de ciclo de vida (Destroy/DestroyImmediate) solo con
+        // GLASS_LOG_LIFECYCLE=1, mismo patrón que MonoBehaviourHost:
+        // incondicionales inundaban el registro al destruir una
+        // escena entera.
+        private static readonly bool s_logLifecycle =
+            Environment.GetEnvironmentVariable("GLASS_LOG_LIFECYCLE") == "1";
+
         // EntityId → instanceID de los objetos con entidad. La entrada se retira
         // en GameObject.UnregisterEntity.
         private static readonly Dictionary<ulong, int> _instanceIdPorEntidad = new();
@@ -1776,6 +1783,48 @@ namespace UnityEngine
             {
                 if (_instanceIdPorEntidad.Remove(entityId, out int emitido) && heredero is not null)
                     heredero.FijarIdPerezoso(emitido);
+            }
+        }
+
+        /// <summary>
+        /// Purga en bloque del mapa EntityId → instanceID
+        /// (teardown/purga por generación): el número de cada
+        /// wrapper condenado pasa a su campo perezoso (sigue
+        /// devolviendo SU instanceID ya destruido) y el mapa se
+        /// reconstruye con los supervivientes, o se vacía entero si
+        /// <paramref name="todo"/>. Sin Remove por objeto.
+        /// </summary>
+        internal static void PurgarInstanceIdsEnBloque(
+            System.Collections.Generic.IReadOnlyDictionary<ulong, GameObject> wrappersCondenados,
+            bool todo)
+        {
+            lock (_cerrojoInstanceId)
+            {
+                foreach (var par in wrappersCondenados)
+                {
+                    if (_instanceIdPorEntidad.TryGetValue(par.Key, out int emitido)
+                        && par.Value is not null
+                        && System.Threading.Volatile.Read(ref par.Value._instanceIdGestionado) == 0)
+                    {
+                        System.Threading.Volatile.Write(
+                            ref par.Value._instanceIdGestionado, emitido);
+                    }
+                }
+                if (todo)
+                {
+                    _instanceIdPorEntidad.Clear();
+                    return;
+                }
+                var quedan = new System.Collections.Generic.List<
+                    System.Collections.Generic.KeyValuePair<ulong, int>>();
+                foreach (var par in _instanceIdPorEntidad)
+                {
+                    if (!wrappersCondenados.ContainsKey(par.Key))
+                        quedan.Add(par);
+                }
+                _instanceIdPorEntidad.Clear();
+                foreach (var par in quedan)
+                    _instanceIdPorEntidad[par.Key] = par.Value;
             }
         }
 
@@ -2123,7 +2172,7 @@ namespace UnityEngine
             foreach (var host in MonoBehaviourRegistry.All)
             {
                 var w = host?.Wrapped;
-                if (w is null) continue;
+                if (w is null || w.Destruido) continue;
                 if (!type.IsInstanceOfType(w)) continue;
 
                 if (!includeInactive)
@@ -2141,7 +2190,9 @@ namespace UnityEngine
             // script y nunca entra en el registro; sin esta caída,
             // FindObjectOfType<Camera> devolvía null con la cámara
             // presente y activa (validación P2 de Análisis).
-            if (typeof(Camera).IsAssignableFrom(type))
+            // En teardown no se materializa nada: solo envueltos
+            // existentes no destruidos (misma guarda que Find).
+            if (!RuntimeBridge.EnTeardown && typeof(Camera).IsAssignableFrom(type))
             {
                 foreach (var cam in Camera.CamarasDeEscena(includeInactive))
                 {
@@ -2360,10 +2411,13 @@ namespace UnityEngine
                 if (!go.Destruido)
                     go.MarcarDestruidoDeEscena();
 
-                if (existia)
-                    Debug.Log($"{prefijo} Entidad destruida: '{go.name}' (EntityId: {entidadOriginal})");
-                else
-                    Debug.Log($"{prefijo} Destruyendo objeto '{go.name}' (EntityId: {entidadOriginal})");
+                if (s_logLifecycle)
+                {
+                    if (existia)
+                        Debug.Log($"{prefijo} Entidad destruida: '{go.name}' (EntityId: {entidadOriginal})");
+                    else
+                        Debug.Log($"{prefijo} Destruyendo objeto '{go.name}' (EntityId: {entidadOriginal})");
+                }
                 return;
             }
 
@@ -2398,7 +2452,8 @@ namespace UnityEngine
                 // nativo de un componente materializado (Rigidbody/Collider)
                 // es otro mecanismo y no entra en este paquete.
                 comp.MarcarDestruido();
-                Debug.Log($"{prefijo} Componente destruido: '{comp.GetType().Name}' de '{comp.gameObject?.name}'");
+                if (s_logLifecycle)
+                    Debug.Log($"{prefijo} Componente destruido: '{comp.GetType().Name}' de '{comp.gameObject?.name}'");
                 return;
             }
 
@@ -2411,7 +2466,8 @@ namespace UnityEngine
                     return;
                 }
                 so.MarcarDestruido();
-                Debug.Log($"{prefijo} Activo destruido: '{so.name}'");
+                if (s_logLifecycle)
+                    Debug.Log($"{prefijo} Activo destruido: '{so.name}'");
                 return;
             }
 
@@ -3680,26 +3736,51 @@ private int _layer;
         // garantizado, se elige o se ordena por EntityId ascendente.
         // Nunca lanza: name o tag nulos dan null o un array vacío.
 
+        // Activo para búsqueda sin materializar ancestros: en
+        // teardown, activeInHierarchy crearía wrappers de padres
+        // (transform.parent -> GetOrCreateConNombreReal) en mitad
+        // de la destrucción. La cadena se recorre solo por wrappers
+        // existentes; un ancestro sin wrapper corta la cadena y se
+        // trata como activo (declarado: en teardown no se crea nada
+        // para comprobarlo).
+        private static bool ActivoParaBusqueda(GameObject go)
+        {
+            if (go.Destruido || !go.activeSelf) return false;
+            if (!RuntimeBridge.EnTeardown) return go.activeInHierarchy;
+            ulong pid = go.EntityId == 0 ? 0 : RuntimeBridge.GetParent(go.EntityId);
+            for (int profundidad = 0; pid != 0 && profundidad < 256; profundidad++)
+            {
+                GameObject? padre = WrapperDeEntidad(pid);
+                if (padre is null) return true;
+                if (padre.Destruido || !padre.activeSelf) return false;
+                pid = padre.EntityId == 0 ? 0 : RuntimeBridge.GetParent(padre.EntityId);
+            }
+            return true;
+        }
+
         private static GameObject? PrimeroActivo(System.Func<GameObject, bool> criterio)
         {
-            GameObject? mejor = null;
-            ulong mejorId = 0;
-            // Foto: activeInHierarchy puede materializar wrappers
-            // (transform.parent) y registrarlos en el mapa durante
-            // la enumeración (cazado con Highway Racer en SpawnPlayer).
-            foreach (var par in new System.Collections.Generic.List<
-                System.Collections.Generic.KeyValuePair<ulong, GameObject>>(_entityMap))
+            // Sin copiar _entityMap entero: se recorre directo
+            // recogiendo solo candidatos por campos planos
+            // (name/tag/activeSelf, que no mutan el mapa) y la
+            // comprobación activeInHierarchy —que sí puede
+            // materializar ancestros y registrarlos— se hace
+            // después, sobre los candidatos en orden de EntityId.
+            var candidatos = new System.Collections.Generic.List<(ulong id, GameObject go)>();
+            foreach (var par in _entityMap)
             {
                 var go = par.Value;
-                if (go is null || !go.activeInHierarchy) continue;
+                if (go is null || go.Destruido || !go.activeSelf) continue;
                 if (!criterio(go)) continue;
-                if (mejor is null || par.Key < mejorId)
-                {
-                    mejor = go;
-                    mejorId = par.Key;
-                }
+                candidatos.Add((par.Key, go));
             }
-            return mejor;
+            candidatos.Sort((a, b) => a.id.CompareTo(b.id));
+            foreach (var candidato in candidatos)
+            {
+                if (ActivoParaBusqueda(candidato.go))
+                    return candidato.go;
+            }
+            return null;
         }
 
         public static GameObject? Find(string name)
@@ -3707,6 +3788,9 @@ private int _layer;
             if (name is null) return null;
             var envuelto = PrimeroActivo(go => string.Equals(go.name, name, System.StringComparison.Ordinal));
             if (envuelto is not null) return envuelto;
+            // En teardown no se materializa de escena: solo
+            // wrappers existentes no destruidos.
+            if (RuntimeBridge.EnTeardown) return null;
             // Caída a la escena viva (paquete LookAt/Camera.main): la
             // entidad puede existir sin que nadie haya creado aún su
             // wrapper — el físico de escala cazó Find devolviendo null
@@ -3722,6 +3806,7 @@ private int _layer;
             if (tag is null) return null;
             var envuelto = PrimeroActivo(go => string.Equals(go.tag, tag, System.StringComparison.Ordinal));
             if (envuelto is not null) return envuelto;
+            if (RuntimeBridge.EnTeardown) return null;
             var ids = RuntimeBridge.FindEntitiesByTag(tag);
             if (ids.Length == 0) return null;
             return MaterializarDeEscena(ids[0]);
@@ -3731,25 +3816,33 @@ private int _layer;
         {
             if (tag is null) return System.Array.Empty<GameObject>();
 
-            var encontrados = new System.Collections.Generic.List<(ulong id, GameObject go)>();
-            foreach (var par in new System.Collections.Generic.List<
-                System.Collections.Generic.KeyValuePair<ulong, GameObject>>(_entityMap))
+            // Recorrido directo sin copiar el mapa (ver PrimeroActivo).
+            var candidatos = new System.Collections.Generic.List<(ulong id, GameObject go)>();
+            foreach (var par in _entityMap)
             {
                 var go = par.Value;
-                if (go is null || !go.activeInHierarchy) continue;
+                if (go is null || go.Destruido || !go.activeSelf) continue;
                 if (!string.Equals(go.tag, tag, System.StringComparison.Ordinal)) continue;
-                encontrados.Add((par.Key, go));
+                candidatos.Add((par.Key, go));
             }
 
-            // Caída a la escena viva, como en Find: entidades con el
-            // tag que aún no tienen wrapper entran materializadas.
-            foreach (ulong id in RuntimeBridge.FindEntitiesByTag(tag))
+            var encontrados = new System.Collections.Generic.List<(ulong id, GameObject go)>();
+            var idsVistos = new System.Collections.Generic.HashSet<ulong>();
+            foreach (var candidato in candidatos)
             {
-                bool yaEsta = false;
-                foreach (var par in encontrados)
-                    if (par.id == id) { yaEsta = true; break; }
-                if (!yaEsta)
-                    encontrados.Add((id, MaterializarDeEscena(id)));
+                if (ActivoParaBusqueda(candidato.go) && idsVistos.Add(candidato.id))
+                    encontrados.Add(candidato);
+            }
+
+            if (!RuntimeBridge.EnTeardown)
+            {
+                // Caída a la escena viva, como en Find: entidades con el
+                // tag que aún no tienen wrapper entran materializadas.
+                foreach (ulong id in RuntimeBridge.FindEntitiesByTag(tag))
+                {
+                    if (idsVistos.Add(id))
+                        encontrados.Add((id, MaterializarDeEscena(id)));
+                }
             }
 
             encontrados.Sort((a, b) => a.id.CompareTo(b.id));
@@ -3840,14 +3933,50 @@ private int _layer;
             return GetOrCreate(entityId, nombre);
         }
 
+        /// <summary>Foto del mapa id -> wrapper (teardown/purga).</summary>
+        internal static System.Collections.Generic.List<
+            System.Collections.Generic.KeyValuePair<ulong, GameObject>> FotoEntityMap()
+            => new(_entityMap);
+
+        /// <summary>
+        /// Limpieza en bloque del mapa tras una pasada de
+        /// teardown/purga: fuera los condenados, quedan
+        /// supervivientes y wrappers creados durante los callbacks.
+        /// Reconstrucción, sin Remove por objeto.
+        /// </summary>
+        internal static void LimpiarEntityMapEnBloque(
+            System.Collections.Generic.HashSet<ulong> entidadesCondenadas)
+        {
+            var quedan = new System.Collections.Generic.List<
+                System.Collections.Generic.KeyValuePair<ulong, GameObject>>();
+            foreach (var par in _entityMap)
+            {
+                if (!entidadesCondenadas.Contains(par.Key))
+                    quedan.Add(par);
+            }
+            _entityMap.Clear();
+            foreach (var par in quedan)
+                _entityMap[par.Key] = par.Value;
+        }
+
         /// <summary>
         /// Vacía el mapa id -> wrapper (MonoBehaviourHost.ResetAll, al
-        /// sustituir el ensamblado del proyecto).
+        /// sustituir el ensamblado del proyecto), marcando los
+        /// wrappers destruidos y vaciando instanceIDs y caché de
+        /// cámara en bloque.
         /// </summary>
         internal static void ClearEntityMap()
         {
+            var foto = FotoEntityMap();
             _entityMap.Clear();
+            var condenados = new System.Collections.Generic.Dictionary<ulong, GameObject>();
+            foreach (var par in foto)
+                condenados[par.Key] = par.Value;
+            Object.PurgarInstanceIdsEnBloque(condenados, todo: true);
+            foreach (var par in foto)
+                par.Value?.MarcarDestruidoDeEscena();
             Camera.ReiniciarCache();
+            Camera.PurgarCacheDestruidas();
         }
 
         /// <summary>
@@ -4084,7 +4213,7 @@ private int _layer;
         {
             foreach (var c in _components)
             {
-                if (c is Component comp && type.IsAssignableFrom(comp.GetType())) return comp;
+                if (c is Component comp && !comp.Destruido && type.IsAssignableFrom(comp.GetType())) return comp;
             }
             // Los scripts vivos de la entidad no siempre pasan por
             // AddComponent: el huésped los registra al crearlos. Sin
@@ -4094,9 +4223,15 @@ private int _layer;
             foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
             {
                 // Se pasa por object para no depender del tipo estático de Wrapped.
-                if ((object?)host.Wrapped is Component script && type.IsAssignableFrom(script.GetType()))
+                if ((object?)host.Wrapped is Component script && !script.Destruido
+                    && host.State != GlassEngine.Core.Hosting.HostState.Destroyed
+                    && type.IsAssignableFrom(script.GetType()))
                     return script;
             }
+            // En teardown solo existen los ya creados no destruidos:
+            // nada de materializar nativos ni scripts en mitad de la
+            // destrucción.
+            if (RuntimeBridge.EnTeardown) return null;
             // Componentes nativos de física (fachada RB/CC): si la
             // entidad tiene cuerpo o personaje en el mundo físico, el
             // componente existe como en Unity aunque ningún script lo
@@ -4288,15 +4423,20 @@ private int _layer;
         {
             foreach (var c in _components)
             {
-                if (c is Component comp && type.IsAssignableFrom(comp.GetType())) destino.Add(comp);
+                if (c is Component comp && !comp.Destruido && type.IsAssignableFrom(comp.GetType())) destino.Add(comp);
             }
             foreach (var host in GlassEngine.Core.Hosting.MonoBehaviourRegistry.ForEntity(EntityId))
             {
                 if ((object?)host.Wrapped is Component script
+                    && !script.Destruido
+                    && host.State != GlassEngine.Core.Hosting.HostState.Destroyed
                     && type.IsAssignableFrom(script.GetType())
                     && !destino.Contains(script))
                     destino.Add(script);
             }
+            // En teardown solo los existentes no destruidos, sin
+            // materializar (misma guarda que BuscarComponente).
+            if (RuntimeBridge.EnTeardown) return;
             // Como GetComponent: un componente declarado en la escena
             // (script o nativo) existe aunque aun no se haya
             // materializado; sin esto GetComponents/InChildren
@@ -6873,6 +7013,29 @@ public enum CameraClearFlags
         internal static void ReiniciarCache()
         {
             _mainCache = null;
+        }
+
+        /// <summary>
+        /// Purga de caché de cámara (teardown/purga por generación):
+        /// fuera de allCameras las destruidas (o con GameObject
+        /// destruido) en un solo RemoveAll, y principal olvidada si
+        /// era una de ellas. Las supervivientes quedan.
+        /// </summary>
+        /// <summary>Vacía toda la caché de cámara (DestroyAllScriptInstances).</summary>
+        internal static void VaciarCache()
+        {
+            _mainCache = null;
+            allCameras.Clear();
+        }
+
+        internal static void PurgarCacheDestruidas()
+        {
+            if (_mainCache is not null
+                && (_mainCache.Destruido
+                    || (_mainCache.gameObject is not null && _mainCache.gameObject.Destruido)))
+                _mainCache = null;
+            allCameras.RemoveAll(cam => cam is null || cam.Destruido
+                || (cam.gameObject is not null && cam.gameObject.Destruido));
         }
 
         private static Camera? ResolverPrincipal()

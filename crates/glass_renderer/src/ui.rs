@@ -1331,7 +1331,9 @@ unsafe fn record_one_time_submit(
     let command_buffers = [cmd];
     let submit_info = [vk::SubmitInfo::default().command_buffers(&command_buffers)];
     device.queue_submit(queue, &submit_info, fence)?;
-    device.wait_for_fences(&[fence], true, u64::MAX)?;
+    // Fence temporal one-time: al tope se propaga sin destruir
+    // fence ni command buffer (la GPU aún puede estar usándolos).
+    crate::context::esperar_fence(device, fence, "submit one-time UI")?;
     device.destroy_fence(fence, None);
     device.free_command_buffers(command_pool, &[cmd]);
     Ok(())

@@ -152,7 +152,7 @@ struct EngineMeshBridge {
 impl EngineMeshBridge {
     fn modelo_de(&self, entidad: u64) -> Option<String> {
         let scene = bloquear(&self.scene_state);
-        let e = scene.entities.iter().find(|e| e.id == entidad)?;
+        let e = scene.get_entity(entidad)?;
         let m = e.mesh.as_ref()?;
         Some(if m.model.is_empty() { "cube".to_string() } else { m.model.clone() })
     }
@@ -248,7 +248,7 @@ impl EngineMaterialBridge {
 
     fn capturar_mesh(&self, entidad: u64) -> Option<MeshCapturado> {
         let scene = bloquear(&self.scene_state);
-        let e = scene.entities.iter().find(|e| e.id == entidad)?;
+        let e = scene.get_entity(entidad)?;
         let m = e.mesh.as_ref()?;
         Some(MeshCapturado {
             modelo: m.model.clone(),
@@ -1277,7 +1277,7 @@ fn format_color_css(r: f32, g: f32, b: f32, a: f32) -> String {
 impl SceneBridge for EngineSceneBridge {
     fn get_transform(&self, entity_id: u64) -> Option<TransformFfi> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         Some(TransformFfi {
             position: ent.transform.position,
             // La escena almacena Euler en grados; la frontera C#/Rapier habla en
@@ -1292,7 +1292,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        if let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) {
+        if let Some(ent) = state.get_entity_mut(entity_id) {
             ent.transform.position = transform.position;
             // Cuaternión -> Euler en grados, para que lo que escribe un script de C#
             // (o Rapier) sea visible en el Inspector y en los gizmos.
@@ -1309,7 +1309,7 @@ impl SceneBridge for EngineSceneBridge {
 
     fn get_parent(&self, entity_id: u64) -> Option<u64> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         ent.parent
     }
 
@@ -1318,20 +1318,17 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        // Por barrido sobre el orden de escena: siempre coherente
-        // con los `parent` guardados, sin depender de que la lista
-        // de hijos de cada entidad esté sincronizada.
+        // Lista de hijos de la entidad (orden de hermanos): O(k),
+        // sin barrer la escena por consulta.
         state
-            .entities
-            .iter()
-            .filter(|e| e.parent == Some(entity_id))
-            .map(|e| e.id)
-            .collect()
+            .get_entity(entity_id)
+            .map(|e| e.children.clone())
+            .unwrap_or_default()
     }
 
     fn get_entity_name(&self, entity_id: u64) -> Option<String> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         Some(ent.name.clone())
     }
 
@@ -1373,7 +1370,7 @@ impl SceneBridge for EngineSceneBridge {
 
     fn get_entity_tag(&self, entity_id: u64) -> Option<String> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         Some(ent.tag.clone())
     }
 
@@ -1387,7 +1384,7 @@ impl SceneBridge for EngineSceneBridge {
 
     fn get_entity_layer(&self, entity_id: u64) -> Option<String> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         Some(ent.layer.clone())
     }
 
@@ -1415,7 +1412,7 @@ impl SceneBridge for EngineSceneBridge {
 
     fn canvas_group(&self, entity_id: u64) -> Option<(f32, i32)> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         let grupo = ent.canvas_group?;
         let banderas = i32::from(grupo.interactable)
             | (i32::from(grupo.blocks_raycasts) << 1)
@@ -1427,7 +1424,7 @@ impl SceneBridge for EngineSceneBridge {
         let Ok(mut state) = self.scene_state.lock() else {
             return false;
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let grupo = ent.canvas_group.get_or_insert_with(Default::default);
@@ -1443,9 +1440,7 @@ impl SceneBridge for EngineSceneBridge {
             return Vec::new();
         };
         state
-            .entities
-            .iter()
-            .find(|e| e.id == entity_id)
+            .get_entity(entity_id)
             .map(|e| e.script_classes())
             .unwrap_or_default()
     }
@@ -1453,9 +1448,7 @@ impl SceneBridge for EngineSceneBridge {
     fn entity_script_data(&self, entity_id: u64, clase: &str) -> Option<String> {
         let state = self.scene_state.lock().ok()?;
         state
-            .entities
-            .iter()
-            .find(|e| e.id == entity_id)
+            .get_entity(entity_id)
             .map(|e| sobre_datos_script_clase(e, Some(clase), 0))
     }
 
@@ -1464,7 +1457,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        match state.entities.iter_mut().find(|e| e.id == entity_id) {
+        match state.get_entity_mut(entity_id) {
             Some(ent) => {
                 ent.layer = layer.to_string();
                 true
@@ -1636,7 +1629,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        if let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) {
+        if let Some(ent) = state.get_entity_mut(entity_id) {
             let animator = ent.animator.get_or_insert_with(Default::default);
             if animator.controller.is_empty() {
                 // Sin controlador: comportamiento clásico (clip directo).
@@ -1664,7 +1657,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(animator) = ent.animator.as_mut() else {
@@ -1691,7 +1684,7 @@ impl SceneBridge for EngineSceneBridge {
     fn animator_get_param(&self, entity_id: u64, param: &str) -> Option<f32> {
         let controller = {
             let state = self.scene_state.lock().ok()?;
-            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let ent = state.get_entity(entity_id)?;
             let animator = ent.animator.as_ref()?;
             if let Some(v) = animator.params.get(param) {
                 return Some(*v);
@@ -1714,7 +1707,7 @@ impl SceneBridge for EngineSceneBridge {
                 Ok(s) => s,
                 Err(_) => return false,
             };
-            let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+            let Some(ent) = state.get_entity_mut(entity_id) else {
                 return false;
             };
             let Some(animator) = ent.animator.as_mut() else {
@@ -1740,7 +1733,7 @@ impl SceneBridge for EngineSceneBridge {
     fn animator_parameter_count(&self, entity_id: u64) -> Option<i32> {
         let controller = {
             let state = self.scene_state.lock().ok()?;
-            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let ent = state.get_entity(entity_id)?;
             ent.animator.as_ref()?.controller.clone()
         };
         if controller.is_empty() {
@@ -1762,7 +1755,7 @@ impl SceneBridge for EngineSceneBridge {
     fn animator_parameter_at(&self, entity_id: u64, index: i32) -> Option<(String, i32)> {
         let controller = {
             let state = self.scene_state.lock().ok()?;
-            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let ent = state.get_entity(entity_id)?;
             ent.animator.as_ref()?.controller.clone()
         };
         if controller.is_empty() {
@@ -1789,7 +1782,7 @@ impl SceneBridge for EngineSceneBridge {
     /// curso, igual que `animator_current_state`.
     fn animator_state_names(&self, entity_id: u64) -> Option<(String, String)> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         let animator = ent.animator.as_ref()?;
         if animator.controller.is_empty() {
             return Some((animator.clip.clone(), String::new()));
@@ -1822,7 +1815,7 @@ impl SceneBridge for EngineSceneBridge {
             model,
         ) = {
             let state = self.scene_state.lock().ok()?;
-            let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+            let ent = state.get_entity(entity_id)?;
             let animator = ent.animator.as_ref()?;
             (
                 animator.controller.clone(),
@@ -1870,7 +1863,7 @@ impl SceneBridge for EngineSceneBridge {
                 Ok(s) => s,
                 Err(_) => return false,
             };
-            let Some(ent) = state.entities.iter().find(|e| e.id == entity_id) else {
+            let Some(ent) = state.get_entity(entity_id) else {
                 return false;
             };
             let Some(animator) = ent.animator.as_ref() else {
@@ -1891,7 +1884,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return String::new(),
         };
-        let Some(ent) = state.entities.iter().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity(entity_id) else {
             return String::new();
         };
         let Some(animator) = ent.animator.as_ref() else {
@@ -1912,7 +1905,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let animator = ent.animator.get_or_insert_with(Default::default);
@@ -1950,7 +1943,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -1965,7 +1958,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -1980,7 +1973,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -1995,7 +1988,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2010,7 +2003,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2025,7 +2018,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(raw) = ent.ui_raw_image.as_mut() else {
@@ -2040,7 +2033,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(raw) = ent.ui_raw_image.as_mut() else {
@@ -2055,7 +2048,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(raw) = ent.ui_raw_image.as_mut() else {
@@ -2070,7 +2063,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(fit) = ent.aspect_ratio_fitter.as_mut() else {
@@ -2085,7 +2078,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(fit) = ent.aspect_ratio_fitter.as_mut() else {
@@ -2100,7 +2093,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -2115,7 +2108,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -2130,7 +2123,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -2145,7 +2138,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -2160,7 +2153,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(t) = ent.ui_text.as_mut() else {
@@ -2175,7 +2168,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2190,7 +2183,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2205,7 +2198,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2220,7 +2213,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2235,7 +2228,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(img) = ent.ui_image.as_mut() else {
@@ -2250,7 +2243,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2265,7 +2258,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2280,7 +2273,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2295,7 +2288,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2310,7 +2303,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2325,7 +2318,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2340,7 +2333,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2355,7 +2348,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -2370,7 +2363,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2387,7 +2380,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2402,7 +2395,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2417,7 +2410,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2432,7 +2425,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2447,7 +2440,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(campo) = ent.ui_input_field.as_mut() else {
@@ -2462,7 +2455,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(tog) = ent.ui_toggle.as_mut() else {
@@ -2480,7 +2473,7 @@ impl SceneBridge for EngineSceneBridge {
                 if id == entity_id {
                     continue;
                 }
-                if let Some(e) = state.entities.iter_mut().find(|e| e.id == id) {
+                if let Some(e) = state.get_entity_mut(id) {
                     if let Some(t) = e.ui_toggle.as_mut() {
                         t.is_on = valor;
                     }
@@ -2495,7 +2488,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(tog) = ent.ui_toggle.as_mut() else {
@@ -2510,7 +2503,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(tog) = ent.ui_toggle.as_mut() else {
@@ -2525,7 +2518,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(grupo) = ent.ui_toggle_group.as_mut() else {
@@ -2540,7 +2533,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2557,7 +2550,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2574,7 +2567,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2589,7 +2582,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2606,7 +2599,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2621,7 +2614,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2636,7 +2629,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sld) = ent.ui_slider.as_mut() else {
@@ -2651,7 +2644,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sb) = ent.ui_scrollbar.as_mut() else {
@@ -2666,7 +2659,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sb) = ent.ui_scrollbar.as_mut() else {
@@ -2683,7 +2676,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sb) = ent.ui_scrollbar.as_mut() else {
@@ -2700,7 +2693,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sb) = ent.ui_scrollbar.as_mut() else {
@@ -2715,7 +2708,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(sb) = ent.ui_scrollbar.as_mut() else {
@@ -2730,7 +2723,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(dd) = ent.ui_dropdown.as_mut() else {
@@ -2749,7 +2742,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(dd) = ent.ui_dropdown.as_mut() else {
@@ -2771,7 +2764,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_shadow.as_mut() else {
@@ -2786,7 +2779,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_shadow.as_mut() else {
@@ -2808,7 +2801,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(o) = ent.ui_outline.as_mut() else {
@@ -2823,7 +2816,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(o) = ent.ui_outline.as_mut() else {
@@ -2838,7 +2831,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(o) = ent.ui_outline.as_mut() else {
@@ -2852,7 +2845,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(m) = ent.ui_mask.as_mut() else {
@@ -2866,7 +2859,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2880,7 +2873,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2894,7 +2887,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2908,7 +2901,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2922,7 +2915,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2936,7 +2929,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2950,7 +2943,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2964,7 +2957,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2978,7 +2971,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -2992,7 +2985,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -3006,7 +2999,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(s) = ent.ui_scroll_rect.as_mut() else {
@@ -3021,7 +3014,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(btn) = ent.ui_button.as_mut() else {
@@ -3036,7 +3029,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(rt) = ent.rect_transform.as_mut() else {
@@ -3051,7 +3044,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(rt) = ent.rect_transform.as_mut() else {
@@ -3069,7 +3062,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3091,7 +3084,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3111,7 +3104,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3131,7 +3124,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3149,7 +3142,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3171,7 +3164,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(extra) = ent.style_extra_mut() else {
@@ -3191,7 +3184,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(rt) = ent.rect_transform.as_mut() else {
@@ -3209,7 +3202,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(rt) = ent.rect_transform.as_mut() else {
@@ -3227,7 +3220,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(rt) = ent.rect_transform.as_mut() else {
@@ -3241,7 +3234,7 @@ impl SceneBridge for EngineSceneBridge {
     /// `UnityEngine.UI.Button` de la entidad si tiene `ui_button`.
     fn ui_button_info(&self, entity_id: u64) -> Option<bool> {
         let state = self.scene_state.lock().ok()?;
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         ent.ui_button.as_ref().map(|b| b.interactable)
     }
 
@@ -3262,7 +3255,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3279,7 +3272,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3297,7 +3290,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return None,
         };
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         ent.light.as_ref().map(|l| l.intensity)
     }
 
@@ -3308,7 +3301,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3332,7 +3325,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3350,7 +3343,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3368,7 +3361,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(ent) = state.entities.iter_mut().find(|e| e.id == entity_id) else {
+        let Some(ent) = state.get_entity_mut(entity_id) else {
             return false;
         };
         let Some(light) = ent.light.as_mut() else {
@@ -3387,7 +3380,7 @@ impl SceneBridge for EngineSceneBridge {
             Ok(s) => s,
             Err(_) => return None,
         };
-        let ent = state.entities.iter().find(|e| e.id == entity_id)?;
+        let ent = state.get_entity(entity_id)?;
         ent.light.as_ref().map(|l| l.cast_shadow)
     }
     fn spawn_entity(&self, spec: &SpawnSpec) -> Option<u64> {
@@ -3906,7 +3899,7 @@ impl SceneBridge for EngineSceneBridge {
         let Some(id) = state.active_camera().map(|e| e.id) else {
             return false;
         };
-        if let Some(ent) = state.entities.iter_mut().find(|e| e.id == id) {
+        if let Some(ent) = state.get_entity_mut(id) {
             if let Some(cam) = ent.camera.as_mut() {
                 cam.fov = fov;
             }
@@ -7043,6 +7036,7 @@ impl GlassEngineApp {
     fn construir_escena_plataformas(state: &mut SceneState) -> (u64, u64, u64, u64) {
         let initial_y = 0.5;
     state.entities.clear();
+    state.bump_generation();
 
     // Instanciar Cámara Principal y Luz Direccional (Game View y Shading)
     let cam_id = state.create_entity(
@@ -7093,7 +7087,7 @@ impl GlassEngineApp {
     state.modify_material(player_id, [0.1, 0.8, 1.0], Some(false));
     state.modify_script(player_id, Some("GlassEngine.Core.Scripts.PlayerController".into()));
 
-    if let Some(p) = state.entities.iter_mut().find(|e| e.id == player_id) {
+    if let Some(p) = state.get_entity_mut(player_id) {
         p.script_data = Some(glass_core::ScriptComponentData {
             class_name: "GlassEngine.Core.Scripts.PlayerController".into(),
             move_speed: 3.8,
@@ -7114,6 +7108,7 @@ impl GlassEngineApp {
     }
 
     pub fn setup_interactive_platformer_scene(&mut self) {
+        self.teardown_escena_anterior();
         let initial_y = 0.5;
 
         // 1. Limpiar o configurar entidades en SceneState
@@ -7154,9 +7149,11 @@ impl GlassEngineApp {
     }
 
     pub fn setup_complete_sample_game_scene(&mut self) {
+        self.teardown_escena_anterior();
         let (floor_id, step1_id, step2_id, goal_id, _coin1_id, _coin2_id, player_id, _canvas_id, _score_id, _time_id) = {
             let mut state = self.scene_state.lock().unwrap();
             state.entities.clear();
+            state.bump_generation();
 
             // 1. Cámara y Luz Direccional (PBR)
             let cam_id = state.create_entity(
@@ -7231,7 +7228,7 @@ impl GlassEngineApp {
             state.modify_material(player_id, [0.1, 0.75, 1.0], Some(false));
             state.modify_script(player_id, Some("GlassEngine.Core.Scripts.PlayerController".into()));
 
-            if let Some(p) = state.entities.iter_mut().find(|e| e.id == player_id) {
+            if let Some(p) = state.get_entity_mut(player_id) {
                 p.script_data = Some(glass_core::ScriptComponentData {
                     class_name: "GlassEngine.Core.Scripts.PlayerController".into(),
                     move_speed: 3.8,
@@ -7450,6 +7447,7 @@ impl GlassEngineApp {
     /// cuerpos en el mundo fisico. Devuelve (suelo, cubos dinamicos).
     fn construir_escena_fisica(state: &mut SceneState) -> (u64, Vec<(u64, [f32; 3])>) {
     state.entities.clear();
+    state.bump_generation();
 
     let cam_id = state.create_entity(
         "Main Camera".into(),
@@ -7507,6 +7505,7 @@ impl GlassEngineApp {
     // juego queda sin llamadores a propósito.
     #[cfg_attr(not(feature = "editor"), allow(dead_code))]
     pub fn setup_physics_playground_scene(&mut self) {
+        self.teardown_escena_anterior();
         let (floor_id, dynamic_ids) = {
             let mut state = self.scene_state.lock().unwrap();
             Self::construir_escena_fisica(&mut state)
@@ -7533,9 +7532,11 @@ impl GlassEngineApp {
     // juego queda sin llamadores a propósito.
     #[cfg_attr(not(feature = "editor"), allow(dead_code))]
     pub fn setup_audio_lighting_scene(&mut self) {
+        self.teardown_escena_anterior();
         let floor_id = {
             let mut state = self.scene_state.lock().unwrap();
             state.entities.clear();
+            state.bump_generation();
 
             let cam_id = state.create_entity(
                 "Main Camera".into(),
@@ -7554,7 +7555,7 @@ impl GlassEngineApp {
                 vec!["Transform".into(), "Light".into()],
             );
             state.modify_transform(red_light, Some([-3.0, 2.0, 0.0]), None, Some([1.0, 1.0, 1.0]));
-            if let Some(e) = state.entities.iter_mut().find(|e| e.id == red_light) {
+            if let Some(e) = state.get_entity_mut(red_light) {
                 if let Some(ref mut l) = e.light {
                     l.light_type = "Point".into();
                     l.color = [1.0, 0.2, 0.2];
@@ -7568,7 +7569,7 @@ impl GlassEngineApp {
                 vec!["Transform".into(), "Light".into()],
             );
             state.modify_transform(blue_light, Some([3.0, 2.0, 0.0]), None, Some([1.0, 1.0, 1.0]));
-            if let Some(e) = state.entities.iter_mut().find(|e| e.id == blue_light) {
+            if let Some(e) = state.get_entity_mut(blue_light) {
                 if let Some(ref mut l) = e.light {
                     l.light_type = "Point".into();
                     l.color = [0.2, 0.8, 1.0];
@@ -7582,7 +7583,7 @@ impl GlassEngineApp {
                 vec!["Transform".into(), "AudioSource".into()],
             );
             state.modify_transform(audio_src, Some([0.0, 1.0, 0.0]), None, Some([1.0, 1.0, 1.0]));
-            if let Some(e) = state.entities.iter_mut().find(|e| e.id == audio_src) {
+            if let Some(e) = state.get_entity_mut(audio_src) {
                 e.audio = Some(glass_core::AudioSourceData {
                     clip_name: "beep_440".into(),
                     volume: 0.8,
@@ -7795,6 +7796,33 @@ impl GlassEngineApp {
     /// Abre una escena desde un archivo .scene.json por la misma vía
     /// probada del arranque con --scene: load_from_json + bootstrap
     /// de scripts y física.
+    /// Teardown total al sustituir la escena por vía directa
+    /// (open_scene_file, prefab en editor, escena vacía, setup_*):
+    /// como Unity al descargar una escena sin supervivientes, muere
+    /// todo lo de la generación anterior antes de instanciar lo
+    /// nuevo. DontDestroyOnLoad solo sobrevive al cambio por
+    /// SceneManager, no a abrir otro archivo en el editor.
+    fn teardown_escena_anterior(&mut self) {
+        self.script_host.destroy_all_instances();
+        self.sobres_reaplicar.clear();
+        if let Ok(mut q) = self.pending_script_spawns.lock() {
+            q.clear();
+        }
+        self.player_script_handle = None;
+        self.player_body_handle = None;
+        self.audio_system.stop_all();
+        glass_scripting::bindings::clear_interaction_point_state();
+        self.reset_skinning_runtime();
+        self.material_instances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.render_shared_overrides
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     #[cfg(feature = "editor")]
     pub fn open_scene_file(&mut self, scene_path: &str) -> bool {
         // La escena manda sobre el ancla: si pertenece a otro proyecto,
@@ -7836,6 +7864,7 @@ impl GlassEngineApp {
             self.notificar_escena_no_cargada(scene_path, error);
         }
         if cargada {
+            self.teardown_escena_anterior();
             self.bootstrap_scene_scripts_and_physics(scene_path);
             self.publicar_lightmaps_escena_actual();
             #[cfg(feature = "editor")]
@@ -7918,6 +7947,7 @@ impl GlassEngineApp {
             log::error!("SceneState bloqueado; no se abrió el prefab");
             return;
         }
+        self.teardown_escena_anterior();
         self.editor_layout.prefab_en_edicion = Some((ruta.to_path_buf(), raiz_id, variante));
         self.editor_layout.hierarchy.selected_entity = Some(raiz_id);
         self.rebuild_physics_from_scene();
@@ -7937,6 +7967,7 @@ impl GlassEngineApp {
     /// solar. Sin suelo, fisica ni scripts.
     fn construir_escena_vacia(state: &mut SceneState) {
     state.entities.clear();
+    state.bump_generation();
     let cam_id = state.create_entity(
         "Main Camera".into(),
         vec!["Transform".into(), "Camera".into()],
@@ -7955,6 +7986,7 @@ impl GlassEngineApp {
         let mut state = self.scene_state.lock().unwrap();
         Self::construir_escena_vacia(&mut state);
         drop(state);
+        self.teardown_escena_anterior();
         self.editor_layout.prefab_en_edicion = None;
         self.publicar_lightmaps_escena_actual();
     }
@@ -9280,11 +9312,11 @@ fn lanzar_hub_al_salir() {
         {
             return;
         }
-        let deseadas: Vec<(u64, String)> = match self.scene_state.lock() {
+        let deseadas: Vec<(u64, String, u32)> = match self.scene_state.lock() {
             Ok(scene) => {
                 let mut out = Vec::new();
                 for e in scene.entities.iter().filter(|e| e.active) {
-                    for clase in e.script_classes() {
+                    for (clase, ocurrencia) in e.script_refs() {
                         if let Some(desc) = self
                             .editor_layout
                             .inspector
@@ -9292,7 +9324,7 @@ fn lanzar_hub_al_salir() {
                             .get(&clase)
                         {
                             if desc.execute_always || desc.execute_in_edit_mode {
-                                out.push((e.id, clase));
+                                out.push((e.id, clase, ocurrencia));
                             }
                         }
                     }
@@ -9310,9 +9342,9 @@ fn lanzar_hub_al_salir() {
             .into_iter()
             .map(|(h, e, c)| ((e, c), h))
             .collect();
-        let faltantes: Vec<(u64, String)> = deseadas
+        let faltantes: Vec<(u64, String, u32)> = deseadas
             .iter()
-            .filter(|(id, clase)| !vivas.contains_key(&(*id, clase.clone())))
+            .filter(|(id, clase, _)| !vivas.contains_key(&(*id, clase.clone())))
             .cloned()
             .collect();
         if !faltantes.is_empty() {
@@ -9324,7 +9356,7 @@ fn lanzar_hub_al_salir() {
             .into_iter()
             .map(|(h, e, c)| ((e, c), h))
             .collect();
-        for (id, clase) in &deseadas {
+        for (id, clase, _ocurrencia) in &deseadas {
             if let Some(handle) = vivas.get(&(*id, clase.clone())) {
                 self.script_host.update_instance(*handle, 0.016667);
             }
@@ -9348,7 +9380,7 @@ fn lanzar_hub_al_salir() {
             Ok(scene) => {
                 let mut encontrado = None;
                 loop {
-                    let Some(ent) = scene.entities.iter().find(|e| e.id == id) else {
+                    let Some(ent) = scene.get_entity(id) else {
                         break;
                     };
                     if ent.script_classes().iter().any(|clase| {
@@ -9764,9 +9796,13 @@ fn lanzar_hub_al_salir() {
                 // reconciliación las mantiene vivas con su estado (su
                 // `Start` no vuelve a correr). El resto se destruye como
                 // siempre; `instantiate_scene_scripts` salta las vivas.
-                self.script_host.destroy_instances_not_in(
-                    &loaded.entity_ids.iter().copied().collect(),
-                );
+                // Generación: muere todo lo de la generación anterior
+                // salvo supervivientes DontDestroyOnLoad explícitos;
+                // un id reutilizado por la escena nueva no salva a
+                // la instancia vieja.
+                self.script_host
+                    .destroy_stale(loaded.generation, &loaded.survivor_ids);
+                self.sobres_reaplicar.clear();
 
                 // 1a. Punto de interacción: quien lo publicaba era un
                 // script de la escena anterior; si quedara fijado, la
@@ -10598,7 +10634,7 @@ fn lanzar_hub_al_salir() {
                             _ => return Some(Err("collider_kind debe ser spec|mesh|character|null".to_string())),
                         };
                         let valido = self.scene_state.lock().map(|sc| {
-                            sc.entities.iter().find(|e| e.id == eid).is_some_and(|e| match destino {
+                            sc.get_entity(eid).is_some_and(|e| match destino {
                                 glass_editor::panels::gizmo_3d::ColliderActivo::Spec(i) => e.physics.as_ref().is_some_and(|p| p.has_collider && (i < p.colliders.len() || (i == 0 && p.colliders.is_empty() && p.mesh_collider == glass_core::MeshColliderMode::None))),
                                 glass_editor::panels::gizmo_3d::ColliderActivo::Malla => e.physics.as_ref().is_some_and(|p| p.has_collider && p.mesh_collider != glass_core::MeshColliderMode::None),
                                 glass_editor::panels::gizmo_3d::ColliderActivo::Personaje => e.character.is_some(),
@@ -10899,11 +10935,11 @@ fn lanzar_hub_al_salir() {
                 if let Some(raiz) = self.raiz_proyecto_actual.clone() {
                     self.cargar_scripts_del_proyecto(&raiz);
                 }
-                let scripted: Vec<(u64, String)> = match self.scene_state.lock() {
+                let scripted: Vec<(u64, String, u32)> = match self.scene_state.lock() {
                     Ok(scene) => scene
                         .entities
                         .iter()
-                        .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
+                        .flat_map(|e| e.script_refs().into_iter().map(move |(c, o)| (e.id, c, o)))
                         .collect(),
                     Err(_) => Vec::new(),
                 };
@@ -11036,20 +11072,34 @@ fn lanzar_hub_al_salir() {
         // Tiempos por fase: Stop corre síncrono en el hilo principal
         // y sin esto no se sabe qué fase congela el editor en campo.
         let t_total = std::time::Instant::now();
+        // Orden Unity: destruir con la escena de Play viva y solo
+        // después restaurar la foto autorada. Al revés, los ids
+        // autorados volvían a existir y GetComponent/Find en
+        // OnDisable/OnDestroy resucitaban lo destruido.
+        let t = std::time::Instant::now();
+        self.script_host.destroy_all_instances();
+        let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
+        self.sobres_reaplicar.clear();
+        if let Ok(mut q) = self.pending_script_spawns.lock() {
+            q.clear();
+        }
+        // Un OnDestroy que pida LoadScene no debe disparar la carga
+        // al volver al editor: la foto restaurada manda.
+        if let Ok(mut m) = self.scene_manager.lock() {
+            m.cancel_pending();
+        }
+        self.audio_system.stop_all();
+        self.player_script_handle = None;
+        self.player_body_handle = None;
         let num_entidades: usize = {
             let Ok(mut scene) = self.scene_state.lock() else {
                 log::error!("Stop: no se pudo bloquear la escena; la foto de Play se descarta.");
                 return;
             };
             *scene = snapshot;
+            scene.bump_generation();
             scene.entities.len()
         };
-        self.audio_system.stop_all();
-        self.player_script_handle = None;
-        self.player_body_handle = None;
-        let t = std::time::Instant::now();
-        self.script_host.destroy_all_instances();
-        let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
         glass_scripting::bindings::clear_interaction_point_state();
         self.reset_skinning_runtime();
         let t = std::time::Instant::now();
@@ -11457,14 +11507,14 @@ let resueltos = if body.has_collider {
                 ruta,
             );
         }
-        let scripted: Vec<(u64, String)> = {
+        let scripted: Vec<(u64, String, u32)> = {
             let Ok(scene) = self.scene_state.lock() else {
                 return;
             };
             scene
                 .entities
                 .iter()
-                .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
+                .flat_map(|e| e.script_refs().into_iter().map(move |(c, o)| (e.id, c, o)))
                 .collect()
         };
         self.rebuild_physics_from_scene();
@@ -11582,7 +11632,7 @@ let resueltos = if body.has_collider {
     }
 
     /// Instancia en `ScriptHost` los scripts declarados por la escena cargada.
-    fn instantiate_scene_scripts(&mut self, scripted: &[(u64, String)]) {
+    fn instantiate_scene_scripts(&mut self, scripted: &[(u64, String, u32)]) {
         if !self.script_host.is_initialized {
             log::warn!(
                 "ScriptHost no inicializado: {} script(s) de la escena quedan sin instanciar.",
@@ -11599,24 +11649,22 @@ let resueltos = if body.has_collider {
         // tienen instancia viva (su estado no se reinicia); no se crea
         // otra encima. En el resto de vías (arranque, Stop) no hay
         // instancias vivas y el mapa sale vacío, sin cambiar nada.
-        let vivas: std::collections::HashMap<(u64, String), i32> = self
+        let generacion = self
+            .scene_state
+            .lock()
+            .map(|sc| sc.generation)
+            .unwrap_or(0);
+        let vivas: std::collections::HashMap<(u64, u64, String, u32), i32> = self
             .script_host
-            .instance_entities()
+            .instance_keys()
             .into_iter()
-            .map(|(h, e, c)| ((e, c), h))
+            .map(|(h, k)| ((k.generation, k.entity_id, k.class, k.occurrence), h))
             .collect();
-        let mut ocurrencias: std::collections::HashMap<(u64, String), usize> =
-            std::collections::HashMap::new();
-        for (entity_id, class_name) in scripted {
-            let ocurrencia = {
-                let n = ocurrencias
-                    .entry((*entity_id, class_name.clone()))
-                    .or_insert(0);
-                let actual = *n;
-                *n += 1;
-                actual
-            };
-            if let Some(&handle) = vivas.get(&(*entity_id, class_name.clone())) {
+        for (entity_id, class_name, ocurrencia) in scripted {
+            let ocurrencia = *ocurrencia as usize;
+            if let Some(&handle) =
+                vivas.get(&(generacion, *entity_id, class_name.clone(), ocurrencia as u32))
+            {
                 // La instancia ya vive: solo se repone el handle del
                 // jugador si la superviviente es él (su cuerpo se recreó
                 // en el rebuild de física del cambio de escena).
@@ -11628,7 +11676,14 @@ let resueltos = if body.has_collider {
                 }
                 continue;
             }
-            match self.script_host.create_instance(*entity_id, class_name) {
+            match self.script_host.create_instance_ex(
+                glass_scripting::host::InstanceKey::new(
+                    generacion,
+                    *entity_id,
+                    class_name.clone(),
+                    ocurrencia as u32,
+                ),
+            ) {
                 Ok(handle) => {
                     log::debug!("Script '{class_name}' instanciado para entidad {entity_id} (handle {handle}).");
                     // Sobre C0 del huésped MonoBehaviour: nombre, tag y
@@ -11640,9 +11695,7 @@ let resueltos = if body.has_collider {
                     // suelto: nunca FFI con el mutex de escena retenido.
                     let sobre = self.scene_state.lock().ok().and_then(|scene| {
                         scene
-                            .entities
-                            .iter()
-                            .find(|e| e.id == *entity_id)
+                            .get_entity(*entity_id)
                             .map(|e| {
                                 sobre_datos_script_clase(e, Some(class_name), ocurrencia)
                             })
@@ -11833,7 +11886,7 @@ let resueltos = if body.has_collider {
                 if nueva != sr.normalized_position {
                     if let Ok(mut scene) = scene_state.lock() {
                         if let Some(ent) =
-                            scene.entities.iter_mut().find(|e| e.id == viewport)
+                            scene.get_entity_mut(viewport)
                         {
                             if let Some(s) = ent.ui_scroll_rect.as_mut() {
                                 glass_core::scene::fijar_posicion_normalizada_scrollrect(
@@ -12348,6 +12401,17 @@ let resueltos = if body.has_collider {
     }
 
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        marca_frame("inicio-frame", Instant::now());
+        // Primera línea de Play: antes de pump MCP, fence y carga
+        // de scripts. Si el frame se congela después, el log ya
+        // distingue «entró en Play» de «nunca entró».
+        #[cfg(feature = "editor")]
+        if !self.is_standalone
+            && self.editor_layout.viewport.play_state != glass_editor::PlayState::Edit
+            && !self.hooks_play_disparados
+        {
+            log::info!("Play: entrada detectada (primer frame de Play).");
+        }
         // Command Queue del MCP (Fase 8): los comandos encolados se
         // ejecutan AQUÍ, al inicio del frame y en orden de envío —
         // nunca a mitad de frame ni en el hilo del cliente MCP.
@@ -12380,10 +12444,25 @@ let resueltos = if body.has_collider {
         // fence nace señalado (ver creación en glass_renderer), así que el
         // primer frame no se bloquea.
         if let Some(renderer) = &self.renderer {
-            unsafe {
-                renderer
-                    .device
-                    .wait_for_fences(&[renderer.fence], true, u64::MAX)?;
+            // Espera en tramos de 1 s con log y tope 30 s: un fence
+            // que nunca señala no congela en silencio.
+            let mut esperado = 0u32;
+            loop {
+                match unsafe {
+                    renderer
+                        .device
+                        .wait_for_fences(&[renderer.fence], true, 1_000_000_000)
+                } {
+                    Ok(()) => break,
+                    Err(ash::vk::Result::TIMEOUT) => {
+                        esperado += 1;
+                        log::warn!("fence de frame: esperando… {esperado} s");
+                        if esperado >= 30 {
+                            return Err("fence de frame sin señalar tras 30 s".into());
+                        }
+                    }
+                    Err(e) => return Err(Box::new(e)),
+                }
             }
         }
 
@@ -12400,7 +12479,9 @@ let resueltos = if body.has_collider {
             }
         }
 
+        marca_frame("tras-fence-inicial", Instant::now());
         self.check_asset_reloads();
+        marca_frame("tras-reloads", Instant::now());
 
         // Cronómetro raíz del frame y acumuladores de fase (Fase 0).
         let profile_t0 = Instant::now();
@@ -13222,7 +13303,7 @@ let resueltos = if body.has_collider {
             // del popup (con clamp del post-hook).
             if let Some((id, valor)) = escrituras_dropdown {
                 if let Ok(mut scene) = self.scene_state.lock() {
-                    if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == id) {
+                    if let Some(ent) = scene.get_entity_mut(id) {
                         if let Some(d) = ent.ui_dropdown.as_mut() {
                             glass_core::scene::fijar_valor_dropdown(d, valor);
                         }
@@ -13284,7 +13365,7 @@ let resueltos = if body.has_collider {
                     if let Some((id, nuevo)) = escritura {
                         if let Ok(mut scene) = self.scene_state.lock() {
                             if let Some(ent) =
-                                scene.entities.iter_mut().find(|e| e.id == id)
+                                scene.get_entity_mut(id)
                             {
                                 if let Some(s) = ent.ui_slider.as_mut() {
                                     glass_core::scene::fijar_valor_slider(s, nuevo);
@@ -13387,7 +13468,7 @@ let resueltos = if body.has_collider {
                         if let Some((id, nuevo)) = escritura {
                             if let Ok(mut scene) = self.scene_state.lock() {
                                 if let Some(ent) =
-                                    scene.entities.iter_mut().find(|e| e.id == id)
+                                    scene.get_entity_mut(id)
                                 {
                                     if let Some(s) = ent.ui_scrollbar.as_mut() {
                                         glass_core::scene::fijar_valor_scrollbar(s, nuevo);
@@ -13589,7 +13670,7 @@ let resueltos = if body.has_collider {
                             (s.entidad, s.follow(punto[0], punto[1]))
                         };
                         if let Ok(mut scene) = self.scene_state.lock() {
-                            if let Some(ent) = scene.entities.iter_mut().find(|e| e.id == id) {
+                            if let Some(ent) = scene.get_entity_mut(id) {
                                 if let Some(rt) = ent.rect_transform.as_mut() {
                                     rt.anchored_position = nueva;
                                 }
@@ -14131,7 +14212,7 @@ let resueltos = if body.has_collider {
 
                 // Escena: validar la entidad y leer su center autorado.
                 let center_local = match self.scene_state.lock() {
-                    Ok(scene) => match scene.entities.iter().find(|e| e.id == id) {
+                    Ok(scene) => match scene.get_entity(id) {
                         Some(e) if e.active && e.script.is_none() => match e.character.as_ref() {
                             Some(data) if data.enabled => Some(data.center),
                             _ => None,
@@ -14237,7 +14318,7 @@ let resueltos = if body.has_collider {
                         None => Some(destino_mundo),
                     };
                     if let Some(local) = destino_local {
-                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == id) {
+                        if let Some(e) = scene.get_entity_mut(id) {
                             e.transform.position = local;
                         }
                     }
@@ -14303,7 +14384,7 @@ let resueltos = if body.has_collider {
                     &scene.entities,
                     ed.selected_camera_id,
                 )
-                .and_then(|cid| scene.entities.iter().find(|e| e.id == cid));
+                .and_then(|cid| scene.get_entity(cid));
 
                 let mut eye_g: Option<[f32; 4]> = None;
                 let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])> = None;
@@ -19304,7 +19385,7 @@ impl ApplicationHandler for GlassEngineApp {
 
             let initial_pos = {
                 let state = self.scene_state.lock().unwrap();
-                let ent = state.entities.iter().find(|e| e.id == test_entity_id).unwrap();
+                let ent = state.get_entity(test_entity_id).unwrap();
                 ent.transform.position
             };
 
@@ -19322,7 +19403,7 @@ impl ApplicationHandler for GlassEngineApp {
             // 4. Verificar que el script C# modificó la posición en SceneState
             let final_pos = {
                 let state = self.scene_state.lock().unwrap();
-                let ent = state.entities.iter().find(|e| e.id == test_entity_id).unwrap();
+                let ent = state.get_entity(test_entity_id).unwrap();
                 ent.transform.position
             };
             log::info!("Posición inicial: {:?}, Posición final tras C# Update: {:?}", initial_pos, final_pos);
@@ -19435,7 +19516,7 @@ impl ApplicationHandler for GlassEngineApp {
                     "Dynamic Physics Cube".to_string(),
                     vec!["Transform".to_string(), "RigidBody".to_string(), "Script".to_string()],
                 );
-                if let Some(ent) = state.entities.iter_mut().find(|e| e.id == id) {
+                if let Some(ent) = state.get_entity_mut(id) {
                     ent.transform.position = [0.0, 8.0, 0.0];
                 }
                 id
@@ -19459,7 +19540,7 @@ impl ApplicationHandler for GlassEngineApp {
                 }
 
                 if let Ok(state) = self.scene_state.lock() {
-                    if let Some(ent) = state.entities.iter().find(|e| e.id == cube_entity_id) {
+                    if let Some(ent) = state.get_entity(cube_entity_id) {
                         let cur_y = ent.transform.position[1];
                         if cur_y < min_y {
                             min_y = cur_y;
@@ -19604,7 +19685,7 @@ impl ApplicationHandler for GlassEngineApp {
                     }
 
                     if let Ok(state) = self.scene_state.lock() {
-                        if let Some(ent) = state.entities.iter().find(|e| e.id == player_entity_id) {
+                        if let Some(ent) = state.get_entity(player_entity_id) {
                             let cur_x = ent.transform.position[0];
                             let cur_y = ent.transform.position[1];
                             if cur_x > max_x { max_x = cur_x; }
@@ -19681,7 +19762,7 @@ impl ApplicationHandler for GlassEngineApp {
                     }
 
                     if let Ok(mut state) = self.scene_state.lock() {
-                        let player_pos = state.entities.iter().find(|e| e.id == player_entity_id).map(|e| e.transform.position);
+                        let player_pos = state.get_entity(player_entity_id).map(|e| e.transform.position);
 
                         if let Some(pos) = player_pos {
                             // 1. Recolección de Moneda 1
@@ -21003,7 +21084,27 @@ fn despachar_eventos_contacto(
 /// allocator GPU (generate_report recorre las asignaciones: no es gratis).
 /// Marca de fase para GLASS_FRAME_LOG: tiempo desde el inicio del
 /// frame, en vivo (no espera a que el frame termine).
-fn marca_frame(nombre: &str, t0: Instant) {
+fn marca_frame(nombre: &'static str, t0: Instant) {
+    // Fase >1 s: aviso inmediato siempre, sin env var. La marca
+    // anterior y su instante viven en thread_local (hilo principal).
+    thread_local! {
+        static ULTIMA_MARCA: std::cell::RefCell<Option<(&'static str, Instant)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let ahora = Instant::now();
+    ULTIMA_MARCA.with(|u| {
+        let mut u = u.borrow_mut();
+        if let Some((previa, t_previa)) = *u {
+            let delta = ahora.duration_since(t_previa);
+            if delta.as_secs_f32() > 1.0 {
+                log::warn!(
+                    "Frame: fase '{previa}' -> '{nombre}' tardó {:.1} ms (>1 s).",
+                    delta.as_secs_f32() * 1000.0
+                );
+            }
+        }
+        *u = Some((nombre, ahora));
+    });
     if std::env::var_os("GLASS_FRAME_LOG").is_some() {
         eprintln!("[frame-marca] {nombre} t={:.1}ms", t0.elapsed().as_micros() as f64 / 1000.0);
     }

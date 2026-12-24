@@ -7,6 +7,33 @@ public abstract class GlassBehaviour
 {
     public ulong EntityId { get; set; }
 
+    /// <summary>
+    /// Generación de escena con la que nació la instancia (la sella
+    /// <c>RuntimeBridge.CrearInstanciaScript</c>; la purga por
+    /// generación re-sella a los supervivientes). 0 = sin sellar
+    /// (instancia creada fuera del puente o anterior a este campo).
+    /// </summary>
+    public ulong Generation { get; internal set; }
+
+    /// <summary>
+    /// Ocurrencia de la clase en la entidad: la segunda instancia de
+    /// la misma clase en la misma entidad lleva 1, la tercera 2, etc.
+    /// Junto a EntityId, <see cref="ClassName"/> y
+    /// <see cref="Generation"/> forma la identidad exacta de la
+    /// instancia (clave de dedupe del puente).
+    /// </summary>
+    public uint Occurrence { get; internal set; }
+
+    /// <summary>
+    /// Nombre completo canónico de la clase de script (el del tipo
+    /// resuelto, no el texto que pidió el llamante: «Foo» y
+    /// «Ns.Foo» sellan la misma identidad).
+    /// </summary>
+    public string ClassName { get; internal set; } = string.Empty;
+
+    /// <summary>True tras su OnDestroy por el puente (teardown/purga/destroy).</summary>
+    internal bool Destruido { get; set; }
+
     private bool _started;
 
     public virtual void Awake() { }
@@ -61,6 +88,14 @@ public abstract class GlassBehaviour
 
     /// <summary>Otro collider deja de solapar el trigger de esta entidad.</summary>
     public virtual void OnTriggerExit(Collision collision) { }
+
+    /// <summary>
+    /// Desactivación: en el huésped reenvía el OnDisable del
+    /// MonoBehaviour envuelto si su OnEnable llegó a entregarse; en
+    /// un GlassBehaviour directo lo puede sobrescribir el script.
+    /// El teardown lo despacha a TODOS antes que ningún OnDestroy.
+    /// </summary>
+    public virtual void OnDisable() { }
 
     public virtual void OnDestroy() { }
 

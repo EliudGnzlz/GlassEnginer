@@ -169,10 +169,22 @@ impl SwapchainContext {
     }
 
     pub fn acquire_next_image(&self, semaphore: vk::Semaphore) -> Result<(u32, bool), vk::Result> {
-        unsafe {
+        // Sin tope: un TIMEOUT aquí exigiría reintentar sin señalizar
+        // el semáforo dos veces; al menos un bloqueo >1 s (compositor
+        // o present colgado) queda registrado para diagnóstico.
+        let inicio = std::time::Instant::now();
+        let resultado = unsafe {
             self.loader
                 .acquire_next_image(self.swapchain, u64::MAX, semaphore, vk::Fence::null())
+        };
+        let transcurrido = inicio.elapsed();
+        if transcurrido > std::time::Duration::from_secs(1) {
+            log::warn!(
+                "acquire_next_image tardó {:.1} s",
+                transcurrido.as_secs_f64()
+            );
         }
+        resultado
     }
 }
 

@@ -943,8 +943,9 @@ pub fn create_ibl_cube(
                 fence,
             )
             .map_err(|e| format!("Error en queue_submit IBL: {}", e))?;
-        device
-            .wait_for_fences(&[fence], true, u64::MAX)
+        // Fence temporal IBL: al tope se propaga sin destruir fence
+        // ni staging (la GPU aún puede estar leyéndolo).
+        crate::context::esperar_fence(device, fence, "subida IBL")
             .map_err(|e| format!("Error esperando fence IBL: {}", e))?;
         device.destroy_fence(fence, None);
         device.free_command_buffers(command_pool, &cmds);
@@ -3136,7 +3137,7 @@ impl GlassRenderer {
         // UPDATE_AFTER_BIND no se puede reescribir mientras la GPU lo lee.
         // Cambia rara vez (publicar/limpiar/cargar modelo): esperar es aceptable.
         unsafe {
-            if let Err(e) = self.device.device_wait_idle() {
+            if let Err(e) = crate::context::esperar_device_idle(&self.device, "texturas globales") {
                 log::warn!("texturas globales: device_wait_idle falló ({e:?}); se reintenta el próximo frame");
                 return;
             }
@@ -3265,8 +3266,7 @@ impl GlassRenderer {
             return Ok(());
         }
         unsafe {
-            self.device
-                .device_wait_idle()
+            crate::context::esperar_device_idle(&self.device, "resize de sombras")
                 .map_err(crate::offscreen::OffscreenError::Driver)?;
         }
         let mut allocator = self.allocator.lock().unwrap();
@@ -3480,7 +3480,7 @@ impl GlassRenderer {
     /// hace `set_graph_global_textures`; nunca por frame.
     fn esperar_gpu_para_reescribir(&self, contexto: &str) {
         unsafe {
-            if let Err(e) = self.device.device_wait_idle() {
+            if let Err(e) = crate::context::esperar_device_idle(&self.device, contexto) {
                 log::warn!("{contexto}: device_wait_idle falló ({e:?})");
             }
         }
@@ -4051,7 +4051,7 @@ impl GlassRenderer {
     /// `graph_*.spv` modificado.
     pub fn reload_graph_materials(&mut self, shaders_dir: &std::path::Path) {
         unsafe {
-            let _ = self.device.device_wait_idle();
+            let _ = crate::context::esperar_device_idle(&self.device, "recarga de grafos");
         }
         self.load_graph_materials(shaders_dir);
     }
@@ -4606,7 +4606,8 @@ impl GlassRenderer {
     fn recreate_graph_props_buffer(&mut self, idx: usize, data: &[u8]) {
         let size = graph_props_alloc_size(data.len());
         unsafe {
-            let _ = self.device.device_wait_idle();
+            let _ =
+                crate::context::esperar_device_idle(&self.device, "recrear props de grafo");
         }
         // R9 (pez): reservar el buffer nuevo ANTES de tocar el viejo. Si la
         // reserva falla, la entrada queda intacta y el material sigue con
@@ -4709,7 +4710,7 @@ impl GlassRenderer {
             return Ok(());
         }
         unsafe {
-            self.device.device_wait_idle()?;
+            crate::context::esperar_device_idle(&self.device, "resize de swapchain")?;
             for fb in self.swapchain_framebuffers.drain(..) {
                 self.device.destroy_framebuffer(fb, None);
             }
@@ -6470,7 +6471,11 @@ impl GlassRenderer {
             game_wireframe,
         } = draws;
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame (serie): al tope se propaga SIN resetear;
+            // el frame se salta y la siguiente espera recoge el fence
+            // cuando la GPU termine. Resetear a ciegas permitiría
+            // regrabar el command buffer aún en uso.
+            crate::context::esperar_fence(&self.device, self.fence, "render_views")?;
             self.device.reset_fences(&[self.fence])?;
             // Contadores de enlaces del frame (Fase 2S, S6).
             self.frame_pipeline_binds.set(0);
@@ -6655,7 +6660,10 @@ impl GlassRenderer {
         shadow_casters: Option<&ShadowCasters<'_>>,
     ) -> Result<(), RendererError> {
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame compartido con render_views: propagar sin
+            // resetear al tope; las vistas de portal de este frame se
+            // saltan y el fence queda para la siguiente espera.
+            crate::context::esperar_fence(&self.device, self.fence, "render_portal_views")?;
             self.device.reset_fences(&[self.fence])?;
             let sombras_activas = self.upload_frame_ubos();
 
@@ -6771,7 +6779,9 @@ impl GlassRenderer {
         let pipe = self.pipeline_for(&shader_name, true);
 
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame: propagar sin resetear al tope; la preview
+            // se salta este frame en vez de regrabar sobre GPU ocupada.
+            crate::context::esperar_fence(&self.device, self.fence, "render_graph_preview")?;
             self.device.reset_fences(&[self.fence])?;
 
             let cmd = self.command_buffer;
@@ -6869,7 +6879,9 @@ impl GlassRenderer {
 
     pub fn limpiar_final_game_offscreen(&mut self, queue: vk::Queue) -> Result<(), RendererError> {
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame: propagar sin resetear al tope; la limpieza
+            // se salta y el fence queda para la siguiente espera.
+            crate::context::esperar_fence(&self.device, self.fence, "limpiar_final_game_offscreen")?;
             self.device.reset_fences(&[self.fence])?;
             let cmd = self.command_buffer;
             let begin_info = vk::CommandBufferBeginInfo::default()
@@ -7107,21 +7119,32 @@ impl GlassRenderer {
         }
 
         // El fence temporal se crea tras grabar para que un fallo de
-        // grabación no lo deje huérfano, y se destruye SIEMPRE antes de
-        // propagar el resultado del submit o la espera. Si el submit
-        // falló, el fence queda sin señalizar y se destruye sin esperarlo.
+        // grabación no lo deje huérfano, y se destruye antes de
+        // propagar el resultado del submit o la espera, salvo timeout
+        // de la espera (abajo). Si el submit falló, el fence queda sin
+        // señalizar y se destruye sin esperarlo.
         let fence = unsafe {
             self.device
                 .create_fence(&vk::FenceCreateInfo::default(), None)?
         };
         let cmds = [cmd];
         let submit = [vk::SubmitInfo::default().command_buffers(&cmds)];
-        let espera = unsafe {
-            self.device
-                .queue_submit(queue, &submit, fence)
-                .and_then(|()| self.device.wait_for_fences(&[fence], true, u64::MAX))
+        let enviado = unsafe { self.device.queue_submit(queue, &submit, fence) };
+        // Si el submit falló, el fence nunca se señalizará: destruirlo
+        // es seguro. Si la espera llega al tope, la GPU aún puede
+        // señalizarlo: se filtra a propósito en vez de destruir un
+        // fence en uso, y el error se propaga sin leer el readback.
+        let espera = match enviado {
+            Ok(()) => unsafe {
+                crate::context::esperar_fence(&self.device, fence, "readback final")
+            },
+            Err(e) => Err(e),
         };
-        unsafe { self.device.destroy_fence(fence, None) };
+        if espera.is_ok() || enviado.is_err() {
+            unsafe { self.device.destroy_fence(fence, None) };
+        } else {
+            log::error!("readback final: fence filtrado tras timeout para no destruirlo en uso");
+        }
         espera?;
 
         // Invalidar la memoria mapeada antes de leerla: GpuToCpu no
@@ -7204,7 +7227,9 @@ impl GlassRenderer {
         }
         let settings = self.post_settings;
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame: propagar sin resetear al tope; el post se
+            // salta este frame, sin tocar el command buffer en uso.
+            crate::context::esperar_fence(&self.device, self.fence, "render_post")?;
             self.device.reset_fences(&[self.fence])?;
 
             let cmd = self.command_buffer;
@@ -7257,7 +7282,9 @@ impl GlassRenderer {
             }
         }
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame: propagar sin resetear al tope; el overlay
+            // se salta este frame y el fence queda pendiente.
+            crate::context::esperar_fence(&self.device, self.fence, "render_ui_overlay")?;
             self.device.reset_fences(&[self.fence])?;
 
             let cmd = self.command_buffer;
@@ -7350,7 +7377,9 @@ impl GlassRenderer {
             }
         }
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame: propagar sin resetear al tope; la UI en RT
+            // se salta este frame y el fence queda pendiente.
+            crate::context::esperar_fence(&self.device, self.fence, "render_ui_en_rt")?;
             self.device.reset_fences(&[self.fence])?;
 
             let cmd = self.command_buffer;
@@ -7597,7 +7626,11 @@ impl GlassRenderer {
         };
 
         unsafe {
-            self.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            // Fence de frame previo al present: propagar sin resetear al
+            // tope; no se presenta este frame (rompería el present
+            // regrabar/resetear con la GPU aún en el frame anterior)
+            // y el fence queda para la siguiente espera.
+            crate::context::esperar_fence(&self.device, self.fence, "blit_offscreen_to_swapchain")?;
             self.device.reset_fences(&[self.fence])?;
 
             let cmd = self.command_buffer;
@@ -7757,7 +7790,8 @@ impl GlassRenderer {
 impl Drop for GlassRenderer {
     fn drop(&mut self) {
         unsafe {
-            self.device.device_wait_idle().unwrap_or(());
+            crate::context::esperar_device_idle(&self.device, "Drop de GlassRenderer")
+                .unwrap_or(());
             for fb in self.swapchain_framebuffers.drain(..) {
                 self.device.destroy_framebuffer(fb, None);
             }

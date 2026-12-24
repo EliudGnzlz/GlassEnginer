@@ -31,6 +31,52 @@ internal static class ScriptInspect
     // (medir y escribir) y clear debe ser idempotente.
     private static readonly Dictionary<string, int> s_cleared = new();
 
+    /// <summary>
+    /// Purga de watches por entidad (teardown/purga por generación):
+    /// la clave es «entityId|tipo|evento»; fuera los de entidades
+    /// condenadas y, con conjunto de supervivientes, los de
+    /// cualquier entidad que no sobreviva (desenganchando el
+    /// handler). Reconstrucción en bloque.
+    /// </summary>
+    internal static void PurgarEntidades(
+        HashSet<ulong> entidadesCondenadas, HashSet<ulong> supervivientes)
+    {
+        bool Condenada(string clave)
+        {
+            int corte = clave.IndexOf('|');
+            if (corte <= 0 || !ulong.TryParse(clave.AsSpan(0, corte), out ulong id))
+                return true;
+            return entidadesCondenadas.Contains(id) || !supervivientes.Contains(id);
+        }
+
+        var watchesQuedan = new List<KeyValuePair<string, Watch>>();
+        foreach (KeyValuePair<string, Watch> par in s_watches)
+        {
+            if (Condenada(par.Key))
+            {
+                try { par.Value.Event?.RemoveEventHandler(par.Value.Target, par.Value.Handler); }
+                catch { /* handler ya desenganchado */ }
+            }
+            else
+            {
+                watchesQuedan.Add(par);
+            }
+        }
+        s_watches.Clear();
+        foreach (KeyValuePair<string, Watch> par in watchesQuedan)
+            s_watches[par.Key] = par.Value;
+
+        var clearedQuedan = new List<KeyValuePair<string, int>>();
+        foreach (KeyValuePair<string, int> par in s_cleared)
+        {
+            if (!Condenada(par.Key))
+                clearedQuedan.Add(par);
+        }
+        s_cleared.Clear();
+        foreach (KeyValuePair<string, int> par in clearedQuedan)
+            s_cleared[par.Key] = par.Value;
+    }
+
     internal static string Inspect(ulong entityId, string queryJson)
     {
         string? script = null, path = null, evento = null, action = "inspect";

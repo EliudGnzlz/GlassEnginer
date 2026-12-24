@@ -91,6 +91,37 @@ fn resolver_ruta_atlas(
     candidatas.into_iter().find(|r| r.exists())
 }
 
+/// LUT lineal→byte sRGB: 65536 entradas calculadas una sola vez con
+/// la fórmula sRGB exacta. Sustituye 3 `powf` por píxel al decodificar
+/// atlas (varios megapíxeles) por una indexación; el error frente a
+/// `powf` directo es ≤1 en el byte final (test de barrido abajo).
+fn lut_lineal_a_srgb() -> &'static [u8; 65536] {
+    static LUT: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut lut = [0u8; 65536];
+        for (i, entrada) in lut.iter_mut().enumerate() {
+            let l = i as f32 / 65535.0;
+            let s = if l <= 0.003_130_8 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            *entrada = (s * 255.0).round() as u8;
+        }
+        lut
+    })
+}
+
+/// Canal lineal (HDR recortado a [0,1]) → byte sRGB vía LUT.
+/// NaN → 0: un texel corrupto no debe propagar un índice inválido.
+fn lineal_a_srgb_byte(l: f32) -> u8 {
+    if l.is_nan() {
+        return 0;
+    }
+    let indice = (l.clamp(0.0, 1.0) * 65535.0).round() as usize;
+    lut_lineal_a_srgb()[indice]
+}
+
 /// Lightmaps importados de la escena (entidades con
 /// `mesh.lightmap`): decodifica TODOS los atlas referenciados
 /// (EXR half/PIZ o PNG), los normaliza a un tamaño común con
@@ -135,13 +166,7 @@ pub fn load_imported_lightmaps(
                     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
                     for px in img.pixels() {
                         for ch in 0..3 {
-                            let l = px.0[ch].clamp(0.0, 1.0);
-                            let s = if l <= 0.003_130_8 {
-                                l * 12.92
-                            } else {
-                                1.055 * l.powf(1.0 / 2.4) - 0.055
-                            };
-                            rgba.push((s * 255.0).round() as u8);
+                            rgba.push(lineal_a_srgb_byte(px.0[ch]));
                         }
                         rgba.push(255);
                     }
@@ -247,7 +272,7 @@ fn st_con_padding(st: [f32; 4], w: u32, h: u32, max_w: u32, max_h: u32) -> [f32;
 
 #[cfg(test)]
 mod tests {
-    use super::{resolver_ruta_atlas, st_con_padding};
+    use super::{lineal_a_srgb_byte, resolver_ruta_atlas, st_con_padding};
 
     #[test]
     fn atlas_se_resuelve_contra_la_raiz_del_proyecto() {
@@ -304,5 +329,30 @@ mod tests {
         // Sin padding, identidad.
         let st = st_con_padding([0.5, 0.5, 0.25, 0.25], 1024, 1024, 1024, 1024);
         assert_eq!(st, [0.5, 0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn lut_srgb_contra_powf_diferencia_maxima_uno() {
+        // Barrido denso de [0,1] contra la fórmula directa con powf.
+        for i in 0..=100_000u32 {
+            let l = i as f32 / 100_000.0;
+            let s = if l <= 0.003_130_8 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            let directo = (s * 255.0).round() as i32;
+            let lut = lineal_a_srgb_byte(l) as i32;
+            assert!(
+                (lut - directo).abs() <= 1,
+                "l={l}: LUT {lut} vs powf {directo}"
+            );
+        }
+        assert_eq!(lineal_a_srgb_byte(f32::NAN), 0);
+        assert_eq!(lineal_a_srgb_byte(0.0), 0);
+        assert_eq!(lineal_a_srgb_byte(1.0), 255);
+        // HDR >1 y negativos se recortan como antes del LUT.
+        assert_eq!(lineal_a_srgb_byte(4.0), 255);
+        assert_eq!(lineal_a_srgb_byte(-1.0), 0);
     }
 }

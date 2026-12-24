@@ -197,6 +197,43 @@ public static class RuntimeBridge
     private static readonly Dictionary<int, GlassBehaviour> _instances = new();
     private static int _nextHandle = 1;
 
+    // Índice de identidad exacta (entidad, clase canónica,
+    // ocurrencia, generación) -> handle: el dedupe de
+    // CrearInstanciaScript es O(1), no un barrido O(I) de
+    // _instances por creación (una escena grande materializando
+    // scripts quedaba O(I²)). Se mantiene en cada alta/baja y se
+    // reconstruye en bloque tras teardown/purga.
+    private static readonly Dictionary<(ulong EntityId, string Clase, uint Occurrence, ulong Generation), int>
+        _indiceInstancias = new();
+
+    // Generación de escena vigente: la fija CreateScriptInstanceEx
+    // (nunca retrocede) y PurgarGeneracion; el export clásico crea
+    // con ocurrencia 0 y esta generación.
+    private static ulong _generacionActual;
+
+    // Guarda de teardown: >0 mientras DestroyAllScriptInstances o
+    // PurgarGeneracion destruyen (contador para reentradas: un
+    // OnDestroy puede pedir otra purga y el finally interior no
+    // debe levantar la guarda exterior). Con la guarda puesta no
+    // se crea ni se materializa nada: CrearInstanciaScript
+    // devuelve -1, MaterializarScripts vacío y las búsquedas de la
+    // fachada solo ven existentes no destruidos.
+    private static int _profundidadTeardown;
+
+    /// <summary>True mientras un teardown/purga está destruyendo.</summary>
+    internal static bool EnTeardown => _profundidadTeardown > 0;
+
+    /// <summary>Generación de escena vigente (ver _generacionActual).</summary>
+    internal static ulong GeneracionActual => _generacionActual;
+
+    private static void EntrarTeardown() => _profundidadTeardown++;
+
+    private static void SalirTeardown()
+    {
+        if (_profundidadTeardown > 0)
+            _profundidadTeardown--;
+    }
+
     // Lote de transforms (bloque «FFI por lotes»): los dos exports
     // que Rust entrega con InitTransformBatchBridge. Con ellos, el
     // tick trabaja sobre TransformCache (una lectura y una
@@ -4183,12 +4220,31 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         ulong entityId, Type tipo)
     {
         var resultado = new System.Collections.Generic.List<UnityEngine.Component>();
+        // Guarda de teardown: en mitad de una destrucción no se
+        // materializa nada (resucitaría scripts de la escena que
+        // muere desde un OnDestroy ajeno).
+        if (EnTeardown)
+            return resultado;
+        // Ocurrencias por clase en el orden declarado: si la
+        // entidad declara la misma clase dos veces, son dos
+        // instancias distintas (ocurrencia 0 y 1), como en Unity.
+        // Declarado: esto depende de que EntityScriptClasses
+        // preserve los duplicados; si el puente los deduplica,
+        // aquí solo se ve la ocurrencia 0 y las demás nacen por
+        // CreateScriptInstanceEx desde Rust.
+        var ocurrencias = new System.Collections.Generic.Dictionary<string, uint>(
+            System.StringComparer.Ordinal);
         foreach (string clase in EntityScriptClasses(entityId))
         {
             Type? resuelto = ResolveType(clase);
+            // Contar por clase canónica: «Foo» y «Ns.Foo» en la
+            // lista son la misma clase a efectos de ocurrencia.
+            string claveOcurrencia = resuelto?.FullName ?? clase;
+            ocurrencias.TryGetValue(claveOcurrencia, out uint ocurrencia);
+            ocurrencias[claveOcurrencia] = ocurrencia + 1;
             if (resuelto is null || !tipo.IsAssignableFrom(resuelto))
                 continue;
-            int handle = CrearInstanciaScript(entityId, clase);
+            int handle = CrearInstanciaScript(entityId, clase, ocurrencia, _generacionActual);
             if (handle < 0)
                 continue;
             GlassEngine.Core.Hosting.MonoBehaviourHost? host;
@@ -4206,9 +4262,18 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             // Initialise de un popup recién instanciado) lo ve vacío.
             // Si el huésped ya despertó, ApplyScriptData devuelve -3
             // y no toca nada (la reconciliación ya lo aplicó).
-            string? sobre = EntityScriptData(entityId, clase);
-            if (sobre is not null)
-                host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
+            // Declarado: el puente EntityScriptData(entityId, clase)
+            // no lleva ocurrencia, solo da el sobre de la ocurrencia
+            // 0; aplicar ese mismo sobre a la 1+ le pondría campos
+            // ajenos, así que solo la 0 lo pide aquí y las demás
+            // reciben el suyo por ApplyScriptData(handle) de Rust
+            // antes de su Awake diferido.
+            if (ocurrencia == 0)
+            {
+                string? sobre = EntityScriptData(entityId, clase);
+                if (sobre is not null)
+                    host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
+            }
             if (!resultado.Contains(host.Wrapped))
                 resultado.Add(host.Wrapped);
         }
@@ -5836,7 +5901,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 _unresolvedReported.Clear();
 
                 // Los huéspedes y el reloj de Unity del proyecto anterior no sobreviven al cambio.
+                // ResetAll ya vacía _instances y su índice; se repite
+                // explícito para que LoadScriptAssembly no dependa de
+                // ese detalle interno si ResetAll cambia.
                 GlassEngine.Core.Hosting.MonoBehaviourHost.ResetAll();
+                VaciarRegistroInstancias();
                 UnityEngine.Time.Reset();
 
                 // Antes de cargar: la dependencia de la fachada se
@@ -5899,57 +5968,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, "CreateScriptInstance falló: typeName vacío.");
             return -1;
         }
-        return CrearInstanciaScript(entityId, typeName);
+        // Export clásico: ocurrencia 0 y generación vigente.
+        return CrearInstanciaScript(entityId, typeName, occurrence: 0, _generacionActual);
     }
 
-    internal static int CrearInstanciaScript(ulong entityId, string typeName)
+    /// <summary>
+    /// Export opcional nuevo (generación de escena): como
+    /// CreateScriptInstance pero con ocurrencia y generación
+    /// exactas. Devuelve el handle (&gt;= 1) o -1 si no se creó
+    /// (clase no resuelta, teardown en curso o error ya logueado).
+    /// Un binario Rust anterior no lo llama y el clásico sigue
+    /// valiendo; uno nuevo lo resuelve de forma tolerante.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "CreateScriptInstanceEx")]
+    public static int CreateScriptInstanceEx(
+        ulong entityId, IntPtr typeNameUtf8, uint occurrence, ulong generation)
     {
-
-        // Dedupe: la fachada puede haber materializado ya la instancia
-        // (GetComponent sobre un clon antes de la reconciliación); la
-        // reconciliación reutiliza el handle y le aplica su sobre.
-        lock (_sync)
+        string? typeName = Marshal.PtrToStringUTF8(typeNameUtf8);
+        if (string.IsNullOrWhiteSpace(typeName))
         {
-            foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
-            {
-                if (par.Value.EntityId == entityId
-                    && par.Value is GlassEngine.Core.Hosting.MonoBehaviourHost existente
-                    && (existente.Wrapped.GetType().FullName == typeName || existente.Wrapped.GetType().Name == typeName))
-                    return par.Key;
-            }
+            Log(4, "CreateScriptInstanceEx falló: typeName vacío.");
+            return -1;
         }
+        return CrearInstanciaScript(entityId, typeName, occurrence, generation);
+    }
+
+    internal static int CrearInstanciaScript(
+        ulong entityId, string typeName, uint occurrence, ulong generation)
+    {
+        // Guarda de teardown: en mitad de una destrucción no nace
+        // ninguna instancia (un OnDestroy que pide scripts de la
+        // escena que muere recibe -1, no una resurrección).
+        if (EnTeardown)
+            return -1;
 
         Type? type = ResolveType(typeName);
-        GlassBehaviour instance;
-        if (type is not null && typeof(GlassBehaviour).IsAssignableFrom(type) && !type.IsAbstract)
-        {
-            try
-            {
-                instance = (GlassBehaviour)Activator.CreateInstance(type)!;
-            }
-            catch (Exception ex)
-            {
-                Log(4, $"CreateScriptInstance falló al instanciar '{typeName}': {ex.Message}");
-                return -1;
-            }
-        }
-        else if (type is not null && IsHostableMonoBehaviour(type))
-        {
-            try
-            {
-                // D1: el huésped instancia el MonoBehaviour del usuario y es
-                // lo que vive en _instances.
-                instance = new GlassEngine.Core.Hosting.MonoBehaviourHost(type);
-            }
-            catch (Exception ex)
-            {
-                // D2: el constructor del usuario llega envuelto en TargetInvocationException.
-                var inner = ex is TargetInvocationException && ex.InnerException is not null ? ex.InnerException : ex;
-                Log(4, $"CreateScriptInstance falló al instanciar '{typeName}': {inner.Message}");
-                return -1;
-            }
-        }
-        else
+        bool esGlass = type is not null
+            && typeof(GlassBehaviour).IsAssignableFrom(type) && !type.IsAbstract;
+        bool esHuesped = type is not null && IsHostableMonoBehaviour(type);
+        if (type is null || (!esGlass && !esHuesped))
         {
             // El error se emite una sola vez por clase: una escena
             // puede tener cientos de entidades con la misma clase no
@@ -5972,10 +6029,81 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             return -1;
         }
 
+        // Identidad exacta con la clase canónica del tipo resuelto:
+        // «Foo» y «Ns.Foo» son la misma instancia; otra ocurrencia
+        // u otra generación, otra instancia.
+        string claseCanonica = type.FullName ?? typeName;
+        var clave = (entityId, claseCanonica, occurrence, generation);
+
+        // Dedupe O(1) por índice: la fachada puede haber
+        // materializado ya la instancia (GetComponent sobre un clon
+        // antes de la reconciliación); la reconciliación reutiliza
+        // el handle y le aplica su sobre.
+        lock (_sync)
+        {
+            if (_indiceInstancias.TryGetValue(clave, out int existente)
+                && _instances.ContainsKey(existente))
+                return existente;
+        }
+
+        GlassBehaviour instance;
+        if (esGlass)
+        {
+            try
+            {
+                instance = (GlassBehaviour)Activator.CreateInstance(type)!;
+            }
+            catch (Exception ex)
+            {
+                Log(4, $"CreateScriptInstance falló al instanciar '{typeName}': {ex.Message}");
+                return -1;
+            }
+        }
+        else
+        {
+            try
+            {
+                // D1: el huésped instancia el MonoBehaviour del usuario y es
+                // lo que vive en _instances.
+                instance = new GlassEngine.Core.Hosting.MonoBehaviourHost(type);
+            }
+            catch (Exception ex)
+            {
+                // D2: el constructor del usuario llega envuelto en TargetInvocationException.
+                var inner = ex is TargetInvocationException && ex.InnerException is not null ? ex.InnerException : ex;
+                Log(4, $"CreateScriptInstance falló al instanciar '{typeName}': {inner.Message}");
+                return -1;
+            }
+        }
+
         instance.EntityId = entityId;
+        instance.ClassName = claseCanonica;
+        instance.Occurrence = occurrence;
+        instance.Generation = generation;
+
+        int handle;
+        lock (_sync)
+        {
+            // Re-comprobar bajo cerrojo: otra creación simultánea de
+            // la misma clave pudo ganar mientras se instanciaba; la
+            // perdedora no se registra ni despierta.
+            if (_indiceInstancias.TryGetValue(clave, out int ganador)
+                && _instances.ContainsKey(ganador))
+                return ganador;
+            handle = _nextHandle++;
+            _instances[handle] = instance;
+            _indiceInstancias[clave] = handle;
+            if (generation > _generacionActual)
+                _generacionActual = generation;
+        }
+
         try
         {
-            // En un huésped, Awake solo enlaza (D3): el del usuario corre
+            // Registrada ANTES de Awake: un Awake que reentra
+            // pidiendo su propio componente (GetComponent ->
+            // MaterializarScripts) encuentra esta misma instancia
+            // por el índice en vez de crear una segunda. En un
+            // huésped, Awake solo enlaza (D3): el del usuario corre
             // en el siguiente BeginFrame.
             instance.Awake();
         }
@@ -5983,19 +6111,69 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             // Una excepción en Awake() no puede cruzar [UnmanagedCallersOnly]:
             // CoreCLR la trataría como fail-fast y mataría el proceso. Como en
-            // Update y OnDestroy: se loguea y, al fallar, la instancia no llega
-            // a registrarse.
+            // Update y OnDestroy: se loguea y la instancia se
+            // desregistra en bloque (handle e índice).
             Log(4, $"CreateScriptInstance falló en Awake de '{typeName}': {ex.Message}");
+            lock (_sync)
+            {
+                _instances.Remove(handle);
+                if (_indiceInstancias.TryGetValue(clave, out int registrado)
+                    && registrado == handle)
+                    _indiceInstancias.Remove(clave);
+            }
+            instance.Destruido = true;
+            if (instance is GlassEngine.Core.Hosting.MonoBehaviourHost huespedFallido)
+            {
+                // Desenganchar el enlace parcial sin callbacks de
+                // usuario (su Awake ni llegó a correr).
+                try { huespedFallido.DestruirEnBloque(); }
+                catch { /* ya logueado el fallo de Awake */ }
+                var setFallido = new System.Collections.Generic.HashSet<
+                    GlassEngine.Core.Hosting.MonoBehaviourHost> { huespedFallido };
+                GlassEngine.Core.Hosting.MonoBehaviourRegistry.LimpiarEnBloque(setFallido);
+                GlassEngine.Core.Hosting.MonoBehaviourHost.LimpiarPendientesEnBloque(setFallido);
+            }
             return -1;
         }
 
+        // Sin log por instancia: miles de líneas con flush por
+        // escritura congelaban Play/Stop en escenas grandes.
+        return handle;
+    }
+
+    /// <summary>Clave de identidad exacta de una instancia registrada.</summary>
+    private static (ulong EntityId, string Clase, uint Occurrence, ulong Generation)
+        ClaveDe(GlassBehaviour instancia)
+        => (instancia.EntityId, instancia.ClassName, instancia.Occurrence, instancia.Generation);
+
+    /// <summary>
+    /// Reconstruye el índice de identidad desde _instances en
+    /// bloque (tras purga/teardown/re-sellado). Llamar con _sync o
+    /// en un punto sin creaciones concurrentes.
+    /// </summary>
+    private static void ReconstruirIndiceInstancias()
+    {
+        _indiceInstancias.Clear();
+        foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
+        {
+            if (par.Value.ClassName.Length > 0)
+                _indiceInstancias[ClaveDe(par.Value)] = par.Key;
+        }
+    }
+
+    /// <summary>
+    /// Vacía _instances y su índice en bloque marcando las
+    /// instancias destruidas (ResetAll/LoadScriptAssembly: los
+    /// tipos pertenecen al ensamblado viejo y no reciben callbacks).
+    /// </summary>
+    internal static void VaciarRegistroInstancias()
+    {
         lock (_sync)
         {
-            int handle = _nextHandle++;
-            _instances[handle] = instance;
-            // Sin log por instancia: miles de líneas con flush por
-            // escritura congelaban Play/Stop en escenas grandes.
-            return handle;
+            foreach (GlassBehaviour instancia in _instances.Values)
+                instancia.Destruido = true;
+            _instances.Clear();
+            _indiceInstancias.Clear();
         }
     }
 
@@ -7395,9 +7573,17 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         lock (_sync)
         {
             _instances.Remove(handle, out inst);
+            if (inst is not null
+                && _indiceInstancias.TryGetValue(ClaveDe(inst), out int registrado)
+                && registrado == handle)
+                _indiceInstancias.Remove(ClaveDe(inst));
         }
         if (inst is not null)
         {
+            // Marcada destruida antes del callback; si es huésped,
+            // su OnDestroy desregistra el wrapper (registro,
+            // componente y marca fake-null en Unbind).
+            inst.Destruido = true;
             try
             {
                 inst.OnDestroy();
@@ -7442,12 +7628,18 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 int c = ordenEntidad[a.Instancia.EntityId].CompareTo(ordenEntidad[b.Instancia.EntityId]);
                 return c != 0 ? c : a.Handle.CompareTo(b.Handle);
             });
-            foreach (var (handle, _) in recogidos)
+            foreach (var (handle, instanciaRecogida) in recogidos)
+            {
                 _instances.Remove(handle);
+                if (_indiceInstancias.TryGetValue(ClaveDe(instanciaRecogida), out int registrado)
+                    && registrado == handle)
+                    _indiceInstancias.Remove(ClaveDe(instanciaRecogida));
+            }
         }
 
         foreach (var (handle, instancia) in recogidos)
         {
+            instancia.Destruido = true;
             try
             {
                 instancia.OnDestroy();
@@ -7479,11 +7671,17 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
             }
             if (handleEncontrado is { } h)
+            {
                 _instances.Remove(h);
+                if (_indiceInstancias.TryGetValue(ClaveDe(instancia), out int registrado)
+                    && registrado == h)
+                    _indiceInstancias.Remove(ClaveDe(instancia));
+            }
         }
 
         if (handleEncontrado is null) return false;
 
+        instancia.Destruido = true;
         try
         {
             instancia.OnDestroy();
@@ -7493,6 +7691,420 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             Log(4, $"Error en OnDestroy para handle {handleEncontrado}: {ex.Message}");
         }
         return true;
+    }
+
+    /// <summary>
+    /// Export opcional nuevo (generación de escena): destruye TODAS
+    /// las instancias de script en dos fases (OnDisable de todos
+    /// los huéspedes y código, luego OnDestroy de todos), con
+    /// pasadas repetidas con tope para lo que nazca durante los
+    /// callbacks, y limpieza en bloque de registros, wrappers y
+    /// cachés. Devuelve 0 si destruyó todo o -1 ante un error
+    /// interno ya logueado (contrato con Rust: 0 = éxito). Un
+    /// binario Rust anterior no lo llama (Stop seguía por
+    /// DestroyScriptInstance uno a uno).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "DestroyAllScriptInstances")]
+    public static int DestroyAllScriptInstances()
+    {
+        try
+        {
+            DestruirEnBloque(supervivientes: null, nuevaGeneracion: null);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly].
+            Log(4, $"DestroyAllScriptInstances falló: {ex.Message}");
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// Export opcional nuevo (generación de escena): purga la
+    /// generación anterior conservando las entidades supervivientes
+    /// (CSV UTF-8 de EntityId, p. ej. DontDestroyOnLoad; vacío =
+    /// ninguna). Devuelve 0 si purgó o -1 si el CSV trae un token
+    /// inválido (no se purga nada: un superviviente mal escrito no
+    /// debe morir por un typo) o error interno. El conteo de
+    /// destruidas lo da <see cref="PurgarGeneracion"/> en managed.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "PurgeSceneGeneration")]
+    public static int PurgeSceneGeneration(ulong generation, IntPtr supervivientesCsvUtf8)
+    {
+        try
+        {
+            var supervivientes = new HashSet<ulong>();
+            string? csv = Marshal.PtrToStringUTF8(supervivientesCsvUtf8);
+            if (!string.IsNullOrWhiteSpace(csv))
+            {
+                foreach (string token in csv.Split(','))
+                {
+                    string limpio = token.Trim();
+                    if (limpio.Length == 0)
+                        continue;
+                    if (!ulong.TryParse(limpio, out ulong entityId))
+                    {
+                        Log(4, $"PurgeSceneGeneration falló: superviviente inválido '{limpio}'; no se purga nada.");
+                        return -1;
+                    }
+                    supervivientes.Add(entityId);
+                }
+            }
+            PurgarGeneracion(generation, supervivientes);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"PurgeSceneGeneration falló: {ex.Message}");
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// Purga por generación: destruye las instancias de generación
+    /// vieja cuya entidad no sobrevive, re-sella los supervivientes
+    /// a <paramref name="generacion"/> (también pasa a ser la
+    /// generación vigente) y limpia wrappers, instanceIDs y cachés
+    /// (Camera, SerializedFields, ScriptInspect) de los no
+    /// supervivientes. Las instancias ya selladas con
+    /// <paramref name="generacion"/> sobreviven y su entidad cuenta
+    /// como superviviente para wrapper y código. Dos fases
+    /// (OnDisable de todos los condenados, luego OnDestroy) bajo la
+    /// guarda de teardown, con pasadas repetidas con tope.
+    /// Devuelve cuántas instancias de script destruyó.
+    /// </summary>
+    public static int PurgarGeneracion(ulong generacion, HashSet<ulong> supervivientes)
+    {
+        // Null se lee como «ningún superviviente» (declarado).
+        supervivientes ??= new HashSet<ulong>();
+        return DestruirEnBloque(supervivientes, generacion);
+    }
+
+    // Tope de pasadas de teardown/purga: cada pasada destruye lo
+    // condenado y lo que haya nacido durante los callbacks de la
+    // anterior (código añadido en un OnDestroy); si un callback
+    // crea sin fin, el tope corta y la limpieza forzada deja los
+    // registros vacíos igualmente.
+    private const int MaxPasadasTeardown = 8;
+
+    private static int DestruirEnBloque(HashSet<ulong>? supervivientes, ulong? nuevaGeneracion)
+    {
+        bool todo = supervivientes is null;
+        int totalDestruidos = 0;
+        EntrarTeardown();
+        try
+        {
+            if (nuevaGeneracion is { } generacion)
+                _generacionActual = generacion;
+
+            for (int pasada = 0; pasada < MaxPasadasTeardown; pasada++)
+            {
+                // Supervivientes efectivos: los pedidos más las
+                // entidades ya selladas con la generación nueva.
+                HashSet<ulong>? efectivos = null;
+                if (!todo)
+                {
+                    efectivos = new HashSet<ulong>(supervivientes!);
+                    lock (_sync)
+                    {
+                        foreach (GlassBehaviour instancia in _instances.Values)
+                        {
+                            if (instancia.Generation == nuevaGeneracion)
+                                efectivos.Add(instancia.EntityId);
+                        }
+                        // Re-sellar supervivientes de generación vieja
+                        // y reconstruir el índice con la clave nueva.
+                        foreach (GlassBehaviour instancia in _instances.Values)
+                        {
+                            if (instancia.Generation != nuevaGeneracion
+                                && efectivos.Contains(instancia.EntityId))
+                                instancia.Generation = nuevaGeneracion!.Value;
+                        }
+                        ReconstruirIndiceInstancias();
+                    }
+                }
+
+                bool EsSuperviviente(ulong entityId)
+                    => !todo && efectivos!.Contains(entityId);
+
+                // --- Foto de condenados de esta pasada ---
+                var instanciasCondenadas = new List<GlassBehaviour>();
+                var setInstancias = new HashSet<GlassBehaviour>(
+                    ReferenceEqualityComparer.Instance);
+                lock (_sync)
+                {
+                    foreach (GlassBehaviour instancia in _instances.Values)
+                    {
+                        bool condenada = todo
+                            || (instancia.Generation != nuevaGeneracion
+                                && !efectivos!.Contains(instancia.EntityId));
+                        if (condenada && setInstancias.Add(instancia))
+                            instanciasCondenadas.Add(instancia);
+                    }
+                }
+
+                var hostsCondenados = new List<GlassEngine.Core.Hosting.MonoBehaviourHost>();
+                var setHosts = new HashSet<GlassEngine.Core.Hosting.MonoBehaviourHost>(
+                    ReferenceEqualityComparer.Instance);
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host
+                    in GlassEngine.Core.Hosting.MonoBehaviourRegistry.All)
+                {
+                    if (!todo && host.Generation != nuevaGeneracion
+                        && EsSuperviviente(host.EntityId))
+                        host.Generation = nuevaGeneracion!.Value;
+                    if ((todo || !EsSuperviviente(host.EntityId)
+                            || setInstancias.Contains(host))
+                        && setHosts.Add(host))
+                        hostsCondenados.Add(host);
+                }
+                foreach (GlassBehaviour instancia in instanciasCondenadas)
+                {
+                    if (instancia is GlassEngine.Core.Hosting.MonoBehaviourHost host
+                        && setHosts.Add(host))
+                        hostsCondenados.Add(host);
+                }
+                // Huéspedes solo en la cola de pendientes (destruidos
+                // antes de su BeginFrame ya no están en el registro):
+                // entran en el conjunto de limpieza para que la cola
+                // quede vacía; a la lista de destrucción solo si
+                // siguen vivos y condenados.
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host
+                    in GlassEngine.Core.Hosting.MonoBehaviourHost.FotoPendientes())
+                {
+                    bool condenado = todo || !EsSuperviviente(host.EntityId)
+                        || host.State == GlassEngine.Core.Hosting.HostState.Destroyed;
+                    if (condenado && setHosts.Add(host)
+                        && host.State != GlassEngine.Core.Hosting.HostState.Destroyed)
+                        hostsCondenados.Add(host);
+                }
+
+                var fotoWrappers = UnityEngine.GameObject.FotoEntityMap();
+                var wrappersCondenados = new Dictionary<ulong, UnityEngine.GameObject>();
+                foreach (KeyValuePair<ulong, UnityEngine.GameObject> par in fotoWrappers)
+                {
+                    if (todo || !EsSuperviviente(par.Key))
+                        wrappersCondenados[par.Key] = par.Value;
+                }
+
+                // Código sin huésped: registrado o colgando de un
+                // wrapper condenado (un AddComponent inactivo puede
+                // no estar en ninguna lista de CicloVidaCodigo).
+                var codigoCondenado = new List<UnityEngine.MonoBehaviour>();
+                var setCodigo = new HashSet<UnityEngine.MonoBehaviour>(
+                    ReferenceEqualityComparer.Instance);
+                void ConsiderarCodigo(UnityEngine.MonoBehaviour mb)
+                {
+                    if (mb.Host is not null)
+                        return;
+                    ulong entityId = mb.gameObject?.EntityId ?? 0;
+                    if (!todo && efectivos!.Contains(entityId))
+                        return;
+                    // Ya destruido pero aún en alguna lista (Start
+                    // pendientes): entra en el conjunto de limpieza
+                    // en bloque, no en la lista de destrucción.
+                    if (setCodigo.Add(mb) && !mb._cicloDestruido)
+                        codigoCondenado.Add(mb);
+                }
+                foreach (UnityEngine.MonoBehaviour mb
+                    in GlassEngine.Core.Hosting.CicloVidaCodigo.FotoRegistrados())
+                    ConsiderarCodigo(mb);
+                foreach (KeyValuePair<ulong, UnityEngine.GameObject> par in fotoWrappers)
+                {
+                    if (!todo && !wrappersCondenados.ContainsKey(par.Key))
+                        continue;
+                    if (par.Value is null)
+                        continue;
+                    foreach (UnityEngine.Component comp in par.Value.ComponentesInternos)
+                    {
+                        if (comp is UnityEngine.MonoBehaviour mb)
+                            ConsiderarCodigo(mb);
+                    }
+                }
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
+                {
+                    UnityEngine.GameObject? goHost = host.Wrapped.gameObject;
+                    if (goHost is null)
+                        continue;
+                    foreach (UnityEngine.Component comp in goHost.ComponentesInternos)
+                    {
+                        if (comp is UnityEngine.MonoBehaviour mb)
+                            ConsiderarCodigo(mb);
+                    }
+                }
+
+                bool hayCondenados = instanciasCondenadas.Count > 0
+                    || hostsCondenados.Count > 0
+                    || codigoCondenado.Count > 0
+                    || wrappersCondenados.Count > 0;
+
+                int destruidosPasada = 0;
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
+                {
+                    if (host.State != GlassEngine.Core.Hosting.HostState.Destroyed)
+                        destruidosPasada++;
+                }
+                foreach (GlassBehaviour instancia in instanciasCondenadas)
+                {
+                    if (instancia is not GlassEngine.Core.Hosting.MonoBehaviourHost
+                        && !instancia.Destruido)
+                        destruidosPasada++;
+                }
+                destruidosPasada += codigoCondenado.Count;
+
+                // --- Fase 1: OnDisable de todos los condenados ---
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
+                {
+                    try { host.OnDisable(); }
+                    catch (Exception ex)
+                    {
+                        Log(4, $"Error en OnDisable de '{host.ClassName}' (entidad {host.EntityId}): {ex.Message}");
+                    }
+                }
+                foreach (GlassBehaviour instancia in instanciasCondenadas)
+                {
+                    if (instancia is GlassEngine.Core.Hosting.MonoBehaviourHost
+                        || instancia.Destruido)
+                        continue;
+                    try { instancia.OnDisable(); }
+                    catch (Exception ex)
+                    {
+                        Log(4, $"Error en OnDisable de '{instancia.ClassName}' (entidad {instancia.EntityId}): {ex.Message}");
+                    }
+                }
+                foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.EntregarOnDisableEnBloque(mb);
+
+                // --- Fase 2: OnDestroy de todos los condenados ---
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
+                {
+                    try { host.DestruirEnBloque(); }
+                    catch (Exception ex)
+                    {
+                        Log(4, $"Error en OnDestroy de '{host.ClassName}' (entidad {host.EntityId}): {ex.Message}");
+                    }
+                }
+                foreach (GlassBehaviour instancia in instanciasCondenadas)
+                {
+                    if (instancia is GlassEngine.Core.Hosting.MonoBehaviourHost
+                        || instancia.Destruido)
+                        continue;
+                    instancia.Destruido = true;
+                    try { instancia.OnDestroy(); }
+                    catch (Exception ex)
+                    {
+                        Log(4, $"Error en OnDestroy de '{instancia.ClassName}' (entidad {instancia.EntityId}): {ex.Message}");
+                    }
+                }
+                foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.DestruirEnBloque(mb);
+
+                totalDestruidos += destruidosPasada;
+
+                // --- Limpieza en bloque (sin Remove por objeto) ---
+                lock (_sync)
+                {
+                    var quedan = new List<KeyValuePair<int, GlassBehaviour>>();
+                    foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
+                    {
+                        if (!setInstancias.Contains(par.Value))
+                            quedan.Add(par);
+                    }
+                    _instances.Clear();
+                    foreach (KeyValuePair<int, GlassBehaviour> par in quedan)
+                        _instances[par.Key] = par.Value;
+                    ReconstruirIndiceInstancias();
+                }
+                GlassEngine.Core.Hosting.MonoBehaviourRegistry.LimpiarEnBloque(setHosts);
+                GlassEngine.Core.Hosting.MonoBehaviourHost.LimpiarPendientesEnBloque(setHosts);
+                GlassEngine.Core.Hosting.CicloVidaCodigo.LimpiarEnBloque(setCodigo, todo);
+
+                var entidadesCondenadas = new HashSet<ulong>(wrappersCondenados.Keys);
+                foreach (GlassBehaviour instancia in instanciasCondenadas)
+                    entidadesCondenadas.Add(instancia.EntityId);
+                foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
+                    entidadesCondenadas.Add(host.EntityId);
+                foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
+                    entidadesCondenadas.Add(mb.gameObject?.EntityId ?? 0);
+
+                foreach (KeyValuePair<ulong, UnityEngine.GameObject> par in wrappersCondenados)
+                    par.Value?.MarcarDestruidoDeEscena();
+                UnityEngine.GameObject.LimpiarEntityMapEnBloque(
+                    new HashSet<ulong>(wrappersCondenados.Keys));
+                UnityEngine.Object.PurgarInstanceIdsEnBloque(wrappersCondenados, todo);
+                if (todo)
+                    UnityEngine.Camera.VaciarCache();
+                else
+                    UnityEngine.Camera.PurgarCacheDestruidas();
+                HashSet<ulong> supervivientesCache = todo
+                    ? new HashSet<ulong>()
+                    : efectivos!;
+                GlassEngine.Core.Hosting.SerializedFields.PurgarCacheEntidades(
+                    entidadesCondenadas, supervivientesCache);
+                GlassEngine.Core.Hosting.ScriptInspect.PurgarEntidades(
+                    entidadesCondenadas, supervivientesCache);
+
+                if (todo)
+                {
+                    bool registrosVacios;
+                    lock (_sync)
+                    {
+                        registrosVacios = _instances.Count == 0;
+                    }
+                    registrosVacios = registrosVacios
+                        && !GlassEngine.Core.Hosting.MonoBehaviourRegistry.HayHosts
+                        && !GlassEngine.Core.Hosting.MonoBehaviourHost.HayPendientes
+                        && !GlassEngine.Core.Hosting.CicloVidaCodigo.HayRegistros
+                        && UnityEngine.GameObject.FotoEntityMap().Count == 0;
+                    if (registrosVacios)
+                        break;
+                }
+                else if (!hayCondenados)
+                {
+                    break;
+                }
+            }
+
+            if (todo)
+            {
+                // Tope alcanzado con registros aún vivos (callbacks
+                // creando sin fin): limpieza forzada en bloque para
+                // no dejar la escena muerta a medias.
+                bool quedanRegistros;
+                lock (_sync)
+                {
+                    quedanRegistros = _instances.Count > 0;
+                }
+                quedanRegistros = quedanRegistros
+                    || GlassEngine.Core.Hosting.MonoBehaviourRegistry.HayHosts
+                    || GlassEngine.Core.Hosting.MonoBehaviourHost.HayPendientes
+                    || GlassEngine.Core.Hosting.CicloVidaCodigo.HayRegistros
+                    || UnityEngine.GameObject.FotoEntityMap().Count > 0;
+                if (quedanRegistros)
+                {
+                    Log(3, $"DestroyAllScriptInstances: tope de {MaxPasadasTeardown} pasadas alcanzado con registros vivos; limpieza forzada en bloque.");
+                    VaciarRegistroInstancias();
+                    var hostsRestantes = new HashSet<GlassEngine.Core.Hosting.MonoBehaviourHost>(
+                        GlassEngine.Core.Hosting.MonoBehaviourRegistry.All,
+                        ReferenceEqualityComparer.Instance);
+                    GlassEngine.Core.Hosting.MonoBehaviourHost.LimpiarPendientesEnBloque(hostsRestantes);
+                    GlassEngine.Core.Hosting.MonoBehaviourRegistry.Clear();
+                    GlassEngine.Core.Hosting.CicloVidaCodigo.Reset();
+                    UnityEngine.GameObject.ClearEntityMap();
+                    UnityEngine.Camera.VaciarCache();
+                    GlassEngine.Core.Hosting.SerializedFields.PurgarCacheEntidades(
+                        new HashSet<ulong>(), new HashSet<ulong>());
+                    GlassEngine.Core.Hosting.ScriptInspect.PurgarEntidades(
+                        new HashSet<ulong>(), new HashSet<ulong>());
+                }
+            }
+
+            return totalDestruidos;
+        }
+        finally
+        {
+            SalirTeardown();
+        }
     }
 
     // Punto de entrada del clic de botón del Canvas: Rust (glass_scripting)

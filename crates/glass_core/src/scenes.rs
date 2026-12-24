@@ -79,9 +79,19 @@ pub struct SceneLoaded {
     pub name: String,
     /// Clave de asset de la escena cargada.
     pub asset_key: String,
+    /// Generación del mundo tras la carga (`SceneState::generation`
+    /// ya incrementada por `replace_entities`): sella las instancias
+    /// nuevas y marca como obsoletas las de generaciones anteriores.
+    pub generation: u64,
+    /// Ids de las entidades DontDestroyOnLoad que sobrevivieron al
+    /// cambio (con sus descendientes): sus instancias de script NO
+    /// se destruyen ni se reinstancian, se re-sellan a `generation`.
+    pub survivor_ids: std::collections::HashSet<u64>,
     /// Entidades que traen componente `Script`, para que el llamante instancie
-    /// sus clases en el `ScriptHost`.
-    pub scripted: Vec<(u64, String)>,
+    /// sus clases en el `ScriptHost`: (entidad, clase, ocurrencia de
+    /// esa clase en la entidad). Incluye también las supervivientes;
+    /// el llamante las distingue por `survivor_ids`.
+    pub scripted: Vec<(u64, String, u32)>,
     /// Ids de todas las entidades cargadas.
     pub entity_ids: Vec<u64>,
 }
@@ -236,6 +246,8 @@ impl SceneManager {
         // la escena nueva que choquen con una superviviente se reasignan.
         let (nuevas, supervivientes) = repartir_cambio_escena(&scene.entities, entities);
         let n_supervivientes = supervivientes.len();
+        let survivor_ids: std::collections::HashSet<u64> =
+            supervivientes.iter().map(|e| e.id).collect();
         let mut todas = nuevas;
         todas.extend(supervivientes);
         scene.replace_entities(todas);
@@ -250,10 +262,14 @@ impl SceneManager {
         // parámetros del componente), pero una escena antigua o editada a mano
         // puede traer sólo el campo `script` de la primera versión del formato.
         // Se prefieren los datos estructurados y se cae al string.
-        let scripted: Vec<(u64, String)> = scene
+        let scripted: Vec<(u64, String, u32)> = scene
             .entities
             .iter()
-            .flat_map(|e| e.script_classes().into_iter().map(move |c| (e.id, c)))
+            .flat_map(|e| {
+                e.script_refs()
+                    .into_iter()
+                    .map(move |(c, ocurrencia)| (e.id, c, ocurrencia))
+            })
             .collect();
 
         self.active_name = short_scene_name(&key);
@@ -264,6 +280,8 @@ impl SceneManager {
         Ok(Some(SceneLoaded {
             name: self.active_name.clone(),
             asset_key: key,
+            generation: scene.generation,
+            survivor_ids,
             scripted,
             entity_ids: scene.entities.iter().map(|e| e.id).collect(),
         }))
@@ -569,6 +587,9 @@ mod tests {
             loaded.scripted[0].1,
             "GlassEngine.Core.Scripts.PlayerController"
         );
+        assert_eq!(loaded.scripted[0].2, 0, "primera ocurrencia de la clase");
+        assert_eq!(loaded.generation, scene.generation);
+        assert!(loaded.survivor_ids.is_empty(), "sin DontDestroyOnLoad no hay supervivientes");
         // Y queda registrada como activa.
         assert_eq!(mgr.active_scene_name(), "Nivel1");
         assert_eq!(mgr.applied_count(), 1);
@@ -897,6 +918,114 @@ mod tests {
             assert_eq!(mgr.active_scene_name(), nombre);
         }
         assert_eq!(mgr.applied_count(), 3);
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Generación + supervivientes + ocurrencias en el resultado de
+    /// la carga: la marcada DontDestroyOnLoad (con su hijo) llega en
+    /// `survivor_ids`, la generación es la del mundo ya sustituido y
+    /// una clase repetida en la escena nueva trae ocurrencias 0 y 1.
+    #[test]
+    fn carga_reporta_generacion_supervivientes_y_ocurrencias() {
+        let base = tmp_project("gen_surv");
+        write_scene(&base, "Nivel2", |s| {
+            let doble = s.create_entity("Doble".into(), vec!["Transform".into()]);
+            for _ in 0..2 {
+                s.get_entity_mut(doble).unwrap().add_script(
+                    crate::scene::ScriptComponentData {
+                        class_name: "Rotator".into(),
+                        ..crate::scene::ScriptComponentData::default()
+                    },
+                );
+            }
+        });
+
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+        let guardian = scene.create_entity("Guardián".into(), vec!["Script".into()]);
+        let hijo = scene.create_entity("Hijo".into(), vec!["Transform".into()]);
+        scene.reparent(hijo, Some(guardian));
+        scene.create_entity("Efímero".into(), vec!["Script".into()]);
+        scene.get_entity_mut(guardian).unwrap().dont_destroy_on_load = true;
+        let generacion_antes = scene.generation;
+
+        mgr.request_load("Nivel2").expect("debe validar");
+        let loaded = mgr
+            .apply_pending(&mut scene)
+            .expect("debe aplicar")
+            .expect("debe haber carga");
+
+        assert_eq!(loaded.generation, generacion_antes + 1);
+        assert_eq!(loaded.generation, scene.generation);
+        assert_eq!(
+            loaded.survivor_ids,
+            std::collections::HashSet::from([guardian, hijo]),
+            "la marcada y su descendiente, nadie más"
+        );
+        // La clase repetida de la escena nueva: ocurrencias 0 y 1 en
+        // la misma entidad; la superviviente sigue en `scripted`
+        // (el llamante la distingue por survivor_ids y no la
+        // reinstancia).
+        let doble_id = scene
+            .entities
+            .iter()
+            .find(|e| e.name == "Doble")
+            .unwrap()
+            .id;
+        let rotators: Vec<u32> = loaded
+            .scripted
+            .iter()
+            .filter(|(id, clase, _)| *id == doble_id && clase == "Rotator")
+            .map(|(_, _, ocurrencia)| *ocurrencia)
+            .collect();
+        assert_eq!(rotators, vec![0, 1]);
+        assert!(
+            loaded.scripted.iter().any(|(id, _, _)| *id == guardian),
+            "la superviviente con script sigue reportada: {:?}",
+            loaded.scripted
+        );
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Sonda A→B→A a nivel datos: volver a la escena A produce el
+    /// MISMO (entidad, clase, ocurrencia) que la primera vez, pero
+    /// con generación distinta y creciente en cada carga. Sin la
+    /// generación, la instancia de la primera A parecería válida
+    /// para la segunda.
+    #[test]
+    fn sonda_a_b_a_generacion_distingue_la_vuelta() {
+        let base = tmp_project("gen_aba");
+        write_scene(&base, "EscenaA", |s| {
+            s.create_entity("Jugador".into(), vec!["Transform".into(), "Script".into()]);
+        });
+        write_scene(&base, "EscenaB", |s| {
+            s.create_entity("Otro".into(), vec!["Transform".into(), "Script".into()]);
+        });
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+
+        let mut cargas = Vec::new();
+        for nombre in ["EscenaA", "EscenaB", "EscenaA"] {
+            mgr.request_load(nombre).unwrap();
+            cargas.push(mgr.apply_pending(&mut scene).unwrap().unwrap());
+        }
+
+        assert_eq!(
+            cargas.iter().map(|c| c.generation).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "cada carga estrena generación"
+        );
+        assert_eq!(
+            cargas[0].scripted, cargas[2].scripted,
+            "A y A reportan el mismo (entidad, clase, ocurrencia)"
+        );
+        assert_ne!(
+            cargas[0].generation, cargas[2].generation,
+            "pero la generación las distingue"
+        );
+        assert!(cargas.iter().all(|c| c.survivor_ids.is_empty()));
 
         std::fs::remove_dir_all(&base).ok();
     }

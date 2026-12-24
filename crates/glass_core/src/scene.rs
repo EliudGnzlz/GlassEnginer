@@ -4588,6 +4588,25 @@ impl EntityData {
             .collect()
     }
 
+    /// Referencias de script en orden: (clase, ocurrencia), donde la
+    /// ocurrencia cuenta POR CLASE desde 0. Una entidad puede llevar
+    /// dos veces la misma clase (como Unity permite dos componentes
+    /// iguales); entidad+clase no basta para distinguir sus
+    /// instancias, entidad+clase+ocurrencia sí. La ocurrencia es
+    /// estable mientras no cambie el orden de `scripts`.
+    pub fn script_refs(&self) -> Vec<(String, u32)> {
+        let mut conteo: HashMap<String, u32> = HashMap::new();
+        self.script_classes()
+            .into_iter()
+            .map(|clase| {
+                let ocurrencia = conteo.entry(clase.clone()).or_insert(0);
+                let actual = *ocurrencia;
+                *ocurrencia += 1;
+                (clase, actual)
+            })
+            .collect()
+    }
+
     pub fn has_scripts(&self) -> bool {
         !self.scripts.is_empty() || self.script_data.is_some() || self.script.is_some()
     }
@@ -4935,6 +4954,17 @@ impl EntityData {
 pub struct SceneState {
     pub entities: Vec<EntityData>,
     pub next_entity_id: u64,
+    /// Generación del mundo: sube en cada sustitución completa de
+    /// entidades (`replace_entities`, el punto único) y con
+    /// `bump_generation` en las vías que sustituyen sin pasar por él.
+    /// Distingue instancias de script de escenas distintas aunque
+    /// reutilicen entity_id+clase+ocurrencia (A→B→A): una instancia
+    /// sellada con una generación vieja es obsoleta salvo que su
+    /// entidad sobreviva (DontDestroyOnLoad), caso en el que se
+    /// re-sella. No viaja en el JSON de escena (la escena guardada
+    /// no tiene generación: nace en 0, el `#[serde(default)]`
+    /// equivalente para un campo que `SceneState` no serializa).
+    pub generation: u64,
     /// Versión del esquema de UI de la escena (fase UI/Canvas):
     /// 0 = formato anterior a la fase (raíz JSON = array de entidades);
     /// 1 = raíz objeto con `ui_schema_version`. La migración vive en
@@ -4967,6 +4997,7 @@ impl Default for SceneState {
                 EntityData::new(4, "Player Entity".into(), vec!["Transform".into(), "Script".into()]),
             ],
             next_entity_id: 5,
+            generation: 0,
             ui_schema_version: UI_SCHEMA_VERSION_ACTUAL,
             viewport_snapshot_png: None,
             shaders_reloaded_flag: false,
@@ -6628,7 +6659,21 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
     }
 }
 
+    /// Sube la generación del mundo y devuelve la nueva. Para las
+    /// vías que sustituyen el mundo sin pasar por `replace_entities`
+    /// (p. ej. mutación directa de `entities`): sin el bump, las
+    /// instancias de script viejas parecerían de la escena nueva si
+    /// coinciden entity_id+clase+ocurrencia.
+    pub fn bump_generation(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
     pub fn replace_entities(&mut self, mut entities: Vec<EntityData>) {
+        // La sustitución completa estrena generación: todo lo sellado
+        // con la anterior es obsoleto salvo supervivientes
+        // DontDestroyOnLoad, que el llamante re-sella.
+        self.bump_generation();
         // Único punto de sustitución del mundo (carga, importador
         // directo, MCP): la coherencia tag/is_main se repara aquí.
         sincronizar_marca_camara_principal(&mut entities);
@@ -13410,5 +13455,54 @@ mod sombras_dato_escena {
         t.add_script(tog);
         derivar_ui_desde_scripts(&mut t, &|_| None);
         assert!(t.ui_button.is_none());
+    }
+}
+
+#[cfg(test)]
+mod generacion_escena_tests {
+    use super::*;
+
+    #[test]
+    fn generacion_sube_en_replace_entities_y_con_bump() {
+        let mut scene = SceneState::new();
+        assert_eq!(scene.generation, 0, "la escena nace en generación 0");
+        scene.replace_entities(vec![EntityData::new(1, "A".into(), vec![])]);
+        assert_eq!(scene.generation, 1);
+        // Recargar LA MISMA escena (A→B→A) también estrena generación:
+        // sin eso, una instancia vieja parecería de la escena nueva.
+        scene.replace_entities(vec![EntityData::new(1, "A".into(), vec![])]);
+        assert_eq!(scene.generation, 2);
+        assert_eq!(scene.bump_generation(), 3);
+        assert_eq!(scene.generation, 3);
+    }
+
+    #[test]
+    fn script_refs_cuenta_ocurrencias_por_clase_en_orden() {
+        let mut e = EntityData::new(7, "Doble".into(), vec!["Transform".into()]);
+        for clase in ["Rotator", "Mover", "Rotator", "Rotator", "Mover"] {
+            e.add_script(ScriptComponentData {
+                class_name: clase.into(),
+                ..ScriptComponentData::default()
+            });
+        }
+        assert_eq!(
+            e.script_refs(),
+            vec![
+                ("Rotator".to_string(), 0),
+                ("Mover".to_string(), 0),
+                ("Rotator".to_string(), 1),
+                ("Rotator".to_string(), 2),
+                ("Mover".to_string(), 1),
+            ]
+        );
+        // Sin scripts, sin referencias; el singular heredado cuenta
+        // como ocurrencia 0 de su clase.
+        let sin = EntityData::new(8, "Vacia".into(), vec!["Transform".into()]);
+        assert!(sin.script_refs().is_empty());
+        let singular = EntityData::new(9, "Una".into(), vec!["Script".into()]);
+        assert_eq!(
+            singular.script_refs(),
+            vec![("GlassEngine.Core.Scripts.PlayerController".to_string(), 0)]
+        );
     }
 }

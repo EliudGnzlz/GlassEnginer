@@ -116,4 +116,32 @@ internal static class MonoBehaviourRegistry
         s_byEntity.Clear();
         s_snapshot = null;
     }
+
+    /// <summary>True si queda algún huésped registrado.</summary>
+    internal static bool HayHosts => s_hosts.Count > 0;
+
+    /// <summary>
+    /// Limpieza en bloque del teardown/purga: retira los
+    /// <paramref name="condenados"/> con un solo RemoveAll y
+    /// reconstruye el índice por entidad desde los que quedan
+    /// (supervivientes y altas durante los callbacks), sin
+    /// <see cref="Remove"/> por objeto.
+    /// </summary>
+    internal static void LimpiarEnBloque(HashSet<MonoBehaviourHost> condenados)
+    {
+        if (condenados.Count == 0)
+            return;
+        s_hosts.RemoveAll(condenados.Contains);
+        s_byEntity.Clear();
+        foreach (MonoBehaviourHost host in s_hosts)
+        {
+            if (!s_byEntity.TryGetValue(host.EntityId, out List<MonoBehaviourHost>? list))
+            {
+                list = new List<MonoBehaviourHost>();
+                s_byEntity.Add(host.EntityId, list);
+            }
+            list.Add(host);
+        }
+        s_snapshot = null;
+    }
 }

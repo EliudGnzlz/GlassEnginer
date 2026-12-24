@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
 use netcorehost::{
@@ -697,8 +697,23 @@ type InitSceneQueryBridgeFn = unsafe extern "system" fn(
     *const c_void, // &SCENE_QUERY_CALLBACKS
 );
 type CreateScriptInstanceFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
+/// CreateScriptInstanceEx(entidad, claseUtf8, ocurrencia, generación)
+/// -> handle: como el clásico, pero la fachada conoce la identidad
+/// completa de la instancia (qué ocurrencia de la clase en la
+/// entidad y de qué generación de escena nació). Export opcional:
+/// sin él se cae al clásico y la identidad completa vive solo aquí.
+type CreateScriptInstanceExFn =
+    unsafe extern "system" fn(u64, *const c_char, u32, u64) -> i32;
 type UpdateScriptInstanceFn = unsafe extern "system" fn(i32, f32);
 type DestroyScriptInstanceFn = unsafe extern "system" fn(i32);
+/// DestroyAllScriptInstances() -> i32: destruye TODAS las instancias
+/// managed en una llamada (0 = éxito). Export opcional: sin él se
+/// destruye handle a handle con el clásico.
+type DestroyAllScriptInstancesFn = unsafe extern "system" fn() -> i32;
+/// PurgeSceneGeneration(generación, supervivientesCsvUtf8) -> i32:
+/// la fachada destruye lo de generaciones viejas no superviviente,
+/// re-sella supervivientes y purga _entityMap/cachés. Opcional.
+type PurgeSceneGenerationFn = unsafe extern "system" fn(u64, *const c_char) -> i32;
 /// Entrega el clic de un botón del Canvas al runtime C#: entidad pulsada y
 /// nombre de la acción (`UIButtonData.on_click_action`). Devuelve 0 si el
 /// método nombrado se invocó; códigos negativos según el motivo (ver
@@ -868,12 +883,50 @@ type RunRuntimeInitHooksFn = unsafe extern "system" fn(i32) -> i32;
 /// de transforms en un solo cruce.
 type InitTransformBatchBridgeFn = unsafe extern "system" fn(*const c_void, *const c_void);
 
+/// Identidad completa de una instancia de script viva.
+///
+/// Entidad+clase no basta: una entidad puede llevar dos veces la
+/// misma clase (ocurrencia) y una escena recargada reutiliza ids
+/// (generación, ver `SceneState::generation` en glass_core). Dos
+/// instancias con la misma clave son la misma instancia lógica; al
+/// cambiar de escena, las claves de la generación vieja son
+/// obsoletas salvo supervivientes DontDestroyOnLoad, que se
+/// re-sellan a la generación nueva (`destroy_stale`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceKey {
+    pub generation: u64,
+    pub entity_id: u64,
+    pub class: String,
+    pub occurrence: u32,
+}
+
+impl InstanceKey {
+    pub fn new(
+        generation: u64,
+        entity_id: u64,
+        class: impl Into<String>,
+        occurrence: u32,
+    ) -> Self {
+        Self {
+            generation,
+            entity_id,
+            class: class.into(),
+            occurrence,
+        }
+    }
+}
+
 pub struct ScriptHost {
     pub is_initialized: bool,
     _context: Option<HostfxrContext<InitializedForRuntimeConfig>>,
     create_instance_fn: Option<CreateScriptInstanceFn>,
+    /// Opcional: identidad completa al crear (ocurrencia+generación).
+    create_instance_ex_fn: Option<CreateScriptInstanceExFn>,
     update_instance_fn: Option<UpdateScriptInstanceFn>,
     destroy_instance_fn: Option<DestroyScriptInstanceFn>,
+    /// Opcional: destrucción de todas las instancias en una llamada.
+    destroy_all_instances_fn: Option<DestroyAllScriptInstancesFn>,
+    purge_generation_fn: Option<PurgeSceneGenerationFn>,
     invoke_click_fn: Option<InvokeButtonClickFn>,
     /// Opcional (F10): las fachadas sin despachador de EventSystems
     /// no lo exportan; sin él los eventos de puntero no llegan a C#.
@@ -913,7 +966,7 @@ pub struct ScriptHost {
     invoke_script_method_fn: Option<InvokeScriptMethodFn>,
     /// Opcional: ganchos [RuntimeInitializeOnLoadMethod].
     run_runtime_init_hooks_fn: Option<RunRuntimeInitHooksFn>,
-    active_instances: HashMap<i32, (u64, String)>, // handle -> (entity_id, script_name)
+    active_instances: HashMap<i32, InstanceKey>, // handle -> identidad completa
 }
 
 impl Default for ScriptHost {
@@ -983,8 +1036,11 @@ impl ScriptHost {
             is_initialized: false,
             _context: None,
             create_instance_fn: None,
+            create_instance_ex_fn: None,
             update_instance_fn: None,
             destroy_instance_fn: None,
+            destroy_all_instances_fn: None,
+            purge_generation_fn: None,
             invoke_click_fn: None,
             dispatch_pointer_event_fn: None,
             tick_all_fn: None,
@@ -2497,6 +2553,46 @@ impl ScriptHost {
             );
         }
         self.dispatch_pointer_event_fn = dispatch_pointer_event_fn.map(|f| *f);
+        // Identidad completa de instancia y destrucción en bloque:
+        // resolución tolerante — una fachada anterior no los exporta
+        // y se cae al create/destroy clásicos, con la identidad
+        // completa registrada solo en este lado.
+        let create_instance_ex_fn = loader
+            .get_function_with_unmanaged_callers_only::<CreateScriptInstanceExFn>(
+                bridge_type,
+                pdcstr!("CreateScriptInstanceEx"),
+            )
+            .ok();
+        if create_instance_ex_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta CreateScriptInstanceEx: se crea con el clásico y la ocurrencia/generación viven solo en el host."
+            );
+        }
+        self.create_instance_ex_fn = create_instance_ex_fn.map(|f| *f);
+        let destroy_all_instances_fn = loader
+            .get_function_with_unmanaged_callers_only::<DestroyAllScriptInstancesFn>(
+                bridge_type,
+                pdcstr!("DestroyAllScriptInstances"),
+            )
+            .ok();
+        if destroy_all_instances_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta DestroyAllScriptInstances: la destrucción total irá handle a handle."
+            );
+        }
+        self.destroy_all_instances_fn = destroy_all_instances_fn.map(|f| *f);
+        let purge_generation_fn = loader
+            .get_function_with_unmanaged_callers_only::<PurgeSceneGenerationFn>(
+                bridge_type,
+                pdcstr!("PurgeSceneGeneration"),
+            )
+            .ok();
+        if purge_generation_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta PurgeSceneGeneration: la purga de generación irá handle a handle."
+            );
+        }
+        self.purge_generation_fn = purge_generation_fn.map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
         self.update_instance_fn = Some(*update_fn);
         self.destroy_instance_fn = Some(*destroy_fn);
@@ -2530,6 +2626,13 @@ impl ScriptHost {
                 dll_path.display()
             )));
         }
+        // El ensamblado nuevo sustituye al anterior: ningún handle
+        // registrado apunta ya a una instancia válida del lado
+        // managed. Se vacía el registro en bloque (sin destruir
+        // handle a handle contra un ensamblado que ya no es el
+        // suyo); solo tras el éxito, para no perder el registro si
+        // la carga falla y el ensamblado viejo sigue vivo.
+        self.active_instances.clear();
         Ok(())
     }
 
@@ -2691,22 +2794,47 @@ impl ScriptHost {
     }
 
     /// Instantiates a C# script (e.g. "GlassEngine.Core.Scripts.Rotator") attached to an entity.
+    ///
+    /// Vía clásica sin identidad de escena: delega en
+    /// `create_instance_ex` con generación 0 y ocurrencia 0.
     pub fn create_instance(&mut self, entity_id: u64, script_name: &str) -> Result<i32, ScriptError> {
-        let create_fn = self.create_instance_fn.ok_or_else(|| {
-            ScriptError::InitFailed("Host no inicializado".to_string())
-        })?;
+        self.create_instance_ex(InstanceKey::new(0, entity_id, script_name, 0))
+    }
 
-        let c_script_name = CString::new(script_name)
+    /// Crea una instancia con identidad completa (generación,
+    /// entidad, clase, ocurrencia) y la registra bajo esa clave.
+    ///
+    /// Si el ensamblado exporta `CreateScriptInstanceEx` se usa él
+    /// (la fachada conoce ocurrencia y generación); si no, fallback
+    /// declarado al create clásico y la identidad completa queda
+    /// registrada solo en este host.
+    pub fn create_instance_ex(&mut self, key: InstanceKey) -> Result<i32, ScriptError> {
+        let c_script_name = CString::new(key.class.as_str())
             .map_err(|e| ScriptError::InvalidCString(e.to_string()))?;
 
-        let handle = unsafe { create_fn(entity_id, c_script_name.as_ptr()) };
+        let handle = if let Some(create_ex_fn) = self.create_instance_ex_fn {
+            unsafe {
+                create_ex_fn(
+                    key.entity_id,
+                    c_script_name.as_ptr(),
+                    key.occurrence,
+                    key.generation,
+                )
+            }
+        } else {
+            let create_fn = self.create_instance_fn.ok_or_else(|| {
+                ScriptError::InitFailed("Host no inicializado".to_string())
+            })?;
+            unsafe { create_fn(key.entity_id, c_script_name.as_ptr()) }
+        };
         if handle < 0 {
             return Err(ScriptError::InstantiationFailed(format!(
-                "Fallo instanciando script '{script_name}' para entidad {entity_id}"
+                "Fallo instanciando script '{}' (ocurrencia {}) para entidad {} en generación {}",
+                key.class, key.occurrence, key.entity_id, key.generation
             )));
         }
 
-        self.active_instances.insert(handle, (entity_id, script_name.to_string()));
+        self.active_instances.insert(handle, key);
         Ok(handle)
     }
 
@@ -2859,10 +2987,78 @@ impl ScriptHost {
     /// sobreviva queda con un `entityId` colgando y sus `GetTransform` fallan en
     /// silencio. Se destruyen antes de instanciar los scripts de la escena nueva.
     pub fn destroy_all_instances(&mut self) {
+        // Camino en bloque: si el ensamblado exporta
+        // DestroyAllScriptInstances, UNA llamada destruye todo lo
+        // managed y el registro local se vacía de golpe. Sin el
+        // export, el bucle clásico handle a handle.
+        if let Some(destroy_all_fn) = self.destroy_all_instances_fn {
+            let resultado = unsafe { destroy_all_fn() };
+            if resultado != 0 {
+                log::warn!(
+                    "DestroyAllScriptInstances devolvió {resultado}: el registro local se vacía igualmente."
+                );
+            }
+            self.active_instances.clear();
+            return;
+        }
         let handles: Vec<i32> = self.active_instances.keys().copied().collect();
         for handle in handles {
             self.destroy_instance(handle);
         }
+    }
+
+    /// Relevo de escena por generación: destruye las instancias
+    /// selladas con una generación distinta de `generation` cuya
+    /// entidad no sobrevive, y re-sella las supervivientes
+    /// (DontDestroyOnLoad) a la generación nueva para que sigan
+    /// vivas sin reinstanciarse. Las ya selladas con `generation`
+    /// no se tocan. Devuelve cuántas destruyó.
+    ///
+    /// La lista de obsoletas se calcula ANTES de destruir ninguna,
+    /// como en `destroy_instances_not_in`: un `OnDestroy` que
+    /// destruya otras entidades se recoge en el relevo siguiente,
+    /// no en cascada dentro de este.
+    pub fn destroy_stale(&mut self, generation: u64, survivors: &HashSet<u64>) -> usize {
+        let obsoletas: Vec<i32> = self
+            .active_instances
+            .iter()
+            .filter(|(_, key)| {
+                key.generation != generation && !survivors.contains(&key.entity_id)
+            })
+            .map(|(handle, _)| *handle)
+            .collect();
+        let n = obsoletas.len();
+        if let Some(purge_fn) = self.purge_generation_fn {
+            // Purga managed en bloque (dos fases + cachés): las
+            // obsoletas ya murieron en C#, aquí solo salen del
+            // registro, sin segundo OnDestroy por handle.
+            let csv = survivors
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(csv_c) = CString::new(csv) {
+                let rc = unsafe { purge_fn(generation, csv_c.as_ptr()) };
+                if rc != 0 {
+                    log::warn!("PurgeSceneGeneration devolvió {rc}.");
+                }
+            }
+            for handle in obsoletas {
+                self.active_instances.remove(&handle);
+            }
+        } else {
+            for handle in obsoletas {
+                self.destroy_instance(handle);
+            }
+        }
+        // Re-sello: lo que queda de generaciones anteriores es, por
+        // construcción, superviviente; pasa a la generación nueva.
+        for key in self.active_instances.values_mut() {
+            if key.generation != generation && survivors.contains(&key.entity_id) {
+                key.generation = generation;
+            }
+        }
+        n
     }
 
     /// Entrega al runtime C# el clic de un botón del Canvas: la entidad del
@@ -2954,7 +3150,7 @@ impl ScriptHost {
         let orphans: Vec<i32> = self
             .active_instances
             .iter()
-            .filter(|(_, (entity_id, _))| !alive.contains(entity_id))
+            .filter(|(_, key)| !alive.contains(&key.entity_id))
             .map(|(handle, _)| *handle)
             .collect();
         let n = orphans.len();
@@ -2966,7 +3162,7 @@ impl ScriptHost {
 
     /// Id de entidad asociado a una instancia, si sigue viva.
     pub fn entity_of_instance(&self, handle: i32) -> Option<u64> {
-        self.active_instances.get(&handle).map(|(id, _)| *id)
+        self.active_instances.get(&handle).map(|key| key.entity_id)
     }
 
     /// (handle, entidad, clase) de cada instancia viva: lo usa el
@@ -2975,7 +3171,17 @@ impl ScriptHost {
     pub fn instance_entities(&self) -> Vec<(i32, u64, String)> {
         self.active_instances
             .iter()
-            .map(|(h, (e, n))| (*h, *e, n.clone()))
+            .map(|(h, key)| (*h, key.entity_id, key.class.clone()))
+            .collect()
+    }
+
+    /// (handle, clave completa) de cada instancia viva: identidad
+    /// con generación y ocurrencia, para reconciliar el relevo de
+    /// escena sin reinstanciar lo que ya vive bajo la misma clave.
+    pub fn instance_keys(&self) -> Vec<(i32, InstanceKey)> {
+        self.active_instances
+            .iter()
+            .map(|(h, key)| (*h, key.clone()))
             .collect()
     }
 
@@ -3038,5 +3244,219 @@ mod tests_contacto_ffi {
         assert_eq!(std::mem::offset_of!(ContactInfoFfi, point_count), 296);
         assert_eq!(std::mem::offset_of!(ContactPointFfi, separation), 24);
         assert_eq!(std::mem::offset_of!(ContactPointFfi, impulse), 28);
+    }
+}
+
+#[cfg(test)]
+mod tests_generacion_instancias {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+
+    fn host_con(instancias: &[(i32, InstanceKey)]) -> ScriptHost {
+        let mut host = ScriptHost::new();
+        for (handle, key) in instancias {
+            host.active_instances.insert(*handle, key.clone());
+        }
+        host
+    }
+
+    #[test]
+    fn clave_distingue_generacion_y_ocurrencia() {
+        let base = InstanceKey::new(1, 7, "Rotator", 0);
+        assert_eq!(base, InstanceKey::new(1, 7, "Rotator", 0));
+        assert_ne!(base, InstanceKey::new(2, 7, "Rotator", 0), "otra generación, otra instancia");
+        assert_ne!(base, InstanceKey::new(1, 7, "Rotator", 1), "otra ocurrencia, otra instancia");
+        assert_ne!(base, InstanceKey::new(1, 8, "Rotator", 0));
+        assert_ne!(base, InstanceKey::new(1, 7, "Mover", 0));
+        let conjunto: HashSet<InstanceKey> = [
+            base.clone(),
+            InstanceKey::new(1, 7, "Rotator", 0),
+            InstanceKey::new(1, 7, "Rotator", 1),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(conjunto.len(), 2, "Hash+Eq deduplican la misma clave");
+    }
+
+    #[test]
+    fn destroy_stale_destruye_viejas_y_resella_supervivientes() {
+        // Generación 1: entidad 7 (muere), entidad 9 superviviente
+        // con dos ocurrencias de la misma clase. Generación 2 ya
+        // creada: entidad 7 reutilizada por la escena nueva.
+        let mut host = host_con(&[
+            (10, InstanceKey::new(1, 7, "Rotator", 0)),
+            (11, InstanceKey::new(1, 9, "Guardian", 0)),
+            (12, InstanceKey::new(1, 9, "Guardian", 1)),
+            (13, InstanceKey::new(2, 7, "Rotator", 0)),
+        ]);
+        let supervivientes: HashSet<u64> = [9].into_iter().collect();
+
+        let destruidas = host.destroy_stale(2, &supervivientes);
+
+        assert_eq!(destruidas, 1, "solo la de la entidad no superviviente");
+        let mut claves = host.instance_keys();
+        claves.sort_by_key(|(h, _)| *h);
+        assert_eq!(
+            claves,
+            vec![
+                (11, InstanceKey::new(2, 9, "Guardian", 0)),
+                (12, InstanceKey::new(2, 9, "Guardian", 1)),
+                (13, InstanceKey::new(2, 7, "Rotator", 0)),
+            ],
+            "supervivientes re-selladas a la generación 2, la nueva intacta"
+        );
+        // instance_entities sigue devolviendo (handle, entidad, clase).
+        let mut entidades = host.instance_entities();
+        entidades.sort();
+        assert_eq!(
+            entidades,
+            vec![
+                (11, 9, "Guardian".to_string()),
+                (12, 9, "Guardian".to_string()),
+                (13, 7, "Rotator".to_string()),
+            ]
+        );
+        assert_eq!(host.entity_of_instance(11), Some(9));
+        assert_eq!(host.entity_of_instance(10), None);
+        // Segundo relevo a la misma generación: nada obsoleto.
+        assert_eq!(host.destroy_stale(2, &supervivientes), 0);
+        assert_eq!(host.active_instance_count(), 3);
+    }
+
+    #[test]
+    fn destroy_all_sin_export_cae_al_bucle_y_vacia() {
+        let mut host = host_con(&[
+            (1, InstanceKey::new(1, 7, "Rotator", 0)),
+            (2, InstanceKey::new(1, 8, "Mover", 0)),
+        ]);
+        assert!(host.destroy_all_instances_fn.is_none());
+        host.destroy_all_instances();
+        assert_eq!(host.active_instance_count(), 0);
+    }
+
+    static EX_ENTIDAD: AtomicU64 = AtomicU64::new(0);
+    static EX_OCURRENCIA: AtomicU32 = AtomicU32::new(0);
+    static EX_GENERACION: AtomicU64 = AtomicU64::new(0);
+    static CLASICO_LLAMADAS: AtomicI32 = AtomicI32::new(0);
+    static DESTROY_ALL_LLAMADAS: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn fake_create_ex(
+        entidad: u64,
+        _clase: *const c_char,
+        ocurrencia: u32,
+        generacion: u64,
+    ) -> i32 {
+        EX_ENTIDAD.store(entidad, Ordering::SeqCst);
+        EX_OCURRENCIA.store(ocurrencia, Ordering::SeqCst);
+        EX_GENERACION.store(generacion, Ordering::SeqCst);
+        42
+    }
+
+    unsafe extern "system" fn fake_create_clasico(_entidad: u64, _clase: *const c_char) -> i32 {
+        CLASICO_LLAMADAS.fetch_add(1, Ordering::SeqCst);
+        43
+    }
+
+    static CLASICO_FALLBACK_LLAMADAS: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn fake_create_clasico_fallback(
+        _entidad: u64,
+        _clase: *const c_char,
+    ) -> i32 {
+        CLASICO_FALLBACK_LLAMADAS.fetch_add(1, Ordering::SeqCst);
+        43
+    }
+
+    unsafe extern "system" fn fake_destroy_all() -> i32 {
+        DESTROY_ALL_LLAMADAS.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn create_ex_usa_el_export_y_destroy_all_la_llamada_en_bloque() {
+        let mut host = ScriptHost::new();
+        host.create_instance_ex_fn = Some(fake_create_ex);
+        host.create_instance_fn = Some(fake_create_clasico);
+        host.destroy_all_instances_fn = Some(fake_destroy_all);
+
+        let handle = host
+            .create_instance_ex(InstanceKey::new(5, 7, "Rotator", 2))
+            .expect("el export Ex crea");
+        assert_eq!(handle, 42);
+        assert_eq!(EX_ENTIDAD.load(Ordering::SeqCst), 7);
+        assert_eq!(EX_OCURRENCIA.load(Ordering::SeqCst), 2);
+        assert_eq!(EX_GENERACION.load(Ordering::SeqCst), 5);
+        assert_eq!(CLASICO_LLAMADAS.load(Ordering::SeqCst), 0, "con Ex no se toca el clásico");
+        assert_eq!(
+            host.instance_keys(),
+            vec![(42, InstanceKey::new(5, 7, "Rotator", 2))]
+        );
+
+        host.destroy_all_instances();
+        assert_eq!(DESTROY_ALL_LLAMADAS.load(Ordering::SeqCst), 1, "una sola llamada en bloque");
+        assert_eq!(host.active_instance_count(), 0, "registro vaciado en bloque");
+    }
+
+    #[test]
+    fn create_sin_export_ex_cae_al_clasico_y_registra_la_clave() {
+        let mut host = ScriptHost::new();
+        host.create_instance_fn = Some(fake_create_clasico_fallback);
+        let antes = CLASICO_FALLBACK_LLAMADAS.load(Ordering::SeqCst);
+
+        let handle = host
+            .create_instance_ex(InstanceKey::new(3, 9, "Mover", 1))
+            .expect("fallback clásico");
+        assert_eq!(handle, 43);
+        assert_eq!(CLASICO_FALLBACK_LLAMADAS.load(Ordering::SeqCst), antes + 1);
+        assert_eq!(
+            host.instance_keys(),
+            vec![(43, InstanceKey::new(3, 9, "Mover", 1))],
+            "la identidad completa vive en el host aunque cree el clásico"
+        );
+
+        // La vía clásica delega con generación 0 y ocurrencia 0.
+        let handle = host.create_instance(9, "Mover").expect("vía clásica");
+        assert_eq!(
+            host.instance_keys()
+                .into_iter()
+                .find(|(h, _)| *h == handle)
+                .map(|(_, k)| k),
+            Some(InstanceKey::new(0, 9, "Mover", 0))
+        );
+    }
+
+    #[test]
+    fn sonda_play_stop_play_y_destroy_cronometrado() {
+        // Play (gen 1) -> Stop (destroy en bloque) -> Play (gen 2):
+        // tras Stop no queda ninguna instancia viva y la segunda
+        // sesión estrena claves de su generación.
+        let mut host = ScriptHost::new();
+        host.destroy_all_instances_fn = Some(fake_destroy_all);
+        for i in 0..5000i32 {
+            host.active_instances.insert(
+                i + 1,
+                InstanceKey::new(1, i as u64, "Rotator", 0),
+            );
+        }
+        let t = std::time::Instant::now();
+        host.destroy_all_instances();
+        let ms = t.elapsed().as_secs_f32() * 1000.0;
+        assert_eq!(host.active_instance_count(), 0, "tras Stop, cero vivas");
+        assert!(ms < 1000.0, "destroy en bloque de 5000 tardó {ms:.1} ms");
+        host.active_instances
+            .insert(9001, InstanceKey::new(2, 7, "Rotator", 0));
+        assert_eq!(
+            host.instance_keys(),
+            vec![(9001, InstanceKey::new(2, 7, "Rotator", 0))]
+        );
+    }
+
+    #[test]
+    fn create_sin_host_inicializado_falla_sin_registrar() {
+        let mut host = ScriptHost::new();
+        assert!(host
+            .create_instance_ex(InstanceKey::new(1, 7, "Rotator", 0))
+            .is_err());
+        assert_eq!(host.active_instance_count(), 0);
     }
 }

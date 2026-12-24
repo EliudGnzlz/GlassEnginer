@@ -213,6 +213,17 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     private static bool IsInteger(float v) => float.IsFinite(v) && v == MathF.Truncate(v);
 
     /// <summary>
+    /// Fase 1 del teardown: OnDisable del usuario si su OnEnable
+    /// llegó a entregarse (idempotente vía _enabledDelivered; el
+    /// OnDestroy posterior no lo repite).
+    /// </summary>
+    public override void OnDisable()
+    {
+        if (State == HostState.Awake)
+            DeliverDisable();
+    }
+
+    /// <summary>
     /// OnDisable y OnDestroy del usuario (solo si llegó a despertar,
     /// como en Unity), StopAll y desregistro.
     /// </summary>
@@ -222,6 +233,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         if (previous == HostState.Destroyed)
             return;
         State = HostState.Destroyed;
+        Destruido = true;
         Coroutines.StopAll();
 
         if (previous == HostState.Awake)
@@ -235,6 +247,52 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
         Unbind(previous);
     }
+
+    /// <summary>
+    /// OnDestroy de teardown/purga en bloque: como
+    /// <see cref="OnDestroy"/> pero SIN desregistro por objeto
+    /// (MonoBehaviourRegistry.Remove / RemoveComponentInternal son
+    /// O(n) por huésped y el teardown de una escena entera quedaba
+    /// O(n²)): el llamante limpia los registros en bloque tras la
+    /// pasada y marca los wrappers. Aquí solo se corta el enlace
+    /// huésped↔envuelto y se marca el envuelto destruido.
+    /// </summary>
+    internal void DestruirEnBloque()
+    {
+        HostState previous = State;
+        if (previous == HostState.Destroyed)
+            return;
+        State = HostState.Destroyed;
+        Destruido = true;
+        Coroutines.StopAll();
+
+        if (previous == HostState.Awake)
+        {
+            DeliverDisable();
+            if (_magic.OnDestroy is { } onDestroy)
+                Call(onDestroy, null, "OnDestroy");
+            Coroutines.StopAll();
+        }
+
+        if (ReferenceEquals(Wrapped.Host, this))
+            Wrapped.Host = null;
+        Wrapped.MarcarDestruido();
+    }
+
+    /// <summary>True si sigue en la cola de Awake diferidos.</summary>
+    internal static bool HayPendientes => s_pending.Count > 0;
+
+    /// <summary>Foto de la cola de Awake diferidos (teardown/purga).</summary>
+    internal static List<MonoBehaviourHost> FotoPendientes() => new(s_pending);
+
+    /// <summary>
+    /// Limpieza en bloque de la cola de pendientes conservando solo
+    /// los huéspedes que no estén en <paramref name="condenados"/>
+    /// (supervivientes de una purga y altas durante los callbacks).
+    /// Un solo RemoveAll, sin Remove por objeto.
+    /// </summary>
+    internal static void LimpiarPendientesEnBloque(HashSet<MonoBehaviourHost> condenados)
+        => s_pending.RemoveAll(condenados.Contains);
 
     // ---------------------------------------------------------------
     // API interna del huésped
@@ -528,6 +586,7 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
                 continue;
             HostState previous = h.State;
             h.State = HostState.Destroyed;
+            h.Destruido = true;
             h.Coroutines.StopAll();
             h.Unbind(previous);
             detached++;
@@ -535,6 +594,10 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         if (detached > 0)
             LogWarn($"ResetAll: {detached} huéspedes seguían vivos y se han desenganchado sin OnDestroy.");
 
+        // _instances y su índice de identidad también se vacían en
+        // bloque: sin esto, handles del ensamblado viejo seguían
+        // tickando/deduplicando contra tipos ya sustituidos.
+        RuntimeBridge.VaciarRegistroInstancias();
         s_pending.Clear();
         CicloVidaCodigo.Reset();
         MonoBehaviourRegistry.Clear();
@@ -615,6 +678,9 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             Wrapped.Host = null;
         if (previous != HostState.Created)
             Wrapped.gameObject.RemoveComponentInternal(Wrapped);
+        // El wrapper queda desregistrado y marcado destruido
+        // (fake-null) también por la vía DestroyScriptInstance.
+        Wrapped.MarcarDestruido();
     }
 
     private void SafePump(Phase phase)
