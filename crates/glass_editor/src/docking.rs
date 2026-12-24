@@ -146,6 +146,15 @@ fn reacoplar_game_si_flotante(dock_state: &mut DockState<EditorTab>) -> bool {
     true
 }
 
+/// Sustitución completa de escena pedida desde el editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SustitucionEditor {
+    /// File > New Scene.
+    NuevaEscena,
+    /// Undo (false) o redo (true) por instantáneas.
+    Historial(bool),
+}
+
 pub struct EditorDockingLayout {
     pub hierarchy: HierarchyPanel,
     pub viewport: ViewportPanel,
@@ -230,6 +239,12 @@ pub input_axes_edit: Option<Vec<glass_scripting::input_axes::InputAxisDef>>,
     pub portapapeles: Option<crate::portapapeles::PortapapelesEntidades>,
     /// Prefab que el Inspector pidió abrir (fuente relativa al proyecto); lo consume la app.
     pub pending_abrir_prefab: Option<String>,
+    /// Sustitución de escena pedida desde el editor (New Scene,
+    /// undo/redo): la consume la app al final del frame por el
+    /// pipeline único teardown-antes-de-sustituir. El editor no
+    /// sustituye entidades directamente: las instancias de script
+    /// salientes deben morir con la escena vieja viva.
+    pub pending_sustitucion: Option<SustitucionEditor>,
     /// Prefab en edición: (ruta absoluta del asset, id de su raíz en la escena, datos de variante si el asset es una variante). Única copia; la fija la app.
     pub prefab_en_edicion: Option<(std::path::PathBuf, u64, Option<VarianteEnEdicion>)>,
     /// Enrutado de Supr: valor anterior de cada selección y cuál se
@@ -395,6 +410,7 @@ impl EditorDockingLayout {
             status_visible: None,
             portapapeles: None,
             pending_abrir_prefab: None,
+            pending_sustitucion: None,
             prefab_en_edicion: None,
             supr_sel_entidad_prev: None,
             supr_sel_asset_prev: None,
@@ -512,6 +528,10 @@ impl EditorDockingLayout {
         };
         sc.entities = snap.entities;
         sc.next_entity_id = snap.next_entity_id;
+        // Sustitución completa: generación nueva del proceso. La app
+        // destruye lo saliente ANTES de llamar aquí (pipeline único);
+        // este bump sella el resultado y cubre llamadas directas.
+        sc.bump_generation();
                 self.hierarchy.podar_seleccion(&sc);
         self.status_message = Some((
             if redo { "↪ Rehecho".into() } else { "↩ Deshecho".into() },
@@ -1218,11 +1238,11 @@ impl EditorDockingLayout {
                             || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
                 )
             });
-            if deshacer && self.apply_history(scene_state, false) {
-                selected_id = self.hierarchy.selected_entity;
+            if deshacer {
+                self.pending_sustitucion = Some(SustitucionEditor::Historial(false));
             }
-            if rehacer && self.apply_history(scene_state, true) {
-                selected_id = self.hierarchy.selected_entity;
+            if rehacer {
+                self.pending_sustitucion = Some(SustitucionEditor::Historial(true));
             }
             let maximizar = ui.input(|i| {
                 i.modifiers.shift
@@ -1409,25 +1429,10 @@ impl EditorDockingLayout {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.menu_button("File", |ui| {
                 if ui.button("📁 New Scene\tCtrl+N").clicked() {
-                    if let Ok(mut m) = scene_manager.lock() {
-                        m.set_active_name("Untitled");
-                    }
-                    if let Ok(mut sc) = scene_state.lock() {
-                        sc.entities.clear();
-                        sc.next_entity_id = 1;
-                        sc.create_entity("Main Camera".into(), vec!["Transform".into(), "Camera".into()]);
-                        sc.create_entity("Directional Light".into(), vec!["Transform".into(), "Light".into()]);
-                        let amb_id = sc.create_entity("Ambiente".into(), vec!["Transform".into(), "Ambiente".into()]);
-                        if let Some(e) = sc.entities.iter_mut().find(|e| e.id == amb_id) {
-                            e.ambient = Some(glass_core::scene::AmbientComponent::default());
-                        }
-                        let post_id = sc.create_entity("Post".into(), vec!["Transform".into(), "Post".into()]);
-                        if let Some(e) = sc.entities.iter_mut().find(|e| e.id == post_id) {
-                            e.post = Some(glass_core::scene::PostComponent::default());
-                        }
-                        self.undo_history.reset(&sc.entities, sc.next_entity_id);
-                    }
-                    self.status_message = Some(("Nueva escena inicializada".into(), std::time::Instant::now()));
+                    // La app lo aplica al final del frame por el
+                    // pipeline único (teardown con la escena vieja
+                    // viva, bump y sustitución).
+                    self.pending_sustitucion = Some(SustitucionEditor::NuevaEscena);
                     ui.close();
                 }
                 if ui.button("💾 Save Scene\tCtrl+S").clicked() {
@@ -1481,15 +1486,11 @@ impl EditorDockingLayout {
                 }
                 ui.separator();
                 if ui.add_enabled(self.undo_history.can_undo(), egui::Button::new("↩ Undo\tCtrl+Z")).clicked() {
-                    if self.apply_history(scene_state, false) {
-                        selected_id = self.hierarchy.selected_entity;
-                    }
+                    self.pending_sustitucion = Some(SustitucionEditor::Historial(false));
                     ui.close();
                 }
                 if ui.add_enabled(self.undo_history.can_redo(), egui::Button::new("↪ Redo\tCtrl+Y")).clicked() {
-                    if self.apply_history(scene_state, true) {
-                        selected_id = self.hierarchy.selected_entity;
-                    }
+                    self.pending_sustitucion = Some(SustitucionEditor::Historial(true));
                     ui.close();
                 }
                 ui.separator();

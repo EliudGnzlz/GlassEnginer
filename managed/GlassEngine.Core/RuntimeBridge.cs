@@ -7863,8 +7863,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     // Tope de pasadas de teardown/purga: cada pasada destruye lo
     // condenado y lo que haya nacido durante los callbacks de la
     // anterior (código añadido en un OnDestroy); si un callback
-    // crea sin fin, el tope corta y la limpieza forzada deja los
-    // registros vacíos igualmente.
+    // crea sin fin, el tope corta y lo no destruido queda
+    // registrado y reportado como fallido (sin limpieza forzada).
+    // Aislamiento por componente: una excepción en un OnDisable/
+    // OnDestroy se loguea y no impide destruir el resto; como en
+    // Unity, esa instancia queda destruida igualmente.
     private const int MaxPasadasTeardown = 8;
 
     /// ¿Queda alguna instancia condenada por la purga sin destruir?

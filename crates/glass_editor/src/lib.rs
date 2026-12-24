@@ -12,7 +12,7 @@ pub mod layout_prefs;
 pub mod undo;
 pub mod portapapeles;
 
-pub use docking::{AperturaPendiente, DecisionCierre, EditorDockingLayout, EditorTab};
+pub use docking::{AperturaPendiente, DecisionCierre, EditorDockingLayout, EditorTab, SustitucionEditor};
 pub use panels::{GameResolution, PlayState, ViewportTab};
 
 
