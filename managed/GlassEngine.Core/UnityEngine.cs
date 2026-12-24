@@ -5550,9 +5550,36 @@ private int _layer;
         public Quaternion GetBoneLocalRotation(HumanBodyBones humanBoneId) =>
             _rotacionesHueso.TryGetValue(humanBoneId, out var q) ? q : Quaternion.identity;
 
-        /// <summary>Parámetros del controlador (v1: vacío).</summary>
-        public AnimatorControllerParameter[] parameters =>
-            System.Array.Empty<AnimatorControllerParameter>();
+        /// <summary>
+        /// Parámetros declarados por el controlador, en su orden. Cada
+        /// nombre se registra en el mapa hash → nombre (ver
+        /// <see cref="StringToHash"/>), así los fijadores por hash
+        /// resuelven también hashes precalculados fuera del proceso
+        /// (serializados en un prefab de Unity) sin que el script haya
+        /// llamado antes a <see cref="StringToHash"/> con ese nombre.
+        /// </summary>
+        public AnimatorControllerParameter[] parameters
+        {
+            get
+            {
+                int n = RuntimeBridge.AnimatorParameterCount(EntityId);
+                if (n <= 0)
+                    return System.Array.Empty<AnimatorControllerParameter>();
+                var lista = new System.Collections.Generic.List<AnimatorControllerParameter>(n);
+                for (int i = 0; i < n; i++)
+                {
+                    if (RuntimeBridge.AnimatorParameterAt(EntityId, i, out string nombre, out int kind) != 0)
+                        continue;
+                    StringToHash(nombre);
+                    lista.Add(new AnimatorControllerParameter
+                    {
+                        name = nombre,
+                        type = (AnimatorControllerParameterType)kind,
+                    });
+                }
+                return lista.ToArray();
+            }
+        }
 
         /// <summary>
         /// True si el rig es humanoide. v1: el motor no tiene sistema
@@ -5649,9 +5676,9 @@ private int _layer;
         /// </summary>
         public void SetBool(int id, bool value)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] SetBool({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(SetBool), id);
                 return;
             }
             int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 0, value ? 1f : 0f);
@@ -5665,9 +5692,9 @@ private int _layer;
         /// </summary>
         public void SetFloat(int id, float value)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] SetFloat({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(SetFloat), id);
                 return;
             }
             int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 1, value);
@@ -5689,9 +5716,9 @@ private int _layer;
 
         public void SetInteger(int id, int value)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] SetInteger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(SetInteger), id);
                 return;
             }
             int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 1, (float)value);
@@ -5705,9 +5732,9 @@ private int _layer;
         /// </summary>
         public void SetTrigger(int id)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] SetTrigger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(SetTrigger), id);
                 return;
             }
             int rc = RuntimeBridge.AnimatorSetParam(EntityId, nombre, 2, 1f);
@@ -5748,14 +5775,42 @@ private int _layer;
         // Registro hash → nombre para resolver los fijadores por id.
         private static readonly Dictionary<int, string> _nombresPorHash = new();
         private static readonly HashSet<int> _hashesColisionados = new();
+        private static readonly HashSet<string> _avisosHashEmitidos = new();
         private static readonly object _cerrojoRegistro = new();
 
+        // Tabla CRC32 (IEEE 802.3, polinomio reflejado 0xEDB88320): el
+        // mismo hash que usa Unity en Animator.StringToHash y
+        // Shader.PropertyToID. Generada una vez; no es una constante
+        // escrita a mano que pueda desincronizarse del algoritmo.
+        private static readonly uint[] _tablaCrc32 = GenerarTablaCrc32();
+
+        private static uint[] GenerarTablaCrc32()
+        {
+            var tabla = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++)
+                    c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                tabla[i] = c;
+            }
+            return tabla;
+        }
+
         /// <summary>
-        /// Convierte un nombre de parámetro en su id entero: FNV-1a de 32 bits
-        /// sobre los bytes UTF-8 del nombre. Registra el par hash → nombre para
-        /// los fijadores por id; si dos nombres distintos dan el mismo hash, se
-        /// conserva el primero, el hash queda marcado como colisionado y se
-        /// avisa. Con nombre nulo o vacío devuelve 0 y no registra nada.
+        /// Convierte un nombre de parámetro en su id entero con el CRC32
+        /// de Unity (IEEE, bytes UTF-8, init/xorout 0xFFFFFFFF): un hash
+        /// precalculado y serializado en un asset de Unity (p. ej. el
+        /// campo de un script que guarda <c>Animator.StringToHash("Draw")</c>
+        /// desde el editor) vale lo mismo aquí. Antes era FNV-1a y esos
+        /// hashes nunca resolvían. Registra el par hash → nombre para los
+        /// fijadores por id; si dos nombres distintos dan el mismo hash,
+        /// se conserva el primero, el hash queda marcado como
+        /// colisionado y se avisa una vez. Con nombre nulo o vacío
+        /// devuelve 0 y no registra nada, como Unity (0 es el hash de
+        /// «sin nombre», no un parámetro válido).
+        /// Vectores conocidos: "" → 0, "123456789" → 0xCBF43926,
+        /// "Idle" → 2081823275, "Draw" → -792718799.
         /// </summary>
         public static int StringToHash(string name)
         {
@@ -5763,16 +5818,10 @@ private int _layer;
                 return 0;
 
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name);
-            uint hash = 2166136261u;
-            unchecked
-            {
-                foreach (byte b in bytes)
-                {
-                    hash ^= b;
-                    hash *= 16777619u;
-                }
-            }
-            int id = unchecked((int)hash);
+            uint crc = 0xFFFFFFFFu;
+            foreach (byte b in bytes)
+                crc = _tablaCrc32[(crc ^ b) & 0xFF] ^ (crc >> 8);
+            int id = unchecked((int)(crc ^ 0xFFFFFFFFu));
 
             string? previo = null;
             lock (_cerrojoRegistro)
@@ -5817,6 +5866,66 @@ private int _layer;
             }
             nombre = null;
             return false;
+        }
+
+        // Conteo de parámetros con el que se sembró el registro por
+        // última vez en este Animator (-1 = nunca). Si el controlador
+        // cambia de conteo se vuelve a sembrar.
+        private int _conteoSemillaHash = -1;
+
+        /// <summary>
+        /// Resuelve un hash a nombre para los fijadores por id de ESTE
+        /// Animator. Si el registro global no lo conoce (hash
+        /// precalculado serializado que nadie pasó por
+        /// <see cref="StringToHash"/> en este proceso), siembra el
+        /// registro con los nombres de parámetro que declara el
+        /// controlador de esta entidad y reintenta: el mecanismo es el
+        /// de Unity, donde el hash identifica el parámetro del
+        /// controlador sin necesidad de registrar el nombre antes.
+        /// El hash 0 (campo serializado sin inicializar, hash de
+        /// nombre vacío) no resuelve nunca: no es un parámetro.
+        /// </summary>
+        private bool ResolverNombreHash(int id, out string? nombre)
+        {
+            if (id != 0 && TryResolverNombreParametro(id, out nombre))
+                return true;
+            nombre = null;
+            if (id == 0)
+                return false;
+
+            int n = RuntimeBridge.AnimatorParameterCount(EntityId);
+            if (n > 0 && n != _conteoSemillaHash)
+            {
+                _conteoSemillaHash = n;
+                for (int i = 0; i < n; i++)
+                {
+                    if (RuntimeBridge.AnimatorParameterAt(EntityId, i, out string parametro, out _) == 0)
+                        StringToHash(parametro);
+                }
+                return TryResolverNombreParametro(id, out nombre);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Avisa UNA vez por (método, hash) de un hash que no resuelve a
+        /// ningún parámetro y se ignora. Antes cada llamada avisaba: un
+        /// trigger de draw con el hash sin resolver llenaba la consola
+        /// en cada desenfunde. El 0 se nombra como lo que es: un campo
+        /// serializado sin inicializar (hash del nombre vacío), que en
+        /// Unity tampoco dispara ningún parámetro.
+        /// </summary>
+        private void AvisarHashSinNombre(string metodo, int id)
+        {
+            lock (_cerrojoRegistro)
+            {
+                if (!_avisosHashEmitidos.Add(metodo + ":" + id))
+                    return;
+            }
+            if (id == 0)
+                Debug.LogWarning($"[Animator] {metodo}(0): hash 0 (campo sin inicializar o nombre vacío) en la entidad {EntityId}; se ignora. Este aviso sale una sola vez.");
+            else
+                Debug.LogWarning($"[Animator] {metodo}({id}): hash sin nombre registrado ni parámetro del controlador con ese hash, o con colisión, en la entidad {EntityId}; se ignora. Este aviso sale una sola vez.");
         }
 
 
@@ -5918,9 +6027,9 @@ private int _layer;
         /// </summary>
         public void ResetTrigger(int id)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] ResetTrigger({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(ResetTrigger), id);
                 return;
             }
             int rc = RuntimeBridge.AnimatorResetTrigger(EntityId, nombre);
@@ -5941,9 +6050,9 @@ private int _layer;
         // Igual que LeerParametro(string, string), resolviendo antes el hash.
         private float LeerParametro(string metodo, int id)
         {
-            if (!TryResolverNombreParametro(id, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] {metodo}({id}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se devuelve el valor por defecto.");
+                AvisarHashSinNombre(metodo, id);
                 return 0f;
             }
             int rc = RuntimeBridge.AnimatorGetParam(EntityId, nombre, out float valor);
@@ -6015,7 +6124,14 @@ private int _layer;
         {
             int rc = RuntimeBridge.AnimatorStateNames(EntityId, out actual, out origen);
             if (rc == 0)
+            {
+                // Sembrar el registro con los estados conocidos: un
+                // Play(hashDelEstadoActual) serializado resuelve sin
+                // que el script haya llamado a StringToHash antes.
+                if (actual.Length > 0) StringToHash(actual);
+                if (origen.Length > 0) StringToHash(origen);
                 return true;
+            }
             Debug.LogWarning($"[Animator] {metodo}: el puente devolvió {rc} en la entidad {EntityId}; se devuelve el valor vacío.");
             return false;
         }
@@ -6104,9 +6220,9 @@ private int _layer;
         {
             if (normalizedTime != 0f)
                 Debug.LogWarning($"[Animator] Play({stateNameHash}, {layer}, {normalizedTime}): el tiempo de inicio se ignora en v1 (el motor no lo soporta aún).");
-            if (!TryResolverNombreParametro(stateNameHash, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(stateNameHash, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] Play({stateNameHash}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(Play), stateNameHash);
                 return;
             }
             Play(nombre);
@@ -6123,9 +6239,9 @@ private int _layer;
         {
             if (normalizedTimeOffset != 0f)
                 Debug.LogWarning($"[Animator] CrossFade({stateHashName}, {normalizedTransitionDuration}, {layer}, {normalizedTimeOffset}): el desfase de tiempo se ignora en v1 (el motor no lo soporta aún).");
-            if (!TryResolverNombreParametro(stateHashName, out string? nombre) || nombre is null)
+            if (!ResolverNombreHash(stateHashName, out string? nombre) || nombre is null)
             {
-                Debug.LogWarning($"[Animator] CrossFade({stateHashName}): hash sin nombre registrado o con colisión en la entidad {EntityId}; se ignora.");
+                AvisarHashSinNombre(nameof(CrossFade), stateHashName);
                 return;
             }
             CrossFade(nombre, normalizedTransitionDuration);
