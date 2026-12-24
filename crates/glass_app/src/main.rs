@@ -6799,6 +6799,7 @@ impl GlassEngineApp {
             prev_play_state: glass_editor::PlayState::Edit,
             #[cfg(feature = "editor")]
             hooks_play_disparados: false,
+            #[cfg(feature = "editor")]
             play_scripts_preparados: false,
             #[cfg(feature = "editor")]
             descriptores_script_pedidos: std::collections::HashSet::new(),
