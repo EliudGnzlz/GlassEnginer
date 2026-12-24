@@ -51,6 +51,45 @@ pub struct UiImageEntry {
 /// Sprites de la escena indexados por nombre de sprite.
 pub type UiSceneImages = std::collections::HashMap<String, UiImageEntry>;
 
+/// Busca una imagen por stem exacto bajo `assets_root` (recursivo,
+/// orden determinista por ruta). Solo para nombres pelados: sin
+/// separador de ruta y sin extensión de imagen ya presente.
+fn buscar_imagen_por_stem(assets_root: &std::path::Path, nombre: &str) -> Option<std::path::PathBuf> {
+    if nombre.contains('/') || nombre.contains('\\') || nombre.is_empty() {
+        return None;
+    }
+    const EXTS: [&str; 6] = ["png", "jpg", "jpeg", "tga", "bmp", "gif"];
+    if std::path::Path::new(nombre)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+    {
+        return None;
+    }
+    let mut pila = vec![assets_root.to_path_buf()];
+    let mut halladas: Vec<std::path::PathBuf> = Vec::new();
+    while let Some(dir) = pila.pop() {
+        let Ok(entradas) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            if ruta.is_dir() {
+                pila.push(ruta);
+            } else if ruta.file_stem().and_then(|s| s.to_str()) == Some(nombre)
+                && ruta
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+            {
+                halladas.push(ruta);
+            }
+        }
+    }
+    halladas.sort();
+    halladas.into_iter().next()
+}
+
 /// Recoge los sprites distintos de las entidades activas (en orden de
 /// primera aparición), los decodifica desde `assets_root` y los empaqueta
 /// en un atlas. Devuelve el mapa de sprites y el atlas (si hubo alguno).
@@ -92,8 +131,15 @@ pub fn build_ui_scene_images(
         let ruta = assets_root.join(limpio);
         let ruta = if ruta.exists() {
             ruta
-        } else {
+        } else if assets_root.join(&nombre).exists() {
             assets_root.join(&nombre)
+        } else {
+            // Nombre pelado sin ruta ni extensión (p. ej. un sprite
+            // asignado por código/Resources: «NeoFpsBackground» en la
+            // prueba .127, 10 avisos os error 2): buscar por stem bajo
+            // la raíz de assets, como el índice por stem de modelos.
+            buscar_imagen_por_stem(assets_root, limpio)
+                .unwrap_or_else(|| assets_root.join(&nombre))
         };
         match image::ImageReader::open(&ruta) {
             Ok(reader) => match reader.decode() {
@@ -1688,6 +1734,24 @@ mod tests {
         ];
         assert!(resolver_camara_canvas(&entidades, Some(1), Some(2)).is_none());
         assert!(resolver_camara_canvas(&entidades, Some(2), None).is_none());
+    }
+
+    #[test]
+    fn buscar_imagen_por_stem_solo_nombre_pelado() {
+        let dir = std::env::temp_dir().join(format!("glass_sprite_stem_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("UI/Fondos")).unwrap();
+        std::fs::write(dir.join("UI/Fondos/FondoMenu.png"), b"x").unwrap();
+        std::fs::write(dir.join("UI/Fondos/FondoMenu.txt"), b"x").unwrap();
+        assert_eq!(
+            buscar_imagen_por_stem(&dir, "FondoMenu"),
+            Some(dir.join("UI/Fondos/FondoMenu.png"))
+        );
+        // Con ruta o extensión no se busca por stem.
+        assert_eq!(buscar_imagen_por_stem(&dir, "UI/FondoMenu"), None);
+        assert_eq!(buscar_imagen_por_stem(&dir, "FondoMenu.png"), None);
+        assert_eq!(buscar_imagen_por_stem(&dir, "NoExiste"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

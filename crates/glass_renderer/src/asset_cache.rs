@@ -924,8 +924,12 @@ impl AssetCache {
     /// insertarse, que no estén en `protected`. Las primitivas
     /// integradas nunca se expulsan: el cubo
     /// es el respaldo de todas las entidades sin modelo, y el plano, la
-    /// esfera, la cápsula y el cilindro son las otras mallas que el
-    /// motor registra por código, no desde un archivo.
+    /// esfera, la cápsula, el cilindro y las primitivas builtin de
+    /// Unity (quad/unity_cube/unity_plane) son las otras mallas que el
+    /// motor registra por código, no desde un archivo. Sin exención,
+    /// quad/unity_* se expulsaban tras 10 s ociosos y la recarga bajo
+    /// demanda buscaba un .glb inexistente: cubo magenta permanente
+    /// (retícula y barreras en la prueba .127).
     pub fn select_evictions(&self, max_idle_ms: u64, protected: &HashSet<String>) -> Vec<String> {
         let now = self.now_ms.load(Ordering::Relaxed);
         let used = self.last_used.lock().map(|m| m.clone()).unwrap_or_default();
@@ -940,7 +944,8 @@ impl AssetCache {
             .filter(|k| {
                 !matches!(
                     k.as_str(),
-                    "cube" | "plane" | "sphere" | "capsule" | "cylinder"
+                    "cube" | "plane" | "sphere" | "capsule" | "cylinder" | "quad"
+                    | "unity_cube" | "unity_plane"
                 )
             })
             .filter(|k| !protected.contains(*k))
@@ -1132,6 +1137,9 @@ mod tests {
         cache.meshes.insert("sphere".into(), fake_mesh());
         cache.meshes.insert("capsule".into(), fake_mesh());
         cache.meshes.insert("cylinder".into(), fake_mesh());
+        cache.meshes.insert("quad".into(), fake_mesh());
+        cache.meshes.insert("unity_cube".into(), fake_mesh());
+        cache.meshes.insert("unity_plane".into(), fake_mesh());
         cache.meshes.insert("viejo".into(), fake_mesh());
         cache.meshes.insert("reciente".into(), fake_mesh());
         cache.meshes.insert("protegido".into(), fake_mesh());

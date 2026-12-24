@@ -2850,7 +2850,16 @@ fn convertir_prefab_interno_docs(
     // variante (base + diff), no aplanada.
     if let Some((guid_base, fuente_base)) = detectar_variante(&docs, ctx, prefabs) {
         if let Some(base) = prefabs.get(&guid_base) {
-            if let Some((prefab, diff)) = derivar_variante(&n, base, &fuente_base) {
+            if let Some((prefab, diff, mapa_ids)) = derivar_variante(&n, base, &fuente_base) {
+                // El snapshot vive en el espacio de ids resuelto (base +
+                // añadidas): el mapa fileID debe apuntar a esos ids, no
+                // a los de la expansión, o una escena que instancie la
+                // variante aplicaría modificaciones a clones equivocados.
+                let entidad_por_fileid: HashMap<i64, u64> = n
+                    .por_fileid
+                    .iter()
+                    .filter_map(|(fid, id)| mapa_ids.get(id).map(|nuevo| (*fid, *nuevo)))
+                    .collect();
                 let mut avisos = n.avisos.lineas();
                 avisos.push(format!(
                     "variante de {fuente_base}: {} propiedades, {} añadidas, {} quitadas",
@@ -2860,7 +2869,7 @@ fn convertir_prefab_interno_docs(
                 ));
                 let convertido = PrefabConvertido {
                     prefab,
-                    entidad_por_fileid: n.por_fileid,
+                    entidad_por_fileid,
                     componente_por_fileid: n.componente_por_fileid,
                     guid_fuente: guid.to_string(),
                 };
@@ -3476,7 +3485,11 @@ fn derivar_variante(
     n: &Nucleo,
     base: &PrefabConvertido,
     fuente_base: &str,
-) -> Option<(Prefab, glass_core::prefab::PrefabOverrides)> {
+) -> Option<(
+    Prefab,
+    glass_core::prefab::PrefabOverrides,
+    HashMap<u64, u64>,
+)> {
     // Criterio fuerte: la raíz expandida es la entidad vinculada a la base
     // cuyo id local es la raíz de la base.
     let id_raiz_base = base.prefab.root_entity.id;
@@ -3565,8 +3578,13 @@ fn derivar_variante(
         c.id = mapa[&e.id];
         c.parent = e.parent.and_then(|p| mapa.get(&p).copied());
         c.children = e.children.iter().filter_map(|h| mapa.get(h).copied()).collect();
-        c.prefab_source = None;
-        c.prefab_hash = None;
+        // El vínculo a la BASE lo expresa variant_of (solo la raíz lo
+        // trae); el de una instancia anidada se conserva: sigue siendo
+        // instancia dentro de la variante, como en Unity.
+        if c.prefab_source.as_deref() == Some(fuente_base) {
+            c.prefab_source = None;
+            c.prefab_hash = None;
+        }
         c.prefab_local_id = None;
         c.prefab_overrides = None;
         c
@@ -3587,35 +3605,23 @@ fn derivar_variante(
         variant_overrides: None,
     };
     let diff = glass_core::Prefab::calcular_diff_entre(&base.prefab, &editado)?;
-    // Snapshot: la expansión con sus propios ids; la raíz pierde el
-    // vínculo (lo expresa variant_of) y todas pierden el local_id, como
-    // en un prefab normal. Las raíces anidadas de la base conservan SU
-    // vínculo (su fuente es otra).
-    let mut raiz_snap = raiz_exp.clone();
-    raiz_snap.parent = None;
-    raiz_snap.prefab_source = None;
-    raiz_snap.prefab_hash = None;
-    raiz_snap.prefab_local_id = None;
-    raiz_snap.prefab_overrides = None;
-    let descendants: Vec<EntityData> = n
-        .entidades
-        .iter()
-        .filter(|e| e.id != raiz_exp.id)
-        .map(|e| {
-            let mut c = e.clone();
-            c.prefab_local_id = None;
-            c
-        })
-        .collect();
+    // Snapshot: la materialización en el espacio de ids RESUELTO (los
+    // de `editado`: id local en la base para los heredados, >max_base
+    // para las añadidas), no en el de la expansión. Antes el snapshot
+    // llevaba ids de expansión y la resolución en runtime (base+diff)
+    // vivía en otro espacio: la huella guardada en las instancias de
+    // escena nunca era la del asset resuelto y el diff de instancia
+    // emparejaba por local_id entidades equivocadas (4.805 overrides
+    // huérfanos por carga en el HUD variante de la prueba .127).
     let prefab = glass_core::Prefab {
         format_version: 1,
-        name: raiz_snap.name.clone(),
-        root_entity: raiz_snap,
-        descendant_entities: descendants,
+        name: editado.name.clone(),
+        root_entity: editado.root_entity.clone(),
+        descendant_entities: editado.descendant_entities.clone(),
         variant_of: Some(fuente_base.to_string()),
         variant_overrides: Some(diff.clone()),
     };
-    Some((prefab, diff))
+    Some((prefab, diff, mapa))
 }
 
 #[cfg(test)]
@@ -3838,6 +3844,22 @@ Transform:
             vec![0.0, 2.0, 0.0]
         );
         assert_eq!(extra.parent, Some(cargado.root_entity.id));
+        // Mismo espacio de ids: la variante resuelta (base+diff) y su
+        // snapshot materializado dan la misma huella, y la añadida
+        // conserva su id en ambas. Sin esto, las instancias en escena
+        // guardaban una huella que nunca era la del asset resuelto.
+        assert_eq!(
+            cargado.huella(),
+            convertido.prefab.huella(),
+            "resuelta y snapshot deben compartir espacio de ids"
+        );
+        let extra_snap = convertido
+            .prefab
+            .descendant_entities
+            .iter()
+            .find(|e| e.name == "Extra")
+            .expect("Extra en el snapshot");
+        assert_eq!(extra.id, extra_snap.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

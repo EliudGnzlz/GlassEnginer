@@ -171,7 +171,25 @@ impl Prefab {
                     })?;
                     Some(padre_asignado)
                 };
-                let asignado = base.anadir_entidad(ent.clone(), padre)?;
+                // El id del snapshot se conserva si está libre: es el
+                // espacio de ids de la variante materializada, el mismo
+                // que llevan las instancias en escena como
+                // `prefab_local_id`. Reasignar (max+1) hacía que la
+                // variante resuelta viviera en otro espacio que su
+                // snapshot: huella distinta y diffs de instancia
+                // emparejando entidades equivocadas (huérfanos en masa).
+                let indice = if i == 0 {
+                    a.indice
+                } else {
+                    // Posición entre hermanos dentro del snapshot.
+                    ent.parent
+                        .and_then(|pid| sub.iter().find(|e| e.id == pid))
+                        .and_then(|padre_snap| {
+                            padre_snap.children.iter().position(|c| *c == ent.id)
+                        })
+                        .unwrap_or(usize::MAX)
+                };
+                let asignado = base.insertar_entidad_snapshot(ent.clone(), padre, indice)?;
                 mapa.insert(ent.id, asignado);
             }
         }
@@ -244,10 +262,18 @@ impl Prefab {
                 .iter()
                 .map(|n| n.e.clone())
                 .collect();
+            // Posición entre hermanos en el editado: al resolver, la
+            // añadida se inserta ahí y el orden (que entra en la
+            // huella) coincide con el snapshot materializado.
+            let indice = ent_edit
+                .parent
+                .and_then(|pid| editado.entidades().find(|e| e.id == pid))
+                .and_then(|padre| padre.children.iter().position(|c| *c == ent_edit.id))
+                .unwrap_or(0);
             diff.anadidas.push(OverrideAnadida {
                 padre_local_id: ent_edit.parent,
                 nombre: ent_edit.name.clone(),
-                indice: 0,
+                indice,
                 subarbol: Some(subarbol),
             });
         }
@@ -364,6 +390,43 @@ impl Prefab {
         entidad.prefab_source = None;
         entidad.prefab_hash = None;
         entidad.prefab_local_id = None;
+        self.descendant_entities.push(entidad);
+        Ok(id)
+    }
+
+    /// Inserta una entidad de snapshot de variante conservando su id
+    /// si está libre en el asset (si no, asigna max+1) y su vínculo
+    /// anidado (`prefab_source`/`prefab_hash`: una instancia anidada
+    /// añadida a la variante sigue siendo instancia, como en Unity).
+    /// `indice` es su posición entre los hijos del padre.
+    fn insertar_entidad_snapshot(
+        &mut self,
+        mut entidad: EntityData,
+        padre_local_id: Option<u64>,
+        indice: usize,
+    ) -> Result<u64, String> {
+        let padre = padre_local_id.unwrap_or(self.root_entity.id);
+        let ocupado = self.entidades().any(|e| e.id == entidad.id);
+        let id = if ocupado {
+            self.entidades()
+                .map(|e| e.id)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or("No quedan ids locales libres en el prefab")?
+        } else {
+            entidad.id
+        };
+        let padre_ent = self
+            .entidad_mut(padre)
+            .ok_or_else(|| format!("La entidad padre #{} no existe en el prefab", padre))?;
+        let pos = indice.min(padre_ent.children.len());
+        padre_ent.children.insert(pos, id);
+        entidad.id = id;
+        entidad.parent = Some(padre);
+        entidad.children.clear();
+        entidad.prefab_local_id = None;
+        entidad.prefab_overrides = None;
         self.descendant_entities.push(entidad);
         Ok(id)
     }

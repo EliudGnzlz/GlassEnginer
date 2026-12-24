@@ -659,11 +659,13 @@ impl<'v> Importador<'v> {
             // Perfil PPSv2: se registra por guid aunque su conversión
             // a ScriptableObject falle (los efectos no son clases C#
             // del paquete); el volumen global lo consume después.
-            if let Some(post) = perfil_post_ppsv2(&docs) {
+            let perfil_post = perfil_post_ppsv2(&docs);
+            if let Some(post) = perfil_post {
                 self.perfiles_post.insert(e.guid.clone(), post);
             }
-            if let Some(censo) = crate::lighting_data::censar_documentos(&docs) {
-                self.lighting_data.insert(e.guid.clone(), censo);
+            let censo_lighting = crate::lighting_data::censar_documentos(&docs);
+            if let Some(censo) = &censo_lighting {
+                self.lighting_data.insert(e.guid.clone(), censo.clone());
             }
             match convertir_scriptableobject_docs(&e.guid, &docs, &clase) {
                 Ok((asset, avisos)) => match serde_json::to_string_pretty(&asset) {
@@ -678,12 +680,83 @@ impl<'v> Importador<'v> {
                         &format!("no se pudo serializar: {err}"),
                     ),
                 },
-                Err(err) => self.salida.linea(
-                    &e.guid,
-                    Some(ruta),
-                    EstadoInforme::NoConvertido,
-                    &err,
-                ),
+                Err(err) => {
+                    // LightingDataAsset (clase 1120) no es un
+                    // ScriptableObject: es el asset interno de Unity con
+                    // los lightmaps horneados. Ya se censó y se aplica a
+                    // las escenas; convertirlo es escribir ese censo
+                    // (atlas/renderers/ids) como .lightingdata.json, no
+                    // marcarlo NO CONVERTIDO (19 en la prueba .127 con
+                    // los lightmaps ya funcionando).
+                    if let Some(censo) = &censo_lighting {
+                        let destino_ld = destino
+                            .strip_suffix(".so.json")
+                            .map(|b| format!("{b}.lightingdata.json"))
+                            .unwrap_or_else(|| format!("{destino}.lightingdata.json"));
+                        let json = serde_json::json!({
+                            "tipo": "LightingDataAsset",
+                            "guid": e.guid,
+                            "censo": censo,
+                        });
+                        match serde_json::to_string_pretty(&json) {
+                            Ok(texto) => self.salida.escribir(
+                                &e.guid,
+                                ruta,
+                                &destino_ld,
+                                texto.as_bytes(),
+                                None,
+                                &[format!(
+                                    "LightingData: {} atlas, {} renderers horneados; aplicado a las escenas que lo referencian",
+                                    censo.atlas.len(),
+                                    censo.renderers.len()
+                                )],
+                            ),
+                            Err(e2) => self.salida.linea(
+                                &e.guid,
+                                Some(ruta),
+                                EstadoInforme::NoConvertido,
+                                &format!("no se pudo serializar el LightingData: {e2}"),
+                            ),
+                        }
+                    } else if let Some(post) = &perfil_post {
+                        // Perfil PPSv2: tampoco es un ScriptableObject
+                        // del paquete; ya se registró y el volumen
+                        // global lo consume. Convertirlo es escribir
+                        // el PostComponent resultante.
+                        let destino_pp = destino
+                            .strip_suffix(".so.json")
+                            .map(|b| format!("{b}.postprofile.json"))
+                            .unwrap_or_else(|| format!("{destino}.postprofile.json"));
+                        let json = serde_json::json!({
+                            "tipo": "PostProcessProfile",
+                            "guid": e.guid,
+                            "post": post,
+                        });
+                        match serde_json::to_string_pretty(&json) {
+                            Ok(texto) => self.salida.escribir(
+                                &e.guid,
+                                ruta,
+                                &destino_pp,
+                                texto.as_bytes(),
+                                None,
+                                &["perfil PPSv2 aplicado al volumen global".to_string()],
+                            ),
+                            Err(e2) => self.salida.linea(
+                                &e.guid,
+                                Some(ruta),
+                                EstadoInforme::NoConvertido,
+                                &format!("no se pudo serializar el perfil PPSv2: {e2}"),
+                            ),
+                        }
+                    } else {
+                        self.salida.linea(
+                            &e.guid,
+                            Some(ruta),
+                            EstadoInforme::NoConvertido,
+                            &err,
+                        );
+                    }
+                }
             }
         }
     }
@@ -1544,6 +1617,46 @@ mod tests {
         let lectura = leer_paquete(&paquete).unwrap();
         assert!(informe.faltantes(&lectura).is_empty());
 
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lighting_data_se_convierte_a_lightingdata_json() {
+        // LightingDataAsset (clase 1120) no es ScriptableObject: se
+        // convierte escribiendo su censo, no NO CONVERTIDO.
+        let d = dir_temporal("lighting");
+        let paquete = d.join("p.unitypackage");
+        let raiz = d.join("assets");
+        let ld = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1120 &112000000\n\
+                    LightingDataAsset:\n  m_Name: LightingData\n  m_Scene: {fileID: 0}\n\
+                    \x20 m_LightmapsMode: 0\n  m_Lightmaps:\n  - m_Lightmap: {fileID: 2800000, guid: a0000000000000000000000000000099, type: 3}\n\
+                    \x20   m_DirLightmap: {fileID: 0}\n    m_ShadowMask: {fileID: 0}\n\
+                    \x20 m_LightmappedRendererData:\n  - lightmapIndex: 0\n\
+                    \x20   lightmapST: {x: 0.5, y: 0.5, z: 0, w: 0}\n    uvMesh: {fileID: 0}\n\
+                    \x20 m_LightmappedRendererDataIDs:\n  - targetObject: 111\n    targetPrefab: 0\n\
+                    \x20 m_Lights: []\n  m_BakedReflectionProbeCubemaps: []\n\
+                    \x20 m_BakedReflectionProbes: []\n";
+        let mut b = nuevo_tar();
+        entrada(
+            &mut b,
+            "a0000000000000000000000000000008",
+            "Assets/Escena/LightingData.asset",
+            "NativeFormatImporter",
+            Some(ld.as_bytes()),
+        );
+        cerrar_tar(b, &paquete);
+
+        let informe = importar_paquete(&paquete, &raiz, false, None).unwrap();
+        let destino = raiz.join("Escena/LightingData.lightingdata.json");
+        assert!(destino.exists(), "informe: {}", informe.a_texto());
+        let json = fs::read_to_string(&destino).unwrap();
+        assert!(json.contains("LightingDataAsset"), "json: {json}");
+        assert!(json.contains("a0000000000000000000000000000099"), "json: {json}");
+        assert!(
+            !informe.a_texto().contains("NO CONVERTIDO"),
+            "informe: {}",
+            informe.a_texto()
+        );
         let _ = fs::remove_dir_all(&d);
     }
 

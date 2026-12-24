@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use kira::{
     listener::ListenerHandle,
@@ -63,6 +63,8 @@ pub struct KiraBackend {
     sfx_track: kira::track::TrackHandle,
     mixer: BusMixer,
     last_effective: [f32; 3],
+    /// Clips ya avisados como no encontrados (una vez por nombre).
+    clips_avisados: HashSet<String>,
 }
 
 /// Amplitud lineal (0.0..=1.0) a decibelios, el mismo criterio que
@@ -109,6 +111,7 @@ impl KiraBackend {
             sfx_track,
             mixer: BusMixer::new(),
             last_effective: [1.0, 1.0, 1.0],
+            clips_avisados: HashSet::new(),
         })
     }
 }
@@ -127,6 +130,7 @@ impl AudioBackend for KiraBackend {
                     channels: 2,
                     samples: data.frames.len() as u64,
                 });
+                self.clips_avisados.remove(name);
                 self.clips.insert(name.to_string(), data);
                 true
             }
@@ -142,7 +146,9 @@ impl AudioBackend for KiraBackend {
         let sound_data = match self.clips.get(name) {
             Some(d) => d.clone(),
             None => {
-                log::warn!("glass_audio: Clip '{}' no encontrado para reproducir en 2D", name);
+                if self.clips_avisados.insert(name.to_string()) {
+                    log::warn!("glass_audio: Clip '{}' no encontrado para reproducir en 2D", name);
+                }
                 return false;
             }
         };
@@ -185,7 +191,9 @@ impl AudioBackend for KiraBackend {
         let sound_data = match self.clips.get(name) {
             Some(d) => d.clone(),
             None => {
-                log::warn!("glass_audio: Clip '{}' no encontrado para reproducir en 3D", name);
+                if self.clips_avisados.insert(name.to_string()) {
+                    log::warn!("glass_audio: Clip '{}' no encontrado para reproducir en 3D", name);
+                }
                 return false;
             }
         };

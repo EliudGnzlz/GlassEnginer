@@ -18,6 +18,7 @@
 //! archivo: la generó Unity al importar) y un muestreo por UV2+ST en el
 //! renderer, que hoy solo conoce su atlas propio por proyección planar.
 
+use serde::Serialize;
 use serde_yaml::Value;
 
 use crate::binario;
@@ -29,7 +30,7 @@ pub const CLASE_LIGHTING_DATA: i32 = 1120;
 pub const CLASE_LIGHT_PROBES: i32 = 258;
 
 /// Un atlas de lightmap referenciado por el LightingData.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LightmapAtlas {
     /// GUID del EXR de color (`m_Lightmap`); None si la referencia es nula.
     pub guid: Option<String>,
@@ -40,7 +41,7 @@ pub struct LightmapAtlas {
 }
 
 /// Datos de lightmap de un renderer horneado (`RendererData`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RendererLightmap {
     /// Índice en la lista de atlas (`lightmapIndex`; 65535 = sin lightmap).
     pub indice_atlas: u16,
@@ -53,7 +54,7 @@ pub struct RendererLightmap {
 
 /// Identidad de un renderer horneado dentro de la escena
 /// (`SceneObjectIdentifier`, en el mismo orden que `RendererLightmap`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct IdRendererEscena {
     /// fileID del objeto dentro del prefab fuente (0 si es de la escena).
     pub target_object: i64,
@@ -62,7 +63,7 @@ pub struct IdRendererEscena {
 }
 
 /// Censo completo de un LightingData.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CensoLightingData {
     /// `m_Name` del asset (p. ej. "LightingData").
     pub nombre: String,

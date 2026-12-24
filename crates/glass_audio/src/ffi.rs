@@ -122,7 +122,20 @@ fn bus_desde_puente(bus_utf8: *const c_char) -> BusId {
     }
     match unsafe { CStr::from_ptr(bus_utf8) }.to_str() {
         Ok(nombre) => BusId::from_name(nombre).unwrap_or_else(|| {
-            log::warn!("Audio: bus desconocido '{nombre}' desde C#; se usa Sfx.");
+            // Una vez por nombre: un mixer importado sin conversor
+            // (p. ej. NeoFpsAudioMixer) avisaba en cada reproducción.
+            static AVISADOS: std::sync::LazyLock<
+                std::sync::Mutex<std::collections::HashSet<String>>,
+            > = std::sync::LazyLock::new(|| {
+                std::sync::Mutex::new(std::collections::HashSet::new())
+            });
+            if AVISADOS
+                .lock()
+                .map(|mut a| a.insert(nombre.to_string()))
+                .unwrap_or(true)
+            {
+                log::warn!("Audio: bus desconocido '{nombre}' desde C#; se usa Sfx.");
+            }
             BusId::Sfx
         }),
         Err(_) => BusId::Sfx,

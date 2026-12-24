@@ -5869,14 +5869,30 @@ impl SceneState {
                 p.children.retain(|&c| c != id);
             }
         }
+        // Descendientes por `children` Y por puntero `parent`: si ambas
+        // listas discrepan (escena importada/editada a mano), seguir
+        // solo `children` dejaba hijos vivos con el padre borrado.
+        let mut por_padre: std::collections::HashMap<u64, Vec<u64>> =
+            std::collections::HashMap::new();
+        for e in &self.entities {
+            if let Some(pid) = e.parent {
+                por_padre.entry(pid).or_default().push(e.id);
+            }
+        }
         let mut removed = Vec::new();
+        let mut vistos: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut stack = vec![id];
         while let Some(curr) = stack.pop() {
-            let children = match self.get_entity(curr) {
-                Some(e) => e.children.clone(),
-                None => continue,
+            if !vistos.insert(curr) {
+                continue;
+            }
+            let Some(e) = self.get_entity(curr) else {
+                continue;
             };
-            stack.extend(children);
+            stack.extend(e.children.iter().copied());
+            if let Some(hijos) = por_padre.get(&curr) {
+                stack.extend(hijos.iter().copied());
+            }
             if self.remove_at_index(curr) {
                 removed.push(curr);
             }
@@ -5898,7 +5914,17 @@ impl SceneState {
 
     /// Emparenta `child_id` bajo `new_parent_id` (o `None` para raíz)
     pub fn reparent(&mut self, child_id: u64, new_parent_id: Option<u64>) -> bool {
+        // Sin hijo o sin padre nuevo no se toca nada: antes se escribía
+        // `parent = Some(inexistente)` y la entidad quedaba con padre
+        // fantasma (avisos «padre inexistente» en cada matriz de mundo,
+        // 1.514 en la prueba .127 al emparentar a objetos ya destruidos).
+        if self.get_entity(child_id).is_none() {
+            return false;
+        }
         if let Some(pid) = new_parent_id {
+            if self.get_entity(pid).is_none() {
+                return false;
+            }
             if pid == child_id || self.is_descendant_of(pid, child_id) {
                 return false; // Evita auto-emparentamiento o ciclos circulares
             }
@@ -6769,6 +6795,9 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
             id_map.insert(desc.id, new_id);
         }
 
+        // Padre pedido pero inexistente: la instancia nace raíz, nunca
+        // con un padre fantasma.
+        let parent_id = parent_id.filter(|pid| self.get_entity(*pid).is_some());
         let mut root_clone = prefab.root_entity.clone();
         root_clone.id = new_root_id;
         root_clone.parent = parent_id;
@@ -6968,16 +6997,31 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
                     e.prefab_local_id.unwrap_or(u64::MAX)
                 }
             });
-            let nuevo = if guardada.as_deref() == Some(huella.as_str()) {
-                None
-            } else {
-                match self.calcular_diff_prefab(raiz_id, &prefab) {
-                    Some(d) if !d.esta_vacia() => Some(d),
-                    _ => None,
+            // Intacta respecto a su base guardada: sin diff y la base
+            // no se toca (si el asset derivó, el refresco de la próxima
+            // carga re-expande la intacta).
+            if guardada.as_deref() == Some(huella.as_str()) {
+                if let Some(raiz) = self.get_entity_mut(raiz_id) {
+                    raiz.prefab_overrides = None;
                 }
+                continue;
+            }
+            let nuevo = match self.calcular_diff_prefab(raiz_id, &prefab) {
+                Some(d) if !d.esta_vacia() => Some(d),
+                _ => None,
             };
             if let Some(raiz) = self.get_entity_mut(raiz_id) {
                 raiz.prefab_overrides = nuevo;
+                // Atómico: el diff se calculó contra ESTE asset, así que
+                // la base guardada pasa a ser su huella en la misma
+                // escritura. Sin esto, hash (base vieja) y overrides
+                // (diff contra el asset actual) quedaban desparejados y
+                // la próxima carga leía «asset derivado» y re-expandía
+                // reaplicando un diff que no era contra esa base: miles
+                // de overrides huérfanos en instancias importadas cuyo
+                // hash de importación no era la huella del asset
+                // resuelto (variantes, prueba .127: 4.805/carga).
+                raiz.prefab_hash = Some(prefab.huella());
             }
         }
     }
@@ -8409,6 +8453,31 @@ mod tests {
         for ent in &scene.entities {
             assert!(all.contains_key(&ent.id), "falta la entidad {}", ent.id);
         }
+    }
+
+    #[test]
+    fn reparent_a_padre_inexistente_no_crea_padre_fantasma() {
+        let mut scene = SceneState::new();
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        assert!(!scene.reparent(c, Some(999_999)));
+        assert_eq!(scene.get_entity(c).unwrap().parent, None);
+        // Hijo inexistente: tampoco se anota en los hijos del padre.
+        let p = scene.create_entity("P".into(), vec!["Transform".into()]);
+        assert!(!scene.reparent(999_998, Some(p)));
+        assert!(scene.get_entity(p).unwrap().children.is_empty());
+    }
+
+    #[test]
+    fn delete_subtree_sigue_tambien_el_puntero_parent() {
+        let mut scene = SceneState::new();
+        let p = scene.create_entity("P".into(), vec!["Transform".into()]);
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        // Inconsistencia importada: el hijo declara padre pero el
+        // padre no lo lista en children.
+        scene.get_entity_mut(c).unwrap().parent = Some(p);
+        let removed = scene.delete_subtree(p);
+        assert!(removed.contains(&p) && removed.contains(&c), "{removed:?}");
+        assert!(scene.get_entity(c).is_none());
     }
 
     #[test]
@@ -12391,6 +12460,28 @@ mod prefab_recalculo_tests {
         // Vínculo roto: el diff guardado no se toca.
         scene.recalcular_overrides_prefab(&|_| None);
         assert!(scene.get_entity(raiz).unwrap().prefab_overrides.is_some());
+
+        // Hash atómico: si el asset derivó y la escena se guarda sin
+        // refrescar, el diff se calcula contra el asset nuevo y la
+        // base guardada pasa a ser ese asset en la misma escritura.
+        // La próxima carga no re-expande ni reaplica nada (sin
+        // huérfanos): silencio y la escena intacta.
+        let mut derivado = fixture();
+        derivado.descendant_entities[0].name = "Hijo2".to_string();
+        let huella_derivada = derivado.huella();
+        scene.recalcular_overrides_prefab(&|_| Some(derivado.clone()));
+        let raiz_e = scene.get_entity(raiz).unwrap();
+        assert_eq!(
+            raiz_e.prefab_hash.as_deref(),
+            Some(huella_derivada.as_str()),
+            "la base del diff es el asset contra el que se calculó"
+        );
+        assert!(raiz_e.prefab_overrides.is_some());
+        let avisos = scene.refrescar_instancias_prefab(&|_| Some(derivado.clone()));
+        assert!(avisos.is_empty(), "sin deriva nueva no hay avisos: {avisos:?}");
+        let hijo_e = scene.get_entity(hijo).unwrap();
+        assert_eq!(hijo_e.transform.position, [3.0, 0.0, 0.0]);
+        assert_eq!(hijo_e.name, "Hijo", "la escena no se re-expandió");
     }
 }
 
