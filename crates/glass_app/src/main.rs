@@ -4804,6 +4804,24 @@ struct GlassEngineApp {
     /// evita reintentar cada frame un modelo sin .glb o corrupto. Se
     /// limpia al aplicarse una carga de escena.
     recarga_bajo_demanda: std::collections::HashSet<String>,
+    /// Cola de modelos referenciados aún sin cargar, descubierta una
+    /// sola vez (índice stem->ruta) y drenada con presupuesto por
+    /// frame (ver presupuesto_carga): antes la pasada del frame
+    /// cargaba TODOS los que faltaban de una vez — parseo en bloque
+    /// con join y subida serie con fence por textura — y el frame
+    /// quedaba congelado hasta terminar la escena. Mientras la cola
+    /// no se vacía no se redescubre nada (ni escaneo de escena ni
+    /// recorrido del árbol de assets por frame).
+    cola_carga_modelos: std::collections::VecDeque<(String, std::path::PathBuf)>,
+    /// Modelos encolados en el lote vigente y pasadas de frame que
+    /// lleva drenarlo: solo para el log medido de fin de lote.
+    cola_carga_total: usize,
+    cola_carga_pasadas: usize,
+    /// Rodaja de integración del frame vigente, compartida por la
+    /// carga bajo demanda de modelos y de materiales. Se reinicia
+    /// al empezar `render_frame`; las vías síncronas que necesitan
+    /// el asset ya (física) no la consultan.
+    presupuesto_carga_frame: glass_renderer::presupuesto_carga::PresupuestoCarga,
     /// Stems que `evict_idle` expulsó en ESTE proceso. La recarga bajo
     /// demanda SOLO deshace expulsiones: en un arranque sin escaneo
     /// inicial de modelos (p. ej. `--scene`) nada se expulsa y nada se
@@ -6834,6 +6852,11 @@ impl GlassEngineApp {
             #[cfg(feature = "editor")]
             lock_proyecto: None,
             recarga_bajo_demanda: std::collections::HashSet::new(),
+            cola_carga_modelos: std::collections::VecDeque::new(),
+            cola_carga_total: 0,
+            cola_carga_pasadas: 0,
+            presupuesto_carga_frame:
+                glass_renderer::presupuesto_carga::PresupuestoCarga::de_frame(),
             modelos_expulsados: std::collections::HashSet::new(),
             modelos_ausentes_avisados: std::collections::HashSet::new(),
             reloj_expulsion_previo: None,
@@ -8879,7 +8902,9 @@ fn lanzar_hub_al_salir() {
         // después del bucle, aunque el cuerpo retorne antes.
         self.procesar_eventos_recarga();
 
-        self.cargar_modelos_referenciados_escena();
+        // Vía del frame: con presupuesto (lo que no cabe espera al
+        // frame siguiente y se dibuja el respaldo mientras tanto).
+        self.cargar_modelos_referenciados_escena(true);
     }
 
     /// Carga bajo demanda los modelos referenciados por la escena
@@ -8889,19 +8914,67 @@ fn lanzar_hub_al_salir() {
     /// con física de primitivos y primer frame magenta, y la
     /// geometría real llegaba un frame después sin reconstruir
     /// nada (NeoFPS med33: 705 MeshCollider degradados).
-    fn cargar_modelos_referenciados_escena(&mut self) {
+    ///
+    /// `con_presupuesto` (vía del frame): los que faltan se
+    /// descubren una vez y entran en `cola_carga_modelos`; cada
+    /// frame drena la cola hasta agotar la rodaja de integración
+    /// compartida (ver presupuesto_carga, modelo Unity) y lo que
+    /// no cabe se dibuja con el respaldo hasta su turno. Sin
+    /// presupuesto (física): bloque completo y síncrono, como
+    /// siempre, porque la geometría se necesita ya.
+    fn cargar_modelos_referenciados_escena(&mut self, con_presupuesto: bool) {
         if self.renderer.is_none() || self.vulkan_context.is_none() {
             return;
         }
-        // Recarga bajo demanda: evict_idle expulsa los modelos ociosos y nada
-        // los recargaba al volver a una escena que los referencia (se veía el
-        // cubo de respaldo para siempre). Se cargan TODOS los que falten en
-        // la misma pasada (antes era 1 por frame: una escena con cientos de
-        // modelos distintos tardaba cientos de frames en poblarse y se veía
-        // llena de cajas). El coste es un tirón único al abrir la escena, el
-        // mismo que ya paga su lectura; el marcado en recarga_bajo_demanda
-        // garantiza un único intento por stem y escena, así que las pasadas
-        // siguientes solo recorren la lista sin recargar nada.
+        // Drenaje de la cola ya descubierta: sin reescanear la
+        // escena ni recorrer el árbol de assets mientras quede
+        // lote. Una entrada obsoleta (ya en caché por otra vía o
+        // ya intentada) se descarta sin gastar rodaja.
+        if con_presupuesto && !self.cola_carga_modelos.is_empty() {
+            self.cola_carga_pasadas += 1;
+            while let Some((stem, ruta)) = self.cola_carga_modelos.front().cloned() {
+                if self.recarga_bajo_demanda.contains(&stem)
+                    || self
+                        .asset_cache
+                        .read()
+                        .map(|c| c.bounds(&stem).is_some())
+                        .unwrap_or(false)
+                {
+                    self.cola_carga_modelos.pop_front();
+                    continue;
+                }
+                if self.presupuesto_carga_frame.debe_ceder() {
+                    break;
+                }
+                self.cola_carga_modelos.pop_front();
+                // Marcado antes de cargar: un .glb corrupto no se
+                // reintenta cada frame.
+                self.recarga_bajo_demanda.insert(stem.clone());
+                self.modelos_expulsados.remove(&stem);
+                if let Some((model, hash)) = Self::parsear_modelo_glb(&ruta) {
+                    self.insertar_modelo_cargado(&ruta, &model, Some(hash));
+                }
+                self.presupuesto_carga_frame.registrar_unidad();
+            }
+            if self.cola_carga_modelos.is_empty() && self.cola_carga_total > 0 {
+                log::info!(
+                    "AssetCache: lote de {} modelos drenado en {} pasadas de frame (presupuesto {} ms/frame)",
+                    self.cola_carga_total,
+                    self.cola_carga_pasadas,
+                    glass_renderer::presupuesto_carga::PRESUPUESTO_INTEGRACION_MS
+                );
+                self.cola_carga_total = 0;
+                self.cola_carga_pasadas = 0;
+            }
+            return;
+        }
+        // Descubrimiento (cola vacía o vía síncrona): qué stems
+        // referenciados faltan y dónde está su .glb. El índice
+        // stem->ruta se construye UNA vez y solo si falta algo:
+        // resolver por stem recorría el árbol entero de assets por
+        // cada modelo (N recorridos por escena). Esta vía no solo
+        // deshace expulsiones: también carga stems nunca cargados
+        // (p. ej. modelos de un proyecto abierto).
         let referenciados: Vec<String> = match self.scene_state.lock() {
             Ok(estado) => {
                 let mut vistos = std::collections::HashSet::new();
@@ -8916,8 +8989,8 @@ fn lanzar_hub_al_salir() {
             }
             Err(_) => Vec::new(),
         };
-        // Las raíces de búsqueda se calculan una sola vez por pasada (antes
-        // se reconstruían por stem).
+        // Las raíces de búsqueda se calculan una sola vez por pasada
+        // (antes se reconstruían por stem).
         #[cfg(feature = "editor")]
         let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
         #[cfg(not(feature = "editor"))]
@@ -8929,10 +9002,6 @@ fn lanzar_hub_al_salir() {
             raices.insert(1.min(raices.len()), modelos_motor);
         }
         let raices_ref: Vec<&std::path::Path> = raices.iter().map(|p| p.as_path()).collect();
-        // Fase 1 (resolución): qué stems faltan y dónde está su .glb.
-        // El índice stem->ruta se construye UNA vez por pasada y solo
-        // si falta algo: resolver por stem recorría el árbol entero
-        // de assets por cada modelo (N recorridos por escena).
         let faltantes: Vec<&String> = referenciados
             .iter()
             .filter(|stem| !self.recarga_bajo_demanda.contains(*stem))
@@ -8944,33 +9013,75 @@ fn lanzar_hub_al_salir() {
                     .unwrap_or(false)
             })
             .collect();
-        let indice = if faltantes.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            glass_renderer::watcher::indice_glb_por_stem(&raices_ref)
-        };
+        if faltantes.is_empty() {
+            return;
+        }
+        let indice = glass_renderer::watcher::indice_glb_por_stem(&raices_ref);
+        if con_presupuesto {
+            // A la cola, sin marcar: el marcado es al intentar cada
+            // uno, para que lo diferido no se pierda. Sin .glb
+            // localizable sí se marca ya (no hay nada que encolar).
+            for stem in faltantes {
+                match indice.get(stem) {
+                    Some(ruta) => self
+                        .cola_carga_modelos
+                        .push_back((stem.clone(), ruta.clone())),
+                    None => {
+                        self.recarga_bajo_demanda.insert(stem.clone());
+                        log::warn!(
+                            "AssetCache: '{}' sin .glb localizable para recarga bajo demanda",
+                            stem
+                        );
+                    }
+                }
+            }
+            if !self.cola_carga_modelos.is_empty() {
+                self.cola_carga_total = self.cola_carga_modelos.len();
+                self.cola_carga_pasadas = 0;
+                log::info!(
+                    "AssetCache: {} modelos referenciados a la cola de carga (presupuesto {} ms/frame)",
+                    self.cola_carga_total,
+                    glass_renderer::presupuesto_carga::PRESUPUESTO_INTEGRACION_MS
+                );
+                // Drenar ya en este mismo frame: descubrir no debe
+                // costar un frame entero sin cargar nada.
+                self.cargar_modelos_referenciados_escena(true);
+            }
+            return;
+        }
+        // Vía síncrona (física): la cola del frame, si la había,
+        // queda absorbida por este bloque (sus stems están entre
+        // los faltantes si la escena los sigue referenciando).
+        self.cola_carga_modelos.clear();
+        self.cola_carga_total = 0;
+        self.cola_carga_pasadas = 0;
         let mut a_cargar: Vec<std::path::PathBuf> = Vec::new();
         for stem in faltantes {
-            // Esta vía no solo deshace expulsiones: también carga stems
-            // nunca cargados (p. ej. modelos de un proyecto abierto).
             let ruta = indice.get(stem).cloned();
-            // Marcado antes de cargar: un .glb corrupto no se reintenta cada frame.
+            // Marcado antes de cargar: un .glb corrupto no se
+            // reintenta cada frame.
             self.recarga_bajo_demanda.insert(stem.clone());
             match ruta {
                 Some(ruta) => {
-                    log::info!("AssetCache: recarga bajo demanda de '{}' desde {:?}", stem, ruta);
+                    log::info!(
+                        "AssetCache: recarga bajo demanda de '{}' desde {:?}",
+                        stem,
+                        ruta
+                    );
                     self.modelos_expulsados.remove(stem);
                     a_cargar.push(ruta);
                 }
                 None => {
-                    log::warn!("AssetCache: '{}' sin .glb localizable para recarga bajo demanda", stem);
+                    log::warn!(
+                        "AssetCache: '{}' sin .glb localizable para recarga bajo demanda",
+                        stem
+                    );
                 }
             }
         }
-        // Fase 2 (carga): el parseo CPU va en paralelo entre los núcleos
-        // disponibles (leer + parsear no toca la GPU ni `self`) y la
-        // subida a GPU va en serie en este hilo, agrupada en la misma
-        // pasada.
+        // Parseo CPU en paralelo entre los núcleos disponibles
+        // (leer + parsear no toca la GPU ni `self`) y subida a GPU
+        // en serie en este hilo, agrupada en la misma pasada.
         let parseados: Vec<(std::path::PathBuf, (glass_renderer::mesh::LoadedModel, u64))> =
             if a_cargar.len() > 1 {
                 let hilos = std::thread::available_parallelism()
@@ -11423,7 +11534,11 @@ fn lanzar_hub_al_salir() {
     fn rebuild_physics_from_scene(&mut self) {
         // Modelos referenciados dentro ANTES de resolver geometría
         // de MeshCollider (ver cargar_modelos_referenciados_escena).
-        self.cargar_modelos_referenciados_escena();
+        // Síncrono y sin presupuesto: la física necesita la geometría
+        // real ya, no dentro de N frames (como Unity integra de
+        // golpe al activar la escena; el presupuesto es para la
+        // carga bajo demanda durante el frame).
+        self.cargar_modelos_referenciados_escena(false);
         // Mundo nuevo: las posiciones previas del pase de cruce
         // pertenecen a la escena anterior.
         self.portal_prev_pos.clear();
@@ -12698,6 +12813,9 @@ let resueltos = if body.has_collider {
     }
 
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        // Rodaja de integración de assets de este frame (tope tipo
+        // Unity, compartido por modelos y materiales bajo demanda).
+        self.presupuesto_carga_frame.reiniciar();
         marca_frame("inicio-frame", Instant::now());
         // Primera línea de Play: antes de pump MCP, fence y carga
         // de scripts. Si el frame se congela después, el log ya
@@ -15309,6 +15427,16 @@ for name in wanted {
                         {
                             continue;
                         }
+                        // Presupuesto de integración del frame
+                        // (compartido con la carga de modelos): el
+                        // material que no cabe espera al frame
+                        // siguiente — no se marca fallido y mientras
+                        // tanto se dibuja con los respaldos neutros,
+                        // como Unity integra en rodajas en vez de
+                        // congelar el frame con toda la escena.
+                        if self.presupuesto_carga_frame.debe_ceder() {
+                            break;
+                        }
                         #[cfg(feature = "editor")]
                         let raiz_proyecto = self.raiz_proyecto_actual.as_deref();
                         #[cfg(not(feature = "editor"))]
@@ -15358,6 +15486,7 @@ for name in wanted {
                                 self.materiales_failed.insert(name);
                             }
                         }
+                        self.presupuesto_carga_frame.registrar_unidad();
                     }
                 }
 

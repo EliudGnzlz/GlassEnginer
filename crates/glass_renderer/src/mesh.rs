@@ -2143,6 +2143,7 @@ impl MeshLoader {
             vk::Format::R8G8B8A8_SRGB,
             true,
             false,
+            true,
         )
     }
 
@@ -2166,11 +2167,12 @@ impl MeshLoader {
             formato,
             false,
             false,
+            true,
         )
     }
 
     /// Sube N imágenes RGBA8 del mismo tamaño como texture array
-    /// (vista TYPE_2D_ARRAY, sRGB, mips por capa). Es la forma de
+    /// (vista TYPE_2D_ARRAY, sRGB, sin cadena de mips). Es la forma de
     /// publicar los atlas de lightmap importados: Unity tiene un
     /// array de atlas (LightmapSettings.lightmaps) y cada renderer
     /// apunta a uno por lightmapIndex; una sola textura dejaba
@@ -2198,6 +2200,15 @@ impl MeshLoader {
             vk::Format::R8G8B8A8_SRGB,
             false,
             true,
+            // Sin mips: el único consumidor del array es el atlas de
+            // lightmaps y su sampler no fija max_lod (queda 0 en ash),
+            // así que la cadena nunca se muestreaba; generarla costaba
+            // un blit por nivel sobre TODAS las capas (57 atlas de
+            // 1024² en la escena medida) dentro de la fence de subida,
+            // en software (lavapipe) el grueso de la congelación. Si
+            // el sampler abre max_lod algún día, hay que volver a
+            // generarlos aquí en el mismo cambio.
+            false,
         )
     }
 
@@ -2216,6 +2227,7 @@ impl MeshLoader {
         formato: vk::Format,
         permitir_bc: bool,
         vista_array: bool,
+        generar_mips: bool,
     ) -> Result<GpuTexture, String> {
         let img = &imgs[0];
         let capas = imgs.len() as u32;
@@ -2227,7 +2239,11 @@ impl MeshLoader {
         if permitir_bc && capas == 1 && texture_bc_enabled() && img.width >= 4 && img.height >= 4 {
             return Self::upload_texture_to_gpu_bc(device, allocator, img, queue, command_pool);
         }
-        let mip_levels = mip_level_count(img.width, img.height);
+        let mip_levels = if generar_mips {
+            mip_level_count(img.width, img.height)
+        } else {
+            1
+        };
         unsafe {
             // 1. Staging con los píxeles.
             let (stage_buf, stage_alloc) = Self::create_buffer(
@@ -2259,7 +2275,15 @@ impl MeshLoader {
                 .array_layers(capas)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::SAMPLED)
+                .usage(
+                    vk::ImageUsageFlags::TRANSFER_DST
+                        | vk::ImageUsageFlags::SAMPLED
+                        | if generar_mips {
+                            vk::ImageUsageFlags::TRANSFER_SRC
+                        } else {
+                            vk::ImageUsageFlags::empty()
+                        },
+                )
                 .sharing_mode(vk::SharingMode::EXCLUSIVE);
             let image = device
                 .create_image(&image_info, None)

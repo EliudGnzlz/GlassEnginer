@@ -8,6 +8,7 @@ pub mod mesh;
 pub mod offscreen;
 pub mod post;
 pub mod pipeline;
+pub mod presupuesto_carga;
 pub mod renderer;
 pub mod shadow;
 pub mod skin;

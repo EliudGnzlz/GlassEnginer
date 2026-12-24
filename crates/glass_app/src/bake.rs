@@ -149,16 +149,22 @@ pub fn load_imported_lightmaps(
         return None;
     }
     atlas_unicos.sort();
-    let mut decodificados: Vec<Option<(u32, u32, Vec<u8>)>> = Vec::new();
-    let (mut max_w, mut max_h) = (0u32, 0u32);
-    let mut atlas_ausentes = 0usize;
-    for (_, atlas) in &atlas_unicos {
-        let ruta = resolver_ruta_atlas(atlas, raiz_proyecto);
-        if ruta.is_none() {
-            atlas_ausentes += 1;
-        }
-        let decodificado = ruta.and_then(|ruta| {
-            let bytes = std::fs::read(&ruta).ok()?;
+    // Decodificación en paralelo entre núcleos (como la fase CPU de
+    // la carga de modelos): leer + decodificar + convertir a sRGB no
+    // toca la GPU ni estado compartido, y en serie eran decenas de
+    // atlas de 1024² en el hilo del frame al abrir la escena — el
+    // trabajo que Unity manda a su hilo de carga en segundo plano.
+    // El orden de `atlas_unicos` se conserva (capa estable) y el
+    // conteo de ausentes/errores es el mismo que en serie.
+    let t_decode = std::time::Instant::now();
+    let rutas: Vec<Option<std::path::PathBuf>> = atlas_unicos
+        .iter()
+        .map(|(_, atlas)| resolver_ruta_atlas(atlas, raiz_proyecto))
+        .collect();
+    let atlas_ausentes = rutas.iter().filter(|r| r.is_none()).count();
+    let decodificar = |ruta: &Option<std::path::PathBuf>| {
+        ruta.as_ref().and_then(|ruta| {
+            let bytes = std::fs::read(ruta).ok()?;
             match image::load_from_memory(&bytes) {
                 Ok(i) => {
                     let img = i.to_rgba32f();
@@ -180,12 +186,35 @@ pub fn load_imported_lightmaps(
                     None
                 }
             }
-        });
-        if let Some((w, h, _)) = &decodificado {
+        })
+    };
+    let decodificados: Vec<Option<(u32, u32, Vec<u8>)>> = if rutas.len() > 1 {
+        let hilos = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(rutas.len());
+        let trozo = rutas.len().div_ceil(hilos);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = rutas
+                .chunks(trozo)
+                .map(|parte| {
+                    s.spawn(|| parte.iter().map(&decodificar).collect::<Vec<_>>())
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        })
+    } else {
+        rutas.iter().map(&decodificar).collect()
+    };
+    let (mut max_w, mut max_h) = (0u32, 0u32);
+    for decodificado in &decodificados {
+        if let Some((w, h, _)) = decodificado {
             max_w = max_w.max(*w);
             max_h = max_h.max(*h);
         }
-        decodificados.push(decodificado);
     }
     if atlas_ausentes > 0 {
         // Sin este aviso, una escena con lightmaps cuyos atlas no se
@@ -206,16 +235,29 @@ pub fn load_imported_lightmaps(
     // desde arriba); el ST se ajusta en `st_con_padding`.
     let mut capas = Vec::new();
     let mut capa_de_atlas: Vec<Option<u32>> = Vec::new();
-    for decodificado in &decodificados {
+    // Dimensiones por atlas para el ajuste de ST de abajo (las capas
+    // se mueven, ya no se puede leer de `decodificados`).
+    let mut dimensiones: Vec<Option<(u32, u32)>> = Vec::new();
+    for decodificado in decodificados {
         match decodificado {
             Some((w, h, rgba)) => {
-                let mut capa = vec![0u8; (max_w * max_h * 4) as usize];
-                for fila in 0..*h {
-                    let src = (fila * w * 4) as usize;
-                    let dst = (fila * max_w * 4) as usize;
-                    capa[dst..dst + (w * 4) as usize]
-                        .copy_from_slice(&rgba[src..src + (w * 4) as usize]);
-                }
+                dimensiones.push(Some((w, h)));
+                // Una sola copia: el atlas que ya trae el tamaño
+                // común se mueve tal cual; solo el menor paga la
+                // capa con padding (antes todos pagaban una copia
+                // extra de megapíxeles en el hilo del frame).
+                let capa = if w == max_w && h == max_h {
+                    rgba
+                } else {
+                    let mut capa = vec![0u8; (max_w * max_h * 4) as usize];
+                    for fila in 0..h {
+                        let src = (fila * w * 4) as usize;
+                        let dst = (fila * max_w * 4) as usize;
+                        capa[dst..dst + (w * 4) as usize]
+                            .copy_from_slice(&rgba[src..src + (w * 4) as usize]);
+                    }
+                    capa
+                };
                 capa_de_atlas.push(Some(capas.len() as u32));
                 capas.push(glass_renderer::mesh::GltfImageData {
                     width: max_w,
@@ -223,7 +265,10 @@ pub fn load_imported_lightmaps(
                     rgba: capa,
                 });
             }
-            None => capa_de_atlas.push(None),
+            None => {
+                dimensiones.push(None);
+                capa_de_atlas.push(None);
+            }
         }
     }
     let mut entidades = Vec::new();
@@ -237,24 +282,21 @@ pub fn load_imported_lightmaps(
         else {
             continue;
         };
-        let (Some(capa), Some((w, h, _))) = (capa_de_atlas[pos], &decodificados[pos]) else {
+        let (Some(capa), Some((w, h))) = (capa_de_atlas[pos], dimensiones[pos]) else {
             continue;
         };
-        entidades.push((
-            e.id,
-            st_con_padding(lm.st, *w, *h, max_w, max_h),
-            capa,
-        ));
+        entidades.push((e.id, st_con_padding(lm.st, w, h, max_w, max_h), capa));
     }
     if entidades.is_empty() {
         return None;
     }
     log::info!(
-        "Lightmaps importados: {} atlas ({}x{}), {} entidades",
+        "Lightmaps importados: {} atlas ({}x{}), {} entidades (decode+conversión en {:.1} ms)",
         capas.len(),
         max_w,
         max_h,
-        entidades.len()
+        entidades.len(),
+        t_decode.elapsed().as_secs_f64() * 1000.0
     );
     Some((capas, entidades))
 }
@@ -272,7 +314,9 @@ fn st_con_padding(st: [f32; 4], w: u32, h: u32, max_w: u32, max_h: u32) -> [f32;
 
 #[cfg(test)]
 mod tests {
-    use super::{lineal_a_srgb_byte, resolver_ruta_atlas, st_con_padding};
+    use super::{
+        lineal_a_srgb_byte, load_imported_lightmaps, resolver_ruta_atlas, st_con_padding,
+    };
 
     #[test]
     fn atlas_se_resuelve_contra_la_raiz_del_proyecto() {
@@ -354,5 +398,71 @@ mod tests {
         // HDR >1 y negativos se recortan como antes del LUT.
         assert_eq!(lineal_a_srgb_byte(4.0), 255);
         assert_eq!(lineal_a_srgb_byte(-1.0), 0);
+    }
+
+    /// Sonda medida de la carga de lightmaps importados: N atlas
+    /// PNG generados en disco (como los de una escena grande tipo
+    /// DemoFacility, 57 atlas de 1024² medidos en la prueba .127),
+    /// decodificados por la vía real. Comprueba conteo, orden de
+    /// capas (color distinto por atlas), padding del atlas menor y
+    /// deja el tiempo medido en la salida (`-- --nocapture`).
+    #[test]
+    fn sonda_lightmaps_paralelo_orden_y_tiempo() {
+        const ATLAS: usize = 24;
+        const LADO: u32 = 512;
+        let raiz = std::env::temp_dir().join(format!(
+            "glass-lm-sonda-{}",
+            std::process::id()
+        ));
+        let dir = raiz.join("Assets").join("Escena");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut entidades = Vec::new();
+        for i in 0..ATLAS {
+            // El último atlas es menor: ejercita la capa con padding.
+            let lado = if i + 1 == ATLAS { LADO / 2 } else { LADO };
+            let color = [(i * 10) as u8, 200, 30, 255];
+            let img = image::RgbaImage::from_pixel(lado, lado, image::Rgba(color));
+            img.save(dir.join(format!("Lightmap-{i}_comp_light.png")))
+                .unwrap();
+            let json = format!(
+                r#"{{"id": {}, "active": true, "name": "E{i}", "tag": "Untagged",
+                "layer": "Default", "is_static": true, "components": [], "children": [],
+                "transform": {{"position": [0.0,0.0,0.0], "scale": [1.0,1.0,1.0], "rotation": [0.0,0.0,0.0]}},
+                "mesh": {{"color": [1.0,1.0,1.0], "wireframe": false, "shader": "", "model": "m",
+                "lightmap": {{"atlas": "Escena/Lightmap-{i}_comp_light.png", "index": {i},
+                "st": [1.0, 1.0, 0.0, 0.0]}}}}}}"#,
+                1000 + i
+            );
+            entidades.push(
+                serde_json::from_str::<glass_core::scene::EntityData>(&json)
+                    .expect("entidad de sonda"),
+            );
+        }
+        let t = std::time::Instant::now();
+        let (capas, ents) =
+            load_imported_lightmaps(&entidades, Some(&raiz)).expect("lightmaps de sonda");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "sonda lightmaps: {ATLAS} atlas de {LADO}x{LADO} decodificados+convertidos en {ms:.1} ms ({} hilos disponibles)",
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+        );
+        assert_eq!(capas.len(), ATLAS);
+        assert_eq!(ents.len(), ATLAS);
+        for (i, capa) in capas.iter().enumerate() {
+            assert_eq!((capa.width, capa.height), (LADO, LADO));
+            // Orden de capa = índice de atlas: el canal rojo crece
+            // con i (tras lineal->sRGB sigue siendo monótono).
+            if i > 0 {
+                assert!(capa.rgba[0] > capas[i - 1].rgba[0], "capa {i} fuera de orden");
+            }
+            assert_eq!(ents[i].2, i as u32);
+        }
+        // Atlas menor: ST escalado a la mitad y padding a cero fuera
+        // de su franja.
+        assert_eq!(ents[ATLAS - 1].1, [0.5, 0.5, 0.0, 0.0]);
+        let menor = &capas[ATLAS - 1];
+        let fuera = ((LADO - 1) * LADO * 4) as usize;
+        assert_eq!(&menor.rgba[fuera..fuera + 4], &[0, 0, 0, 0]);
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 }
