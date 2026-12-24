@@ -11,24 +11,34 @@
 //      del proyecto (la suscripción de Awake/OnEnable del Play
 //      anterior: sin esto el handler se duplica en cada Play,
 //      «multiple scene pool handlers» de Lu en 3a50ce7).
-//   2. Poner a default todos los campos estáticos de los tipos del
-//      proyecto (contador sin inicializador -> 0, evento -> null,
-//      lista -> null).
-//   3. Re-ejecutar el constructor estático (.cctor) de cada tipo
-//      del proyecto: restaura los inicializadores tal cual Unity
-//      (`static int x = 5` -> 5, `static List<T> l = new()` ->
-//      lista fresca, `static readonly` -> su valor de nacimiento).
+//   2. Restaurar todos los campos estáticos de los tipos del
+//      proyecto a su valor inicial capturado antes del primer
+//      Play (contador sin inicializador -> 0, `static int x = 5`
+//      -> 5, lista inicializada -> clon fresco vacío, evento ->
+//      null). No se re-ejecuta el .cctor: en .NET Core invocarlo
+//      por reflexión con el tipo ya inicializado es un no-op
+//      (verificado en CI 51620469495: default + .cctor dejaba la
+//      lista a null), así que el mecanismo real es el snapshot.
+//   3. Los `static readonly` no se pueden reescribir por
+//      reflexión; su valor es el de nacimiento por construcción
+//      y, si es una colección mutable, se restaura su contenido.
 //   4. Deduplicar entradas exactas (mismo destino+método) en los
-//      delegados estáticos del proyecto y de la fachada: un tipo
-//      nunca tocado dispara su .cctor al poner el primer campo a
-//      default y otra vez en el paso 3, y si ese .cctor se suscribe
-//      a un evento de la fachada quedaría duplicado sin este paso.
+//      delegados estáticos del proyecto y de la fachada, por si
+//      una suscripción de Awake corrió dos veces en el mismo Play.
 //
 // Deudas declaradas (sin contrato a medias):
-//   - Los .cctor de tipos del proyecto corren ansiosos al entrar en
-//     Play, no al primer acceso como en Unity; uno que lance en ese
-//     momento se registra por tipo y no detiene a los demás, pero
-//     el runtime marca el tipo como inicialización fallida.
+//   - El snapshot se captura en el primer reset (antes del primer
+//     Play): un estático mutado en Edit por ExecuteAlways se
+//     captura con ese valor, no con su inicializador como en
+//     Unity. Capturar al cargar el ensamblado forzaría todos los
+//     .cctor en ese momento, peor.
+//   - Los efectos laterales del cuerpo de un .cctor explícito
+//     (suscribirse a algo) no se re-ejecutan: el runtime lo corre
+//     una sola vez por proceso. Los inicializadores de campo sí
+//     se restauran desde el snapshot.
+//   - Objetos de referencia que no son colección/array/ICloneable
+//     se clonan superficialmente (MemberwiseClone): mutar su
+//     interior durante Play puede sobrevivir al reset.
 //   - Tipos genéricos abiertos: sus instanciaciones cerradas no se
 //     enumeran y sus estáticos no se reinician.
 //   - Eventos de fachada con add/remove propios (sin campo de
@@ -40,12 +50,13 @@
 //     editor (Unity sí recarga el dominio entero); los ganchos
 //     [RuntimeInitializeOnLoadMethod] sí repiten en cada Play por
 //     la vía existente.
-//   - El orden de re-ejecución de .cctor entre tipos es el de
-//     enumeración del ensamblado: un .cctor que lea el estático de
-//     otro tipo aún no re-ejecutado ve su default, no su
-//     inicializador (en Unity el acceso dispararía ese .cctor).
+//   - Un proyecto recargado (DLL recompilado) es un ensamblado
+//     nuevo con tipos nuevos: su snapshot se captura en su primer
+//     reset; los snapshots del ensamblado viejo quedan en memoria
+//     del proceso (sin descarga posible, PS-7).
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 
@@ -77,16 +88,50 @@ internal static class ResetEstaticosUsuario
         return r with { SuscriptoresLimpiados = limpiados };
     }
 
+    // Snapshot de valores iniciales por campo, capturado en el
+    // primer reset de cada tipo (antes del primer Play). Es el
+    // mecanismo real de restauración: re-invocar el .cctor en
+    // .NET Core con el tipo inicializado no hace nada.
+    private static readonly Dictionary<FieldInfo, object?> Iniciales = new();
+    private static readonly HashSet<Type> Capturados = new();
+
+    private static void CapturarIniciales(
+        IReadOnlyList<Type> tipos, Action<int, string> log)
+    {
+        foreach (Type tipo in tipos)
+        {
+            if (tipo.ContainsGenericParameters || tipo.IsEnum)
+                continue;
+            if (!Capturados.Add(tipo))
+                continue;
+            foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
+            {
+                if (campo.IsLiteral)
+                    continue;
+                try
+                {
+                    // GetValue dispara el .cctor si aún no corrió:
+                    // el valor leído es el del inicializador.
+                    Iniciales[campo] = Clonar(campo.GetValue(null));
+                }
+                catch (Exception ex)
+                {
+                    log(4, $"DomainReload: no se pudo capturar el inicial de '{tipo.FullName}.{campo.Name}': {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+    }
+
     /// <summary>
-    /// Núcleo medible por la sonda: default + .cctor sobre una
-    /// lista explícita de tipos (el ensamblado del proyecto en
-    /// producción, el tipo sonda en DomainReloadProbe).
+    /// Núcleo medible por la sonda: restaurar el snapshot inicial
+    /// sobre una lista explícita de tipos (el ensamblado del
+    /// proyecto en producción, el tipo sonda en DomainReloadProbe).
     /// </summary>
     public static Resultado ReiniciarTipos(
         IReadOnlyList<Type> tipos, Action<int, string> log)
     {
-        int campos = 0, cctors = 0, fallos = 0, tocados = 0;
-        var conCctor = new List<Type>();
+        CapturarIniciales(tipos, log);
+        int campos = 0, fallos = 0, tocados = 0;
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
@@ -96,50 +141,117 @@ internal static class ResetEstaticosUsuario
             {
                 if (campo.IsLiteral)
                     continue; // const: no hay estado que reiniciar
-                if (campo.IsInitOnly)
-                {
-                    // static readonly: .NET Core rechaza escribirlo
-                    // por reflexión; lo restaura el .cctor del paso 3
-                    // (su único valor legal es el de nacimiento).
-                    campos++;
-                    continue;
-                }
                 try
                 {
-                    object? defecto = campo.FieldType.IsValueType
-                        ? Activator.CreateInstance(campo.FieldType)
-                        : null;
-                    campo.SetValue(null, defecto);
+                    object? inicial = Iniciales.TryGetValue(campo, out object? v)
+                        ? v
+                        : campo.FieldType.IsValueType
+                            ? Activator.CreateInstance(campo.FieldType)
+                            : null;
+                    if (campo.IsInitOnly)
+                    {
+                        // static readonly: no reescribible; su valor
+                        // es el de nacimiento. Si es colección
+                        // mutable, se restaura el contenido.
+                        RestaurarContenido(campo.GetValue(null), inicial);
+                    }
+                    else
+                    {
+                        // Clon fresco en cada reset: el Play nuevo
+                        // no comparte la lista/objeto del snapshot
+                        // ni el del Play anterior.
+                        campo.SetValue(null, Clonar(inicial));
+                    }
                     campos++;
                 }
                 catch (Exception ex)
                 {
-                    // Un .cctor que lanza al dispararse aquí también
-                    // cae en este catch y se nombra el tipo.
                     fallos++;
-                    log(4, $"DomainReload: no se pudo poner a default '{tipo.FullName}.{campo.Name}': {ex.GetType().Name}: {ex.Message}");
+                    log(4, $"DomainReload: no se pudo restaurar '{tipo.FullName}.{campo.Name}': {ex.GetType().Name}: {ex.Message}");
                 }
             }
-            if (tipo.TypeInitializer is not null)
-                conCctor.Add(tipo);
         }
-        foreach (Type tipo in conCctor)
+        // Cctors = 0: ya no se re-invocan (no-op en .NET Core);
+        // el conteo honesto es campos restaurados desde snapshot.
+        return new Resultado(tocados, campos, 0, fallos, 0);
+    }
+
+    private static object? Clonar(object? valor)
+    {
+        if (valor is null)
+            return null;
+        Type tipo = valor.GetType();
+        if (tipo.IsValueType || valor is string or Delegate or Type)
+            return valor;
+        // Referencias a objetos del motor/escena: se restauran tal
+        // cual (en Unity serían fake-null tras el reload; aquí la
+        // identidad la gobierna la generación de escena).
+        if (valor is UnityEngine.Object)
+            return valor;
+        if (valor is Array array)
+            return array.Clone();
+        if (valor is IDictionary diccionario)
         {
-            try
+            IDictionary? copiaDict = null;
+            try { copiaDict = Activator.CreateInstance(tipo) as IDictionary; }
+            catch { /* sin ctor sin parámetros: cae a MemberwiseClone */ }
+            if (copiaDict is not null)
             {
-                tipo.TypeInitializer!.Invoke(null, null);
-                cctors++;
-            }
-            catch (Exception ex)
-            {
-                Exception inner = ex is TargetInvocationException && ex.InnerException is not null
-                    ? ex.InnerException
-                    : ex;
-                fallos++;
-                log(4, $"DomainReload: el constructor estático de '{tipo.FullName}' lanzó al reiniciar: {inner.GetType().Name}: {inner.Message}");
+                foreach (DictionaryEntry entrada in diccionario)
+                    copiaDict[entrada.Key] = entrada.Value;
+                return copiaDict;
             }
         }
-        return new Resultado(tocados, campos, cctors, fallos, 0);
+        if (valor is IEnumerable enumerable)
+        {
+            object? copia = null;
+            try { copia = Activator.CreateInstance(tipo); }
+            catch { /* sin ctor sin parámetros: cae a MemberwiseClone */ }
+            if (copia is not null)
+            {
+                MethodInfo? agregar =
+                    tipo.GetMethod("Add") ?? tipo.GetMethod("Enqueue")
+                    ?? tipo.GetMethod("Push");
+                if (agregar is not null)
+                {
+                    foreach (object? item in enumerable)
+                        agregar.Invoke(copia, new[] { item });
+                    return copia;
+                }
+            }
+        }
+        if (valor is ICloneable clonable)
+            return clonable.Clone();
+        try
+        {
+            MethodInfo? memberwise = typeof(object).GetMethod(
+                "MemberwiseClone",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            return memberwise?.Invoke(valor, null) ?? valor;
+        }
+        catch
+        {
+            return valor;
+        }
+    }
+
+    private static void RestaurarContenido(object? actual, object? inicial)
+    {
+        if (actual is null || inicial is null)
+            return;
+        if (actual is IDictionary dictActual && inicial is IDictionary dictInicial)
+        {
+            dictActual.Clear();
+            foreach (DictionaryEntry entrada in dictInicial)
+                dictActual[entrada.Key] = entrada.Value;
+            return;
+        }
+        if (actual is IList listaActual && inicial is IEnumerable enumerable)
+        {
+            listaActual.Clear();
+            foreach (object? item in enumerable)
+                listaActual.Add(item);
+        }
     }
 
     /// <summary>Tipos de un ensamblado incluidos anidados; los no
@@ -196,6 +308,12 @@ internal static class ResetEstaticosUsuario
             yield break;
         foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
         {
+            // Un delegado static readonly (ExecuteEvents.*Handler)
+            // no puede recibir suscriptores: += sobre readonly es
+            // ilegal fuera del .cctor. Y reescribirlo por reflexión
+            // lanza FieldAccessException en .NET Core.
+            if (campo.IsInitOnly || campo.IsLiteral)
+                continue;
             if (typeof(Delegate).IsAssignableFrom(campo.FieldType))
                 yield return campo;
         }
@@ -227,18 +345,23 @@ internal static class ResetEstaticosUsuario
                     if (campo.GetValue(null) is not Delegate actual)
                         continue;
                     Delegate? filtrado = null;
+                    int quitadosEnCampo = 0;
                     foreach (Delegate entrada in actual.GetInvocationList())
                     {
                         if (EsDelProyecto(entrada, proyecto))
                         {
                             quitados++;
+                            quitadosEnCampo++;
                             continue;
                         }
                         filtrado = filtrado is null
                             ? entrada
                             : Delegate.Combine(filtrado, entrada);
                     }
-                    if (!ReferenceEquals(filtrado, actual))
+                    // Solo reescribir si de verdad se quitó algo: la
+                    // lista reconstruida nunca es ReferenceEquals
+                    // aunque sea idéntica en contenido.
+                    if (quitadosEnCampo > 0)
                         campo.SetValue(null, filtrado);
                 }
                 catch (Exception ex)
