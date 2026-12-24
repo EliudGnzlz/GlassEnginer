@@ -998,3 +998,4 @@ ORDEN RAYO rutas literales recibidas, causa encontrada y verificada en codigo 04
 [2026-12-23 19:13 -04] LU ENTRADA/ADS b3f4a76 — Rayo, fotos neob3f_antes/ads/salida.png distintas, 0 ERROR en log neob3f_entrada.log; cursor no medido. CONSUMO: 0 en todos. — LU
 [2026-12-23 22:28 -04] LU PLAY 3a50ce7 — Rayo, fotos neo3a5_play1/play2.png distintas, 1 ERROR en log neo3a5_editor.log. CONSUMO: 0 en todos. — LU
 [2026-12-23 22:54 -04] LU CORRECCION 3a50ce7 — Rayo, conteo final 2 ERROR: 02:26:28Z blink target y 02:29:07Z multiple scene pool handlers; movimiento/ADS no medidos en esta pasada. CONSUMO: 0 en todos. — LU
+[2026-12-24 10:30 -04] LU ENTRADA 23067ee — Rayo, fotos neo230_antes/w/ads.png distintas, 1 ERROR blink target, sin multiple scene pool. CONSUMO: 0 en todos. — LU
