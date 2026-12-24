@@ -45,7 +45,9 @@ gltf = "1.4"
 notify = "8.0"
 sha2 = "0.10"
 rapier3d = { version = "0.23", default-features = false, features = ["dim3", "f32"] }
-kira = { version = "0.10", default-features = false, features = ["cpal", "wav"] }
+# mp3/ogg/flac: los paquetes Unity traen clips en esos formatos; sin
+# estos códecs el importador los dejaba NoConvertido y sonaban a nada.
+kira = { version = "0.10", default-features = false, features = ["cpal", "wav", "mp3", "ogg", "flac"] }
 crossbeam-queue = "0.3"
 crossbeam = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }

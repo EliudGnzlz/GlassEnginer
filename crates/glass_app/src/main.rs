@@ -65,7 +65,6 @@ mod prefabs_vivos;
 mod luces_objeto;
 mod ibl;
 mod mouse_input;
-mod clips_proyecto;
 mod logfile;
 #[cfg(feature = "editor")]
 mod proyecto_lock;
@@ -4993,11 +4992,6 @@ struct GlassEngineApp {
     /// Si ya se avisó en consola de que la escena tiene scripts sin instanciar.
     aviso_escena_consola_hecho: bool,
     pub audio_system: Arc<AudioSystem>,
-    /// Huellas de los clips `.wav` del proyecto ya registrados en
-    /// el backend de audio (ver `clips_proyecto`): re-escanear al
-    /// abrir proyecto y al entrar en Play solo carga los nuevos.
-    clips_proyecto_cache:
-        std::collections::HashMap<std::path::PathBuf, clips_proyecto::HuellaClip>,
     pub physics_world: Arc<Mutex<PhysicsWorld>>,
     /// Lightmap horneado de la escena en curso (bake, etapa 3b): el
     /// atlas y los grupos por entidad, si la escena tiene bake en
@@ -6713,42 +6707,24 @@ impl GlassEngineApp {
         register_global_physics_world(physics_world.clone());
         glass_renderer::register_global_asset_cache(asset_cache.clone());
 
-        // Clips de audio de los juegos (Plat3D): todo `.wav` bajo
-        // `assets/audio/` (recursivo) se registra en el AudioSystem con el
-        // nombre del fichero sin extensión, listo para reproducirse desde
-        // script por nombre (p. ej. `assets/audio/plat3d/plat3d_jump.wav`
-        // se reproduce como "plat3d_jump"). Hasta ahora el sistema solo
-        // traía los beeps internos de demostración.
+        // Clips de audio del proyecto: se registran TODOS los que haya
+        // bajo los assets (recursivo), no solo `assets/audio/`. Un
+        // paquete importado deja sus clips en la ruta espejo del
+        // paquete (p. ej. `Assets/NeoFPS/.../Sounds/draw.wav`) y con
+        // el escaneo antiguo nunca se registraban: reproducirlos daba
+        // «clip no encontrado». Al abrir un proyecto y al entrar en
+        // Play se vuelve a escanear (sin releer los que no cambiaron).
         {
-            let audio_root = scene_manager
+            let raiz = scene_manager
                 .lock()
-                .map(|m| m.vfs().root().join("assets").join("audio"))
+                .map(|m| m.vfs().root().to_path_buf())
                 .unwrap_or_default();
-            let mut pending = vec![audio_root];
-            let mut loaded = 0_usize;
-            while let Some(dir) = pending.pop() {
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            pending.push(path);
-                        } else if path
-                            .extension()
-                            .map(|e| e.eq_ignore_ascii_case("wav"))
-                            .unwrap_or(false)
-                        {
-                            if let (Some(stem), Ok(bytes)) = (
-                                path.file_stem().and_then(|s| s.to_str()),
-                                std::fs::read(&path),
-                            ) {
-                                audio_system.load_clip(stem.to_string(), bytes);
-                                loaded += 1;
-                            }
-                        }
-                    }
+            for sub in ["assets", "Assets"] {
+                let dir = raiz.join(sub);
+                if dir.is_dir() {
+                    audio_system.registrar_clips_de(&dir);
                 }
             }
-            log::info!("Audio: {loaded} clips .wav cargados desde assets/audio/");
         }
 
         #[cfg(feature = "editor")]
@@ -6931,7 +6907,6 @@ impl GlassEngineApp {
             aviso_dotnet_consola_hecho: None,
             aviso_escena_consola_hecho: false,
             audio_system,
-            clips_proyecto_cache: std::collections::HashMap::new(),
             physics_world,
             lightmap_runtime: None,
             pending_script_spawns: Arc::new(Mutex::new(Vec::new())),
@@ -8138,45 +8113,6 @@ fn lanzar_hub_al_salir() {
     /// "scene" de project.glass o el primer *.scene.json), la carga o
     /// deja la escena vacia, apunta el panel y el vigia a los assets
     /// del proyecto, lo registra, guarda el registro y entra al editor.
-    /// Registra en el backend de audio los clips `.wav` del
-    /// proyecto (todo `Assets/`, recursivo, por stem): el
-    /// mecanismo Unity de resolver el `AudioClip` serializado
-    /// contra los activos del proyecto, no solo contra
-    /// `assets/audio/` del directorio de lanzamiento. Se llama
-    /// al abrir el proyecto y al entrar en Play (cubre lo
-    /// importado con el proyecto ya abierto); la caché de
-    /// huellas hace que solo se carguen los nuevos/cambiados.
-    fn cargar_clips_audio_proyecto(&mut self, raiz: &std::path::Path) {
-        let escaneo = clips_proyecto::escanear_clips(raiz, &mut self.clips_proyecto_cache);
-        for (nombre, ganador, perdedor) in &escaneo.colisiones {
-            log::warn!(
-                "Audio: dos clips se llaman '{nombre}' ({} y {}); por nombre gana el primero",
-                ganador.display(),
-                perdedor.display()
-            );
-        }
-        let mut cargados = 0_usize;
-        for (nombre, ruta) in &escaneo.cargar {
-            match std::fs::read(ruta) {
-                Ok(bytes) => {
-                    self.audio_system.load_clip(nombre.clone(), bytes);
-                    cargados += 1;
-                }
-                Err(e) => {
-                    log::warn!("Audio: no se pudo leer el clip {}: {e}", ruta.display());
-                    // Sin huella en caché: el siguiente escaneo reintenta.
-                    self.clips_proyecto_cache.remove(ruta);
-                }
-            }
-        }
-        if cargados > 0 || escaneo.total > 0 {
-            log::info!(
-                "Audio: {cargados} clips .wav del proyecto registrados ({} en total bajo Assets/)",
-                escaneo.total
-            );
-        }
-    }
-
     #[cfg(feature = "editor")]
     fn abrir_proyecto(&mut self, path: &std::path::Path) {
         // 0) Lock de proyecto (P1): antes de cargar nada. Si otra
@@ -8264,14 +8200,15 @@ fn lanzar_hub_al_salir() {
             self.lock_proyecto = Some(lock);
         }
         self.raiz_proyecto_actual = Some(path.to_path_buf());
-        // Clips del proyecto resueltos por nombre antes de Play.
-        self.cargar_clips_audio_proyecto(path);
         // El gestor y la librería de materiales físicos ya se reanclaron
         // a este proyecto ANTES de cargar la escena (ver reanclar_al_proyecto
         // más arriba): las cargas por nombre y los .physmat.json de la
         // escena inicial resuelven contra el proyecto, no contra el
         // directorio de arranque.
         self.vigilar_assets(&raiz_assets);
+        // Clips del proyecto recién abierto, estén donde estén bajo sus
+        // assets (ruta espejo de un paquete importado incluida).
+        self.audio_system.registrar_clips_de(&raiz_assets);
         self.editor_layout.prefab_en_edicion = None;
         self.editor_layout.project.set_assets_root(raiz_assets);
         // Los materiales que fallaron contra las raíces del proyecto
@@ -11287,7 +11224,14 @@ fn lanzar_hub_al_salir() {
         // Clips importados con el proyecto ya abierto: resueltos
         // antes del primer tick (la caché evita recargar).
         if let Some(raiz) = self.raiz_proyecto_actual.clone() {
-            self.cargar_clips_audio_proyecto(&raiz);
+            // Un solo mecanismo de registro (glass_audio): caché por
+            // huella y colisión declarada; cubre wav/mp3/ogg/flac.
+            let raiz_assets = if raiz.join("Assets").is_dir() {
+                raiz.join("Assets")
+            } else {
+                raiz.join("assets")
+            };
+            self.audio_system.registrar_clips_de(&raiz_assets);
         }
         if self.play_snapshot.is_none() {
             if let Ok(scene) = self.scene_state.lock() {
@@ -19610,9 +19554,9 @@ impl ApplicationHandler for GlassEngineApp {
             .map(|m| m.vfs().root().to_path_buf());
         if let Some(raiz) = raiz_info {
             registrar_info_aplicacion(&raiz);
-            // Clips del proyecto/juego resueltos por nombre también
-            // en el jugador puro (su raíz es la del gestor).
-            self.cargar_clips_audio_proyecto(&raiz);
+            // Clips del proyecto/juego: registrados al arrancar y
+            // reescaneados al abrir proyecto y al entrar en Play
+            // (un solo mecanismo, glass_audio::registrar_clips_de).
         }
         // La fachada cargada tiene que ser la de las fuentes vigentes:
         // si el DLL es viejo, los scripts del proyecto compilan contra

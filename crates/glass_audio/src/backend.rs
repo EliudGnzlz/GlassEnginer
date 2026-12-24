@@ -135,7 +135,7 @@ impl AudioBackend for KiraBackend {
                 true
             }
             Err(e) => {
-                log::error!("glass_audio: Error decodificando WAV '{}': {:?}", name, e);
+                log::error!("glass_audio: Error decodificando el clip '{}': {:?}", name, e);
                 false
             }
         }

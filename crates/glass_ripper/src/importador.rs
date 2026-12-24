@@ -1016,7 +1016,7 @@ impl<'v> Importador<'v> {
                         continue;
                     };
                     let detalle = if tipo == Tipo::AudioWav {
-                        "audio WAV: copia tal cual"
+                        "clip de audio: copia tal cual"
                     } else {
                         "copia tal cual, sin conversor en v1"
                     };
@@ -1027,7 +1027,7 @@ impl<'v> Importador<'v> {
                     &e.guid,
                     ruta,
                     EstadoInforme::NoConvertido,
-                    "formato de audio sin soporte: el motor solo carga WAV en v1",
+                    "formato de audio sin soporte: el motor carga WAV/MP3/OGG/FLAC, no AIFF",
                 ),
                 Tipo::ModeloNoFbx => self.salida.linea(
                     &e.guid,
@@ -1150,8 +1150,12 @@ fn clasificar(e: &EntradaPaquete) -> Tipo {
         "cs" => Tipo::Script,
         "asset" => Tipo::ScriptableObject,
         "controller" => Tipo::Controlador,
-        "wav" => Tipo::AudioWav,
-        "mp3" | "ogg" | "flac" | "aif" | "aiff" => Tipo::AudioOtro,
+        // El backend (kira/symphonia) decodifica wav/mp3/ogg/flac: se
+        // copian tal cual a la ruta espejo y la app los registra al
+        // abrir el proyecto / entrar en Play. AIFF no tiene códec en
+        // kira 0.10: queda NoConvertido declarado, no un silencio.
+        "wav" | "mp3" | "ogg" | "flac" => Tipo::AudioWav,
+        "aif" | "aiff" => Tipo::AudioOtro,
         _ => {
             let sin_bom = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
             if sin_bom.starts_with(b"%YAML") {

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -27,6 +28,10 @@ pub struct AudioSystem {
     mixer: Arc<Mutex<BusMixer>>,
     sources: Arc<Mutex<HashMap<SoundHandle, SourceInfo>>>,
     clock_start: Instant,
+    /// Clips registrados desde disco por nombre: (ruta, tamaño, mtime).
+    /// Permite reescanear el proyecto al abrirlo y al entrar en Play
+    /// sin releer ni redecodificar los que no cambiaron.
+    clips_de_disco: Mutex<HashMap<String, (PathBuf, u64, Option<std::time::SystemTime>)>>,
 }
 
 impl Default for AudioSystem {
@@ -132,6 +137,7 @@ impl AudioSystem {
             mixer,
             sources,
             clock_start,
+            clips_de_disco: Mutex::new(HashMap::new()),
         }
     }
 
@@ -144,6 +150,56 @@ impl AudioSystem {
             name: name.into(),
             wav_bytes,
         });
+    }
+
+    /// Registra en el sistema todos los clips de audio que haya bajo
+    /// `raiz` (recursivo), con el nombre del fichero sin extensión —
+    /// la identidad por la que C# los reproduce (`AudioClip.name`).
+    ///
+    /// Antes la app solo escaneaba `assets/audio/` al arrancar: un
+    /// paquete importado deja sus clips en la ruta espejo del paquete
+    /// (p. ej. `Assets/NeoFPS/.../Sounds/draw.wav`) y nunca se
+    /// registraban, así que reproducirlos daba «clip no encontrado».
+    /// El mecanismo general es registrar los clips DEL PROYECTO al
+    /// abrirlo y al entrar en Play, estén donde estén bajo sus assets.
+    ///
+    /// Devuelve cuántos clips se cargaron o recargaron en esta pasada;
+    /// los que no cambiaron desde el último escaneo (misma ruta,
+    /// tamaño y mtime) no se releen.
+    pub fn registrar_clips_de(&self, raiz: &Path) -> usize {
+        let mut cargados = 0_usize;
+        for (nombre, ruta) in buscar_clips_en(raiz) {
+            let huella = std::fs::metadata(&ruta)
+                .map(|m| (ruta.clone(), m.len(), m.modified().ok()))
+                .unwrap_or_else(|_| (ruta.clone(), 0, None));
+            {
+                let Ok(registro) = self.clips_de_disco.lock() else {
+                    continue;
+                };
+                if registro.get(&nombre) == Some(&huella) {
+                    continue;
+                }
+            }
+            match std::fs::read(&ruta) {
+                Ok(bytes) => {
+                    self.load_clip(nombre.clone(), bytes);
+                    if let Ok(mut registro) = self.clips_de_disco.lock() {
+                        registro.insert(nombre, huella);
+                    }
+                    cargados += 1;
+                }
+                Err(e) => {
+                    log::warn!("Audio: no se pudo leer el clip {}: {e}", ruta.display());
+                }
+            }
+        }
+        if cargados > 0 {
+            log::info!(
+                "Audio: {cargados} clip(s) registrados desde {}",
+                raiz.display()
+            );
+        }
+        cargados
     }
 
     pub fn play_2d(&self, name: impl Into<String>, volume: f32, pitch: f32, looping: bool) -> SoundHandle {
@@ -289,5 +345,164 @@ impl Drop for AudioSystem {
         if let Some(handle) = self.thread_handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+/// Extensiones de clip que el backend sabe decodificar (kira/symphonia).
+/// AIFF no está: kira 0.10 no trae códec AIFF; el importador lo sigue
+/// declarando NoConvertido en vez de copiarlo a un silencio.
+pub const EXTENSIONES_CLIP: [&str; 4] = ["wav", "mp3", "ogg", "flac"];
+
+/// Busca clips de audio bajo `raiz` (recursivo, sin seguir enlaces a
+/// carpetas ni entrar en carpetas ocultas) y devuelve pares
+/// (nombre sin extensión, ruta) ordenados por ruta. Si dos clips de
+/// carpetas distintas comparten nombre, gana el primero en orden de
+/// ruta y se avisa: la identidad del clip en C# es su nombre, así que
+/// no pueden coexistir dos con el mismo.
+pub fn buscar_clips_en(raiz: &Path) -> Vec<(String, PathBuf)> {
+    let mut encontrados: Vec<PathBuf> = Vec::new();
+    let mut pendientes = vec![raiz.to_path_buf()];
+    while let Some(dir) = pendientes.pop() {
+        let Ok(entradas) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            let es_dir = entrada
+                .file_type()
+                .map(|t| t.is_dir())
+                .unwrap_or(false);
+            if es_dir {
+                let oculta = entrada
+                    .file_name()
+                    .to_str()
+                    .map(|n| n.starts_with('.'))
+                    .unwrap_or(false);
+                if !oculta {
+                    pendientes.push(ruta);
+                }
+            } else if ruta
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| {
+                    EXTENSIONES_CLIP
+                        .iter()
+                        .any(|ext| e.eq_ignore_ascii_case(ext))
+                })
+                .unwrap_or(false)
+            {
+                encontrados.push(ruta);
+            }
+        }
+    }
+    encontrados.sort();
+
+    let mut clips: Vec<(String, PathBuf)> = Vec::new();
+    for ruta in encontrados {
+        let Some(nombre) = ruta.file_stem().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some((_, previa)) = clips.iter().find(|(n, _)| n == nombre) {
+            log::warn!(
+                "Audio: dos clips se llaman '{nombre}' ({} y {}); se registra el primero.",
+                previa.display(),
+                ruta.display()
+            );
+            continue;
+        }
+        clips.push((nombre.to_string(), ruta));
+    }
+    clips
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir_temporal(nombre: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "glass_audio_{nombre}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Sonda del defecto: un clip importado vive en la ruta espejo del
+    /// paquete, FUERA de `assets/audio/`, y debe registrarse igual.
+    /// También entran mp3/ogg/flac y no entran otros ficheros.
+    #[test]
+    fn registra_clips_fuera_de_assets_audio() {
+        let raiz = dir_temporal("fuera_de_audio");
+        let sonidos = raiz.join("NeoFPS").join("Sounds");
+        let musica = raiz.join("Musica");
+        std::fs::create_dir_all(&sonidos).unwrap();
+        std::fs::create_dir_all(&musica).unwrap();
+        // WAV real (el beep procedural) en ruta espejo de paquete.
+        std::fs::write(
+            sonidos.join("sonda_draw.wav"),
+            crate::procedural::beep_440(),
+        )
+        .unwrap();
+        std::fs::write(musica.join("sonda_tema.ogg"), b"OggS").unwrap();
+        std::fs::write(musica.join("sonda_voz.mp3"), b"ID3").unwrap();
+        std::fs::write(musica.join("sonda_ambiente.flac"), b"fLaC").unwrap();
+        std::fs::write(sonidos.join("notas.txt"), b"no es audio").unwrap();
+
+        let encontrados = buscar_clips_en(&raiz);
+        let nombres: Vec<&str> = encontrados.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            nombres,
+            vec![
+                "sonda_ambiente",
+                "sonda_tema",
+                "sonda_voz",
+                "sonda_draw"
+            ],
+            "clips hallados bajo la raíz del proyecto: {encontrados:?}"
+        );
+
+        let sistema = AudioSystem::new();
+        assert_eq!(sistema.registrar_clips_de(&raiz), 4);
+        // El backend decodifica en su hilo: el clip WAV de la ruta
+        // espejo debe quedar consultable por nombre (condición real,
+        // no un true escrito).
+        let limite = Instant::now() + Duration::from_secs(5);
+        let mut info = None;
+        while Instant::now() < limite {
+            info = crate::clip_info("sonda_draw");
+            if info.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let info = info.expect("sonda_draw no quedó registrado por nombre");
+        assert!(info.duration_secs > 0.0, "duración medida: {info:?}");
+        assert!(info.sample_rate > 0, "sample rate medido: {info:?}");
+
+        // Reescanear sin cambios no recarga nada (entrar en Play).
+        assert_eq!(sistema.registrar_clips_de(&raiz), 0);
+        // Un clip que cambia en disco sí se recarga.
+        let mut bytes = crate::procedural::beep_440();
+        bytes.push(0);
+        std::fs::write(sonidos.join("sonda_draw.wav"), bytes).unwrap();
+        assert_eq!(sistema.registrar_clips_de(&raiz), 1);
+
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn nombre_duplicado_gana_el_primero_por_ruta() {
+        let raiz = dir_temporal("duplicado");
+        for sub in ["a", "b"] {
+            let dir = raiz.join(sub);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("sonda_dup.wav"), crate::procedural::beep_440()).unwrap();
+        }
+        let encontrados = buscar_clips_en(&raiz);
+        assert_eq!(encontrados.len(), 1);
+        assert!(encontrados[0].1.ends_with("a/sonda_dup.wav"));
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 }
