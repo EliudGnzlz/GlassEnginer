@@ -318,12 +318,32 @@ jobs:
       - name: Generar AppImage
         run: |
           set -euo pipefail
+          # appimagetool actual (AppImage/appimagetool), no el de AppImageKit 12:
+          # aquel incrusta el runtime legado que hace dlopen de libfuse.so.2 y
+          # falla en distros modernas sin FUSE 2 (solo libfuse3). El runtime
+          # type2 actual es estático (musl, FUSE 3 dentro) y no pide libfuse
+          # del sistema; solo necesita fusermount/fusermount3 en el equipo.
+          # Se fija por SHA-256 porque el tag continuous es mutable: si
+          # upstream republica, el paso falla y se actualizan los hashes a
+          # conciencia, nunca se incrusta un runtime sin revisar.
           curl -fsSL -o appimagetool \
-            https://github.com/AppImage/AppImageKit/releases/download/12/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  appimagetool" | sha256sum -c -
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  runtime-x86_64" | sha256sum -c -
+          chmod +x appimagetool runtime-x86_64
           # --appimage-extract-and-run evita depender de FUSE en el runner.
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run \
+            --runtime-file runtime-x86_64 \
             dist/AppDir "dist/GlassEnginer-Launcher-${VERSION}-linux-x64.AppImage"
+          # Comprobación: runtime type2 estático, sin rastro de libfuse.so.2.
+          appimage="dist/GlassEnginer-Launcher-${VERSION}-linux-x64.AppImage"
+          "./$appimage" --appimage-version
+          if strings -a "$appimage" | grep -q "libfuse.so.2"; then
+            echo "::error::El AppImage sigue pidiendo libfuse.so.2 (runtime legado)"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
