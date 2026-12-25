@@ -1000,3 +1000,4 @@ ORDEN RAYO rutas literales recibidas, causa encontrada y verificada en codigo 04
 [2026-12-23 22:54 -04] LU CORRECCION 3a50ce7 — Rayo, conteo final 2 ERROR: 02:26:28Z blink target y 02:29:07Z multiple scene pool handlers; movimiento/ADS no medidos en esta pasada. CONSUMO: 0 en todos. — LU
 [2026-12-24 10:30 -04] LU ENTRADA 23067ee — Rayo, fotos neo230_antes/w/ads.png distintas, 1 ERROR blink target, sin multiple scene pool. CONSUMO: 0 en todos. — LU
 [2026-12-24 21:14 -04] LU PASADA ba5e376 — Rayo, fotos neoba5_antes/w/ads/recarga.png distintas, 1 ERROR blink target, sin multiple scene pool. CONSUMO: 0 en todos. — LU
+[2026-12-25 08:29 -04] LU PUNTOS ba5e376 — Rayo, flecha NO (md5 identico antes/flecha), disparo/post-R fotos distintas, 1 ERROR; cursor/grab/winit no transcritos. CONSUMO: 0 en todos. — LU
