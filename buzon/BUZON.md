@@ -1002,3 +1002,4 @@ ORDEN RAYO rutas literales recibidas, causa encontrada y verificada en codigo 04
 [2026-12-24 21:14 -04] LU PASADA ba5e376 — Rayo, fotos neoba5_antes/w/ads/recarga.png distintas, 1 ERROR blink target, sin multiple scene pool. CONSUMO: 0 en todos. — LU
 [2026-12-25 08:29 -04] LU PUNTOS ba5e376 — Rayo, flecha NO (md5 identico antes/flecha), disparo/post-R fotos distintas, 1 ERROR; cursor/grab/winit no transcritos. CONSUMO: 0 en todos. — LU
 [2026-12-25 08:54 -04] LU TRANSCRIPCION ba5e376 — Rayo, foco X11 ventana 2097154 ventana_enfocada=Some(true), contador disparo 30/60 post-R 30/60, cursor/grab no consta, 1 ERROR blink target. CONSUMO: 0 en todos. — LU
+[2026-12-25 18:53 -04] LU BINDINGS ba5e376 — Rayo, motor Vertical alt_positive up; NeoFPS importado sin upArrow; cursor/grab/winit no consta; reporte_bindings_ba5.md. CONSUMO: 0 en todos. — LU
