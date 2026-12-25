@@ -73,7 +73,8 @@ namespace UnityEngine.UI
             if (transform is null) return lista;
             for (int i = 0; i < transform.childCount; i++)
                 if (transform.GetChild(i) is RectTransform rt
-                    && rt.gameObject != null && rt.gameObject.activeInHierarchy)
+                    && rt.gameObject != null && rt.gameObject.activeInHierarchy
+                    && !(rt.gameObject.GetComponent<LayoutElement>()?.ignoreLayout ?? false))
                     lista.Add(rt);
             return lista;
         }
