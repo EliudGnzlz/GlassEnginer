@@ -221,6 +221,9 @@ namespace UnityEngine.UI
         public override float preferredWidth => (padding?.horizontal ?? 0)
             + System.Math.Max(1, constraintCount) * cellSize.x
             + System.Math.Max(0, constraintCount - 1) * spacing.x;
+        public override float preferredHeight => (padding?.vertical ?? 0)
+            + System.Math.Max(1, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount)) * cellSize.y
+            + System.Math.Max(0, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount) - 1) * spacing.y;
         public override void SetLayoutHorizontal() => Colocar();
         public override void SetLayoutVertical() => Colocar();
 
