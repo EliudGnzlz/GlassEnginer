@@ -153,6 +153,17 @@ namespace UnityEngine.UI
     /// <summary>Grupo vertical de Unity: coloca los hijos en columna.</summary>
     public class VerticalLayoutGroup : HorizontalOrVerticalLayoutGroup
     {
+        public override float preferredHeight
+        {
+            get
+            {
+                var hijos = Hijos();
+                float total = padding?.vertical ?? 0;
+                foreach (var h in hijos) total += h.sizeDelta.y;
+                if (hijos.Count > 1) total += spacing * (hijos.Count - 1);
+                return total;
+            }
+        }
         public override void SetLayoutHorizontal() => Colocar();
         public override void SetLayoutVertical() => Colocar();
 
