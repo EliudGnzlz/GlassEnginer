@@ -64,6 +64,8 @@ jobs:
 
       - name: Build de la parte C# (GlassEngine.Core)
         run: dotnet build managed/GlassEngine.Core/GlassEngine.Core.csproj
+      - name: Layout sonda gated
+        run: grep -q GLASS_LAYOUT_DORADO managed/GlassEngine.Core/Scripts/LayoutDoradoProbe.cs
 
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
