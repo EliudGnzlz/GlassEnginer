@@ -19,10 +19,16 @@ namespace UnityEngine.UI
             if (rect is null) return;
             // Cola por raíz: sube al ancestro con ILayoutController más alto.
             RectTransform raiz = rect;
-            for (var p = rect.parent as RectTransform; p != null; p = p.parent as RectTransform)
-                if (p.gameObject?.GetComponent<ILayoutController>() != null) raiz = p;
+            for (var t = rect.parent; t != null; t = t.parent)
+            {
+                var p = t.gameObject?.GetComponent<RectTransform>();
+                if (p != null && (p.gameObject.GetComponent<LayoutGroup>() != null
+                    || p.gameObject.GetComponent<ContentSizeFitter>() != null)) raiz = p;
+            }
             Cola.Add(raiz);
         }
+
+        public static void LimpiarCola() => Cola.Clear();
 
         internal static void ProcesarCola()
         {
@@ -39,7 +45,8 @@ namespace UnityEngine.UI
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<LayoutGroup>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<AspectRatioFitter>());
-            foreach (var c in controladores) c.SetLayoutHorizontal();
+            // Unity: horizontal bottom-up, vertical top-down.
+            for (int i = controladores.Count - 1; i >= 0; i--) controladores[i].SetLayoutHorizontal();
             foreach (var c in controladores) c.SetLayoutVertical();
         }
     }

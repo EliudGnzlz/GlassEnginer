@@ -26,6 +26,7 @@ namespace UnityEngine
 namespace UnityEngine.UI
 {
     /// <summary>Elemento de layout de Unity.</summary>
+    public interface ILayoutIgnorer { bool ignoreLayout { get; } }
     public interface ILayoutElement
     {
         void CalculateLayoutInputHorizontal();
@@ -76,12 +77,18 @@ namespace UnityEngine.UI
                 var hijo = transform.GetChild(i);
                 var rt = hijo?.gameObject?.GetComponent<RectTransform>();
                 if (rt != null && rt.gameObject.activeInHierarchy
-                    && !(rt.gameObject.GetComponent<LayoutElement>()?.ignoreLayout ?? false))
+                    && !IgnoraLayout(rt))
                     lista.Add(rt);
             }
             return lista;
         }
 
+        private static bool IgnoraLayout(RectTransform rt)
+        {
+            foreach (var c in rt.gameObject.GetComponents<Component>())
+                if (c is ILayoutIgnorer ig && ig.ignoreLayout) return true;
+            return rt.gameObject.GetComponent<LayoutElement>()?.ignoreLayout ?? false;
+        }
         protected Rect RectPropio => transform is RectTransform rt ? rt.rect : new Rect(0, 0, 0, 0);
 
         public virtual float minWidth => 0f;
