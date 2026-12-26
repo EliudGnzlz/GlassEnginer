@@ -7629,7 +7629,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// cruce. Las instancias creadas a mitad de tick entran en el
     /// siguiente frame.
     [UnmanagedCallersOnly(EntryPoint = "TickAllScripts")]
-    public static void TickAllScripts(float deltaTime)
+    public static void TickAllScripts(float deltaTime) =>
+        TickAllScriptsInterno(deltaTime);
+
+    // Cuerpo del tick, llamable desde managed (la sonda del puente
+    // Canvas/DDOL simula el tick de fallback de un motor anterior;
+    // un método [UnmanagedCallersOnly] no se puede llamar directo).
+    internal static void TickAllScriptsInterno(float deltaTime)
     {
         try
         {
@@ -8101,7 +8107,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     // protocolo de búfer.
                     _sondaLegacyHecha = true;
                     _motorAnunciaFaseCanvas = false;
-                    TickAllScripts(0.016f);
+                    TickAllScriptsInterno(0.016f);
                     break;
             }
 
