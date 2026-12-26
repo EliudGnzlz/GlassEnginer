@@ -45,6 +45,11 @@ namespace GlassEngine.Core.Scripts
             LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt2);
             LayoutRebuilder.ProcesarCola();
             Debug.Log($"[LayoutDorado] cola raices distintas delta={LayoutRebuilder.Reconstrucciones-antes2}");
+            // ascenso desde hijo
+            var antes3 = LayoutRebuilder.Reconstrucciones;
+            var hijo0 = padre.transform.GetChild(0).gameObject.GetComponent<RectTransform>();
+            LayoutRebuilder.MarkLayoutForRebuild(hijo0); LayoutRebuilder.ProcesarCola();
+            Debug.Log($"[LayoutDorado] ascenso hijo delta={LayoutRebuilder.Reconstrucciones-antes3} x={hijo0.anchoredPosition.x}");
             Debug.Log("[LayoutDorado] FIN");
         }
     }
