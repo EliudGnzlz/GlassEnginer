@@ -791,6 +791,14 @@ type CanvasUpdatePhaseFn = unsafe extern "system" fn(i32) -> i32;
 /// 3 limpiar y leer, 4 motor anterior sin anuncio + tick de fallback. Solo responde con GLASS_CANVAS_DDOL_PROBE=1
 /// en el entorno; sin él devuelve error. Opcional.
 type CanvasDdolProbeFn = unsafe extern "system" fn(i32, u64, u64, u64, *mut u8, i32) -> i32;
+/// LayoutDoradoProbeRun(búfer, capacidad) -> i32: JSON de la sonda
+/// E2E layout-ui (escenario dorado: grupo horizontal, ignoreLayout,
+/// cola por raíz, ascenso desde hijo, ContentSizeFitter). La
+/// medición reconstruye el escenario limpio en cada llamada, así
+/// que es idempotente ante la doble invocación del protocolo de
+/// búfer. Solo responde con GLASS_LAYOUT_DORADO=1 en el entorno;
+/// sin él devuelve error. Opcional.
+type LayoutDoradoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// InitCanvasPhaseBridge(): anuncio de handshake al inicializar —
 /// este motor llama a CanvasUpdatePhase cada frame pintado, así
 /// que el tick Play de la fachada deja de drenar (sin doble
@@ -1001,6 +1009,8 @@ pub struct ScriptHost {
     canvas_update_phase_fn: Option<CanvasUpdatePhaseFn>,
     /// Opcional (puente Canvas/DDOL): sonda E2E gated por entorno.
     canvas_ddol_probe_fn: Option<CanvasDdolProbeFn>,
+    /// Opcional (layout-ui): sonda E2E dorada gated por entorno.
+    layout_dorado_probe_fn: Option<LayoutDoradoProbeFn>,
     contact_event_fn: Option<DispatchContactEventFn>,
     anim_event_fn: Option<DispatchAnimEventFn>,
     state_event_fn: Option<DispatchStateEventFn>,
@@ -1123,6 +1133,7 @@ impl ScriptHost {
             tick_all_fn: None,
             canvas_update_phase_fn: None,
             canvas_ddol_probe_fn: None,
+            layout_dorado_probe_fn: None,
             contact_event_fn: None,
             anim_event_fn: None,
             state_event_fn: None,
@@ -2780,6 +2791,13 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        self.layout_dorado_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<LayoutDoradoProbeFn>(
+                bridge_type,
+                pdcstr!("LayoutDoradoProbeRun"),
+            )
+            .ok()
+            .map(|f| *f);
         // Domain reload equivalente (frente 3): resolución tolerante
         // — una fachada anterior no lo exporta y los estáticos de
         // usuario sobreviven entre Play y Play, declarado aquí.
@@ -3244,6 +3262,19 @@ impl ScriptHost {
     ) -> Option<String> {
         let f = self.canvas_ddol_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(accion, raiz, hijo, suelta, buf, cap) })
+    }
+
+    /// JSON de la sonda E2E layout-ui (valores medidos en C# del
+    /// escenario dorado: x/y de los 3 hijos, deltas de cola de la
+    /// misma raíz y de raíces distintas, delta y x del ascenso
+    /// desde un hijo, sizeDelta tras ContentSizeFitter). Cada
+    /// llamada reconstruye el escenario limpio, así que es
+    /// idempotente ante la doble invocación del protocolo de
+    /// búfer. `None` sin export o sin GLASS_LAYOUT_DORADO=1 (la
+    /// sonda está gated y no responde en uso normal).
+    pub fn layout_dorado_probe(&mut self) -> Option<String> {
+        let f = self.layout_dorado_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
     /// Entrega un evento de contacto a los scripts de UNA entidad (la
