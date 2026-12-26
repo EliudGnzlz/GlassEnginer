@@ -275,6 +275,43 @@ fn asertar_dorados(v: &serde_json::Value) {
         "HeightControlsWidth ratio 2: 60*2: {v}"
     );
     assert_eq!(numero(v, "aspecto_alto_y"), 60.0, "aspecto alto intacto: {v}");
+    // Anidado top-down horizontal: el Grid asigna ancho 100 al
+    // grupo vertical hijo y este reparte ese ancho al nieto
+    // (sizeDelta.x=100, x=50); bottom-up daría 10/x=5.
+    assert_eq!(numero(v, "anidado_h_nieto_x"), 50.0, "nieto H x top-down: {v}");
+    assert_eq!(
+        numero(v, "anidado_h_nieto_size_x"),
+        100.0,
+        "nieto H sizeDelta.x top-down: {v}"
+    );
+    assert_eq!(numero(v, "anidado_h_nieto_y"), 70.0, "nieto H y: {v}");
+    // El fitter vertical dimensiona antes de que el grupo coloque:
+    // hijos en y=50/15 dentro del alto nuevo 60.
+    assert_eq!(
+        numero(v, "fitter_vertical_hijo0_y"),
+        50.0,
+        "fitter vertical hijo0 y: {v}"
+    );
+    assert_eq!(
+        numero(v, "fitter_vertical_hijo1_y"),
+        15.0,
+        "fitter vertical hijo1 y: {v}"
+    );
+    // Aspecto en grupo: la fase vertical estira el alto a 100 y
+    // HeightControlsWidth recalcula el ancho a 200.
+    assert_eq!(
+        numero(v, "aspecto_grupo_size_x"),
+        200.0,
+        "aspecto en grupo ancho recalculado en fase V: {v}"
+    );
+    assert_eq!(
+        numero(v, "aspecto_grupo_size_y"),
+        100.0,
+        "aspecto en grupo alto estirado: {v}"
+    );
+    // Preferred 0 declarado ocupa 0: hijo0 x=0, hijo1 x=25.
+    assert_eq!(numero(v, "pref_cero_hijo0_x"), 0.0, "preferred 0 hijo0 x: {v}");
+    assert_eq!(numero(v, "pref_cero_hijo1_x"), 25.0, "preferred 0 hijo1 x: {v}");
 }
 
 #[test]

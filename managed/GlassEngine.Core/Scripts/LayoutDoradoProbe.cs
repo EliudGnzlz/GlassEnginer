@@ -44,6 +44,10 @@ namespace GlassEngine.Core.Scripts
             public float FitterVerticalSizeX, FitterVerticalSizeY;
             public float AspectoAnchoX, AspectoAnchoY;
             public float AspectoAltoX, AspectoAltoY;
+            public float AnidadoHNietoX, AnidadoHNietoSizeX, AnidadoHNietoY;
+            public float FitterVerticalHijo0Y, FitterVerticalHijo1Y;
+            public float AspectoGrupoSizeX, AspectoGrupoSizeY;
+            public float PrefCeroHijo0X, PrefCeroHijo1X;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -228,13 +232,15 @@ namespace GlassEngine.Core.Scripts
             var padreF = Crear("FitterVerticalPadre", null, 90f, 10f);
             var grupoF = padreF.gameObject.AddComponent<VerticalLayoutGroup>();
             grupoF.spacing = 10f;
-            Crear("FV0", padreF.gameObject, 50f, 20f);
-            Crear("FV1", padreF.gameObject, 50f, 30f);
+            var fv0 = Crear("FV0", padreF.gameObject, 50f, 20f);
+            var fv1 = Crear("FV1", padreF.gameObject, 50f, 30f);
             var fitterV = padreF.gameObject.AddComponent<ContentSizeFitter>();
             fitterV.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             LayoutRebuilder.ForceRebuildLayoutImmediate(padreF);
             r.FitterVerticalSizeX = padreF.sizeDelta.x;
             r.FitterVerticalSizeY = padreF.sizeDelta.y;
+            r.FitterVerticalHijo0Y = fv0.anchoredPosition.y;
+            r.FitterVerticalHijo1Y = fv1.anchoredPosition.y;
 
             // AspectRatioFitter: ancho controla alto (80x10, ratio 2
             // -> 80x40) y alto controla ancho (10x60 -> 120x60).
@@ -252,6 +258,47 @@ namespace GlassEngine.Core.Scripts
             LayoutRebuilder.ForceRebuildLayoutImmediate(aspectoB);
             r.AspectoAltoX = aspectoB.sizeDelta.x;
             r.AspectoAltoY = aspectoB.sizeDelta.y;
+
+            // Anidado top-down horizontal: Grid asigna ancho 100 al
+            // grupo vertical hijo (ancho viejo 10) y este reparte
+            // despues ese ancho a su hijo; bottom-up daria 10/x=5.
+            var raizH = Crear("AnidadoHRaiz", null, 200f, 200f);
+            var gridH = raizH.gameObject.AddComponent<GridLayoutGroup>();
+            gridH.cellSize = new Vector2(100f, 80f);
+            gridH.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            gridH.constraintCount = 1;
+            var innerH = Crear("AnidadoHInner", raizH.gameObject, 10f, 80f);
+            innerH.gameObject.AddComponent<VerticalLayoutGroup>();
+            var nietoH = Crear("AnidadoHNieto", innerH.gameObject, 50f, 20f);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(raizH);
+            r.AnidadoHNietoX = nietoH.anchoredPosition.x;
+            r.AnidadoHNietoSizeX = nietoH.sizeDelta.x;
+            r.AnidadoHNietoY = nietoH.anchoredPosition.y;
+
+            // Aspecto dentro de grupo: HeightControlsWidth ratio 2,
+            // hijo 10x20 en Horizontal 200x100. La fase vertical del
+            // grupo estira el alto a 100 y el aspecto recalcula el
+            // ancho a 200 en esa misma fase.
+            var padreA = Crear("AspectoGrupoPadre", null, 200f, 100f);
+            padreA.gameObject.AddComponent<HorizontalLayoutGroup>();
+            var hijoA = Crear("AspectoGrupoHijo", padreA.gameObject, 10f, 20f);
+            var fitterG = hijoA.gameObject.AddComponent<UnityEngine.UI.AspectRatioFitter>();
+            fitterG.aspectMode = UnityEngine.UI.AspectRatioFitter.AspectMode.HeightControlsWidth;
+            fitterG.aspectRatio = 2f;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(padreA);
+            r.AspectoGrupoSizeX = hijoA.sizeDelta.x;
+            r.AspectoGrupoSizeY = hijoA.sizeDelta.y;
+
+            // Preferred 0 declarado: hijo con LayoutElement
+            // preferredWidth=0 ocupa 0 y el siguiente va a x=25.
+            var padreP = Crear("PrefCeroPadre", null, 200f, 100f);
+            var grupoP = padreP.gameObject.AddComponent<HorizontalLayoutGroup>();
+            var p0 = Crear("P0", padreP.gameObject, 50f, 20f);
+            p0.gameObject.AddComponent<LayoutElement>().preferredWidth = 0f;
+            var p1 = Crear("P1", padreP.gameObject, 50f, 20f);
+            grupoP.SetLayoutHorizontal();
+            r.PrefCeroHijo0X = p0.anchoredPosition.x;
+            r.PrefCeroHijo1X = p1.anchoredPosition.x;
         }
     }
 }

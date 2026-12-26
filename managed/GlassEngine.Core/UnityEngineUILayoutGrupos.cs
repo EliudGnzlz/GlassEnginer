@@ -113,30 +113,36 @@ namespace UnityEngine.UI
             }
         }
 
-        /// <summary>Ancho que el grupo asigna al hijo: el preferred de
-        /// su ILayoutElement de mayor prioridad si lo declara, si no
-        /// su ancho actual.</summary>
-        protected static float AnchoPreferido(RectTransform h)
+        // Preferred declarado del hijo: el de su ILayoutElement de
+        // mayor layoutPriority que lo declara (>= 0; en el contrato
+        // de Unity < 0 es "no declarado" y 0 es un valor valido),
+        // con desempate por maximo a igual prioridad como
+        // LayoutUtility. Sin declaracion, el tamano actual.
+        private static float Preferido(RectTransform h, bool horizontal)
         {
-            ILayoutElement? mejor = null;
+            float? mejor = null;
+            int mejorPrioridad = int.MinValue;
             foreach (var c in h.gameObject.GetComponents<Component>())
-                if (c is ILayoutElement e && e.preferredWidth > 0f
-                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
-                    mejor = e;
-            return mejor?.preferredWidth ?? h.rect.width;
+            {
+                if (c is not ILayoutElement e) continue;
+                float valor = horizontal ? e.preferredWidth : e.preferredHeight;
+                if (valor < 0f) continue;
+                if (mejor is null || e.layoutPriority > mejorPrioridad)
+                {
+                    mejor = valor;
+                    mejorPrioridad = e.layoutPriority;
+                }
+                else if (e.layoutPriority == mejorPrioridad)
+                    mejor = System.Math.Max(mejor.Value, valor);
+            }
+            return mejor ?? (horizontal ? h.rect.width : h.rect.height);
         }
 
-        /// <summary>Alto que el grupo asigna al hijo, espejo de
-        /// <see cref="AnchoPreferido"/>.</summary>
-        protected static float AltoPreferido(RectTransform h)
-        {
-            ILayoutElement? mejor = null;
-            foreach (var c in h.gameObject.GetComponents<Component>())
-                if (c is ILayoutElement e && e.preferredHeight > 0f
-                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
-                    mejor = e;
-            return mejor?.preferredHeight ?? h.rect.height;
-        }
+        protected static float AnchoPreferido(RectTransform h) =>
+            Preferido(h, true);
+
+        protected static float AltoPreferido(RectTransform h) =>
+            Preferido(h, false);
 
         /// <summary>Escribe solo el eje X del hijo (posición y, si el
         /// grupo controla el ancho, sizeDelta.x). El eje Y queda
@@ -213,9 +219,9 @@ namespace UnityEngine.UI
             float x = rect.xMin + (padding?.left ?? 0);
             foreach (var h in Hijos())
             {
-                float w = AnchoPreferido(h);
-                EscribirX(h, x + w * h.pivot.x,
-                    childControlWidth || childForceExpandWidth ? w : null);
+                bool controla = childControlWidth || childForceExpandWidth;
+                float w = controla ? AnchoPreferido(h) : h.rect.width;
+                EscribirX(h, x + w * h.pivot.x, controla ? w : null);
                 x += w + spacing;
             }
         }
@@ -226,7 +232,7 @@ namespace UnityEngine.UI
             float alto = rect.height - (padding?.vertical ?? 0);
             foreach (var h in Hijos())
             {
-                float hh = childControlHeight ? alto : AltoPreferido(h);
+                float hh = childControlHeight ? alto : h.rect.height;
                 EscribirY(h,
                     rect.yMax - (padding?.top ?? 0) - hh * (1f - h.pivot.y),
                     childControlHeight || childForceExpandHeight ? hh : null);
@@ -266,7 +272,7 @@ namespace UnityEngine.UI
             float ancho = rect.width - (padding?.horizontal ?? 0);
             foreach (var h in Hijos())
             {
-                float w = childControlWidth ? ancho : AnchoPreferido(h);
+                float w = childControlWidth ? ancho : h.rect.width;
                 EscribirX(h,
                     rect.xMin + (padding?.left ?? 0) + w * h.pivot.x,
                     childControlWidth || childForceExpandWidth ? w : null);
@@ -279,9 +285,9 @@ namespace UnityEngine.UI
             float y = rect.yMax - (padding?.top ?? 0);
             foreach (var h in Hijos())
             {
-                float hh = AltoPreferido(h);
-                EscribirY(h, y - hh * (1f - h.pivot.y),
-                    childControlHeight || childForceExpandHeight ? hh : null);
+                bool controla = childControlHeight || childForceExpandHeight;
+                float hh = controla ? AltoPreferido(h) : h.rect.height;
+                EscribirY(h, y - hh * (1f - h.pivot.y), controla ? hh : null);
                 y -= hh + spacing;
             }
         }
@@ -318,28 +324,62 @@ namespace UnityEngine.UI
         public Constraint constraint { get; set; } = Constraint.Flexible;
         public int constraintCount { get; set; } = 2;
 
-        public override float preferredWidth => (padding?.horizontal ?? 0)
-            + System.Math.Max(1, constraintCount) * cellSize.x
-            + System.Math.Max(0, constraintCount - 1) * spacing.x;
-        public override float preferredHeight => (padding?.vertical ?? 0)
-            + System.Math.Max(1, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount)) * cellSize.y
-            + System.Math.Max(0, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount) - 1) * spacing.y;
+        // Columnas del reparto preferred: fijas, derivadas de las
+        // filas fijas, o constraintCount en Flexible (declarado: sin
+        // ancho asignado no hay reparto flexible que medir).
+        private int ColumnasPreferidas(int hijos) => constraint switch
+        {
+            Constraint.FixedColumnCount => System.Math.Max(1, constraintCount),
+            Constraint.FixedRowCount => System.Math.Max(1,
+                (hijos + System.Math.Max(1, constraintCount) - 1)
+                    / System.Math.Max(1, constraintCount)),
+            _ => System.Math.Max(1, constraintCount),
+        };
+
+        private int FilasPreferidas(int hijos)
+        {
+            int columnas = ColumnasPreferidas(hijos);
+            return System.Math.Max(1, (hijos + columnas - 1) / columnas);
+        }
+
+        public override float preferredWidth
+        {
+            get
+            {
+                int columnas = ColumnasPreferidas(Hijos().Count);
+                return (padding?.horizontal ?? 0)
+                    + columnas * cellSize.x
+                    + System.Math.Max(0, columnas - 1) * spacing.x;
+            }
+        }
+        public override float preferredHeight
+        {
+            get
+            {
+                int filas = FilasPreferidas(Hijos().Count);
+                return (padding?.vertical ?? 0)
+                    + filas * cellSize.y
+                    + System.Math.Max(0, filas - 1) * spacing.y;
+            }
+        }
         // Cada fase escribe solo su eje; el número de columnas se
         // lee del ancho propio en ambas (lectura, no escritura), así
         // la fila de la fase vertical sale del mismo reparto que la
         // columna de la horizontal aunque el ancho cambiara entre
         // fases por un fitter del propio objeto.
-        private int Columnas(Rect rect) =>
-            constraint == Constraint.FixedColumnCount
-                ? System.Math.Max(1, constraintCount)
-                : System.Math.Max(1, (int)((rect.width - (padding?.horizontal ?? 0) + spacing.x)
-                    / System.Math.Max(1f, cellSize.x + spacing.x)));
+        private int Columnas(Rect rect, int hijos) => constraint switch
+        {
+            Constraint.FixedColumnCount => System.Math.Max(1, constraintCount),
+            Constraint.FixedRowCount => ColumnasPreferidas(hijos),
+            _ => System.Math.Max(1, (int)((rect.width - (padding?.horizontal ?? 0) + spacing.x)
+                / System.Math.Max(1f, cellSize.x + spacing.x))),
+        };
 
         public override void SetLayoutHorizontal()
         {
             var hijos = Hijos();
             Rect rect = RectPropio;
-            int columnas = Columnas(rect);
+            int columnas = Columnas(rect, hijos.Count);
             for (int i = 0; i < hijos.Count; i++)
             {
                 int col = i % columnas;
@@ -355,7 +395,7 @@ namespace UnityEngine.UI
         {
             var hijos = Hijos();
             Rect rect = RectPropio;
-            int columnas = Columnas(rect);
+            int columnas = Columnas(rect, hijos.Count);
             for (int i = 0; i < hijos.Count; i++)
             {
                 int fila = i / columnas;
@@ -403,7 +443,7 @@ namespace UnityEngine.UI
                     (false, _) => e.minHeight,
                 };
                 if (valor >= 0f
-                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
+                    && (mejor is null || e.layoutPriority > mejor.layoutPriority))
                     mejor = e;
             }
             return mejor;
@@ -434,12 +474,14 @@ namespace UnityEngine.UI
         }
     }
 
-    /// <summary>Ajuste de proporción de Unity, con mecanismo real
-    /// por eje: HeightControlsWidth escribe el ancho en la fase
-    /// horizontal y WidthControlsHeight el alto en la vertical;
-    /// FitInParent/EnvelopeParent calculan cada eje desde el rect
-    /// del padre en su fase, sin leer el eje que la otra fase acaba
-    /// de escribir. Sin padre RectTransform, esos dos modos no
+    /// <summary>Ajuste de proporción de Unity, con mecanismo real.
+    /// Es el autocontrolador que en Unity recalcula en las dos
+    /// fases (UpdateRect): el eje controlado depende del otro eje,
+    /// que el grupo padre puede cambiar en la fase contraria, así
+    /// que WidthControlsHeight reescribe el alto y
+    /// HeightControlsWidth el ancho en ambas fases, y
+    /// FitInParent/EnvelopeParent reescriben los dos desde el rect
+    /// del padre. Sin padre RectTransform, esos dos modos no
     /// escriben nada (declarado: no hay rect contra el que ajustar).
     /// Ojo: existe además UnityEngine.AspectRatioFitter (modo
     /// string, puente al dato nativo que aplica el layout de Rust);
@@ -465,38 +507,34 @@ namespace UnityEngine.UI
         private Rect? RectPadre =>
             transform?.parent?.gameObject?.GetComponent<RectTransform>()?.rect;
 
-        public void SetLayoutHorizontal()
-        {
-            if (aspectRatio <= 0f) return;
-            var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
-            float? ancho = aspectMode switch
-            {
-                AspectMode.HeightControlsWidth => rt.sizeDelta.y * aspectRatio,
-                AspectMode.FitInParent when RectPadre is Rect p =>
-                    System.Math.Min(p.width, p.height * aspectRatio),
-                AspectMode.EnvelopeParent when RectPadre is Rect p =>
-                    System.Math.Max(p.width, p.height * aspectRatio),
-                _ => null,
-            };
-            if (ancho.HasValue)
-                rt.sizeDelta = new Vector2(ancho.Value, rt.sizeDelta.y);
-        }
+        public void SetLayoutHorizontal() => Actualizar();
+        public void SetLayoutVertical() => Actualizar();
 
-        public void SetLayoutVertical()
+        private void Actualizar()
         {
             if (aspectRatio <= 0f) return;
             var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
-            float? alto = aspectMode switch
+            Vector2 size = rt.sizeDelta;
+            switch (aspectMode)
             {
-                AspectMode.WidthControlsHeight => rt.sizeDelta.x / aspectRatio,
-                AspectMode.FitInParent when RectPadre is Rect p =>
-                    System.Math.Min(p.height, p.width / aspectRatio),
-                AspectMode.EnvelopeParent when RectPadre is Rect p =>
-                    System.Math.Max(p.height, p.width / aspectRatio),
-                _ => null,
-            };
-            if (alto.HasValue)
-                rt.sizeDelta = new Vector2(rt.sizeDelta.x, alto.Value);
+                case AspectMode.WidthControlsHeight:
+                    size.y = size.x / aspectRatio;
+                    break;
+                case AspectMode.HeightControlsWidth:
+                    size.x = size.y * aspectRatio;
+                    break;
+                case AspectMode.FitInParent when RectPadre is Rect p:
+                    size.x = System.Math.Min(p.width, p.height * aspectRatio);
+                    size.y = size.x / aspectRatio;
+                    break;
+                case AspectMode.EnvelopeParent when RectPadre is Rect p:
+                    size.x = System.Math.Max(p.width, p.height * aspectRatio);
+                    size.y = size.x / aspectRatio;
+                    break;
+                default:
+                    return;
+            }
+            rt.sizeDelta = size;
         }
     }
 }

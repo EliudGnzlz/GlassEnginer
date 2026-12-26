@@ -14,11 +14,12 @@ Cada fase escribe solo su eje en Horizontal, Vertical y Grid
 `ContentSizeFitter` ajusta solo el eje de su fase según
 `horizontalFit`/`verticalFit`, contra el `ILayoutElement` de
 mayor `layoutPriority` que declara el valor. `AspectRatioFitter`
-tiene mecanismo real: `HeightControlsWidth` escribe el ancho en
-la fase horizontal, `WidthControlsHeight` el alto en la vertical,
-y `FitInParent`/`EnvelopeParent` calculan cada eje desde el rect
-del padre en su fase; sin padre `RectTransform` esos dos modos no
-escriben nada (declarado).
+tiene mecanismo real y, como en Unity, recalcula en las dos
+fases: el eje controlado depende del otro, que el grupo padre
+puede cambiar en la fase contraria. Sin padre `RectTransform`,
+`FitInParent`/`EnvelopeParent` no escriben nada (declarado), y
+la duplicidad con `UnityEngine.AspectRatioFitter` (string,
+puente nativo) queda declarada para unificar en su bloque.
 
 Convención del rect propio: origen en la esquina inferior
 izquierda, `anchoredPosition` desde esa esquina (dorado 25/0/85),
