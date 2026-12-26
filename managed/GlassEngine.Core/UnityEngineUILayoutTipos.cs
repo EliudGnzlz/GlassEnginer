@@ -4,6 +4,7 @@ namespace UnityEngine.UI
     public static class LayoutRebuilder
     {
         internal static int Reconstrucciones { get; private set; }
+        static LayoutRebuilder() { Canvas.willRenderCanvases += ProcesarCola; }
         private static readonly System.Collections.Generic.HashSet<RectTransform> Cola =
             new System.Collections.Generic.HashSet<RectTransform>();
 
