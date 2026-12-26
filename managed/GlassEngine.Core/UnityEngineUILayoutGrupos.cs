@@ -218,6 +218,9 @@ namespace UnityEngine.UI
         public Constraint constraint { get; set; } = Constraint.Flexible;
         public int constraintCount { get; set; } = 2;
 
+        public override float preferredWidth => (padding?.horizontal ?? 0)
+            + System.Math.Max(1, constraintCount) * cellSize.x
+            + System.Math.Max(0, constraintCount - 1) * spacing.x;
         public override void SetLayoutHorizontal() => Colocar();
         public override void SetLayoutVertical() => Colocar();
 
