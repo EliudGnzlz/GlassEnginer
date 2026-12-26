@@ -17,6 +17,15 @@
 //! dorados: cada medición reconstruye el escenario limpio, así
 //! que la doble invocación del protocolo de búfer es idempotente.
 //!
+//! El puente de escena del test es un adaptador fino sobre una
+//! `SceneState` real de glass_core —la misma creación de entidad
+//! vacía, reparentado y enumeración de hijos que usa el puente
+//! de la app—, porque el escenario nace con `new GameObject()`:
+//! sin puente no hay entidad nativa y el recorrido de
+//! descendientes de la fachada no encuentra los controladores
+//! (medido en CI: posiciones 0 y fitter sin aplicar, con los
+//! deltas de cola correctos).
+//!
 //! Skip declarado por entorno: sin dotnet/DLL compilada (la VM de
 //! desarrollo no tiene dotnet) el test se salta con evidencia en
 //! el log; en CI, donde dotnet build precede a cargo test, corre
@@ -25,8 +34,83 @@
 //! enciende solo para sí.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use glass_scripting::ScriptHost;
+use glass_core::scene::SceneState;
+use glass_scripting::bridge::SceneBridge;
+use glass_scripting::{register_scene_bridge, ScriptHost, TransformFfi};
+
+/// Adaptador de escena real para la sonda: misma semántica que
+/// `EngineSceneBridge` de la app para entidad vacía y jerarquía.
+struct PuenteEscenaReal {
+    escena: Arc<Mutex<SceneState>>,
+}
+
+impl SceneBridge for PuenteEscenaReal {
+    fn get_transform(&self, entity_id: u64) -> Option<TransformFfi> {
+        let escena = self.escena.lock().ok()?;
+        let ent = escena.get_entity(entity_id)?;
+        Some(TransformFfi {
+            position: ent.transform.position,
+            rotation: ent.transform.rotation_quat(),
+            scale: ent.transform.scale,
+        })
+    }
+
+    fn set_transform(&self, entity_id: u64, transform: TransformFfi) -> bool {
+        let Ok(mut escena) = self.escena.lock() else {
+            return false;
+        };
+        let Some(ent) = escena.get_entity_mut(entity_id) else {
+            return false;
+        };
+        ent.transform.position = transform.position;
+        ent.transform.set_rotation_quat(transform.rotation);
+        ent.transform.scale = transform.scale;
+        true
+    }
+
+    fn get_parent(&self, entity_id: u64) -> Option<u64> {
+        self.escena
+            .lock()
+            .ok()?
+            .get_entity(entity_id)
+            .and_then(|e| e.parent)
+    }
+
+    fn get_children(&self, entity_id: u64) -> Vec<u64> {
+        let Ok(escena) = self.escena.lock() else {
+            return Vec::new();
+        };
+        escena
+            .get_entity(entity_id)
+            .map(|e| e.children.clone())
+            .unwrap_or_default()
+    }
+
+    fn get_entity_name(&self, entity_id: u64) -> Option<String> {
+        self.escena
+            .lock()
+            .ok()?
+            .get_entity(entity_id)
+            .map(|e| e.name.clone())
+    }
+
+    fn set_parent(&self, entity_id: u64, parent_id: Option<u64>) -> bool {
+        let Ok(mut escena) = self.escena.lock() else {
+            return false;
+        };
+        escena.reparent(entity_id, parent_id)
+    }
+
+    fn create_empty_entity(&self, name: &str) -> Option<u64> {
+        let Ok(mut escena) = self.escena.lock() else {
+            return None;
+        };
+        let nombre = if name.is_empty() { "Entity" } else { name };
+        Some(escena.create_entity(nombre.to_string(), vec!["Transform".to_string()]))
+    }
+}
 
 fn en_ci() -> bool {
     std::env::var_os("CI").is_some_and(|v| v != "false" && !v.is_empty())
@@ -113,11 +197,15 @@ fn e2e_dorado_layout() {
     }
     // La sonda C# solo responde con la variable encendida.
     std::env::set_var("GLASS_LAYOUT_DORADO", "1");
+    register_scene_bridge(Box::new(PuenteEscenaReal {
+        escena: Arc::new(Mutex::new(SceneState::new())),
+    }));
 
     let mut host = ScriptHost::new();
     if let Err(e) = host.initialize(&assembly_dir) {
         assert!(!en_ci(), "en CI CoreCLR debe inicializar: {e:?}");
         eprintln!("SKIP declarado por entorno: CoreCLR no inicializa aquí: {e:?}");
+        register_scene_bridge(Box::new(glass_scripting::bridge::NullBridge));
         std::env::remove_var("GLASS_LAYOUT_DORADO");
         return;
     }
@@ -131,5 +219,6 @@ fn e2e_dorado_layout() {
         asertar_dorados(&v);
     }
 
+    register_scene_bridge(Box::new(glass_scripting::bridge::NullBridge));
     std::env::remove_var("GLASS_LAYOUT_DORADO");
 }
