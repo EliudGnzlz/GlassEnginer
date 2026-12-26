@@ -240,8 +240,8 @@ namespace UnityEngine.UI
 
         private void Ajustar()
         {
-            if (transform is not RectTransform rt) return;
-            var elemento = GetComponent<ILayoutElement>();
+            var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
+            var elemento = GetComponent<LayoutGroup>() as ILayoutElement ?? GetComponent<LayoutElement>() as ILayoutElement;
             if (elemento is null) return;
             elemento.CalculateLayoutInputHorizontal();
             elemento.CalculateLayoutInputVertical();
