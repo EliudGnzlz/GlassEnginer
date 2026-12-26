@@ -3882,9 +3882,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     [UnmanagedCallersOnly(EntryPoint = "InitDontDestroyOnLoadQueryBridge")]
     public static void InitDontDestroyOnLoadQueryBridge(IntPtr isDontDestroyFn)
     {
-        if (isDontDestroyFn != IntPtr.Zero)
-            _entityIsDontDestroyOnLoad =
-                Marshal.GetDelegateForFunctionPointer<EntityIsDontDestroyOnLoadDelegate>(isDontDestroyFn);
+        _entityIsDontDestroyOnLoad = isDontDestroyFn != IntPtr.Zero
+            ? Marshal.GetDelegateForFunctionPointer<EntityIsDontDestroyOnLoadDelegate>(isDontDestroyFn)
+            : null;
 
         Log(2, "GlassEngine.Core DontDestroyOnLoadQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -7722,13 +7722,30 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 Log(4, $"Error en MonoBehaviourHost.AfterUpdates: {ex.Message}");
             }
 
-            // Sin flush Canvas aquí (puente Canvas/DDOL): la
-            // reconstrucción UI ya no vive dentro del tick Play,
-            // porque en Edit no hay tick y la vista se pinta igual.
-            // El motor llama a la fase Canvas general
-            // (CanvasUpdatePhase) una vez por frame pintado, tras
-            // este tick y antes de renderizar, en Edit y en Play:
-            // ese es el único drenaje, sin doble flush en Play.
+            // Flush Canvas (puente Canvas/DDOL): con un motor que
+            // anuncia la fase (InitCanvasPhaseBridge al inicializar,
+            // o la primera llamada a CanvasUpdatePhase), el drenaje
+            // vive en la fase pre-render del motor —una vez por
+            // frame pintado, también en Edit— y aquí NO se drena:
+            // sin doble flush en Play. Con un motor ANTERIOR a la
+            // fase (DLL nueva + binario viejo: nadie anuncia ni
+            // llama CanvasUpdatePhase), este tick es el único
+            // drenaje posible y ejecuta la fase completa como
+            // fallback declarado, para no dejar la UI sin
+            // reconstruir en Play; en Edit ese motor viejo sigue
+            // sin fase, como antes de este puente.
+            if (!_motorAnunciaFaseCanvas)
+            {
+                try
+                {
+                    UnityEngine.UI.CanvasUpdateRegistry.instance
+                        .EjecutarFaseCanvas(true);
+                }
+                catch (Exception ex)
+                {
+                    Log(4, $"Error en la fase Canvas de fallback del tick: {ex.Message}");
+                }
+            }
         }
         finally
         {
@@ -7951,14 +7968,42 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// flush UI del frame (el tick Play ya no reconstruye, sin
     /// doble drenaje). Devuelve cuántos elementos reconstruyó o
     /// -1 ante error interno ya logueado. Un binario Rust anterior
-    /// no lo llama y el flush de esta fachada no corre (la pareja
-    /// vieja motor+DLL conserva su flush en el tick).
+    /// no lo llama ni anuncia la fase (InitCanvasPhaseBridge): el
+    /// tick Play de esta fachada ejecuta la fase como fallback
+    /// declarado, para que DLL nueva + motor viejo no deje la UI
+    /// sin reconstruir.
     /// </summary>
+    // Handshake de la fase Canvas: true cuando el motor anuncia
+    // que llama a CanvasUpdatePhase cada frame pintado
+    // (InitCanvasPhaseBridge al inicializar el host, o la primera
+    // llamada a la propia fase). Mientras sea false, el tick Play
+    // ejecuta la fase como fallback (motor anterior + DLL nueva).
+    private static bool _motorAnunciaFaseCanvas;
+
+    /// <summary>
+    /// Export opcional nuevo (puente Canvas/DDOL): el motor lo
+    /// llama al inicializar el host para anunciar que ejecutará
+    /// la fase Canvas pre-render cada frame pintado. Con el
+    /// anuncio, el tick Play deja de drenar (sin doble flush);
+    /// sin él (motor anterior), el tick conserva el drenaje como
+    /// fallback declarado.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "InitCanvasPhaseBridge")]
+    public static void InitCanvasPhaseBridge()
+    {
+        _motorAnunciaFaseCanvas = true;
+        Log(2, "GlassEngine.Core CanvasPhaseBridge inicializado exitosamente desde Rust.");
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "CanvasUpdatePhase")]
     public static int CanvasUpdatePhase(int enJuego)
     {
         try
         {
+            // La llamada misma prueba el soporte aunque el anuncio
+            // de inicialización se hubiera perdido: desde aquí el
+            // tick ya no drena.
+            _motorAnunciaFaseCanvas = true;
             return UnityEngine.UI.CanvasUpdateRegistry.instance
                 .EjecutarFaseCanvas(enJuego != 0);
         }
@@ -8000,6 +8045,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static readonly ElementoSondaCanvas _sondaElementoGrafico = new();
     private static int _sondaCallbackWillRender;
     private static bool _sondaPreparada;
+    private static bool _sondaLegacyHecha;
 
     private static void SondaWillRender() => _sondaCallbackWillRender++;
 
@@ -8009,7 +8055,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// 0 preparar (suscribe willRenderCanvases y registra un
     /// elemento layout y uno gráfico sucios), 1 leer, 2 marcar la
     /// raíz DontDestroyOnLoad por la API pública y leer, 3 limpiar
-    /// (desuscribe/desregistra) y leer. El JSON trae conteos
+    /// (desuscribe/desregistra) y leer, 4 simular motor anterior
+    /// sin anuncio de fase y tick Play de fallback. El JSON trae conteos
     /// medidos: fases en Edit/juego, callbacks, rebuilds por cola
     /// y la consulta IsDontDestroyOnLoad de raíz/hijo (también vía
     /// Component)/suelta. Sin GLASS_CANVAS_DDOL_PROBE=1 devuelve
@@ -8045,6 +8092,16 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     UnityEngine.UI.CanvasUpdateRegistry
                         .UnRegisterCanvasElementForRebuild(_sondaElementoGrafico);
                     _sondaPreparada = false;
+                    _sondaLegacyHecha = false;
+                    break;
+                case 4 when !_sondaLegacyHecha:
+                    // Simula DLL nueva + motor anterior: nadie anunció
+                    // la fase, así que el tick Play debe drenar como
+                    // fallback. Idempotente entre las dos llamadas del
+                    // protocolo de búfer.
+                    _sondaLegacyHecha = true;
+                    _motorAnunciaFaseCanvas = false;
+                    TickAllScripts(0.016f);
                     break;
             }
 
@@ -8058,6 +8115,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["is_playing"] = UnityEngine.Application.isPlaying,
                     ["preparada"] = _sondaPreparada,
                     ["consulta_disponible"] = DontDestroyOnLoadQueryBridgeAvailable,
+                    ["fase_anunciada"] = _motorAnunciaFaseCanvas,
                     ["fases_edit"] = UnityEngine.UI.CanvasUpdateRegistry.FasesEnEdit,
                     ["fases_juego"] = UnityEngine.UI.CanvasUpdateRegistry.FasesEnJuego,
                     ["callback_will_render"] = _sondaCallbackWillRender,

@@ -788,9 +788,15 @@ type CanvasUpdatePhaseFn = unsafe extern "system" fn(i32) -> i32;
 /// Edit sin Play, drenaje medido, consulta DDOL por
 /// raíz/subárbol). Acciones idempotentes (el protocolo de búfer
 /// invoca dos veces): 0 preparar, 1 leer, 2 marcar raíz y leer,
-/// 3 limpiar y leer. Solo responde con GLASS_CANVAS_DDOL_PROBE=1
+/// 3 limpiar y leer, 4 motor anterior sin anuncio + tick de fallback. Solo responde con GLASS_CANVAS_DDOL_PROBE=1
 /// en el entorno; sin él devuelve error. Opcional.
 type CanvasDdolProbeFn = unsafe extern "system" fn(i32, u64, u64, u64, *mut u8, i32) -> i32;
+/// InitCanvasPhaseBridge(): anuncio de handshake al inicializar —
+/// este motor llama a CanvasUpdatePhase cada frame pintado, así
+/// que el tick Play de la fachada deja de drenar (sin doble
+/// flush). Sin anuncio (motor anterior + DLL nueva) el tick
+/// conserva el drenaje como fallback. Opcional.
+type InitCanvasPhaseBridgeFn = unsafe extern "system" fn();
 /// Copia C del impacto para el export managed (punto, normal, impulso,
 /// velocidad relativa). Se pasa por puntero: la firma con 10 floats
 /// sueltos supera la aridad que netcorehost resuelve como FnPtr.
@@ -2745,6 +2751,28 @@ impl ScriptHost {
             );
         }
         self.canvas_update_phase_fn = canvas_update_phase_fn.map(|f| *f);
+        // Handshake de la fase: anunciar a la fachada que este
+        // motor la llama cada frame pintado, para que su tick Play
+        // no drene también (doble flush) — y, en la dirección
+        // contraria, una DLL nueva con un motor anterior nunca
+        // recibe el anuncio y su tick conserva el drenaje como
+        // fallback. Solo se anuncia si la fachada exporta la fase.
+        if self.canvas_update_phase_fn.is_some() {
+            if let Ok(init_canvas_phase_fn) = loader
+                .get_function_with_unmanaged_callers_only::<InitCanvasPhaseBridgeFn>(
+                    bridge_type,
+                    pdcstr!("InitCanvasPhaseBridge"),
+                )
+            {
+                unsafe {
+                    init_canvas_phase_fn();
+                }
+            } else {
+                log::warn!(
+                    "El ensamblado managed exporta CanvasUpdatePhase pero no InitCanvasPhaseBridge: el anuncio llegará con la primera fase y el tick Play podría drenar una vez de más el primer frame (fallback declarado)."
+                );
+            }
+        }
         self.canvas_ddol_probe_fn = loader
             .get_function_with_unmanaged_callers_only::<CanvasDdolProbeFn>(
                 bridge_type,
@@ -3203,7 +3231,7 @@ impl ScriptHost {
     /// JSON de la sonda E2E del puente Canvas/DDOL (conteos
     /// medidos en C#: fase en Edit, drenaje, consulta DDOL).
     /// `accion`: 0 preparar, 1 leer, 2 marcar raíz y leer,
-    /// 3 limpiar y leer (idempotentes: el protocolo de búfer
+    /// 3 limpiar y leer, 4 motor anterior sin anuncio + tick de fallback (idempotentes: el protocolo de búfer
     /// invoca el export dos veces). `None` sin export o sin
     /// GLASS_CANVAS_DDOL_PROBE=1 (la sonda está gated y no
     /// responde en uso normal).

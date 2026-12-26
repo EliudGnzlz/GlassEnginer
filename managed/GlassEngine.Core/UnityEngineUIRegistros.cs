@@ -119,6 +119,8 @@ namespace UnityEngine.UI
         {
             _instancia._layout.Remove(element);
             _instancia._graficosElementos.Remove(element);
+            if (element is Graphic grafico)
+                _instancia._sucios.Remove(grafico);
         }
 
         /// <summary>Como en Unity: true mientras la fase drena layout.</summary>
@@ -286,6 +288,13 @@ namespace UnityEngine.UI
         /// </summary>
         public void ReconstruirSucios()
         {
+            // Reentrancia rechazada como en la fase: llamarlo desde
+            // un suscriptor willRenderCanvases o desde el Rebuild de
+            // un elemento no drena gráficos antes que layout ni
+            // entra recursivamente en el drenaje en curso (la fase
+            // en curso ya procesa lo ensuciado en sus pasadas).
+            if (_enFase || _reconstruyendoGraficos || _reconstruyendoLayout)
+                return;
             int fallos = 0;
             DrenarGraficos(ref fallos);
             UltimosFallosFase = fallos;

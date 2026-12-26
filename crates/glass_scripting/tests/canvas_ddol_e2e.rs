@@ -144,6 +144,10 @@ fn e2e_fase_canvas_en_edit_y_consulta_ddol() {
         bandera(&antes, "consulta_disponible"),
         "el puente de consulta DDOL debe estar conectado: {antes}"
     );
+    assert!(
+        bandera(&antes, "fase_anunciada"),
+        "el host anunció la fase Canvas al inicializar: {antes}"
+    );
     assert!(!bandera(&antes, "ddol_raiz"), "sin marcar aún: {antes}");
     assert!(!bandera(&antes, "ddol_hijo"), "sin marcar aún: {antes}");
     assert!(!bandera(&antes, "ddol_suelta"), "sin marcar: {antes}");
@@ -152,6 +156,8 @@ fn e2e_fase_canvas_en_edit_y_consulta_ddol() {
     let callback_antes = conteo(&antes, "callback_will_render");
     let layout_antes = conteo(&antes, "rebuild_layout");
     let grafico_antes = conteo(&antes, "rebuild_grafico");
+    let layout_completado_antes = conteo(&antes, "layout_completado");
+    let grafico_completado_antes = conteo(&antes, "grafico_completado");
 
     // --- Fase Canvas en Edit: drena layout + gráfico una vez ---
     let reconstruidos = host
@@ -167,7 +173,9 @@ fn e2e_fase_canvas_en_edit_y_consulta_ddol() {
         "willRenderCanvases corrió en Edit: {v}"
     );
     assert_eq!(conteo(&v, "rebuild_layout"), layout_antes + 1, "layout drenado: {v}");
+    assert_eq!(conteo(&v, "layout_completado"), layout_completado_antes + 1, "LayoutComplete entregado: {v}");
     assert_eq!(conteo(&v, "rebuild_grafico"), grafico_antes + 1, "gráfico drenado: {v}");
+    assert_eq!(conteo(&v, "grafico_completado"), grafico_completado_antes + 1, "GraphicUpdateComplete entregado: {v}");
     assert_eq!(conteo(&v, "fallos_ultima_fase"), 0, "sin fallos de fase: {v}");
 
     // Segunda fase en Edit: cola drenada, no se reconstruye dos
@@ -244,6 +252,35 @@ fn e2e_fase_canvas_en_edit_y_consulta_ddol() {
     assert!(!bandera(&v, "ddol_raiz"), "tras Stop la raíz autorada no está marcada: {v}");
     assert!(!bandera(&v, "ddol_hijo"), "tras Stop el hijo tampoco: {v}");
     assert!(!bandera(&v, "ddol_suelta"), "tras Stop la suelta tampoco: {v}");
+
+    // --- Fallback DLL nueva + motor anterior (sin anuncio) ---
+    // Limpiar y re-preparar deja elementos sucios otra vez; la
+    // acción 4 retira el anuncio y corre el tick Play: el tick
+    // debe drenar como fallback (sin fase del motor).
+    let _ = sonda(&mut host, 3, raiz, hijo, suelta);
+    let antes_legacy = sonda(&mut host, 0, raiz, hijo, suelta);
+    let layout_legacy = conteo(&antes_legacy, "rebuild_layout");
+    let grafico_legacy = conteo(&antes_legacy, "rebuild_grafico");
+    let v = sonda(&mut host, 4, raiz, hijo, suelta);
+    assert!(
+        !bandera(&v, "fase_anunciada"),
+        "sin anuncio en la simulación de motor anterior: {v}"
+    );
+    assert_eq!(
+        conteo(&v, "rebuild_layout"),
+        layout_legacy + 1,
+        "el tick de fallback drenó layout: {v}"
+    );
+    assert_eq!(
+        conteo(&v, "rebuild_grafico"),
+        grafico_legacy + 1,
+        "el tick de fallback drenó gráfico: {v}"
+    );
+    // La primera fase real re-anuncia: desde ahí el tick ya no drena.
+    let reconstruidos = host.canvas_update_phase(false).expect("fase real");
+    assert_eq!(reconstruidos, 0, "el fallback ya había drenado");
+    let v = sonda(&mut host, 1, raiz, hijo, suelta);
+    assert!(bandera(&v, "fase_anunciada"), "la fase real re-anuncia: {v}");
 
     // Limpiar la sonda (desuscribir/desregistrar) y el puente.
     let v = sonda(&mut host, 3, raiz, hijo, suelta);
