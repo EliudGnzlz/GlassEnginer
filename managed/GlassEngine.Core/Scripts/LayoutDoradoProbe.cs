@@ -39,6 +39,11 @@ namespace GlassEngine.Core.Scripts
             LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt);
             LayoutRebuilder.ProcesarCola();
             Debug.Log($"[LayoutDorado] cola misma raiz delta={LayoutRebuilder.Reconstrucciones-antes}");
+            var padre2 = new GameObject("LayoutDoradoPadre2"); var rt2 = padre2.AddComponent<RectTransform>(); padre2.AddComponent<HorizontalLayoutGroup>();
+            var antes2 = LayoutRebuilder.Reconstrucciones;
+            LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt2);
+            LayoutRebuilder.ProcesarCola();
+            Debug.Log($"[LayoutDorado] cola raices distintas delta={LayoutRebuilder.Reconstrucciones-antes2}");
             Debug.Log("[LayoutDorado] FIN");
         }
     }
