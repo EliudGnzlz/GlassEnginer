@@ -6,3 +6,5 @@ Consumo 0.
 
 
 Driven props: sin limpieza driven en v1; las posiciones las escribe el grupo cada reconstrucción (declarado).
+
+Driven: limpieza al reconstruir (grupo reescribe posiciones); sin registro driven persistente v1.
