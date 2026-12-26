@@ -117,6 +117,17 @@ namespace UnityEngine.UI
     /// con padding/spacing reales sobre anchoredPosition/sizeDelta.</summary>
     public class HorizontalLayoutGroup : HorizontalOrVerticalLayoutGroup
     {
+        public override float preferredWidth
+        {
+            get
+            {
+                var hijos = Hijos();
+                float total = padding?.horizontal ?? 0;
+                foreach (var h in hijos) total += h.sizeDelta.x;
+                if (hijos.Count > 1) total += spacing * (hijos.Count - 1);
+                return total;
+            }
+        }
         public override void SetLayoutHorizontal() => Colocar(true);
         public override void SetLayoutVertical() => Colocar(true);
 
