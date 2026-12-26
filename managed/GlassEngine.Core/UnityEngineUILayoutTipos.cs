@@ -38,6 +38,13 @@ namespace UnityEngine.UI
             foreach (var raiz in pendientes) { try { Reconstruir(raiz); } catch { Cola.Add(raiz); throw; } }
         }
 
+        private static int Profundidad(ILayoutController c)
+        {
+            int d = 0;
+            for (var t = (c as Component)?.transform; t != null; t = t.parent) d++;
+            return d;
+        }
+
         private static void Reconstruir(RectTransform raiz)
         {
             Reconstrucciones++;
@@ -45,6 +52,7 @@ namespace UnityEngine.UI
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<LayoutGroup>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<AspectRatioFitter>());
+            controladores.Sort((a, b) => Profundidad(a).CompareTo(Profundidad(b)));
             // Unity: horizontal bottom-up, vertical top-down.
             for (int i = controladores.Count - 1; i >= 0; i--) controladores[i].SetLayoutHorizontal();
             foreach (var c in controladores) c.SetLayoutVertical();
